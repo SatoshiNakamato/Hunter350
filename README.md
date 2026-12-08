@@ -1,64 +1,56 @@
 # Hunter-350
 
-A Hookdeck bug-bounty research assistant. It monitors the published program policy, enforces the explicit target allowlist, runs low-volume non-destructive checks, records evidence, and emails potential findings for human verification.
+A Hookdeck bug-bounty research assistant. GitHub Actions runs a scheduled, low-volume research cycle, checks the published policy, enforces exact host allowlisting, records observations, and can email potential findings for human verification.
 
-**It is not an autonomous exploit runner.** It does not brute-force credentials, flood services, perform denial-of-service, access other customers' data, persist access, or test third-party destinations. Hookdeck's policy requires research to use accounts, organizations, resources, and synthetic data you control.
+**This is an initial monitoring foundation, not a finished vulnerability-discovery engine.** It currently performs one low-rate HTTPS root request per configured host. It does not yet contain authenticated vulnerability checks, deep discovery modules, or an automatic PoC generator. A scanner observation is not a confirmed bounty finding.
 
-## Current status
+## GitHub-only setup
 
-This is the initial safe foundation, not a finished vulnerability-discovery engine. It currently provides:
-- Exact hostname allowlisting for Hookdeck's published scope.
-- Policy refresh and blackout detection.
-- Low-rate HTTP/TLS configuration observations.
-- Immediate pause when a potentially interesting condition is detected.
-- Redacted evidence records and SMTP email alerts.
-- A manual-review gate before any authenticated or state-changing tests are added.
+1. Keep this repository on GitHub. No Voroa worker is required.
+2. Open **Settings → Secrets and variables → Actions**.
+3. Under **Secrets**, add:
+   - `SMTP_HOST` = `smtp.gmail.com`
+   - `SMTP_PORT` = `587`
+   - `SMTP_USER` = your Gmail sending address
+   - `SMTP_APP_PASSWORD` = your Google App Password (not your normal password)
+4. Under **Variables**, add:
+   - `ALERT_TO` = `Ineed2pnaga@gmail.com`
+   - `HUNTER_TARGETS` = `api.hookdeck.com,dashboard.hookdeck.com,console.hookdeck.com,outpost.hookdeck.com,api.outpost.hookdeck.com`
+   - `HUNTER_ARMED` = `false`
+5. Open **Actions → Hunter-350 scheduled research → Run workflow** and choose **test-email**.
+6. After the test email arrives, choose **scan** to run one cycle manually. Scheduled runs are set for minute 17 and 47 of each hour (UTC).
 
-A missing security header, TLS observation, or scanner warning is **not** treated as a bounty finding. Hookdeck requires demonstrated impact and a reproducible PoC.
+Do not set `HUNTER_ARMED=true` until every test account/resource is enrolled and the current program policy has been reviewed. The runner fails closed if policy parsing fails or a blackout is active.
 
-## Authorized scope
+## Scheduling and evidence
 
-Only these hostnames are eligible, and only for resources/accounts the researcher controls:
+GitHub-hosted runners are temporary. Each scheduled run starts fresh and exits after one cycle. Evidence is uploaded as a workflow artifact and retained for 14 days. Download important evidence before expiry. A local `data/HALT` file pauses a run, but does not persist between fresh GitHub-hosted runners; persistent cross-run pause/state storage is not implemented yet.
+
+GitHub scheduled workflows can be delayed and are not an always-on worker. They may be disabled by GitHub in inactive public repositories.
+
+## Authorized scope and safety
+
+Only exact hostnames explicitly allowlisted in `hunter350/scope.py` are accepted:
 - `dashboard.hookdeck.com`
 - `api.hookdeck.com`
 - `console.hookdeck.com`
 - `outpost.hookdeck.com`
 - `api.outpost.hookdeck.com`
 
-Hookdeck-issued Outpost deployment URLs and Event Gateway source URLs must be added individually after confirming they belong to your own test tenant/organization. The bot does not wildcard these domains. Other Hookdeck domains, MCP early-release services, customer destinations, third-party services, internal infrastructure, development environments, and self-hosted deployments are excluded unless Hookdeck authorizes them in writing.
+Use only accounts, organizations, resources, API keys, deployments, and synthetic data that you control and have enrolled in the program. Hookdeck-issued deployment/source URLs must be added individually after confirming ownership and authorization. Never test other customers' data, third-party destinations, internal infrastructure, development environments, or excluded services. No brute force, flooding, DoS, destructive testing, or automatic report submission.
 
-## Setup
+The bot does not submit HackerOne reports. You manually verify any potential finding and prepare the PoC/report.
 
-Python 3.11+; standard library only.
-
-1. Copy `.env.example` values into your Voroa environment variables.
-2. Configure SMTP using a Gmail App Password (never your normal Google password).
-3. Set `HUNTER_TARGETS` only to exact in-scope hostnames/resources you control.
-4. Set `HUNTER_ARMED=true` only after enrolling every test account in Hookdeck's bug bounty program.
-5. Run `python -m hunter350`.
-
-For local testing, copy `.env.example` to `.env` and export its values manually; the application intentionally does not load dotenv files.
-
-## Email
-
-Alerts go to `Ineed2pnaga@gmail.com`. Configure `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=587`, `SMTP_USER`, and `SMTP_APP_PASSWORD` as Voroa secrets.
-
-## Data and deployment
-
-The worker writes JSONL evidence to `data/` for local development. Voroa's worker filesystem may be ephemeral across deploys; use a persistent database/object store before relying on long-term evidence retention. Keep one worker replica to avoid duplicate checks.
-
-## Human verification
-
-When a signal is raised, the worker pauses and sends the evidence. The researcher must validate impact using their own enrolled accounts and synthetic resources, then prepare and submit the report manually. The tool never submits reports.
-
-## Tests
+## Local tests
 
 ```bash
 python -m unittest discover -s tests -v
+python -m hunter350 --once
+python -m hunter350 --test-email
 ```
 
 ## Policy source
 
 https://hookdeck.com/bug-bounty
 
-The policy can change. The worker refreshes it periodically and fails closed if it cannot establish that testing is currently permitted.
+The policy can change. The runner refreshes it before each scan and blocks the cycle if required policy sections or blackout dates cannot be parsed.
