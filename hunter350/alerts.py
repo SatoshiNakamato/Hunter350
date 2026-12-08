@@ -3,23 +3,45 @@ from __future__ import annotations
 
 import os
 import smtplib
+from datetime import datetime, timezone
 from email.message import EmailMessage
 
-RECIPIENT = os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com")
 
-
-def send_alert(finding: dict) -> None:
+def _smtp_settings():
     host = os.getenv("SMTP_HOST", "")
     user = os.getenv("SMTP_USER", "")
     password = os.getenv("SMTP_APP_PASSWORD", "")
     port = int(os.getenv("SMTP_PORT", "587"))
     if not all((host, user, password)):
-        print("SMTP is not configured; alert retained locally.")
-        return
+        raise RuntimeError("SMTP is not configured. Add SMTP_HOST, SMTP_USER and SMTP_APP_PASSWORD as GitHub Actions secrets.")
+    return host, port, user, password
+
+
+def _send(msg: EmailMessage) -> None:
+    host, port, user, password = _smtp_settings()
+    msg["From"] = user
+    msg["To"] = os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com")
+    with smtplib.SMTP(host, port, timeout=15) as server:
+        server.starttls()
+        server.login(user, password)
+        server.send_message(msg)
+
+
+def send_test_email() -> None:
+    msg = EmailMessage()
+    msg["Subject"] = "[Hunter-350] SMTP test successful"
+    msg.set_content(
+        "Hunter-350 SMTP test\n\n"
+        f"Sent at: {datetime.now(timezone.utc).isoformat()}\n"
+        "This confirms GitHub Actions can send email through the configured SMTP account.\n"
+    )
+    _send(msg)
+    print("SMTP test email sent.")
+
+
+def send_alert(finding: dict) -> None:
     msg = EmailMessage()
     msg["Subject"] = f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}"
-    msg["From"] = user
-    msg["To"] = RECIPIENT
     msg.set_content(
         "HUNTER-350 POTENTIAL FINDING — MANUAL VERIFICATION REQUIRED\n\n"
         f"Title: {finding.get('title')}\nTarget: {finding.get('target')}\n"
@@ -28,11 +50,9 @@ def send_alert(finding: dict) -> None:
         f"Observation:\n{finding.get('description', '')}\n\n"
         f"Evidence (sanitized):\n{finding.get('evidence', '')}\n\n"
         f"PoC / reproduction notes:\n{finding.get('poc_steps', 'Not yet available')}\n\n"
-        "This is a potential finding, not a confirmed vulnerability. Verify using only enrolled "
+        "This is a potential finding, not a confirmed vulnerability. Verify only with enrolled "
         "accounts, organizations, resources and synthetic data you control. Demonstrate actual "
         "security impact before submitting.\n"
     )
-    with smtplib.SMTP(host, port, timeout=15) as server:
-        server.starttls()
-        server.login(user, password)
-        server.send_message(msg)
+    _send(msg)
+    print("Finding alert email sent.")
