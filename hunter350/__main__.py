@@ -5,6 +5,7 @@ import os
 import time
 
 from .engine import run_cycle
+from .findings import HALT_FILE
 from .scope import fetch_policy, validate_target
 
 
@@ -22,18 +23,20 @@ def main() -> None:
     timeout = min(20, max(5, int(os.getenv("REQUEST_TIMEOUT", "12"))))
     print(f"Hunter-350 starting; targets={targets}; armed={armed}")
     while True:
+        if os.path.exists(HALT_FILE):
+            print("PAUSED after potential finding. Review the email/evidence, then manually remove data/HALT to resume.")
+            time.sleep(300)
+            continue
         try:
             _, policy = fetch_policy(timeout)
             print(f"Policy checked at {policy.checked_at}; blackout={policy.blackout_active}")
             if not armed:
-                print("DISARMED: set HUNTER_ARMED=true only after enrolling all test accounts.")
+                print("DISARMED: enroll every test account, then set HUNTER_ARMED=true.")
             elif policy.blackout_active:
                 print("BLACKOUT ACTIVE: testing paused.")
             else:
-                # A single request per host per cycle, spaced out; no authenticated actions.
                 run_cycle(targets, timeout, delay=2.0, evidence_path="data/observations.jsonl")
         except Exception as exc:
-            # Fail closed: policy fetch/parsing errors prevent all testing.
             print(f"Cycle blocked: {type(exc).__name__}: {exc}")
         time.sleep(poll)
 
