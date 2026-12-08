@@ -28,6 +28,9 @@ jobs:
     env:
       HUNTER_TARGETS: ${{ vars.HUNTER_TARGETS }}
       HUNTER_ARMED: ${{ vars.HUNTER_ARMED || 'false' }}
+      HUNTER_ORG_A_REQUEST_ID: ${{ vars.HUNTER_ORG_A_REQUEST_ID }}
+      HUNTER_ORG_A_API_KEY: ${{ secrets.HUNTER_ORG_A_API_KEY }}
+      HUNTER_ORG_B_API_KEY: ${{ secrets.HUNTER_ORG_B_API_KEY }}
       REQUEST_TIMEOUT: "12"
       SMTP_HOST: ${{ secrets.SMTP_HOST }}
       SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
