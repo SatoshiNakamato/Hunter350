@@ -54,3 +54,16 @@ python -m hunter350 --test-email
 https://hookdeck.com/bug-bounty
 
 The policy can change. The runner refreshes it before each scan and blocks the cycle if required policy sections or blackout dates cannot be parsed.
+
+
+## Owned-organization access-control check (optional)
+
+The first authenticated check is a read-only cross-organization authorization test. It uses one synthetic request created in your own enrolled Organization A, verifies that Organization A can read it, then asks whether your separate enrolled Organization B API key can read that exact request ID. It never enumerates IDs, writes/deletes resources, or reads/stores response bodies.
+
+Configure these GitHub Actions values:
+- Secrets: `HUNTER_ORG_A_API_KEY` and `HUNTER_ORG_B_API_KEY` (different project API keys for two organizations you control).
+- Variable: `HUNTER_ORG_A_REQUEST_ID` (the exact `req_...` ID of a synthetic request created in Organization A).
+
+If Organization A cannot verify the request, the check stops. HTTP 401/403/404 from Organization B is recorded as denied/not found; HTTP 200 is treated as a potential issue, pauses the run, preserves a sanitized finding, and sends an email. The bot does not inspect the returned body. Do not configure this check until both accounts used are enrolled and both organizations/resources are yours. Keep the keys in GitHub Secrets only.
+
+The API route and Bearer authentication follow Hookdeck's published API documentation. This is a focused access-control check, not broad API fuzzing.
