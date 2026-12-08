@@ -55,7 +55,7 @@ def run_cycle(hosts: list[str], timeout: int, delay: float, evidence_path: str) 
             return True
         item = observe(host, timeout)
         with open(evidence_path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(item, sort_keys=True) + "\\n")
+            handle.write(json.dumps(item, sort_keys=True) + "\n")
         if STOP_EVENT.is_set():
             return True
         time.sleep(delay)
