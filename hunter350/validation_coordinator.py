@@ -1,6 +1,6 @@
 """Bounded dispatcher for explicitly configured, researcher-owned live validators.
 
-Only the two existing, evidence-gated validators can be dispatched. Gemini output
+Only explicitly configured, evidence-gated validators can be dispatched. Gemini output
 never supplies a plan. Every validator re-fetches current program policy/scope.
 """
 from __future__ import annotations
