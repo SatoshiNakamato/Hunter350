@@ -10,6 +10,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
+from .surface import _hints
 
 MAX_PAGES = 2
 MAX_ENDPOINTS = 60
@@ -60,7 +61,7 @@ def _candidate(url: str, source: str, method: str, assets: list) -> dict | None:
         return None
     return {
         "url": safe, "source": source, "query_parameter_names": _parameter_names(url),
-        "class_hints": [], "declared_methods": [method.upper()],
+        "class_hints": _hints(urlsplit(safe).path), "declared_methods": [method.upper()],
         "browser_discovered": True,
     }
 
@@ -223,6 +224,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                  "type": str(field.get("type", ""))[:30]}
                                 for field in form.get("fields", [])[:30]
                             ]
+                            item["form_field_names"] = [x["name"] for x in item["form_fields"] if x["name"]]
+                            item["form_field_types"] = [x["type"] for x in item["form_fields"] if x["type"]]
                             item["file_upload"] = any(x["type"] == "file" for x in item["form_fields"])
                             endpoints.append(item)
                     endpoints.extend(requests)
@@ -244,6 +247,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                          "error_type": type(exc).__name__})
                 finally:
                     page.close()
+                if page_results:
+                    observation["browser_manifest"] = page_results[-1]
             context.close()
             browser.close()
     except Exception as exc:
