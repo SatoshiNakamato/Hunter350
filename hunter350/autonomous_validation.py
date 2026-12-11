@@ -420,6 +420,11 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "impact_type": "reflected_xss",
                         "root_cause": "Untrusted query parameter is reflected into an executable HTML context without context-appropriate output encoding.",
                         "root_cause_explanation": "The supplied parameter value was interpreted as markup and its inert event handler executed in the target origin. This is distinct from plain text reflection.",
+                        "preconditions": "One observed HTTPS query parameter; current structured scope and program policy allow automated testing; fresh browser contexts with no credentials.",
+                        "security_boundary": "Same-origin script execution in the target application's browser origin.",
+                        "expected_result": "The supplied value is HTML-encoded or rendered as text; no event handler executes and no DOM proof attribute appears.",
+                        "actual_result": "A unique DOM-only marker was written by the injected event handler in two independent fresh browser contexts on the expected origin.",
+                        "poc_payload": '"><img src=x onerror="document.documentElement.setAttribute(\'data-h350-proof\',\'<UNIQUE_TOKEN>\')">',
                         "remediation": "Apply context-aware output encoding at the final HTML sink; avoid constructing HTML from untrusted input; use safe DOM APIs such as textContent; deploy a restrictive Content Security Policy as defense in depth.",
                         "regression_tests": [
                             "Verify the parameter is rendered as text in HTML text, attribute, URL and script contexts.",
