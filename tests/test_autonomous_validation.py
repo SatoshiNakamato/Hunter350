@@ -226,6 +226,8 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         }]}
         seen = []
         def fake_request(url, **kwargs):
+            if kwargs.get("method") == "HEAD":
+                return {"status": 200, "headers": {}, "body": ""}
             from urllib.parse import urlsplit, parse_qs
             seen.append(parse_qs(urlsplit(url).query)["q"][0])
             return {"status": 400, "headers": {}, "body": "invalid request"}
@@ -276,6 +278,8 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             }]},
         }]}
         def fake_request(url, **kwargs):
+            if kwargs.get("method") == "HEAD":
+                return {"status": 200, "headers": {}, "body": ""}
             self.assertEqual(kwargs["method"], "POST")
             self.assertIn("__typename", kwargs["body"].decode())
             self.assertNotIn("mutation", kwargs["body"].decode().lower())
@@ -334,6 +338,8 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             ]},
         }]}
         def fake_request(url, **kwargs):
+            if kwargs.get("method") == "HEAD":
+                return {"status": 200, "headers": {}, "body": ""}
             from urllib.parse import urlsplit, parse_qs
             values = parse_qs(urlsplit(url).query)
             value = next(iter(values.values()))[0]
