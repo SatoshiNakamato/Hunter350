@@ -44,7 +44,7 @@ class SurfaceMappingTests(unittest.TestCase):
         html = ('<html><script src="/assets/app.js"></script>'
                 '<script src="https://cdn.third-party.test/vendor.js"></script>'
                 '<a href="/api/users?account=mine">users</a>'
-                '<form action="/api/profile"></form></html>')
+                '<form action="/api/profile"></form><form method="post" action="/api/upload"><input type="file" name="attachment"></form></html>')
         js = 'const a="/api/orders"; const b="https://api.other.test/api/admin"; element.innerHTML = location.hash;'
         with patch("hunter350.surface._fetch_text", side_effect=[
             (200, html, "text/html"), (200, js, "application/javascript")
@@ -57,7 +57,7 @@ class SurfaceMappingTests(unittest.TestCase):
         urls = [row["url"] for row in result["endpoints"]]
         self.assertIn("https://app.example.test/api/users", urls)
         self.assertIn("https://app.example.test/api/profile", urls)
-        self.assertIn("https://app.example.test/api/orders", urls)
+        self.assertIn("https://app.example.test/api/orders", urls)\n        upload = next(row for row in result["endpoints"] if row["url"].endswith("/api/upload"))\n        self.assertEqual(upload["declared_methods"], ["POST"])\n        self.assertTrue(upload["file_upload"])\n        self.assertEqual(upload["form_field_names"], ["attachment"])
         self.assertFalse(any("third-party" in url or "other.test" in url for url in urls))
 
     def test_openapi_document_is_read_only_and_paths_are_inventory_only(self):
@@ -66,7 +66,7 @@ class SurfaceMappingTests(unittest.TestCase):
             "openapi": "3.0.0",
             "paths": {
                 "/api/users": {"get": {"parameters": [{"name": "account_id", "in": "query"}]}, "post": {}},
-                "/api/orders/{order_id}": {"get": {}},
+                "/api/orders/{order_id}": {"get": {}},\n                "/api/files": {"post": {"requestBody": {"content": {"multipart/form-data": {"schema": {"type": "object"}}}}}},
                 "https://outside.test/api/admin": {"get": {}},
             },
         })
@@ -77,7 +77,7 @@ class SurfaceMappingTests(unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(result["requests"], 2)
         self.assertEqual(result["endpoint_requests_made"], 0)
-        self.assertEqual(result["openapi_documents"][0]["paths_discovered"], 2)
+        self.assertEqual(result["openapi_documents"][0]["paths_discovered"], 3)\n        files = next(row for row in result["endpoints"] if row["url"].endswith("/api/files"))\n        self.assertTrue(files["file_upload"])\n        self.assertIn("multipart/form-data", files["request_content_types"])
         users = next(row for row in result["endpoints"] if row["url"].endswith("/api/users"))
         self.assertEqual(users["declared_methods"], ["GET", "POST"])
         self.assertEqual(users["query_parameter_names"], ["account_id"])
