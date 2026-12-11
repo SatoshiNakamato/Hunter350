@@ -1,80 +1,66 @@
-"""Scheduled, scope-bound Hunter350 run coordinator."""
-from __future__ import annotations
-import os
-from .hackerone import discover_programs, fetch_structured_scopes
-from .engine import scan_program
-from .scope import scope_asset_from_api
-from .research_memory import ResearchMemory
-from .alerts import send_program_digest
+"""Scheduled, impact-first Hunter350 coordinator.
 
-def _policy_blocks(policy: str) -> bool:
-    from .engine import _automation_prohibited
-    text = (policy or "").lower()
-    return (not text.strip() or _automation_prohibited(text)
-            or "automated testing requires prior approval" in text
-            or "prior written approval for automated" in text
-            or "no automated security testing" in text)
+No posture-only target scanning is scheduled. The runner requires an explicit
+researcher-approved program allowlist and a private controlled validation plan.
+"""
+from __future__ import annotations
+import json
+import os
+import tempfile
+from .hackerone import discover_programs
+from .research_memory import ResearchMemory
+from .validation import run_validation_plan
 
 def run_autonomous_hunt() -> int:
-    """Run one bounded program pass per scheduled execution.
-
-    Program discovery is automatic. Target requests occur only for current
-    structured-scope assets marked eligible for submission and bounty, and
-    programs whose published policy does not prohibit automated testing.
-    This scheduled pass is reconnaissance; class-specific active validators
-    require a separate researcher-controlled evidence plan.
-    """
     memory = ResearchMemory()
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
+        memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"targets_contacted": 0})
+        print("No targets contacted: set repository variable HUNTER350_AUTOMATION_APPROVED=true only after reviewing the program's automation policy.")
+        return 0
+    raw_plan = os.getenv("HUNTER350_VALIDATION_PLAN_JSON", "").strip()
+    if not raw_plan:
+        memory.record_run("WAITING_FOR_PRIVATE_VALIDATION_PLAN", {"targets_contacted": 0})
+        print("No targets contacted: add the private HUNTER350_VALIDATION_PLAN_JSON secret and the two researcher-owned account token secrets.")
+        return 0
+    try:
+        plan = json.loads(raw_plan)
+    except json.JSONDecodeError:
+        raise RuntimeError("Private validation plan secret is not valid JSON; no targets contacted.")
+    if not isinstance(plan, dict) or not isinstance(plan.get("program_handle"), str):
+        raise RuntimeError("Private validation plan must be an object with program_handle; no targets contacted.")
+    allowlist = {part.strip() for part in os.getenv("HUNTER350_PROGRAM_ALLOWLIST", "").split(",") if part.strip()}
+    if plan["program_handle"] not in allowlist:
+        memory.record_run("PROGRAM_NOT_ALLOWLISTED", {"program": plan["program_handle"], "targets_contacted": 0})
+        print("No targets contacted: program_handle is not in HUNTER350_PROGRAM_ALLOWLIST.")
+        return 0
+
     programs = discover_programs(
         max_pages=max(1, min(10, int(os.getenv("HACKERONE_MAX_PAGES", "5")))),
         page_size=100,
     )
-    if not programs:
-        memory.record_run("NO_ELIGIBLE_PROGRAMS", {"discovered": 0})
-        print("No public open-submission bounty programs found.")
+    program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
+    if not program:
+        memory.record_run("PROGRAM_NOT_ELIGIBLE", {"program": plan["program_handle"], "targets_contacted": 0})
+        print("No targets contacted: program is not currently public, open-submission, and bounty-eligible.")
         return 0
-    # Round-robin by least recently checked; avoid repeatedly selecting one program.
-    ordered = sorted(programs, key=lambda p: memory.state["programs"].get(
-        p["handle"], {}).get("last_checked", ""))
-    max_programs = max(1, min(3, int(os.getenv("HUNTER350_MAX_PROGRAMS_PER_RUN", "1"))))
-    max_assets = max(1, min(8, int(os.getenv("HUNTER350_MAX_ASSETS_PER_PROGRAM", "5"))))
-    attempted = 0
-    outcomes = []
-    for program in ordered:
-        if attempted >= max_programs:
-            break
-        if _policy_blocks(program.get("policy", "")):
-            memory.record_program(program, "SKIPPED_POLICY", 0)
-            outcomes.append(f"{program['handle']}: skipped (policy missing or prohibits automation)")
-            continue
-        try:
-            raw = fetch_structured_scopes(program["handle"])
-            eligible = [scope_asset_from_api(row, program["handle"]) for row in raw]
-            eligible = [a for a in eligible if a and a.eligible_for_submission and a.eligible_for_bounty]
-            if not eligible:
-                memory.record_program(program, "NO_ELIGIBLE_STRUCTURED_SCOPE", 0)
-                outcomes.append(f"{program['handle']}: no eligible structured assets")
-                continue
-            result = scan_program(program, max_assets=max_assets)
-            lead_count = 0
-            for observed in result.get("observations", []):
-                for signal in observed.get("observations", []):
-                    memory.record_finding({
-                        "program": program["handle"], "target": observed.get("url", ""),
-                        "root_cause": signal.get("type", "unknown"),
-                        "impact_type": "unknown", "status": "POSTURE_LEAD_ONLY",
-                    })
-                    lead_count += 1
-            memory.record_program(program, result.get("status", "UNKNOWN"), len(eligible))
-            outcomes.append(f"{program['handle']}: {result.get('status')}; {len(result.get('scanned', []))} URLs; {lead_count} low-confidence leads fingerprinted")
-            attempted += 1
-        except Exception as exc:
-            memory.record_program(program, "ERROR_" + type(exc).__name__, 0)
-            outcomes.append(f"{program['handle']}: error ({type(exc).__name__})")
-            attempted += 1
-    memory.record_run("COMPLETED", {"programs_attempted": attempted, "outcomes": outcomes})
-    print("Hunter350 scheduled run complete.")
-    for line in outcomes:
-        print("- " + line)
-    print("No low-confidence posture email was sent; only validated evidence packages may trigger PoC email.")
-    return 0
+    policy = str(program.get("policy") or "")
+    from .engine import _automation_prohibited
+    if not policy.strip() or _automation_prohibited(policy):
+        memory.record_run("POLICY_BLOCKED", {"program": plan["program_handle"], "targets_contacted": 0})
+        print("No targets contacted: current program policy is missing or prohibits automated testing.")
+        return 0
+
+    # The existing validator re-fetches current structured scope immediately
+    # before its two controlled-account GETs, disables redirects, and limits
+    # evidence to a synthetic researcher-owned marker.
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+        json.dump(plan, handle)
+        handle.flush()
+        result = run_validation_plan(handle.name)
+    memory.record_program(program, "VALIDATION_PLAN_EXECUTED", 1)
+    memory.record_run("VALIDATION_PLAN_EXECUTED", {
+        "program": program["handle"], "validation_exit": result,
+        "targets_contacted": 1,
+    })
+    print("Hunter350 controlled validation run complete; no HackerOne submission was made.")
+    return result
