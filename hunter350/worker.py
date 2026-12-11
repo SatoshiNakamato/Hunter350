@@ -8,6 +8,7 @@ import time
 from collections.abc import Callable
 
 from .autonomous import run_autonomous_hunt
+from .fixture_service import start_fixture_service, stop_fixture_service
 
 
 def _interval_seconds() -> int:
@@ -26,7 +27,7 @@ def run_worker(
     sleep_fn: Callable[[float], None] = time.sleep,
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
 ) -> int:
-    """Run an immediate hunt, then advance the sequential program queue every minute."""
+    """Run the loopback fixture contract service, then sequential research cycles."""
     interval = _interval_seconds() if interval_seconds is None else max(60, min(int(interval_seconds), 86400))
     stop = threading.Event()
 
@@ -42,6 +43,9 @@ def run_worker(
             previous = {}
             break
 
+    fixture_url = start_fixture_service()
+    os.environ["H350_CLASS_FIXTURE_URL"] = fixture_url
+    print("Local class-fixture contract service ready at 127.0.0.1:8765; synthetic-only mode.", flush=True)
     cycles = 0
     try:
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
@@ -56,6 +60,7 @@ def run_worker(
                 break
             stop.wait(interval) if sleep_fn is time.sleep else sleep_fn(interval)
     finally:
+        stop_fixture_service()
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return 0
