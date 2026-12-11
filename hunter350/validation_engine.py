@@ -1,7 +1,7 @@
 """Scope-bound validation work queue.
 
-This module converts AI/recon leads into deterministic researcher tasks. It never
-sends target traffic and never treats AI output as evidence or permission.
+This module converts AI/recon leads into automatic adapter-dispatch metadata.
+It never treats AI output as evidence or permission.
 """
 from __future__ import annotations
 from .policy import automation_policy_status
@@ -16,6 +16,17 @@ CLASS_REQUIREMENTS = {
     "business_logic": "Use a program-approved sandbox, researcher-owned test accounts, and synthetic value only. Do not move real funds or trigger irreversible actions.",
     "file_handling": "Use a harmless researcher-created file in an approved test workflow. Do not read server files, cloud metadata, or files belonging to others.",
     "api_exposure": "Use only researcher-owned test data and documented, in-scope read-only routes. Do not enumerate identifiers or access other users' data.",
+}
+
+AUTOMATED_ADAPTERS = {
+    "authorization": "owned_synthetic_authorization",
+    "authentication": "owned_synthetic_authorization",
+    "ssrf": "owned_callback_ssrf",
+    "injection": "sql_syntax_error_canary",
+    "xss": "reflected_input_canary",
+    "business_logic": None,
+    "file_handling": None,
+    "api_exposure": "owned_synthetic_authorization",
 }
 
 
