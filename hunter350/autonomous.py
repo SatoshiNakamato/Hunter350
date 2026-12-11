@@ -84,7 +84,10 @@ def run_autonomous_hunt() -> int:
             max_assets=max(1, min(5, int(os.getenv("HUNTER350_MAX_ASSETS", "5")))),
             delay=max(2.0, min(10.0, float(os.getenv("HUNTER350_REQUEST_DELAY", "3")))),
         )
-        target_requests = len(scan_result.get("scanned", [])) * 2
+        target_requests = sum(
+            2 + int((item.get("surface_manifest") or {}).get("requests", 0))
+            for item in scan_result.get("observations", [])
+        )
         ai_result = analyze_surface(scan_result)
         final_status = scan_result.get("status", "SCAN_COMPLETED")
     else:
