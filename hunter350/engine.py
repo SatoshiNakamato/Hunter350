@@ -13,6 +13,7 @@ from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
 from .scope import observation_targets, scope_asset_from_api
+from .policy import automation_policy_status
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -128,11 +129,9 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
     """Scan only currently eligible structured URL/DOMAIN assets for one chosen program."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
-    if not policy.strip():
-        return {"program": program, "status": "BLOCKED_POLICY_MISSING",
-                "scanned": [], "skipped": [], "observations": []}
-    if _automation_prohibited(policy):
-        return {"program": program, "status": "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
+    policy_status = automation_policy_status(policy)
+    if policy_status != "AUTOMATION_ALLOWED":
+        return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
     assets, skipped = [], []
@@ -143,6 +142,9 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
             continue
         if not asset.eligible_for_submission or not asset.eligible_for_bounty:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
+            continue
+        if _automation_prohibited(asset.instruction):
+            skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
             continue
         try:
             urls = observation_targets(asset)
