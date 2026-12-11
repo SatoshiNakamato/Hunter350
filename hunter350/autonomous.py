@@ -1,54 +1,72 @@
-"""Scheduled single-researcher research coordinator.
+"""Scheduled autonomous HackerOne program selection and policy triage.
 
-This mode never performs active target requests and never requires a second
-target account. It discovers/rechecks program eligibility and policy, then
-waits for researcher-collected, controlled evidence to enter the evidence
-pipeline. The separate legacy two-account validator is opt-in/manual only.
+This coordinator selects one discovered public bounty program at random,
+records its policy status, and emails the selection for review. Selection is
+not authorization: this stage makes zero requests to target applications.
 """
 from __future__ import annotations
+
 import os
+import secrets
+
+from .alerts import send_program_digest
 from .hackerone import discover_programs
 from .research_memory import ResearchMemory
 from .policy import automation_policy_status
+
+
+def _selection_digest(program: dict, policy_status: str) -> str:
+    policy = str(program.get("policy") or "").strip()
+    return "\n".join([
+        "HUNTER-350 — AUTONOMOUS PROGRAM SELECTION",
+        "",
+        f"Selected program: {program.get('name') or program.get('handle')}",
+        f"Handle: @{program.get('handle')}",
+        f"Program: {program.get('url')}",
+        f"Policy triage: {policy_status}",
+        "",
+        "Published policy excerpt:",
+        policy[:5000] if policy else "No policy text was returned by the API.",
+        "",
+        "IMPORTANT: Random selection is not permission to test.",
+        "This run made ZERO requests to the selected target application.",
+        "Before any target-side testing, verify current program policy, safe-harbor terms, asset scope, asset-specific instructions, exclusions, and researcher eligibility.",
+        "No vulnerability is claimed, no PoC was generated, and no HackerOne report was submitted.",
+        "",
+        "The next development stage must add class-specific, policy-gated validation before this coordinator can perform vulnerability testing.",
+    ])
 
 
 def run_autonomous_hunt() -> int:
     memory = ResearchMemory()
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
         memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"target_requests": 0})
-        print("Single-researcher mode idle: review the program policy and set HUNTER350_AUTOMATION_APPROVED=true to enable program monitoring. No target contacted.")
-        return 0
-
-    allowlist = {part.strip() for part in os.getenv("HUNTER350_PROGRAM_ALLOWLIST", "").split(",") if part.strip()}
-    if not allowlist:
-        memory.record_run("WAITING_FOR_PROGRAM_ALLOWLIST", {"target_requests": 0})
-        print("Single-researcher mode idle: set an exact HUNTER350_PROGRAM_ALLOWLIST. No target contacted.")
+        print("Autonomous selection is paused. Set HUNTER350_AUTOMATION_APPROVED=true to enable program discovery and random selection. No target contacted.")
         return 0
 
     programs = discover_programs(
         max_pages=max(1, min(10, int(os.getenv("HACKERONE_MAX_PAGES", "5")))),
         page_size=100,
     )
-    selected = [p for p in programs if p.get("handle") in allowlist]
-    if not selected:
-        memory.record_run("NO_ALLOWLISTED_ELIGIBLE_PROGRAMS", {"target_requests": 0})
-        print("No allowlisted public, open-submission, bounty-eligible programs found. No target contacted.")
+    if not programs:
+        memory.record_run("NO_ELIGIBLE_PUBLIC_BOUNTY_PROGRAMS", {"target_requests": 0})
+        print("No public, open-submission bounty programs matched discovery filters. No target contacted.")
         return 0
 
-    ready, blocked = [], []
-    for program in selected:
-        status = automation_policy_status(str(program.get("policy") or ""))
-        item = {"program": program.get("handle"), "policy_status": status}
-        if status in ("POLICY_MISSING", "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"):
-            blocked.append(item)
-            memory.record_program(program, "POLICY_REVIEW_REQUIRED", 0)
-        else:
-            ready.append(item)
-            memory.record_program(program, "SINGLE_RESEARCHER_EVIDENCE_MODE_READY", 0)
-
-    memory.record_run("SINGLE_RESEARCHER_EVIDENCE_MODE", {
-        "programs_ready": len(ready), "programs_blocked": len(blocked),
-        "target_requests": 0, "second_target_account_required": False,
+    # Selection is independent of bounty size, program name, and prior allowlists.
+    selected = secrets.choice(programs)
+    status = automation_policy_status(str(selected.get("policy") or ""))
+    memory.record_program(selected, f"RANDOMLY_SELECTED_{status}", 0)
+    memory.record_run("RANDOM_PROGRAM_SELECTED", {
+        "discovered_programs": len(programs),
+        "selected_program": selected.get("handle"),
+        "policy_status": status,
+        "target_requests": 0,
+        "second_hackerone_account_required": False,
     })
-    print(f"Single-researcher mode complete: {len(ready)} programs ready for researcher-collected evidence; {len(blocked)} require policy review. Target requests: 0. No second target account or second HackerOne account required.")
+    send_program_digest(_selection_digest(selected, status))
+    print(
+        f"Randomly selected @{selected.get('handle')} from {len(programs)} eligible public bounty programs. "
+        f"Policy triage: {status}. Target requests: 0. No report submitted."
+    )
     return 0
