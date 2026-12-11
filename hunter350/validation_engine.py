@@ -50,7 +50,7 @@ AUTOMATED_ADAPTERS = {
     "authentication": "owned_synthetic_authorization",
     "ssrf": "owned_callback_ssrf",
     "injection": "sql_syntax_error_canary",
-    "xss": "reflected_input_canary",
+    "xss": "isolated_browser_xss_canary",
     "business_logic": None,
     "file_handling": None,
     "api_exposure": "owned_synthetic_authorization",
