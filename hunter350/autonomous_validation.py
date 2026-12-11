@@ -21,7 +21,6 @@ from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 from .class_validators import coverage_catalog
-from .class_fixture_adapters import run_class_fixture_suite
 
 MAX_ENDPOINTS = 12
 MAX_REQUESTS = 30
@@ -517,9 +516,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
         "class_coverage": coverage_catalog(),
-        "controlled_fixture_validation": run_class_fixture_suite(),
         "limitations": {
-            "injection": "SQL syntax canary is signal-only. SQLi, NoSQLi and command-injection proof require isolated class-specific fixtures.",
+            "injection": "Current live SQL syntax observation is a lead only; report-grade injection proof is not implemented.",
             "dom_xss": "No DOM execution proof adapter is enabled; isolated browser fixture required.",
             "xxe": "No entity-resolution payload is sent to live targets; isolated callback fixture required.",
             "path_traversal": "No filesystem traversal payload is sent to live targets; synthetic-file fixture required.",
