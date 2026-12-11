@@ -8,7 +8,7 @@ class AutonomousTests(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.state = str(Path(self.tmp.name) / "state.json")
-        self.env = {"HUNTER350_RESEARCH_STATE": self.state, "HUNTER350_AUTOMATION_APPROVED": "true"}
+        self.env = {"HUNTER350_RESEARCH_STATE": self.state, "HUNTER350_AUTOMATION_APPROVED": "true", "HUNTER350_BROWSER_ENABLED": "false"}
         self.first = {"handle": "alpha", "name": "Alpha", "url": "https://hackerone.com/alpha",
                       "policy": "Testing within scope is permitted."}
         self.second = {"handle": "bravo", "name": "Bravo", "url": "https://hackerone.com/bravo",
