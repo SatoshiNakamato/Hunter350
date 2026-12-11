@@ -12,7 +12,6 @@ from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks
 from .browser import run_browser_recon
-from .coverage_assessment import build_coverage_assessment
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -88,11 +87,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     browser_requests = int((browser_result or {}).get("allowed_requests", 0) or 0)
     live_requests = int(live_validation.get("checks_run", 0) or 0)
     chain_plans = (chain_queue or {}).get("plans", [])
-    coverage_assessment = build_coverage_assessment(
-        fixture_status="STARTUP_SELF_TEST_ONLY",
-        browser_status=str((browser_result or {}).get("status", "NOT_RUN")),
-        storage_ready=bool(memory.storage_status().get("ready")),
-    )
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
                            len(scan_result.get("scanned", [])))
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
@@ -108,7 +102,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
         "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
-        "coverage_assessment": coverage_assessment,
         "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
         "browser_status": browser_result.get("status"),
         "browser_pages_rendered": browser_result.get("pages_rendered", 0),
@@ -131,9 +124,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"({browser_result.get('pages_rendered', 0)} pages); terminal assets="
         f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
         f"validation tasks={len(tasks)}; live checks={live_requests}; "
-        f"chain hypotheses={len(chain_plans)}; report-grade proof capability="
-        f"{coverage_assessment['vulnerability_coverage']['report_grade_proof_capability_count']}. "
-        "Infrastructure coverage is not vulnerability coverage. No unproven report emailed; no HackerOne submission."
+        f"chain hypotheses={len(chain_plans)}. "
+        "Only independently evidenced impact findings are emailed; no HackerOne submission."
     )
     return {"status": "PROCESSED", "target_requests": recon_requests + browser_requests + live_requests}
 
