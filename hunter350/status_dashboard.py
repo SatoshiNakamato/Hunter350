@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from .research_memory import DEFAULT_PATH
+from .class_validators import coverage_catalog
 
 
 def build_status_snapshot(path: str | None = None) -> dict:
@@ -44,8 +45,11 @@ def build_status_snapshot(path: str | None = None) -> dict:
             "target_requests": int(details.get("target_requests", 0) or 0),
             "hackerone_submissions": 0,
         })
+    coverage = coverage_catalog()
+    coverage_statuses = Counter(str(row.get("status") or "UNKNOWN") for row in coverage.values())
     return {
         "status": "READY",
+        "validator_coverage": {"classes": len(coverage), "by_status": dict(coverage_statuses)},
         "state_path": str(state_path),
         "programs": len(programs),
         "program_statuses": dict(program_statuses.most_common(20)),
