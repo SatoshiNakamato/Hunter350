@@ -170,6 +170,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                 requests = []
                 endpoints = []
                 console_errors = []
+                page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
                 def route_request(route):
                     nonlocal blocked_requests, allowed_requests
@@ -404,7 +405,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     rendered += 1
                     page_results.append({
                         "url": seed, "status": status_code, "endpoints_added": count,
-                        "xss_canary": locals().get("page_xss_result", {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}),
+                        "xss_canary": page_xss_result,
                         "network_requests_allowed": allowed_requests,
                         "xhr_fetch_requests": len(requests),
                         "console_error_count": len(console_errors),
@@ -431,5 +432,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
         "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
         "pages_rendered": rendered, "endpoints_discovered": discovered,
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
-        "pages": page_results, "forms_submitted": 0, "write_requests_allowed": 0,
+        "pages": page_results,
+        "proof_adapters": ["isolated_browser_dom_canary"],
+        "xss_proof_packages": sum(
+            1 for row in page_results
+            if isinstance(row.get("xss_canary"), dict)
+            and isinstance(row["xss_canary"].get("evidence_package"), dict)
+        ),
+        "forms_submitted": 0, "write_requests_allowed": 0,
     }
