@@ -26,6 +26,22 @@ class AutonomousResearchEngineTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED_POLICY_AUTOMATION_PROHIBITED")
         fetch.assert_not_called()
 
+    def test_scanner_rate_limit_permits_bounded_recon_only(self):
+        program = dict(self.program, policy="Scanners must be configured to not send more than **5 requests per second** to any particular asset.")
+        raw = [{"id": "1", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "allowed.example",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "Use only researcher-owned callback domains for blind testing.",
+        }}]
+        with patch("hunter350.engine.fetch_structured_scopes", return_value=raw), \
+             patch("hunter350.engine.observe_url", return_value={"url": "https://allowed.example/", "observations": []}) as observe, \
+             patch("hunter350.engine.time.sleep"), \
+             patch("hunter350.engine.discover_surface", return_value={"endpoints": [], "requests": 1}):
+            result = scan_program(program, max_assets=1)
+        observe.assert_called_once_with("https://allowed.example/")
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(result["scanned"], ["https://allowed.example/"])
+
     def test_only_bounty_eligible_assets_without_asset_bans_are_observed(self):
         raw = [
             {"id":"1","attributes":{
