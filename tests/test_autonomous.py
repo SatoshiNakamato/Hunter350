@@ -42,7 +42,7 @@ class AutonomousTests(unittest.TestCase):
             self.assertEqual(run_autonomous_hunt(), 0)
             email.assert_not_called()
 
-    def test_first_unclear_program_is_skipped_without_email_then_second_is_selected(self):
+    def test_first_unclear_program_is_skipped_and_second_runs_in_same_cycle(self):
         programs = [self.first, self.second]
         scan_result = {"status": "COMPLETED", "scanned": ["https://api.example.com/"], "observations": []}
         with (
@@ -53,12 +53,36 @@ class AutonomousTests(unittest.TestCase):
             patch("hunter350.alerts.send_program_digest") as email,
         ):
             self.assertEqual(run_autonomous_hunt(), 0)
-            scan.assert_not_called()
-            email.assert_not_called()
-            self.assertEqual(run_autonomous_hunt(), 0)
             scan.assert_called_once()
             self.assertEqual(scan.call_args.args[0]["handle"], "bravo")
             email.assert_not_called()
+        state = json.loads(Path(self.state).read_text())
+        self.assertEqual(state["programs"]["alpha"]["last_status"], "SKIPPED_POLICY_PERMISSION_UNCLEAR")
+        self.assertEqual(state["programs"]["bravo"]["last_status"], "SEQUENTIALLY_SELECTED_COMPLETED")
+
+    def test_processes_five_programs_in_discovery_order_per_cycle(self):
+        programs = [
+            {"handle": f"program-{i}", "name": f"Program {i}",
+             "url": f"https://hackerone.com/program-{i}",
+             "policy": "Automated security testing is permitted within scope."}
+            for i in range(1, 7)
+        ]
+        scan_result = {"status": "COMPLETED", "scanned": [], "observations": []}
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch("hunter350.autonomous.discover_programs", return_value=programs),
+            patch("hunter350.autonomous.scan_program", return_value=scan_result) as scan,
+            patch("hunter350.autonomous.analyze_surface", return_value={"status": "ANALYZED", "recommendations": []}),
+            patch("hunter350.autonomous.run_autonomous_live_checks", return_value={
+                "status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "adapters": [],
+            }),
+        ):
+            self.assertEqual(run_autonomous_hunt(), 0)
+        self.assertEqual([call.args[0]["handle"] for call in scan.call_args_list],
+                         ["program-1", "program-2", "program-3", "program-4", "program-5"])
+        state = json.loads(Path(self.state).read_text())
+        self.assertEqual(state["runs"][-1]["status"], "SEQUENTIAL_PROGRAM_BATCH_COMPLETED")
+        self.assertEqual(state["runs"][-1]["details"]["remaining_due"], 1)
 
     def test_prohibited_program_is_skipped_without_target_request_or_email(self):
         prohibited = dict(self.first, policy="No automated scanning or testing.")
