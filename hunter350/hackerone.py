@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import time
+import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request, urlopen
@@ -131,12 +132,8 @@ def discover_programs(max_pages: int = 5, page_size: int = 100) -> list[dict]:
             break
         time.sleep(1.0)
     results = list(programs.values())
-    # Lowest disclosed minimum first. Undisclosed values are kept after disclosed values.
-    results.sort(key=lambda p: (
-        p["minimum_bounty"] is None,
-        p["minimum_bounty"] if p["minimum_bounty"] is not None else float("inf"),
-        p["name"].casefold(),
-    ))
+    # Do not bias target selection by bounty size; selection is independent of reward.
+    results.sort(key=lambda p: p["name"].casefold())
     return results
 
 
@@ -168,3 +165,23 @@ def format_digest(programs: list[dict]) -> str:
         lines.append("No programs matched the API's public, open-submission, open-scope filters.")
     lines.append("Reminder: low bounty thresholds do not mean a program is easy or that any issue will qualify.")
     return "\n".join(lines)
+
+
+def fetch_structured_scopes(handle: str, max_pages: int = 10) -> list[dict]:
+    """Fetch current program asset scope. Never infer scope from the open_scope flag."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", handle):
+        raise HackerOneError("Invalid HackerOne program handle.")
+    max_pages = max(1, min(int(max_pages), 10))
+    assets = []
+    for page in range(1, max_pages + 1):
+        query = urlencode({"page[number]": page, "page[size]": 100})
+        payload = _get_json(f"https://api.hackerone.com/v1/hackers/programs/{handle}/structured_scopes?{query}")
+        rows = payload.get("data", [])
+        if not isinstance(rows, list):
+            raise HackerOneError(f"Unexpected structured scope response for {handle}.")
+        assets.extend(row for row in rows if isinstance(row, dict))
+        links = payload.get("links") or {}
+        if not rows or (not links.get("next") and len(rows) < 100):
+            break
+        time.sleep(1.25)
+    return assets
