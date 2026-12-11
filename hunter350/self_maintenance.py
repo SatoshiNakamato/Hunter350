@@ -240,6 +240,14 @@ def validate() -> int:
     actual_remote = _run(["git", "remote", "get-url", "origin"])
     if actual_remote != expected_remote:
         raise MaintenanceError("Generated tests changed the Git remote; refusing to publish.")
+    local_config = _run(["git", "config", "--local", "--list"]).splitlines()
+    risky_keys = ("filter.", "url.", "core.fsmonitor", "core.hooksPath",
+                  "core.attributesFile", "core.sshCommand", "remote.origin.pushurl")
+    if any(line.split("=", 1)[0].lower().startswith(risky_keys) for line in local_config):
+        raise MaintenanceError("Generated tests changed Git execution/transport configuration; refusing to publish.")
+    info_attributes = ROOT / ".git" / "info" / "attributes"
+    if info_attributes.exists() and info_attributes.read_text(encoding="utf-8").strip():
+        raise MaintenanceError("Generated tests changed Git info attributes; refusing to publish.")
     status = _run(["git", "status", "--porcelain"])
     actual_paths = {line[3:] for line in status.splitlines() if len(line) >= 4}
     if actual_paths != set(changed):
@@ -270,6 +278,7 @@ def publish() -> int:
 
     expected_remote = "https://github.com/" + repository + ".git"
     _run(["git", "remote", "set-url", "origin", expected_remote])
+    _run(["git", "remote", "set-url", "--push", "origin", expected_remote])
     branch = f"bot/self-maintenance-{run_id}"
     _run(["git", "config", "user.name", "Hunter350 Maintenance Bot"])
     _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
