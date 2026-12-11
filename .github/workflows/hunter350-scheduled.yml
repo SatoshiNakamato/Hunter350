@@ -73,7 +73,7 @@ jobs:
       - name: Discover public bounty programs
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'discover' }}
         run: python -m hunter350 --discover
-      - name: Run hourly sequential program research
+      - name: Run sequential program research (manual fallback)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt' }}
         run: python -m hunter350 --hunt
       - name: Save cross-run research memory
