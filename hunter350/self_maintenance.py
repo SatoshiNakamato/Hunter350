@@ -67,9 +67,8 @@ def allowed_change(path_text: str, action: str) -> Path:
 
 def _context() -> str:
     files = []
-    readme = ROOT / "README.md"
-    if readme.exists():
-        files.append(("README.md", readme.read_text(encoding="utf-8")[:12_000]))
+    # Send only selected public Python source; never include README contact details,
+    # private plans, evidence, credentials, or local runtime files.
     for path in sorted((ROOT / "hunter350").glob("*.py")):
         if path.name in PROTECTED:
             continue
