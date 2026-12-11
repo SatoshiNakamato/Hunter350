@@ -69,6 +69,6 @@ def send_detailed_report(body: str, subject: str = "[Hunter-350] Validated vulne
     """Email a complete PoC/evidence report; never submits it to HackerOne."""
     msg = EmailMessage()
     msg["Subject"] = subject[:180]
-    msg.set_content(body + "\\n\\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\\n")
+    msg.set_content(body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n")
     _send(msg)
     print("Detailed vulnerability report emailed to researcher; nothing submitted to HackerOne.")
