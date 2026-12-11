@@ -193,7 +193,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     delay=delay,
                 )
                 combined_live_results.extend(adaptive_validation.get("results", []))
-                live_requests += int(adaptive_validation.get("checks_run", 0) or 0)
         memory.record_checkpoint(handle, "VALIDATION_COMPLETED", {
             "live_checks": int(live_validation.get("checks_run", 0) or 0),
             "followup_checks": int(followup_validation.get("checks_run", 0) or 0),
@@ -272,7 +271,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         for item in scan_result.get("observations", [])
     )
     browser_requests = int((browser_result or {}).get("allowed_requests", 0) or 0)
-    live_requests = int(live_validation.get("checks_run", 0) or 0)
+    live_requests = (
+        int(live_validation.get("checks_run", 0) or 0)
+        + int(adaptive_validation.get("checks_run", 0) or 0)
+    )
     # Chain planning considers both fresh AI tasks and retained cross-cycle leads.
     retained_tasks = lead_chain_tasks(handle, memory.open_leads(handle))
     chain_queue = build_chain_validation_queue(list(tasks) + retained_tasks)
@@ -350,7 +352,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"chain hypotheses={len(chain_plans)}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
         "Only independently evidenced impact findings are emailed; no HackerOne submission."
     )
-    return {"status": "PROCESSED", "target_requests": recon_requests + browser_requests + live_requests}
+    return {"status": "PROCESSED", "target_requests": (
+        recon_requests + browser_requests + live_requests
+        + int(followup_validation.get("checks_run", 0) or 0)
+        + sum(int(row.get("checks_run", 0) or 0)
+              for row in chain_execution.get("results", []) if isinstance(row, dict))
+    )}
 
 
 def run_autonomous_hunt() -> int:
