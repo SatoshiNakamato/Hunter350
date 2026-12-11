@@ -11,6 +11,7 @@ from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks
+from .browser import run_browser_recon
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -48,6 +49,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         scan_result = scan_program(
             selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 5, 1, 5), delay=delay,
         )
+        browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
+        if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
+            browser_result = run_browser_recon(
+                selected, scan_result,
+                max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 2, 1, 2),
+            )
         ai_result = analyze_surface(scan_result)
         validation_queue = build_validation_queue(selected, scan_result, ai_result)
         tasks = (validation_queue or {}).get("tasks", [])
@@ -68,8 +75,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         return {"status": "RETRY_SCHEDULED", "target_requests": 0}
 
     final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
-    recon_requests = sum(2 + int((item.get("surface_manifest") or {}).get("requests", 0))
-                         for item in scan_result.get("observations", []))
+    recon_requests = sum(
+        2 + int((item.get("surface_manifest") or {}).get("requests", 0))
+        + len((item.get("terminal_recon") or {}).get("commands", []))
+        for item in scan_result.get("observations", [])
+    )
+    browser_requests = int((browser_result or {}).get("allowed_requests", 0) or 0)
     live_requests = int(live_validation.get("checks_run", 0) or 0)
     chain_plans = (chain_queue or {}).get("plans", [])
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
@@ -78,7 +89,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "discovered_programs": discovered_count, "due_programs": due_count,
         "sequence_number": sequence_number, "selected_program": handle,
         "policy_status": status, "scan_status": final_status,
-        "target_requests": recon_requests + live_requests,
+        "target_requests": recon_requests + browser_requests + live_requests,
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
         "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
         "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
@@ -88,6 +99,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
         "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
         "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
+        "browser_status": browser_result.get("status"),
+        "browser_pages_rendered": browser_result.get("pages_rendered", 0),
+        "browser_endpoints_discovered": browser_result.get("endpoints_discovered", 0),
+        "browser_requests_allowed": browser_requests,
+        "browser_blocked_requests": browser_result.get("blocked_requests", 0),
+        "terminal_assets_checked": sum(bool(item.get("terminal_recon")) for item in scan_result.get("observations", [])),
+        "terminal_recon": [item.get("terminal_recon") for item in scan_result.get("observations", [])][:10],
         "live_validation_status": live_validation.get("status"),
         "live_validation_checks_run": live_requests,
         "live_validation_results": live_validation.get("results", [])[:10],
@@ -98,10 +116,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     })
     print(
         f"Processed program {sequence_number}/{discovered_count} @{handle}; "
-        f"scan={final_status}; validation tasks={len(tasks)}; live checks={live_requests}; "
+        f"scan={final_status}; browser={browser_result.get('status')} "
+        f"({browser_result.get('pages_rendered', 0)} pages); terminal assets="
+        f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
+        f"validation tasks={len(tasks)}; live checks={live_requests}; "
         f"chain hypotheses={len(chain_plans)}. No unproven report emailed; no HackerOne submission."
     )
-    return {"status": "PROCESSED", "target_requests": recon_requests + live_requests}
+    return {"status": "PROCESSED", "target_requests": recon_requests + browser_requests + live_requests}
 
 
 def run_autonomous_hunt() -> int:
