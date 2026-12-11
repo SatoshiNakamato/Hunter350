@@ -76,7 +76,8 @@ def _known_endpoints(scan_result: dict) -> dict[str, dict]:
         for endpoint in manifest.get("endpoints", []):
             url = str(endpoint.get("url") or "")
             if url.startswith("https://") and scope_ref:
-                known[url] = {"scope_reference": scope_ref, "source": str(endpoint.get("source") or "recon"),\n                              "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else []}
+                known[url] = {"scope_reference": scope_ref, "source": str(endpoint.get("source") or "recon"),
+                              "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else []}
     return known
 
 
