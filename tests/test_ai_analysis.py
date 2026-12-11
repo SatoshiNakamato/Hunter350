@@ -19,7 +19,7 @@ class MultiProviderAnalysisTests(unittest.TestCase):
     def recommendation(self):
         return {"recommendations": [{
             "endpoint": "https://app.example.test/api/users", "priority": "P1",
-            "class": "authorization", "confidence": "medium",
+            "class": "authorization", "confidence": "medium", "severity": "high",
             "rationale": "Object route may need authorization review.",
             "root_cause_hypothesis": "Possible missing object ownership check.",
             "impact_hypothesis": "A second account might access a synthetic resource if access control is absent.",
@@ -58,6 +58,7 @@ class MultiProviderAnalysisTests(unittest.TestCase):
         rec = result["recommendations"][0]
         self.assertEqual(rec["status"], "HYPOTHESIS_ONLY")
         self.assertEqual(rec["proof_status"], "NOT_PROVEN")
+        self.assertEqual(rec["severity"], "high")
         self.assertIn("ownership", rec["remediation"])
         self.assertEqual(result["network_actions_from_model"], 0)
         self.assertEqual(request.call_args.args[0].get_header("X-goog-api-key"), "test-key")
