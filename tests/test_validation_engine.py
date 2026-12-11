@@ -1,37 +1,37 @@
 import unittest
-
 from hunter350.validation_engine import build_validation_queue, validate_task_binding
 
 
 class ValidationEngineTests(unittest.TestCase):
     def setUp(self):
-        self.program = {
-            "handle": "demo",
-            "url": "https://hackerone.com/demo",
-            "policy": "Automated security testing is permitted within scope.",
-        }
-        self.scan = {"observations": [{
-            "scope_reference": "asset-1",
-            "surface_manifest": {"endpoints": [{
-                "url": "https://app.example.test/api/users",
-                "source": "javascript",
-            }]},
-        }]}
-        self.ai = {"recommendations": [{
-            "endpoint": "https://app.example.test/api/users",
+        self.program = {"handle": "demo", "url": "https://hackerone.com/demo",
+                        "policy": "Automated security testing is permitted within scope."}
+        self.scan = {"observations": [{"scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{"url": "https://app.example.test/api/users", "source": "javascript"}]}}]}
+        self.ai = {"recommendations": [{"endpoint": "https://app.example.test/api/users",
             "class": "authorization", "priority": "P1", "confidence": "medium",
             "rationale": "Object route may need authorization review.",
-        }]}
+            "root_cause_hypothesis": "Possible missing ownership check.",
+            "impact_hypothesis": "Cross-account access to a synthetic object may be possible.",
+            "validation_steps": ["Use two researcher-owned accounts."],
+            "evidence_needed": ["Compare owner and non-owner response."],
+            "remediation": "Enforce object-level authorization server-side.",
+            "patch_example": "Patch requires source framework context.",
+            "regression_tests": ["Non-owner request is denied."]}]}
 
-    def test_builds_manual_task_only_for_observed_endpoint(self):
+    def test_builds_manual_task_and_carries_remediation(self):
         queue = build_validation_queue(self.program, self.scan, self.ai)
         self.assertEqual(queue["status"], "READY")
         self.assertEqual(len(queue["tasks"]), 1)
         task = queue["tasks"][0]
         self.assertEqual(task["status"], "MANUAL_CONTROLLED_VALIDATION_REQUIRED")
         self.assertEqual(task["evidence_status"], "NO_PROOF")
+        self.assertEqual(task["proof_status"], "NOT_PROVEN")
         self.assertIn("two distinct researcher-owned accounts", task["validation_plan"])
-        self.assertNotIn("request", task["status"].lower())
+        self.assertIn("authorization", task["remediation"])
+        self.assertTrue(task["validation_steps"])
+        self.assertTrue(task["evidence_needed"])
+        self.assertTrue(task["regression_tests"])
 
     def test_ai_cannot_invent_endpoint_or_class(self):
         ai = {"recommendations": [
@@ -54,11 +54,9 @@ class ValidationEngineTests(unittest.TestCase):
 
     def test_current_structured_scope_is_rechecked(self):
         task = build_validation_queue(self.program, self.scan, self.ai)["tasks"][0]
-        scopes = [{"id": "asset-1", "attributes": {
-            "asset_type": "DOMAIN", "asset_identifier": "app.example.test",
-            "eligible_for_submission": True, "eligible_for_bounty": True,
-            "reference": "asset-1",
-        }}]
+        scopes = [{"id": "asset-1", "attributes": {"asset_type": "DOMAIN",
+            "asset_identifier": "app.example.test", "eligible_for_submission": True,
+            "eligible_for_bounty": True, "reference": "asset-1"}}]
         self.assertTrue(validate_task_binding(task, self.program, scopes))
         self.assertFalse(validate_task_binding(task, dict(self.program, policy="No automated testing."), scopes))
         self.assertFalse(validate_task_binding(dict(task, scope_reference="wrong"), self.program, scopes))
