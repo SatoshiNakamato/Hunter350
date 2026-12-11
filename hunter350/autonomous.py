@@ -51,10 +51,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         )
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
         if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
-            browser_result = run_browser_recon(
-                selected, scan_result,
-                max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 2, 1, 2),
-            )
+            try:
+                browser_result = run_browser_recon(
+                    selected, scan_result,
+                    max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 2, 1, 2),
+                )
+            except Exception as exc:
+                browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
+                                  "pages_rendered": 0, "endpoints_discovered": 0}
         ai_result = analyze_surface(scan_result)
         validation_queue = build_validation_queue(selected, scan_result, ai_result)
         tasks = (validation_queue or {}).get("tasks", [])
