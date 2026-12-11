@@ -138,6 +138,12 @@ def run_ssrf_plan(path: str) -> int:
     safe_target = urlunsplit((parsed_target.scheme, parsed_target.netloc, parsed_target.path, "", ""))
     chain_label = " via in-scope open redirect" if redirector_template else ""
     redirector_host = urlparse(delivery_url).hostname if redirector_template else None
+    redirector_parsed = urlparse(delivery_url) if redirector_template else None
+    redirector_safe_target = (
+        urlunsplit((redirector_parsed.scheme, redirector_parsed.netloc,
+                    redirector_parsed.path or "/", "", ""))
+        if redirector_parsed else ""
+    )
     title = "SSRF" + chain_label + " to researcher-owned callback endpoint"
     impact = (
         "The in-scope server followed an in-scope open-redirect hop and made an outbound request "
