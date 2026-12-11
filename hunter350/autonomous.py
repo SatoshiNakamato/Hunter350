@@ -93,6 +93,8 @@ def run_autonomous_hunt() -> int:
         f"SEQUENTIALLY_SELECTED_{final_status}",
         len(scan_result.get("scanned", [])),
     )
+    # Preserve the generated research queue across worker restarts. This contains
+    # sanitized endpoint metadata and AI hypotheses only, never credentials or response bodies.
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": len(programs),
         "due_programs": len(due),
@@ -101,7 +103,12 @@ def run_autonomous_hunt() -> int:
         "policy_status": status,
         "scan_status": final_status,
         "target_requests": target_requests,
-        "validation_tasks": len(tasks),
+        "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
+        "ai_provider": (ai_result or {}).get("provider"),
+        "ai_model": (ai_result or {}).get("model"),
+        "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
+        "validation_tasks": tasks[:20],
+        "validation_task_count": len(tasks),
         "second_hackerone_account_required": False,
     })
     print(
