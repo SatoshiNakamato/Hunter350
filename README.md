@@ -1,16 +1,13 @@
 # Hunter-350
 
-Hunter-350 discovers public HackerOne bounty programs, retrieves current structured scope, performs bounded low-impact reconnaissance, correlates observations across scheduled runs, and includes a controlled differential authorization-validation module. It emails findings and PoCs to the researcher. **It never submits reports to HackerOne.**
+Hunter-350 discovers public HackerOne bounty programs, retrieves current structured scope, performs bounded low-impact reconnaissance, correlates observations locally, and includes a controlled differential authorization-validation module. It emails findings and PoCs to the researcher. **It never submits reports to HackerOne.**
 
 ## Autonomous background operation
 
 GitHub Actions is the background runner; no phone, Termux session, Voroa worker, or always-open browser is required while scheduled workflows are enabled.
 
 - Every hour at minute 17 UTC: discover public, open-submission bounty programs and email the digest.
-- Every hour at minute 47 UTC: select one program without bounty-size ranking, recheck current structured scope and policy, and run bounded reconnaissance on at most 12 eligible URL/domain roots.
 - Reconnaissance sends one unauthenticated HTTPS GET and one CORS OPTIONS preflight per selected URL. It does not crawl, enumerate paths/subdomains, follow redirects, collect response bodies, authenticate, or mutate data.
-- A sanitized cross-run fingerprint store is restored and saved using GitHub Actions cache. It retains only program handle, scope reference, query-free HTTPS URL, observation type/detail, timestamps, and counts. It does not store credentials, response bodies, or account data.
-- Emails distinguish new and recurring observations. Repeated observations are deduplication signals, not confirmed vulnerabilities or exploit chains.
 
 GitHub may delay scheduled workflows, and scheduled Actions can be disabled by GitHub after long periods of repository inactivity. Check the Actions tab for actual run status.
 
@@ -24,7 +21,7 @@ GitHub may delay scheduled workflows, and scheduled Actions can be disabled by G
 
 ## Stage 1 — bounded reconnaissance and cross-run correlation
 
-The worker observes eligible URL/domain roots only. Missing headers, banners, and CORS posture are low-confidence leads, not confirmed vulnerabilities. The correlation store fingerprints repeat observations across runs and helps suppress repeated noise. It does not infer vulnerability impact from configuration posture.
+The local `--scan` command observes eligible URL/domain roots only; the scheduled GitHub Actions workflow does not run this scanner. Missing headers, banners, and CORS posture are low-confidence leads, not confirmed vulnerabilities. The correlation store fingerprints repeat observations across runs and helps suppress repeated noise. It does not infer vulnerability impact from configuration posture.
 
 ## Stage 2 — controlled authorization validation
 
@@ -38,7 +35,7 @@ The worker observes eligible URL/domain roots only. Missing headers, banners, an
 - A positive result requires the synthetic marker to be returned to both accounts, with Account B establishing that the resource exists and Account A demonstrating cross-account access.
 - Only status, selected safe headers, body hashes, and marker presence are retained. Response bodies and tokens are not emailed or persisted.
 
-This module currently runs only when explicitly invoked with a private validation plan. The scheduled worker does **not** run authenticated tests automatically because test-account tokens, synthetic fixtures, and program-specific authorization are not configured in this repository. Never put personal or real-user account credentials into GitHub secrets for this purpose.
+This module currently runs only when explicitly invoked locally with a private validation plan. The scheduled GitHub Actions workflow does **not** run authenticated tests automatically because test-account tokens, synthetic fixtures, and program-specific authorization are not configured. Never put personal or real-user account credentials into GitHub secrets for this purpose.
 
 ### Private validation plan
 
@@ -98,8 +95,9 @@ Optional repository variable: `ALERT_TO`.
 
 Open https://github.com/SatoshiNakamato/Hunter350/actions/workflows/hunter350.yml → Run workflow:
 - `discover`: email the public program list.
-- `scan`: run bounded structured-scope reconnaissance and cross-run correlation.
 - `test-email`: test SMTP.
+
+The local `--scan` command is not exposed as a GitHub Actions workflow mode because its posture-only digest is suppressed and it is not a validated vulnerability detector.
 
 Local commands:
 

@@ -38,6 +38,11 @@ class ScopeTests(unittest.TestCase):
         item = asset()
         self.assertFalse(url_is_in_scope("http://api.example.com/v1", item))
 
+    def test_rejects_unlisted_nonstandard_port(self):
+        item = asset()
+        self.assertFalse(url_is_in_scope("https://api.example.com:8443/v1/users", item))
+        self.assertTrue(url_is_in_scope("https://api.example.com:443/v1/users", item))
+
     def test_unsupported_scope_types_are_skipped(self):
         raw = {"attributes": {"asset_type": "CIDR", "asset_identifier": "192.0.2.0/24"}}
         self.assertIsNone(scope_asset_from_api(raw, "example"))
