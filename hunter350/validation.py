@@ -145,10 +145,11 @@ def run_validation_plan_data(plan: dict) -> int:
     if not program.get("policy", "").strip():
         raise ValidationError("Current program policy is missing; no target contacted.")
     policy_status = automation_policy_status(program["policy"])
-    if policy_status in ("POLICY_MISSING", "AUTOMATION_PROHIBITED"):
-        raise ValidationError("Program policy does not permit automated testing; no target contacted.")
-    if policy_status == "PRIOR_APPROVAL_REQUIRED" and os.getenv("HUNTER350_PRIOR_APPROVAL_CONFIRMED", "").strip().lower() != "true":
-        raise ValidationError("Program requires prior approval; no target contacted.")
+    if policy_status != "AUTOMATION_ALLOWED":
+        raise ValidationError(
+            f"Program policy gate is {policy_status}; explicit automated-testing permission is required. "
+            "No target contacted."
+        )
 
     target = plan["target_url"].replace(
         "{{resource_id_b}}", quote(plan["resource_id_b"], safe="")
