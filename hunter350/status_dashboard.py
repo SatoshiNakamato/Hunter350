@@ -8,6 +8,7 @@ from pathlib import Path
 
 from .research_memory import DEFAULT_PATH
 from .class_validators import coverage_catalog
+from .approved_fixture_validators import fixture_readiness
 
 
 def build_status_snapshot(path: str | None = None) -> dict:
@@ -49,6 +50,7 @@ def build_status_snapshot(path: str | None = None) -> dict:
             "hackerone_submissions": 0,
         })
     coverage = coverage_catalog()
+    fixture_status = fixture_readiness()
     coverage_statuses = Counter(str(row.get("status") or "UNKNOWN") for row in coverage.values())
     runtime_ready_classes = sum(row.get("runtime_ready") is True for row in coverage.values())
     typed_contract_classes = sum(bool(row.get("typed_proof_contract_fields")) for row in coverage.values())
@@ -60,7 +62,9 @@ def build_status_snapshot(path: str | None = None) -> dict:
     return {
         "status": "READY",
         "validator_coverage": {
-            "classes": len(coverage), "by_status": dict(coverage_statuses),
+            "classes": len(coverage),
+            "approved_fixture_ready_classes": fixture_status.get("ready_classes", []),
+            "approved_fixture_blocked_classes": fixture_status.get("blocked_classes", {}), "by_status": dict(coverage_statuses),
             "runtime_ready_classes": runtime_ready_classes,
             "typed_proof_contract_classes": typed_contract_classes,
             "fixture_or_configuration_required_classes": fixture_required_classes,

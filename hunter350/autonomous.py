@@ -17,6 +17,7 @@ from .chain_executor import execute_chain_revalidation
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .adaptive_research import sanitize_validation_feedback
 from .evidence_pipeline import process_live_evidence_results
+from .approved_fixture_validators import run_approved_fixture_validators
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -259,11 +260,20 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     delay=delay,
                 )
                 combined_live_results.extend(adaptive_validation.get("results", []))
+        # Advanced vulnerability classes run only against explicitly configured,
+        # current-scope approved fixture URLs. Never dispatch these payload profiles
+        # to the discovered production endpoint in the task.
+        approved_fixture_validation = run_approved_fixture_validators(
+            selected, list(tasks) + list(adaptive_tasks),
+            limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 12, 1, 12),
+        )
+        combined_live_results.extend(approved_fixture_validation.get("results", []))
         memory.record_checkpoint(handle, "VALIDATION_COMPLETED", {
             "live_checks": int(live_validation.get("checks_run", 0) or 0),
             "followup_checks": int(followup_validation.get("checks_run", 0) or 0),
             "adaptive_checks": int(adaptive_validation.get("checks_run", 0) or 0),
             "adaptive_hypotheses": len(adaptive_tasks),
+            "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
         try:
             evidence_report = process_live_evidence_results(combined_live_results, handle)
@@ -408,6 +418,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "adaptive_validation_status": adaptive_validation.get("status"),
         "adaptive_validation_checks_run": adaptive_validation.get("checks_run", 0),
         "adaptive_validation_results": adaptive_validation.get("results", [])[:30],
+        "approved_fixture_validation": approved_fixture_validation,
         "evidence_state_summary": evidence_summary,
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
