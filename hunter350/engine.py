@@ -13,7 +13,7 @@ from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
 from .scope import observation_targets, scope_asset_from_api
-from .policy import automation_policy_status
+from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
 
 
@@ -22,11 +22,10 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def _automation_prohibited(policy: str) -> bool:
-    """Treat explicit bans and prior-approval requirements as asset-level blocks."""
-    return automation_policy_status(policy) in {
-        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"
-    }
+def _automation_prohibited(policy: str, program_policy: str = "") -> bool:
+    """Block explicit asset restrictions; otherwise inherit program permission."""
+    status = asset_automation_policy_status(policy, program_policy)
+    return status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
 
 
 def _cookie_observations(headers) -> list[str]:
@@ -140,7 +139,7 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
         if not asset.eligible_for_submission or not asset.eligible_for_bounty:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
-        if _automation_prohibited(asset.instruction):
+        if _automation_prohibited(asset.instruction, policy):
             skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
             continue
         try:

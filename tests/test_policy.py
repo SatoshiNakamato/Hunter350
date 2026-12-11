@@ -1,5 +1,5 @@
 import unittest
-from hunter350.policy import automation_policy_status
+from hunter350.policy import automation_policy_status, asset_automation_policy_status
 
 class PolicyTests(unittest.TestCase):
     def test_missing_policy_blocks(self):
@@ -20,6 +20,31 @@ class PolicyTests(unittest.TestCase):
     def test_scanner_rate_limit_allows_recon_only(self):
         policy = "Scanners must be configured to not send more than **5 requests per second** to any particular asset."
         self.assertEqual(automation_policy_status(policy), "AUTOMATED_SCANNING_ALLOWED")
+
+    def test_asset_restrictions_can_narrow_but_never_broaden_program_permission(self):
+        allowed = "Automated security testing is permitted within scope."
+        scanner_only = "Scanners must be configured to not send more than 5 requests per second."
+        prohibited = "No automated scanning or testing."
+        self.assertEqual(
+            asset_automation_policy_status("Use only researcher-owned callback domains.", allowed),
+            "AUTOMATION_ALLOWED",
+        )
+        self.assertEqual(
+            asset_automation_policy_status("Automated security testing is permitted.", scanner_only),
+            "AUTOMATED_SCANNING_ALLOWED",
+        )
+        self.assertEqual(
+            asset_automation_policy_status("Automated security testing is permitted.", prohibited),
+            "AUTOMATION_PROHIBITED",
+        )
+        self.assertEqual(
+            asset_automation_policy_status("Manual testing only.", allowed),
+            "AUTOMATION_PROHIBITED",
+        )
+        self.assertEqual(
+            asset_automation_policy_status("Scanners are limited to 2 requests per second.", allowed),
+            "AUTOMATED_SCANNING_ALLOWED",
+        )
 
     def test_prohibition_overrides_permission(self):
         self.assertEqual(automation_policy_status("Automated testing is permitted, but automated scanning is prohibited."), "AUTOMATION_PROHIBITED")

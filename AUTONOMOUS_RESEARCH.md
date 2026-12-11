@@ -1,132 +1,91 @@
 # Hunter350 autonomous research operating model
 
-## End-to-end workflow
+## Autonomous program queue
 
-1. Discover public, open-submission HackerOne bounty programs.
-2. Randomly select among programs whose research cooldown has expired.
-3. Require explicit automated-testing permission in the current program policy.
-4. Fetch current structured scope and select only assets eligible for both submission and bounty.
-5. Perform bounded, non-mutating reconnaissance and build a same-origin API/SPA inventory.
-6. Send sanitized endpoint metadata to Gemini for hypothesis ranking. Gemini cannot authorize targets or trigger requests.
-7. Convert allowlisted Gemini hypotheses into a bounded controlled-validation work queue. Each item is a task for researcher-controlled accounts, synthetic resources, approved callbacks, or sandbox fixtures; the queue itself makes no endpoint requests.
-8. Ingest separately obtained evidence, run class-proof and impact gates, compare possible duplicates, and chain only reproduced dependencies with demonstrated combined impact.
-9. Email qualifying PoCs for manual review. You decide whether to submit to HackerOne.
+1. Discover public HackerOne programs with open submissions and bounty offers.
+2. Process eligible programs sequentially in the discovery list order; the discovery normalizer currently sorts by program name.
+3. Process up to five due programs per worker cycle by default (HUNTER350_MAX_PROGRAMS_PER_CYCLE, range 1–10). Completed or policy-skipped programs enter the 24-hour cooldown; transient failures receive exponential retry.
+4. Re-fetch current structured scope and enforce submission/bounty eligibility plus asset-specific restrictions.
+5. Require explicit program-level automated-testing permission for active validation. Scanner-rate limits alone authorize reconnaissance only. An asset instruction can narrow, never broaden, program permission.
+6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
+7. Send sanitized inventory and redacted code indicators to Gemini/Groq for vulnerability hypotheses and remediation guidance.
+8. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
+9. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
+10. Continue to the next due program automatically. Hunter350 never submits reports to HackerOne.
 
-## Authorization and safety gates
+## Automated validation coverage
 
-Program selection is not authorization. Target-side reconnaissance runs only when the current published program policy explicitly permits automated testing and current structured scope says the asset is eligible for both submission and bounty. Missing, ambiguous, prohibited, or prior-approval-required policy blocks target requests. Asset-specific restrictions are also enforced.
+The worker can automatically perform:
+- CORS preflight observations using a reserved .invalid origin.
+- Reflected-input canaries on observed query parameters. Reflection is not XSS proof.
+- A single SQL syntax-error quote canary. No extraction, writes, time delays or stacked queries.
+- An inert server-side template arithmetic canary. No file, environment, object or command access.
+- Open-redirect canaries to a reserved .invalid host; redirects are not followed.
+- Read-only GraphQL __typename queries; no mutations or broad introspection.
+- Researcher-owned synthetic authentication/authorization/API exposure checks when the global synthetic resource and account environment variables are configured.
+- One-shot SSRF callback validation when the researcher-owned public HTTPS callback and verifier environment variables are configured.
+- An end-to-end SSRF-through-in-scope-open-redirect chain when both in-scope components are discovered and the owned callback service is configured.
 
-The current reconnaissance engine is bounded: one HTTPS posture observation and a non-mutating CORS OPTIONS check per selected asset, plus limited same-origin HTML/JavaScript/OpenAPI document retrieval. Discovered API routes are inventory only; they are not automatically requested or fuzzed. No credentials, brute force, state-changing actions, destructive requests, or access to other users' data.
+Recon inventories OpenAPI methods and HTML form methods. Generic GET canaries are not sent to known write-only routes; the GraphQL adapter is the exception and sends only its read-only query.
 
-Class-specific proof is evidence-driven:
-- Authorization: researcher-owned accounts and synthetic resources only. Cross-account proof requires two distinct researcher-owned test accounts.
-- SSRF: a researcher-controlled callback endpoint and unique correlation token only; no internal-network, loopback, metadata-service, or third-party data access.
-- Injection: controlled fixtures and benign canaries; no command execution, destructive payloads, or data extraction.
-- XSS: inert researcher-controlled canaries in a controlled browser context; reflection alone is not execution.
-- Business logic: sandbox/test workflows and synthetic value only.
-- Authentication/session: researcher-owned accounts and sessions only.
+## What is not universally automated
 
-The read-only API exposure validator compares an unauthenticated request with the owner's request for one researcher-owned private synthetic resource. It is capped at four GET requests, follows no redirects, retains no response bodies, and rechecks current policy and structured scope before traffic. Run it with: python -m hunter350 --validate-auth-plan /private/path/auth-plan.json. The plan must name a researcher-owned private synthetic resource, exact scope reference, and an environment-variable name for the owner's token. Never put the token in the plan file.
+A public bounty program does not provide a universal sandbox or test account. The following require class-specific, researcher-owned fixtures before Hunter350 can prove them safely:
+- Business-logic state transitions and payment/transaction workflows.
+- File upload, processing, and retrieval boundary failures.
+- Browser-executed XSS proof in a controlled browser context.
+- Deep SQL/NoSQL/command injection proof beyond inert canaries.
+- Arbitrary multi-class chains such as authorization+business logic or injection+privilege escalation.
 
-Authorization uses the separate two-researcher-account synthetic-resource validator. File-handling, SSRF, injection, XSS, and business-logic findings still need their dedicated approved file workflow, researcher callback service, controlled browser/fixture, or sandbox adapter. Their evidence gates are implemented, but they are not falsely represented as automated live exploit validators. Hunter350 does not claim to autonomously prove every vulnerability class. Gemini recommendations are hypotheses, never proof.
+These are not marked as proven. The worker still runs supported component checks and stores hypotheses, but it does not invent accounts, file IDs, transaction values, test endpoints, or manual plans. The SSRF/open-redirect chain is the current executable end-to-end chain adapter. Other severity combinations remain hypotheses until a safe class-specific chain executor and combined-impact evidence exist.
 
-## Research memory and cooldown
+## Authorization and safety
 
-Cross-run memory stores minimal program and finding fingerprints, run summaries, and duplicate-review counts. It must not store credentials, response bodies, personal data, or private PoCs. The default program cooldown is 24 hours and can be adjusted with the repository variable `HUNTER350_PROGRAM_COOLDOWN_HOURS` (1–168). If every discovered program is inside cooldown, the run stops without contacting a target.
+Program selection is not authorization. Current program policy must explicitly permit automated testing. Current structured scope must confirm both bounty and submission eligibility. Asset-specific explicit bans, prior-approval requirements, and scanner-only limits narrow or block affected checks. Ambiguous program policy blocks active checks; asset notes that do not express a testing restriction inherit the program permission. Asset instructions never override a stricter program policy.
 
-## Required repository variable
+Requests are bounded, rate-limited, HTTPS-only, and non-destructive. Generic probes do not send credentials or follow redirects. No brute force, real-user data access, private-network/metadata probing, persistence, exfiltration, state-changing business actions, or direct report submission is performed. Researcher-owned tokens are used only by the corresponding synthetic fixture validators.
 
-- `HUNTER350_AUTOMATION_APPROVED=true`: enables scheduled program discovery and the policy-gated reconnaissance workflow. It does not override program policy, asset scope, or prior-approval requirements.
-- `HUNTER350_PROGRAM_COOLDOWN_HOURS`: optional; defaults to 24.
+AI output is untrusted hypothesis data. It cannot authorize targets, choose arbitrary URLs, or establish proof.
 
-Existing secrets:
-- `HACKERONE_USERNAME`
-- `HACKERONE_API_TOKEN`
-- `SMTP_HOST`
-- `SMTP_PORT`
-- `SMTP_USER`
-- `SMTP_APP_PASSWORD`
-- `GEMINI_API_KEY`
+## Required configuration
 
-No second HackerOne account, second KYC identity, or second API key is required for program discovery and triage. Two researcher-owned test accounts are needed only if you want to establish cross-account authorization impact.
+Required repository/service variables:
+- HUNTER350_AUTOMATION_APPROVED=true
+- HUNTER350_RESEARCH_STATE=/data/research.json for the Northflank worker with /data mounted.
+- HackerOne API credentials: HACKERONE_USERNAME, HACKERONE_API_TOKEN.
+- SMTP: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_APP_PASSWORD.
 
-## Evidence package
+Optional queue controls:
+- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10).
+- HUNTER350_PROGRAM_COOLDOWN_HOURS (default 24, range 1–168).
+- HUNTER350_WORKER_INTERVAL_SECONDS (default 3600, range 60–86400).
+- HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_REQUEST_DELAY.
 
-Use a reviewed, sanitized evidence package with:
+Optional researcher-owned authorization fixture:
+- H350_SYNTHETIC_RESOURCE_ID
+- H350_SYNTHETIC_MARKER
+- H350_AUTH_TARGET_TEMPLATE
+- Either H350_OWNER_TOKEN or both H350_ACCOUNT_A_TOKEN and H350_ACCOUNT_B_TOKEN.
 
-    python -m hunter350 --evidence-package /private/path/evidence-package.json
+Optional researcher-owned SSRF callback fixture:
+- H350_SSRF_CALLBACK_URL_TEMPLATE
+- H350_SSRF_VERIFIER_URL_TEMPLATE
 
-The pipeline rejects incomplete class proof, checks the impact gate, marks possible duplicates for human review rather than automatically discarding them, and builds chains only from independently validated findings with reproduced dependencies and demonstrated combined impact. Email output redacts common credentials and strips URL query values. Do not include real-user data or secrets in evidence packages.
+The callback and verifier must share one HTTPS origin that resolves only to public IP addresses. No callback provider or test resource is supplied by Hunter350. Tokens stay in service secrets, never in code or plan files.
 
-## Manual-only submission
+There is no HUNTER350_VALIDATION_BATCH_JSON setting and no per-program validation-plan workflow.
 
-Hunter350 has no automatic HackerOne submission action. Every PoC email is sent to Ineed2pnaga@gmail.com for your review. The recipient is fixed in the mail sender; no HackerOne submission endpoint is used. Reconfirm current policy and scope, reproduce the PoC, compare possible duplicates, and submit manually only if the evidence supports it.
+## Evidence and email
 
+Only impact-validated PoCs are emailed to Ineed2pnaga@gmail.com. Email includes root cause, demonstrated impact, reproduction steps, remediation, regression-test guidance, and redacted evidence. Hypotheses and posture observations are not emailed as validated findings. Possible duplicate fingerprints are flagged for review, not automatically discarded.
 
-## Scheduled live validation coordinator
+No HackerOne submission endpoint or automatic submission action exists. The researcher reviews and submits reports manually.
 
-The six-hour hunt can now dispatch up to five explicitly configured live validation plans after recon and Gemini triage. Add a GitHub Actions secret named `HUNTER350_VALIDATION_BATCH_JSON` containing a JSON object with a `plans` array. Keep actual account tokens in separate GitHub Actions secrets; each plan refers to token environment-variable names, never token values.
+## Verification
 
-Example shape (replace every placeholder with a researcher-owned synthetic resource and a current structured-scope reference):
+Run the complete offline suite:
 
-    {
-      "plans": [
-        {
-          "type": "api_exposure",
-          "plan": {
-            "program_handle": "your-program",
-            "scope_reference": "exact-current-scope-reference",
-            "target_url": "https://in-scope.example/api/private/{{resource_id}}",
-            "resource_id": "your-synthetic-resource-id",
-            "expected_synthetic_marker": "unique-marker-12345",
-            "owner_token_env": "H350_OWNER_TOKEN",
-            "researcher_owns_resource": true,
-            "resource_requires_auth": true
-          }
-        },
-        {
-          "type": "authorization",
-          "plan": {
-            "program_handle": "your-program",
-            "scope_url": "https://hackerone.com/your-program",
-            "scope_reference": "exact-current-scope-reference",
-            "target_url": "https://in-scope.example/api/items/{{resource_id_b}}",
-            "resource_id_b": "synthetic-resource-owned-by-account-b",
-            "expected_synthetic_marker": "unique-marker-67890",
-            "account_a_token_env": "H350_ACCOUNT_A_TOKEN",
-            "account_b_token_env": "H350_ACCOUNT_B_TOKEN",
-            "accounts_are_distinct_researcher_owned": true
-          }
-        }
-      ]
-    }
+    python -m compileall -q hunter350 tests
+    python -m unittest discover -s tests -v
 
-Configure the referenced token environment variables as GitHub Actions secrets too. The coordinator caps each batch at five plans, accepts only the two implemented validator types, deletes its temporary plan files, and reports exception types without printing exception messages. Each validator independently fetches the current program policy and structured scope before contacting the target. Only reproducible evidence that passes the existing impact and class-proof gates can generate a PoC email.
-
-The batch is optional: without the secret, scheduled hunting still performs discovery, bounded reconnaissance, and hypothesis triage, but does not run live validation plans. The coordinator does not infer resource IDs, create accounts, or turn Gemini suggestions into test payloads. SSRF, injection, XSS, file-handling, and business-logic live validators are not implemented yet and are rejected by the coordinator rather than falsely reported as tested. No HackerOne submission is made.
-
-
-### One-shot SSRF callback validation
-
-The scheduled validation batch accepts a third type, `ssrf`. It requires a public HTTPS callback service that you own, with two endpoints on the same origin:
-
-- Callback endpoint template, for example `https://YOUR-CALLBACK.example/hit/{{token}}`, which records the exact token when requested.
-- Verifier endpoint template, for example `https://YOUR-CALLBACK.example/events/{{token}}`, returning JSON in the form `{"events":[{"token":"the-exact-token"}]}`.
-
-Add a plan entry to `HUNTER350_VALIDATION_BATCH_JSON`:
-
-    {
-      "type": "ssrf",
-      "plan": {
-        "program_handle": "your-program",
-        "scope_reference": "exact-current-scope-reference",
-        "target_url": "https://in-scope.example/fetch?url={{callback_url}}",
-        "callback_url_template": "https://YOUR-CALLBACK.example/hit/{{token}}",
-        "verifier_url_template": "https://YOUR-CALLBACK.example/events/{{token}}",
-        "researcher_owns_callback_endpoint": true
-      }
-    }
-
-Replace every example with a real endpoint and exact structured-scope reference. The service must resolve only to public IP addresses. The validator makes exactly one GET to the in-scope target, follows no redirects, polls the same-origin verifier at most three times, and only confirms SSRF when the exact unpredictable token is observed. No token is included in the PoC. A missing callback is not evidence that the target is safe. Program policy and structured scope are rechecked immediately before the target request.
-
-The callback service is not supplied or hosted by Hunter350; the researcher must deploy and operate it. Do not use a public third-party callback provider.
+GitHub Actions runs the same compile and unit-test checks on pushes and pull requests. CI proves code behavior under mocks/fixtures, not that any live bounty target contains a vulnerability. Confirm the deployed Northflank image/commit in its worker logs before assuming the latest code is running.

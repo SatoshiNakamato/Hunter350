@@ -1,9 +1,6 @@
-name: Hunter-350 scheduled HackerOne research
+name: Hunter-350 manual fallback research
 
 on:
-  schedule:
-    - cron: "17 */6 * * *"
-    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
       mode:
@@ -25,8 +22,8 @@ concurrency:
 
 jobs:
   hunter350:
-    # This workflow has no pull_request trigger. Manual runs are accepted only from main.
-    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    # This workflow is a manual fallback only. Northflank is the continuous worker; do not run a second scheduled target queue with separate research state.
+    if: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -36,12 +33,17 @@ jobs:
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       HUNTER350_AI_PROVIDER: ${{ vars.HUNTER350_AI_PROVIDER || 'auto' }}
-      HUNTER350_VALIDATION_BATCH_JSON: ${{ secrets.HUNTER350_VALIDATION_BATCH_JSON }}
       H350_OWNER_TOKEN: ${{ secrets.H350_OWNER_TOKEN }}
       H350_ACCOUNT_A_TOKEN: ${{ secrets.H350_ACCOUNT_A_TOKEN }}
       H350_ACCOUNT_B_TOKEN: ${{ secrets.H350_ACCOUNT_B_TOKEN }}
+      H350_SYNTHETIC_RESOURCE_ID: ${{ secrets.H350_SYNTHETIC_RESOURCE_ID }}
+      H350_SYNTHETIC_MARKER: ${{ secrets.H350_SYNTHETIC_MARKER }}
+      H350_AUTH_TARGET_TEMPLATE: ${{ secrets.H350_AUTH_TARGET_TEMPLATE }}
+      H350_SSRF_CALLBACK_URL_TEMPLATE: ${{ secrets.H350_SSRF_CALLBACK_URL_TEMPLATE }}
+      H350_SSRF_VERIFIER_URL_TEMPLATE: ${{ secrets.H350_SSRF_VERIFIER_URL_TEMPLATE }}
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
       HUNTER350_PROGRAM_COOLDOWN_HOURS: ${{ vars.HUNTER350_PROGRAM_COOLDOWN_HOURS || '24' }}
+      HUNTER350_MAX_PROGRAMS_PER_CYCLE: ${{ vars.HUNTER350_MAX_PROGRAMS_PER_CYCLE || '5' }}
       SMTP_HOST: ${{ secrets.SMTP_HOST }}
       SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
       SMTP_USER: ${{ secrets.SMTP_USER }}
@@ -69,14 +71,11 @@ jobs:
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
         run: python -m hunter350 --test-email
       - name: Discover public bounty programs
-        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'discover' }}
         run: python -m hunter350 --discover
-      - name: Run hourly sequential program research
-        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }}
+      - name: Run sequential program research (manual fallback)
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt' }}
         run: python -m hunter350 --hunt
-      - name: Run configured live validation plans for this hourly hunt
-        if: ${{ ((github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt')) && env.HUNTER350_VALIDATION_BATCH_JSON != '' }}
-        run: python -m hunter350 --validate-batch-env
       - name: Save cross-run research memory
         if: ${{ always() }}
         uses: actions/cache/save@v4

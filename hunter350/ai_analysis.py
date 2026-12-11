@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-ALLOWED_CLASSES = {"authorization", "authentication", "ssrf", "injection", "xss", "business_logic", "file_handling", "api_exposure", "unknown"}
+ALLOWED_CLASSES = {"authorization", "authentication", "ssrf", "injection", "xss", "business_logic", "file_handling", "api_exposure", "open_redirect", "cors", "graphql", "template_injection", "unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
 MAX_ENDPOINTS = 30
 MAX_RECOMMENDATIONS = 20
@@ -28,6 +28,10 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                 "source": str(endpoint.get("source") or "")[:40],
                 "query_parameter_names": [str(x)[:80] for x in endpoint.get("query_parameter_names", [])[:20]],
                 "class_hints": [str(x)[:80] for x in endpoint.get("class_hints", [])[:10]],
+                "declared_methods": [str(x).upper()[:10] for x in endpoint.get("declared_methods", [])[:8]],
+                "form_field_names": [str(x)[:80] for x in endpoint.get("form_field_names", [])[:20]],
+                "file_upload": endpoint.get("file_upload") is True,
+                "request_content_types": [str(x)[:100] for x in endpoint.get("request_content_types", [])[:10]],
                 "static_code_signals": [
                     {
                         "type": str(signal.get("type") or "")[:80],

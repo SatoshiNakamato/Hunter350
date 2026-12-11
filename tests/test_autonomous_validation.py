@@ -58,6 +58,26 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             self.assertEqual(result["status"], "BLOCKED_POLICY")
             probe.assert_not_called()
 
+    def test_write_only_openapi_endpoint_is_never_sent_generic_get_canaries(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/transfer",
+                "query_parameter_names": ["amount"],
+                "declared_methods": ["POST"],
+            }]},
+        }]}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors") as probe,
+            patch("hunter350.autonomous_validation._request") as request,
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        self.assertEqual(result["status"], "NO_ELIGIBLE_ENDPOINTS")
+        probe.assert_not_called()
+        request.assert_not_called()
+
     def test_no_endpoints_means_no_scope_api_or_target_request(self):
         with (
             patch("hunter350.autonomous_validation._current_assets") as scopes,
@@ -88,6 +108,30 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         }]):
             from hunter350.autonomous_validation import _current_assets
             self.assertEqual(_current_assets(self.program), [])
+
+    def test_asset_specific_callback_constraint_inherits_program_permission(self):
+        raw = {"attributes": {
+            "asset_type": "URL", "asset_identifier": "https://app.example.test",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "Use only researcher-owned callback domains for blind testing.",
+            "reference": "asset-1",
+        }}
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]):
+            from hunter350.autonomous_validation import _current_assets
+            assets = _current_assets(self.program)
+        self.assertEqual(len(assets), 1)
+
+    def test_manual_only_asset_instruction_blocks_active_validation(self):
+        raw = {"attributes": {
+            "asset_type": "URL", "asset_identifier": "https://app.example.test",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "Manual testing only.",
+            "reference": "asset-1",
+        }}
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]):
+            from hunter350.autonomous_validation import _current_assets
+            assets = _current_assets(self.program)
+        self.assertEqual(assets, [])
 
     def test_reflection_and_redirect_checks_are_inert_and_never_claim_proof(self):
         scan = {"observations": [{
@@ -145,11 +189,36 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertEqual(check["proof_status"], "NOT_PROVEN")
         self.assertFalse(check["data_extracted"])
 
+    def test_template_expression_canary_is_inert_and_never_claims_proof(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/search", "query_parameter_names": ["q"],
+            }]},
+        }]}
+        seen = []
+        def fake_request(url, **kwargs):
+            from urllib.parse import urlsplit, parse_qs
+            seen.append(parse_qs(urlsplit(url).query)["q"][0])
+            return {"status": 200, "headers": {}, "body": "result 512647"}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        self.assertIn("{{713*719}}", seen)
+        check = next(x for x in result["results"] if x["check"] == "TEMPLATE_EXPRESSION_CANARY")
+        self.assertTrue(check["arithmetic_result_observed"])
+        self.assertEqual(check["proof_status"], "NOT_PROVEN")
+
     def test_graphql_adapter_sends_only_read_only_typename_query(self):
         scan = {"observations": [{
             "scope_reference": "asset-1",
             "surface_manifest": {"endpoints": [{
-                "url": "https://app.example.test/graphql", "query_parameter_names": [],
+                "url": "https://app.example.test/graphql", "query_parameter_names": [], "declared_methods": ["POST"],
             }]},
         }]}
         def fake_request(url, **kwargs):

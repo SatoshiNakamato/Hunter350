@@ -17,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status
+from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 MAX_ENDPOINTS = 12
@@ -41,7 +41,7 @@ def _current_assets(program: dict) -> list:
         if not asset or not asset.eligible_for_submission or not asset.eligible_for_bounty:
             continue
         instruction = str(asset.instruction or "").strip()
-        status = automation_policy_status(instruction) if instruction else "POLICY_MISSING"
+        status = asset_automation_policy_status(instruction, str(program.get("policy") or ""))
         # The program must explicitly allow automated testing. Asset instructions
         # may narrow that permission, never broaden it.
         if status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
@@ -98,6 +98,14 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                     or parsed.query or parsed.fragment or url in seen):
                 continue
+            # OpenAPI can identify write-only routes. Never send generic GET
+            # canaries to endpoints whose declared methods exclude read methods.
+            methods = endpoint.get("declared_methods")
+            if isinstance(methods, list) and methods:
+                normalized_methods = {str(method).upper() for method in methods}
+                graphql_read_only = "graphql" in parsed.path.lower() or parsed.path.lower().endswith("/gql")
+                if not normalized_methods.intersection({"GET", "HEAD"}) and not graphql_read_only:
+                    continue
             asset = next((a for a in assets if a.scope_reference == scope_ref
                           and url_is_in_scope(url, a)), None)
             if not asset:
@@ -309,6 +317,31 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 })
                 time.sleep(pause)
 
+        # 2c. Server-side template arithmetic canary. One inert expression is
+        # sent only to an observed parameter; no file, object, environment,
+        # or command access is attempted.
+        if endpoint["query_parameter_names"] and requests < MAX_REQUESTS:
+            param = endpoint["query_parameter_names"][0]
+            if permitted(endpoint):
+                expression, expected = "{{713*719}}", "512647"
+                parsed = urlsplit(url)
+                test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
+                                       urlencode({param: expression}), ""))
+                observed = _request(test_url)
+                requests += 1
+                body = observed.pop("body", "")
+                evaluated = expected in body and expression not in body
+                results.append({
+                    "url": url, "scope_reference": endpoint["scope_reference"],
+                    "check": "TEMPLATE_EXPRESSION_CANARY", "parameter": param,
+                    "http_status": observed.get("status"),
+                    "arithmetic_result_observed": evaluated,
+                    "status": "EVALUATION_SIGNAL_ONLY" if evaluated else "NOT_OBSERVED",
+                    "proof_status": "NOT_PROVEN",
+                    "note": "Inert arithmetic only; no server objects, files, environment, or commands accessed.",
+                })
+                time.sleep(pause)
+
         # 3. Redirect parameter check: only discovered parameter names and one
         # reserved .invalid destination. Redirects are never followed.
         redirect_params = [p for p in endpoint["query_parameter_names"]
@@ -400,11 +433,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
         "checks_run": requests, "results": results[:MAX_REQUESTS],
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
-        "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "open_redirect_canary",
+        "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
         "limitations": {
             "injection": "No destructive or data-extracting injection payloads are sent; use a controlled fixture for deeper proof.",
             "xss": "Reflection is detected, but script execution is not attempted against live users.",
+            "template_injection": "An inert arithmetic expression canary is a signal only; no command or sensitive object access is attempted.",
             "business_logic": "Requires a researcher-owned sandbox and synthetic value; real transactions are never triggered.",
             "file_handling": "Requires a researcher-created harmless file and an explicitly approved test workflow.",
             "chaining": "Only independently proven findings can enter the evidence pipeline; AI chain plans are not executed as proof.",

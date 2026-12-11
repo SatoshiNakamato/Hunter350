@@ -73,8 +73,17 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 "component_classes": [item["class"] for item in group],
                 "component_severities": severities,
                 "endpoints": [item["endpoint"] for item in group],
-                "status": "MANUAL_CONTROLLED_CHAIN_TEST_REQUIRED",
+                "status": (
+                    "AUTOMATIC_CHAIN_ADAPTER_AVAILABLE"
+                    if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
+                    else "AUTOMATIC_COMPONENT_VALIDATION_ONLY"
+                ),
                 "proof_status": "NOT_PROVEN",
+                "execution_adapter": (
+                    "ssrf_open_redirect_chain"
+                    if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
+                    else None
+                ),
                 "severity_assessment": "UNRATED_PENDING_COMBINED_IMPACT_EVIDENCE",
                 "test_objective": (
                     "Independently validate each component, then determine whether one "
@@ -89,7 +98,15 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                     "Alternative explanations and duplicate/root-cause overlap checked",
                     "Program severity rubric applied to the demonstrated combined impact",
                 ],
-                "execution": "NO_NETWORK_ACTIONS; researcher-controlled validation only",
+                "execution": (
+                    "AUTONOMOUS_SSRF_OPEN_REDIRECT_ADAPTER"
+                    if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
+                    else "AUTONOMOUS_COMPONENT_ADAPTERS_RUN_INDEPENDENTLY; no generic chain proof is claimed"
+                ),
+                "unsupported_chain_reason": (
+                    None if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
+                    else "No safe class-specific end-to-end adapter exists for this combination yet; component checks continue automatically and combined impact remains unproven."
+                ),
             })
             if len(plans) >= limit:
                 return {"status": "READY" if plans else "EMPTY", "plans": plans}

@@ -16,6 +16,10 @@ CLASS_REQUIREMENTS = {
     "business_logic": "Use a program-approved sandbox, researcher-owned test accounts, and synthetic value only. Do not move real funds or trigger irreversible actions.",
     "file_handling": "Use a harmless researcher-created file in an approved test workflow. Do not read server files, cloud metadata, or files belonging to others.",
     "api_exposure": "Use only researcher-owned test data and documented, in-scope read-only routes. Do not enumerate identifiers or access other users' data.",
+    "open_redirect": "Use a reserved .invalid destination, never follow the redirect, and verify only the response Location header.",
+    "cors": "Use a reserved .invalid Origin and preflight only; authenticated data exposure is not inferred.",
+    "graphql": "Use a read-only __typename query only; never send mutations or broad introspection.",
+    "template_injection": "Use one inert arithmetic expression in an observed query parameter; no file, environment, command, or object access.",
 }
 
 AUTOMATED_ADAPTERS = {
@@ -27,6 +31,10 @@ AUTOMATED_ADAPTERS = {
     "business_logic": None,
     "file_handling": None,
     "api_exposure": "owned_synthetic_authorization",
+    "open_redirect": "open_redirect_canary",
+    "cors": "cors_preflight",
+    "graphql": "graphql_read_only",
+    "template_injection": "template_expression_canary",
 }
 
 

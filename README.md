@@ -1,72 +1,62 @@
 # Hunter-350
 
-Hunter350 discovers eligible public HackerOne bounty programs, randomly selects one for policy triage, qualifies researcher-collected evidence, correlates validated findings, builds evidence-backed vulnerability chains, and emails PoCs for manual submission. **It never submits reports to HackerOne and never merges Gemini pull requests.**
+Hunter350 autonomously discovers public HackerOne bounty programs, processes them sequentially, reads current policy and structured scope, performs bounded reconnaissance, runs supported automatic validation adapters, and emails only evidence-backed PoCs for manual review.
 
-## Background automation
+It never submits reports to HackerOne.
 
-GitHub Actions is the background runner. No phone, Termux session, Voroa worker, or always-open browser is required while scheduled workflows are enabled.
+## Background worker
 
-- Every hour at minute 17 UTC: discover public, open-submission bounty programs.
-- Every six hours: randomly select one discovered public bounty program and email its policy status for review. No manually maintained program allowlist is required.
-- Every Monday at 14:23 UTC: Gemini proposes repository improvements; changes are tested and opened as pull requests for human review.
-- Pull-request tests run without HackerOne, SMTP, Gemini, or target-account secrets.
-- Research memory uses GitHub Actions cache; cache eviction is possible.
-- Failed scheduled/manual runs attempt an operational email alert.
+The Northflank background worker runs continuously:
+- Starts a hunt immediately.
+- Processes up to five due programs per cycle in discovery order (configurable up to ten).
+- Skips programs whose policy does not authorize automation and advances to the next.
+- Uses persistent state at /data/research.json when the /data volume is mounted.
+- Repeats after the configured worker interval (default one hour).
 
-GitHub may delay scheduled workflows and may disable them after long repository inactivity. Check Actions for actual run status.
+A completed or policy-skipped program receives the configured cooldown (default 24 hours). Transient failures receive exponential retry rather than a full cooldown.
 
-## One HackerOne identity only
+## Autonomous coverage
 
-Use your one existing HackerOne researcher account and API token. Do not create another HackerOne account or KYC identity.
+Current automatic checks include CORS preflight, reflected-input canaries, SQL syntax-error canaries, inert template arithmetic, open-redirect canaries, read-only GraphQL, researcher-owned synthetic authorization/authentication checks, and owned-callback SSRF. When both components are found and an owned callback is configured, the worker can execute an SSRF-through-open-redirect chain.
 
-**Random program selection is not permission to test.** The current scheduled coordinator discovers programs, randomly selects one, triages the published policy, and emails the selection. It makes **zero requests to target applications**. This is deliberate until class-specific active validation is implemented and each program's policy, safe-harbor terms, structured scope, asset instructions, exclusions, and researcher eligibility have been checked.
+HTML form methods and OpenAPI methods are inventoried; known write-only routes are excluded from generic GET probes. JavaScript static indicators are analyzed with redacted source context.
 
-A legacy two-target-account authorization validator remains manual/optional only. It is not part of scheduled operation. One account's successful access to its own resource cannot prove cross-account IDOR/BOLA.
+Not every vulnerability class is universally automatable. Business logic and file-handling proof require researcher-owned sandbox fixtures; browser-executed XSS requires a controlled browser context; deeper injection proof requires class-specific controlled fixtures. Arbitrary vulnerability chains are not claimed as proven: the current executable end-to-end chain adapter is SSRF through an in-scope open redirect. Other combinations remain unproven until their own safe chain adapters exist.
+
+## Safety and evidence
+
+- Explicit automated-testing permission at program level is mandatory for active validation.
+- Current structured scope, bounty eligibility, submission eligibility and asset-specific restrictions are rechecked.
+- Scanner-rate limits authorize reconnaissance only, not active validation.
+- AI recommendations are hypotheses, never proof or authorization.
+- No brute force, destructive requests, real-user data access, private-network/metadata probing, persistence, or exfiltration.
+- Only reproducible findings with class-specific proof and demonstrated impact can be emailed.
+- Email is pinned to Ineed2pnaga@gmail.com. Nothing is submitted to HackerOne.
 
 ## Configuration
 
-Repository variable:
-- HUNTER350_AUTOMATION_APPROVED=true: enables scheduled HackerOne discovery and random program selection. It does not authorize or enable active target testing.
-
-Existing secrets:
+Required:
+- HUNTER350_AUTOMATION_APPROVED=true
 - HACKERONE_USERNAME
 - HACKERONE_API_TOKEN
 - SMTP_HOST
 - SMTP_PORT
 - SMTP_USER
 - SMTP_APP_PASSWORD
-- GEMINI_API_KEY
+- HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
-Optional variable: ALERT_TO.
+Optional:
+- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)
+- HUNTER350_PROGRAM_COOLDOWN_HOURS (default 24)
+- HUNTER350_WORKER_INTERVAL_SECONDS (default 3600)
+- H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization fixtures
+- H350_SSRF_CALLBACK_URL_TEMPLATE and H350_SSRF_VERIFIER_URL_TEMPLATE for SSRF validation
 
-HUNTER350_PROGRAM_ALLOWLIST is no longer required for program selection.
+There is no manual validation batch variable and no per-program validation-plan requirement.
 
-## Evidence qualification
+## Tests
 
-The evidence registry supports authorization, SSRF, injection, XSS, business logic, and authentication/session findings. These classes are not all autonomous active scanners. Evidence must demonstrate a real, reproducible security failure, concrete impact, researcher-controlled data, current scope, and policy permission. A signal or checklist alone is not a vulnerability.
-
-For single-account research, use only your own account, sessions, resources, synthetic data, and permitted sandbox workflows. Do not attempt to access another user's data. Cross-account authorization findings remain unconfirmed unless an authorized comparison is available.
-
-## Vulnerability chaining and reporting
-
-- Chain dependencies must be explicitly proven, reproducible, and supported by evidence of combined impact.
-- Co-occurrence, shared hosts, and similar fingerprints do not create chain edges.
-- Possible duplicate fingerprints are flagged for human review, not automatically discarded.
-- Impact priority is an internal triage score, not CVSS or a bounty prediction.
-- Consolidated evidence emails are for manual review only. No HackerOne submission is performed.
-
-## Manual commands
-
-    python -m hunter350 --discover
-    python -m hunter350 --hunt
-    python -m hunter350 --scan --scan-assets 12
-    python -m hunter350 --evidence-package /private/path/evidence-package.json
-    python -m hunter350 --test-email
+    python -m compileall -q hunter350 tests
     python -m unittest discover -s tests -v
 
-The legacy --validate-plan two-account validator is optional/manual and is not used by the scheduled workflow.
-
-## References
-
-- HackerOne Hacker API — https://api.hackerone.com/hacker-resources/
-- HackerOne program scope — https://docs.hackerone.com/en/articles/8593105-asset-details-and-scoping
+GitHub Actions runs compilation and unit tests. These tests verify code behavior under mocks and controlled fixtures; they do not prove that a live bounty target is vulnerable. Confirm the deployed commit in Northflank worker logs.

@@ -1,4 +1,4 @@
-"""Sequential HackerOne program selection and autonomous scope-bound research."""
+"""Sequential, multi-program autonomous HackerOne research."""
 from __future__ import annotations
 
 import os
@@ -13,8 +13,99 @@ from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks
 
 
+def _bounded_int(name: str, default: int, low: int, high: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(value, high))
+
+
+def _bounded_float(name: str, default: float, low: float, high: float) -> float:
+    try:
+        value = float(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    return max(low, min(value, high))
+
+
+def _research_program(memory: ResearchMemory, selected: dict, sequence_number: int,
+                      discovered_count: int, due_count: int) -> str:
+    """Process one program; return a compact outcome for the cycle summary."""
+    handle = str(selected.get("handle") or "")
+    status = automation_policy_status(str(selected.get("policy") or ""))
+    if status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
+        memory.record_program(selected, f"SKIPPED_{status}", 0)
+        memory.record_run("PROGRAM_SKIPPED_POLICY", {
+            "discovered_programs": discovered_count, "sequence_number": sequence_number,
+            "selected_program": handle, "policy_status": status, "target_requests": 0,
+        })
+        print(f"Skipped program {sequence_number}/{discovered_count} @{handle}: policy={status}; no target contacted.")
+        return {"status": "SKIPPED_POLICY", "target_requests": 0}
+
+    delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
+    try:
+        scan_result = scan_program(
+            selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 5, 1, 5), delay=delay,
+        )
+        ai_result = analyze_surface(scan_result)
+        validation_queue = build_validation_queue(selected, scan_result, ai_result)
+        tasks = (validation_queue or {}).get("tasks", [])
+        chain_queue = build_chain_validation_queue(tasks)
+        live_validation = run_autonomous_live_checks(
+            selected, scan_result,
+            max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 10, 1, 10),
+            delay=delay,
+        )
+    except Exception as exc:
+        retry = memory.record_failure(selected, type(exc).__name__)
+        memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
+            "sequence_number": sequence_number, "selected_program": handle,
+            "error_type": type(exc).__name__, "failure_attempts": retry["failure_attempts"],
+            "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
+        })
+        print(f"Research failed for @{handle}: {type(exc).__name__}; retry in {retry['retry_after_minutes']} minutes.")
+        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+
+    final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
+    recon_requests = sum(2 + int((item.get("surface_manifest") or {}).get("requests", 0))
+                         for item in scan_result.get("observations", []))
+    live_requests = int(live_validation.get("checks_run", 0) or 0)
+    chain_plans = (chain_queue or {}).get("plans", [])
+    memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
+                           len(scan_result.get("scanned", [])))
+    memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
+        "discovered_programs": discovered_count, "due_programs": due_count,
+        "sequence_number": sequence_number, "selected_program": handle,
+        "policy_status": status, "scan_status": final_status,
+        "target_requests": recon_requests + live_requests,
+        "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
+        "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
+        "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
+        "ai_provider_errors": (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))[:10],
+        "ai_endpoint_count": (ai_result or {}).get("endpoint_count", 0),
+        "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
+        "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
+        "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
+        "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
+        "live_validation_status": live_validation.get("status"),
+        "live_validation_checks_run": live_requests,
+        "live_validation_results": live_validation.get("results", [])[:10],
+        "live_validation_adapters": live_validation.get("adapters", []),
+        "live_validation_limitations": live_validation.get("limitations", {}),
+        "chain_test_execution": "Only independently proven findings may enter evidence-backed chain assessment; AI chain plans are hypotheses, not executed proof.",
+        "hackerone_submissions": 0,
+    })
+    print(
+        f"Processed program {sequence_number}/{discovered_count} @{handle}; "
+        f"scan={final_status}; validation tasks={len(tasks)}; live checks={live_requests}; "
+        f"chain hypotheses={len(chain_plans)}. No unproven report emailed; no HackerOne submission."
+    )
+    return {"status": "PROCESSED", "target_requests": recon_requests + live_requests}
+
+
 def run_autonomous_hunt() -> int:
-    """Process the first due program; generate and execute supported validators autonomously."""
+    """Process several due programs in discovery order; no per-target plans are required."""
     memory = ResearchMemory()
     storage = memory.storage_status()
     print(
@@ -30,15 +121,14 @@ def run_autonomous_hunt() -> int:
         return 0
 
     programs = discover_programs(
-        max_pages=max(1, min(10, int(os.getenv("HACKERONE_MAX_PAGES", "5")))),
-        page_size=100,
+        max_pages=_bounded_int("HACKERONE_MAX_PAGES", 5, 1, 10), page_size=100,
     )
     if not programs:
         memory.record_run("NO_ELIGIBLE_PUBLIC_BOUNTY_PROGRAMS", {"target_requests": 0})
         print("No public, open-submission bounty programs matched discovery filters.")
         return 0
 
-    cooldown_hours = max(1, min(168, int(os.getenv("HUNTER350_PROGRAM_COOLDOWN_HOURS", "24"))))
+    cooldown_hours = _bounded_int("HUNTER350_PROGRAM_COOLDOWN_HOURS", 24, 1, 168)
     due = [p for p in programs if memory.program_due(str(p.get("handle") or ""), cooldown_hours)]
     if not due:
         memory.record_run("PROGRAM_COOLDOWN_NO_DUE_PROGRAMS", {
@@ -47,74 +137,28 @@ def run_autonomous_hunt() -> int:
         print(f"All {len(programs)} discovered programs are inside the {cooldown_hours}-hour cooldown.")
         return 0
 
-    selected = due[0]
-    sequence_number = programs.index(selected) + 1
-    status = automation_policy_status(str(selected.get("policy") or ""))
-    if status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
-        memory.record_program(selected, f"SKIPPED_{status}", 0)
-        memory.record_run("PROGRAM_SKIPPED_POLICY", {
-            "discovered_programs": len(programs), "sequence_number": sequence_number,
-            "selected_program": selected.get("handle"), "policy_status": status, "target_requests": 0,
-        })
-        print(f"Skipped program {sequence_number}/{len(programs)} @{selected.get('handle')}: policy={status}; no target contacted.")
-        return 0
+    # A single worker cycle advances through the ordered queue instead of sleeping
+    # an hour after each program. A strict cap protects worker memory, API quotas,
+    # and target request budgets; the next cycle resumes at the next due program.
+    batch_size = _bounded_int("HUNTER350_MAX_PROGRAMS_PER_CYCLE", 5, 1, 10)
+    selected_batch = due[:batch_size]
+    outcomes = []
+    for selected in selected_batch:
+        sequence_number = programs.index(selected) + 1
+        outcomes.append(_research_program(
+            memory, selected, sequence_number, len(programs), len(due),
+        ))
 
-    try:
-        scan_result = scan_program(
-            selected,
-            max_assets=max(1, min(5, int(os.getenv("HUNTER350_MAX_ASSETS", "5")))),
-            delay=max(2.0, min(10.0, float(os.getenv("HUNTER350_REQUEST_DELAY", "3")))),
-        )
-        ai_result = analyze_surface(scan_result)
-        validation_queue = build_validation_queue(selected, scan_result, ai_result)
-        tasks = (validation_queue or {}).get("tasks", [])
-        chain_queue = build_chain_validation_queue(tasks)
-        live_validation = run_autonomous_live_checks(
-            selected, scan_result,
-            max_checks=max(1, min(10, int(os.getenv("HUNTER350_MAX_LIVE_CHECKS", "10")))),
-            delay=max(2.0, min(10.0, float(os.getenv("HUNTER350_REQUEST_DELAY", "3")))),
-        )
-    except Exception as exc:
-        retry = memory.record_failure(selected, type(exc).__name__)
-        memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
-            "sequence_number": sequence_number, "selected_program": selected.get("handle"),
-            "error_type": type(exc).__name__, "failure_attempts": retry["failure_attempts"],
-            "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
-        })
-        print(f"Research failed for @{selected.get('handle')}: {type(exc).__name__}; retry in {retry['retry_after_minutes']} minutes.")
-        return 0
-
-    final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
-    target_requests = sum(2 + int((item.get("surface_manifest") or {}).get("requests", 0))
-                          for item in scan_result.get("observations", []))
-    chain_plans = (chain_queue or {}).get("plans", [])
-    memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}", len(scan_result.get("scanned", [])))
-    memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
+    summary = {
         "discovered_programs": len(programs), "due_programs": len(due),
-        "sequence_number": sequence_number, "selected_program": selected.get("handle"),
-        "policy_status": status, "scan_status": final_status, "target_requests": target_requests,
-        "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
-        "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
-        "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
-        "ai_provider_errors": (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))[:10],
-        "ai_endpoint_count": (ai_result or {}).get("endpoint_count", 0),
-        "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
-        "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
-        "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
-        "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
-        "live_validation_status": live_validation.get("status"),
-        "live_validation_checks_run": live_validation.get("checks_run", 0),
-        "live_validation_results": live_validation.get("results", [])[:10],
-        "live_validation_note": live_validation.get("note"),
-        "live_validation_adapters": live_validation.get("adapters", []),
-        "live_validation_limitations": live_validation.get("limitations", {}),
-        "chain_test_execution": "Only independently proven findings may enter evidence-backed chain assessment; AI chain plans are hypotheses, not executed proof.",
+        "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
+        "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
+        "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
-    })
+    }
+    memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
     print(
-        f"Processed program {sequence_number}/{len(programs)} @{selected.get('handle')}; "
-        f"scan={final_status}; endpoints={len(tasks)} validation tasks={len(tasks)}; "
-        f"live checks={live_validation.get('checks_run', 0)}; adapters={len(live_validation.get('adapters', []))}; chain plans={len(chain_plans)}. "
-        "No unproven report emailed and no HackerOne submission made."
+        f"Sequential queue cycle complete: {len(selected_batch)}/{len(due)} due programs processed; "
+        f"{summary['remaining_due']} remain for the next cycle."
     )
     return 0

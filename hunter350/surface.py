@@ -49,15 +49,36 @@ class _HTMLReferences(HTMLParser):
         super().__init__(convert_charrefs=True)
         self.scripts: list[str] = []
         self.references: list[tuple[str, str]] = []
+        self.forms: list[dict] = []
+        self.current_form: int | None = None
 
     def handle_starttag(self, tag, attrs):
         values = {str(k).lower(): str(v) for k, v in attrs if v is not None}
         if tag.lower() == "script" and values.get("src"):
             self.scripts.append(values["src"])
-        for attr in ("href", "action"):
-            value = values.get(attr)
+        if tag.lower() == "form":
+            method = values.get("method", "GET").upper()
+            if method not in {"GET", "POST"}:
+                method = "POST"
+            self.forms.append({"action": values.get("action", ""), "method": method,
+                               "field_names": [], "file_upload": False})
+            self.current_form = len(self.forms) - 1
+            if values.get("action"):
+                self.references.append((values["action"], "form"))
+        elif tag.lower() in {"input", "textarea", "select"} and self.current_form is not None:
+            name = values.get("name", "").strip()
+            if name and name not in self.forms[self.current_form]["field_names"]:
+                self.forms[self.current_form]["field_names"].append(name[:80])
+            if tag.lower() == "input" and values.get("type", "").lower() == "file":
+                self.forms[self.current_form]["file_upload"] = True
+        if tag.lower() != "form":
+            value = values.get("href")
             if value:
-                self.references.append((value, "form" if attr == "action" else "html"))
+                self.references.append((value, "html"))
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "form":
+            self.current_form = None
 
 
 def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
@@ -182,6 +203,24 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         item = _record(raw, seed_url, source, asset)
         if item:
             endpoints[item["url"]] = item
+    for form in parser.forms:
+        safe = _safe_candidate(form.get("action", ""), seed_url, asset)
+        if not safe:
+            continue
+        item = endpoints.get(safe)
+        if item is None:
+            item = {"url": safe, "source": "form", "query_parameter_names": [],
+                    "class_hints": _hints(urlsplit(safe).path)}
+            endpoints[safe] = item
+        item["declared_methods"] = [form["method"]]
+        item["form_field_names"] = form["field_names"][:20]
+        item["file_upload"] = bool(form["file_upload"])
+        if form["method"] == "GET":
+            item["query_parameter_names"] = sorted(set(item.get("query_parameter_names", []))
+                                                     | set(form["field_names"]))[:20]
+        if form["file_upload"] and "file_handling" not in item["class_hints"]:
+            item["class_hints"].append("file_handling")
+
     for raw in parser.scripts:
         item = _safe_candidate(raw, seed_url, asset)
         if item and (urlsplit(item).path.lower().endswith(".js") or "/_next/" in urlsplit(item).path):
@@ -238,8 +277,17 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                     if method.lower() in {"get", "head", "options", "post", "put", "patch", "delete"}
                 ) if isinstance(operations, dict) else []
                 parameter_names = set()
+                request_content_types = set()
+                file_upload = False
                 if isinstance(operations, dict):
                     for operation in operations.values():
+                        if isinstance(operation, dict):
+                            request_body = operation.get("requestBody", {})
+                            content = request_body.get("content", {}) if isinstance(request_body, dict) else {}
+                            if isinstance(content, dict):
+                                request_content_types.update(str(kind)[:100] for kind in content)
+                                if any(kind in {"multipart/form-data", "application/octet-stream"} for kind in content):
+                                    file_upload = True
                         params = operation.get("parameters", []) if isinstance(operation, dict) else []
                         if isinstance(params, list):
                             for parameter in params:
@@ -248,6 +296,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                 endpoints[safe] = {
                     "url": safe, "source": "openapi", "query_parameter_names": sorted(parameter_names)[:20],
                     "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
+                    "request_content_types": sorted(request_content_types),
+                    "file_upload": file_upload,
                 }
                 discovered += 1
                 if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
