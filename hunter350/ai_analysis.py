@@ -9,7 +9,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
 
-ALLOWED_CLASSES = {"authorization", "authentication", "ssrf", "injection", "xss", "business_logic", "file_handling", "api_exposure", "unknown"}
+ALLOWED_CLASSES = {"authorization", "authentication", "ssrf", "injection", "xss", "business_logic", "file_handling", "api_exposure", "open_redirect", "cors", "graphql", "template_injection", "unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
 MAX_ENDPOINTS = 30
 MAX_RECOMMENDATIONS = 20
