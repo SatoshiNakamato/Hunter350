@@ -74,7 +74,7 @@ jobs:
         if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }}
         run: python -m hunter350 --hunt
       - name: Run configured live validation plans
-        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }} && env.HUNTER350_VALIDATION_BATCH_JSON != ''
+        if: ${{ ((github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt')) && env.HUNTER350_VALIDATION_BATCH_JSON != '' }}
         run: python -m hunter350 --validate-batch-env
       - name: Save cross-run research memory
         if: ${{ always() }}
