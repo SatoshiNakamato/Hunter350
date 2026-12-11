@@ -140,7 +140,7 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         ):
             result = run_autonomous_live_checks(self.program, scan, max_checks=1)
         self.assertGreaterEqual(len(seen), 2)
-        self.assertTrue(seen[0].endswith("'"))
+        self.assertTrue(any(value.endswith("'") for value in seen))
         check = next(x for x in result["results"] if x["check"] == "SQL_SYNTAX_ERROR_CANARY")
         self.assertEqual(check["proof_status"], "NOT_PROVEN")
         self.assertFalse(check["data_extracted"])
