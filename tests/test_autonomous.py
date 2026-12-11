@@ -47,12 +47,14 @@ class AutonomousTests(unittest.TestCase):
             "rationale":"Route may expose object authorization checks.",
             "manual_validation_plan":"Use two researcher-owned accounts and synthetic resources.",
         }
-        with patch.dict(os.environ, self.env, clear=True), \
-             patch("hunter350.autonomous.discover_programs", return_value=[self.program]), \
-             patch("hunter350.autonomous.secrets.choice", return_value=self.program), \
-             patch("hunter350.autonomous.scan_program", return_value=result) as scan, \
-             patch("hunter350.autonomous.analyze_surface", return_value={"status":"ANALYZED","recommendations":[recommendation]}), \
-             patch("hunter350.autonomous.send_program_digest") as email:
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch("hunter350.autonomous.discover_programs", return_value=[self.program]),
+            patch("hunter350.autonomous.secrets.choice", return_value=self.program),
+            patch("hunter350.autonomous.scan_program", return_value=result) as scan,
+            patch("hunter350.autonomous.analyze_surface", return_value={"status":"ANALYZED","recommendations":[recommendation]}),
+            patch("hunter350.autonomous.send_program_digest") as email,
+        ):
             self.assertEqual(run_autonomous_hunt(), 0)
             scan.assert_called_once()
             self.assertIn("AUTONOMOUS PROGRAM RESEARCH", email.call_args.args[0])
