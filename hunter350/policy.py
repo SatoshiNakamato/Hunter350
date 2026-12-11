@@ -7,6 +7,8 @@ PROHIBITED = (
     r"automated (?:scanning|testing|tools).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}automated (?:scanning|testing|tools)",
     r"do not use automated (?:scanners|tools)",
+    r"\\bmanual(?:ly)?\\s+(?:security )?testing\\s+only\\b",
+    r"\\bmanual\\s+validation\\s+only\\b",
 )
 PRIOR_APPROVAL = (
     r"prior (?:written )?approval.{0,120}(?:automated|security testing|scanning)",
@@ -43,3 +45,23 @@ def automation_policy_status(policy: str) -> str:
     if any(re.search(p, text) for p in SCANNER_LIMIT_PERMISSION):
         return "AUTOMATED_SCANNING_ALLOWED"
     return "POLICY_PERMISSION_UNCLEAR"
+
+
+def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
+    """Apply explicit asset restrictions while inheriting the program permission otherwise.
+
+    Asset notes often describe unrelated limits (for example, callback ownership)
+    rather than restating the whole automation policy. Explicit bans, approval
+    requirements, and scanner-only limits still narrow the program permission.
+    """
+    text = str(instruction or "").strip()
+    program_status = automation_policy_status(program_policy)
+    if not text:
+        return program_status
+    asset_status = automation_policy_status(text)
+    if asset_status in {
+        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
+        "AUTOMATED_SCANNING_ALLOWED", "AUTOMATION_ALLOWED",
+    }:
+        return asset_status
+    return program_status
