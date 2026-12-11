@@ -134,3 +134,83 @@ def process_evidence_package(path: str) -> int:
         send_detailed_report("\n".join(lines))
     print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
     return 0
+
+
+def process_live_evidence_results(results: list[dict], program_handle: str) -> dict:
+    """Promote only explicit adapter-produced evidence packages through the full report gate.
+
+    Ordinary scanner observations, AI hypotheses, and chain components are ignored.
+    Each package must be bound to the same program and endpoint as its originating
+    result, then pass validate_evidence_package before any email is sent.
+    """
+    memory = ResearchMemory()
+    validated, pending = [], 0
+    seen = set()
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        package = row.get("evidence_package")
+        if not isinstance(package, dict):
+            continue
+        if str(package.get("program") or "") != str(program_handle or ""):
+            pending += 1
+            continue
+        source_url = str(row.get("url") or row.get("target_url") or "")
+        package_url = str(package.get("target") or "")
+        if not source_url or not package_url or _safe_text(source_url, 1000) != _safe_text(package_url, 1000):
+            pending += 1
+            continue
+        try:
+            result = validate_evidence_package(package)
+        except (TypeError, ValueError, KeyError):
+            pending += 1
+            continue
+        if not result.reportable:
+            pending += 1
+            continue
+        duplicate = memory.record_finding({
+            "program": program_handle,
+            "target": package_url,
+            "root_cause": package.get("root_cause") or package.get("validator"),
+            "vulnerability_type": package.get("validator"),
+            "impact_type": package.get("impact_type"),
+            "status": result.status,
+        })
+        identity = (duplicate["fingerprint"], str(package.get("title") or ""))
+        if identity in seen:
+            continue
+        seen.add(identity)
+        validated.append((package, result, duplicate))
+
+    if validated:
+        lines = [
+            "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
+            "",
+            "Manual review only. No HackerOne report was submitted.",
+            f"Program: {_safe_text(program_handle, 120)}",
+            f"Evidence packages passed: {len(validated)}",
+            f"Incomplete or unbound packages withheld: {pending}",
+            "",
+        ]
+        for index, (package, result, duplicate) in enumerate(validated, 1):
+            proof = package.get("evidence") or {}
+            lines.extend([
+                f"## {index}. {_safe_text(package.get('title') or result.validator, 180)}",
+                f"Target: {_safe_text(package.get('target'), 500)}",
+                f"Class: {result.validator}",
+                f"Impact: {result.impact_type}",
+                f"Internal evidence priority: {result.priority}/100 (not a severity prediction)",
+                f"Duplicate review: {duplicate['disposition']} ({duplicate['fingerprint']})",
+                f"Root cause: {_safe_text(package.get('root_cause_explanation') or package.get('root_cause'), 1600)}",
+                f"Demonstrated impact: {_safe_text(proof.get('impact_statement'), 1600)}",
+                f"Evidence artifact: {_safe_text(proof.get('evidence_artifact'), 1600)}",
+                "Reproduction steps:",
+                _safe_text(proof.get("reproduction_steps"), 1800),
+                "Remediation:",
+                _safe_text(package.get("remediation") or package.get("recommended_fix"), 1600),
+                "",
+            ])
+        lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
+        send_detailed_report("\\n".join(lines))
+    return {"validated": len(validated), "pending": pending,
+            "email_sent": bool(validated), "hackerone_submissions": 0}
