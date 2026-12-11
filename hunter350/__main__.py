@@ -27,21 +27,17 @@ def run_discovery() -> int:
         return 1
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hunter-350 HackerOne discovery, validation, and manual-only reporting")
+    parser = argparse.ArgumentParser(description="Hunter-350 autonomous HackerOne research and manual-only reporting")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
                       help="Discover and list open public HackerOne programs in logs only")
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
-                      help="Run one scoped SSRF check using a researcher-owned public callback service")
-                      help="Run a bounded anonymous-vs-owner check for one researcher-owned synthetic API resource")
-                      help="Run a controlled two-account synthetic-resource authorization check and email evidence")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     mode.add_argument("--hunt", action="store_true",
                       help="Run one sequential, scope-bound Hunter350 research pass")
     mode.add_argument("--worker", action="store_true",
                       help="Run continuous sequential autonomous research cycles until the container stops")
-                      help="Run configured live validation plans from HUNTER350_VALIDATION_BATCH_JSON")
     mode.add_argument("--evidence-package", metavar="JSON_PATH",
                       help="Validate evidence packages, deduplicate, chain proven issues, and email validated PoCs")
     mode.add_argument("--ops-alert", action="store_true",
