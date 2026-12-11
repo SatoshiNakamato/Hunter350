@@ -17,6 +17,18 @@ class AutonomousTests(unittest.TestCase):
     def tearDown(self):
         self.tmp.cleanup()
 
+    def test_missing_persistent_mount_pauses_before_discovery(self):
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch("hunter350.autonomous.ResearchMemory.storage_status", return_value={
+                "path": "/data/research.json", "writable": True,
+                "requires_data_mount": True, "data_mount_active": False, "ready": False,
+            }),
+            patch("hunter350.autonomous.discover_programs") as discover,
+        ):
+            self.assertEqual(run_autonomous_hunt(), 0)
+            discover.assert_not_called()
+
     def test_missing_approval_does_not_discover(self):
         with patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": self.state}, clear=True), \
              patch("hunter350.autonomous.discover_programs") as discover:
