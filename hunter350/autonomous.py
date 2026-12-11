@@ -142,6 +142,64 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             already_queued=existing_task_keys,
             limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
         )
+        # If adaptive reasoning identifies an XSS hypothesis on a route not yet
+        # browser-tested, schedule one additional isolated browser proof pass.
+        browser_tested_urls = {
+            str((row.get("xss_canary") or {}).get("endpoint") or "")
+            for row in (browser_result or {}).get("pages", [])
+            if isinstance(row, dict) and isinstance(row.get("xss_canary"), dict)
+        }
+        adaptive_xss_urls = {
+            str(task.get("endpoint") or "") for task in adaptive_tasks
+            if str(task.get("class") or "").lower() in {"xss", "dom_xss"}
+            and str(task.get("endpoint") or "") not in browser_tested_urls
+        }
+        adaptive_browser_result = {
+            "status": "NO_ADAPTIVE_XSS_TASKS", "pages_rendered": 0,
+            "endpoints_discovered": 0, "pages": [], "xss_proof_packages": 0,
+            "allowed_requests": 0, "blocked_requests": 0,
+        }
+        if adaptive_xss_urls and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
+            adaptive_browser_observations = []
+            for observation in scan_result.get("observations", []):
+                manifest = observation.get("surface_manifest") or {}
+                filtered = [
+                    endpoint for endpoint in manifest.get("endpoints", [])
+                    if isinstance(endpoint, dict) and str(endpoint.get("url") or "") in adaptive_xss_urls
+                ]
+                if filtered:
+                    adaptive_browser_observations.append({
+                        **observation,
+                        "surface_manifest": {**manifest, "endpoints": filtered},
+                    })
+            if adaptive_browser_observations:
+                adaptive_browser_result = run_browser_recon(
+                    selected,
+                    {"status": "ADAPTIVE_XSS_REASSESSMENT", "scanned": [],
+                     "observations": adaptive_browser_observations},
+                    max_pages=1,
+                )
+                for page_result in adaptive_browser_result.get("pages", []):
+                    if not isinstance(page_result, dict):
+                        continue
+                    canary = page_result.get("xss_canary") if isinstance(page_result.get("xss_canary"), dict) else {}
+                    package = canary.get("evidence_package")
+                    if isinstance(package, dict):
+                        browser_evidence_rows.append({
+                            "url": str(package.get("target") or ""),
+                            "check": "ISOLATED_BROWSER_XSS_CANARY",
+                            "proof_adapter": "isolated_browser_dom_canary.v1",
+                            "scope_reference": str(package.get("scope_reference") or ""),
+                            "proof_status": str(canary.get("proof_status") or "NOT_PROVEN"),
+                            "evidence_package": package,
+                        })
+                        combined_live_results.append(browser_evidence_rows[-1])
+                browser_result["pages"] = list(browser_result.get("pages", [])) + list(adaptive_browser_result.get("pages", []))
+                browser_result["pages_rendered"] = int(browser_result.get("pages_rendered", 0) or 0) + int(adaptive_browser_result.get("pages_rendered", 0) or 0)
+                browser_result["endpoints_discovered"] = int(browser_result.get("endpoints_discovered", 0) or 0) + int(adaptive_browser_result.get("endpoints_discovered", 0) or 0)
+                browser_result["xss_proof_packages"] = int(browser_result.get("xss_proof_packages", 0) or 0) + int(adaptive_browser_result.get("xss_proof_packages", 0) or 0)
+                browser_result["allowed_requests"] = int(browser_result.get("allowed_requests", 0) or 0) + int(adaptive_browser_result.get("allowed_requests", 0) or 0)
+                browser_result["blocked_requests"] = int(browser_result.get("blocked_requests", 0) or 0) + int(adaptive_browser_result.get("blocked_requests", 0) or 0)
         tasks = prioritize_tasks(list(tasks) + adaptive_tasks, prior_leads)
         # Spend remaining validation budget on adaptive hypotheses whose endpoints
         # did not receive an active check in the first pass. This avoids blindly
@@ -332,6 +390,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "followup_validation_checks_run": followup_validation.get("checks_run", 0),
         "followup_validation_results": followup_validation.get("results", [])[:30],
         "live_validation_results": live_validation.get("results", [])[:50],
+        "adaptive_browser_status": adaptive_browser_result.get("status"),
+        "adaptive_browser_pages_rendered": adaptive_browser_result.get("pages_rendered", 0),
+        "adaptive_browser_xss_proof_packages": adaptive_browser_result.get("xss_proof_packages", 0),
         "adaptive_validation_status": adaptive_validation.get("status"),
         "adaptive_validation_checks_run": adaptive_validation.get("checks_run", 0),
         "adaptive_validation_results": adaptive_validation.get("results", [])[:30],
