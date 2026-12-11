@@ -10,6 +10,7 @@ from .engine import scan_program
 from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
+from .validation_coordinator import run_validation_batch_if_due
 
 
 def run_autonomous_hunt() -> int:
@@ -107,6 +108,24 @@ def run_autonomous_hunt() -> int:
         f"model={(ai_result or {}).get('model', 'none')}; "
         f"validation tasks={len(tasks)}; chain plans={len(chain_plans)}."
     )
+
+    live_validation = {"status": "SKIPPED_NOT_CONFIGURED", "plans_run": 0}
+    try:
+        live_validation = run_validation_batch_if_due(memory)
+    except Exception as exc:
+        # A malformed optional plan must not stop discovery or weaken the scope gates.
+        memory.record_run("LIVE_VALIDATION_BATCH_BLOCKED", {
+            "reason": type(exc).__name__,
+            "plans_run": 0,
+            "target_requests": 0,
+        })
+        live_validation = {"status": "BLOCKED_CONFIGURATION", "plans_run": 0, "reason": type(exc).__name__}
+    print(
+        f"Live validation dispatcher: status={live_validation.get('status')}; "
+        f"plans_run={live_validation.get('plans_run', 0)}. "
+        "Each configured plan independently rechecks current policy and structured scope."
+    )
+
     memory.record_program(
         selected,
         f"SEQUENTIALLY_SELECTED_{final_status}",
@@ -132,13 +151,16 @@ def run_autonomous_hunt() -> int:
         "validation_task_count": len(tasks),
         "chain_validation_plans": chain_plans,
         "chain_validation_plan_count": len(chain_plans),
-        "chain_test_execution": "NOT_AUTOMATED; controlled researcher validation required",
+        "live_validation_status": live_validation.get("status"),
+        "live_validation_plans_run": live_validation.get("plans_run", 0),
+        "chain_test_execution": "ONLY_PRECONFIGURED_BOUNDED_VALIDATORS; arbitrary AI-generated exploit plans are never executed",
         "second_hackerone_account_required": False,
     })
     print(
         f"Processed program {sequence_number}/{len(programs)} @{selected.get('handle')}; "
         f"policy={status}; scan={final_status}; target requests={target_requests}; "
         f"hypothesis tasks={len(tasks)}; chain plans={len(chain_plans)}; "
+        f"live validation={live_validation.get('status')}; "
         "no program email sent and no report submitted."
     )
     return 0
