@@ -10,6 +10,7 @@ from .autonomous import run_autonomous_hunt
 from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
 from .worker import run_worker
+from .status_dashboard import print_status
 
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
@@ -40,13 +41,17 @@ def main() -> None:
                       help="Run continuous sequential autonomous research cycles until the container stops")
     mode.add_argument("--evidence-package", metavar="JSON_PATH",
                       help="Validate evidence packages, deduplicate, chain proven issues, and email validated PoCs")
+    mode.add_argument("--status", action="store_true",
+                      help="Print a read-only dashboard of persistent research state")
     mode.add_argument("--ops-alert", action="store_true",
                       help="Email an operational failure notice from GitHub Actions")
     mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
-    if args.test_email:
+    if args.status:
+        raise SystemExit(print_status())
+    elif args.test_email:
         send_test_email()
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
