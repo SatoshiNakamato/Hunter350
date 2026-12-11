@@ -299,19 +299,92 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                     ))
                                     if not any(url_is_in_scope(test_url, current) for current in latest_assets):
                                         break
-                                    response = page.goto(
-                                        test_url, wait_until="domcontentloaded",
-                                        timeout=NAVIGATION_TIMEOUT_MS,
+                                    # A separate fresh context for each proof run prevents
+                                    # reuse of cookies, storage, cache, or page state from recon.
+                                    xss_context = browser.new_context(
+                                        accept_downloads=False, service_workers="block",
+                                        ignore_https_errors=False, java_script_enabled=True,
                                     )
-                                    observed_token = page.evaluate(
-                                        "() => document.documentElement.getAttribute('data-h350-xss')"
+                                    xss_context.add_init_script("""
+                                        (() => {
+                                          try { Object.defineProperty(Document.prototype, 'cookie', {
+                                            configurable: false, get: () => '', set: () => {}
+                                          }); } catch (_) {}
+                                          for (const name of ['localStorage', 'sessionStorage']) {
+                                            try { Object.defineProperty(window, name, {
+                                              configurable: false, get: () => { throw new Error('storage disabled'); }
+                                            }); } catch (_) {}
+                                          }
+                                          window.fetch = () => Promise.reject(new Error('network disabled'));
+                                          window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
+                                          window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
+                                          window.EventSource = class { constructor() { throw new Error('network disabled'); } };
+                                          if (navigator.sendBeacon) navigator.sendBeacon = () => false;
+                                          window.open = () => null;
+                                          window.alert = () => {};
+                                          window.confirm = () => false;
+                                          window.prompt = () => null;
+                                          document.addEventListener('submit', event => event.preventDefault(), true);
+                                        })();
+                                    """)
+                                    xss_page = xss_context.new_page()
+                                    xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
+                                    xss_requests = {"document": 0, "blocked": 0}
+                                    expected_origin_tuple = (
+                                        parsed_base.scheme, (parsed_base.hostname or "").lower().rstrip("."),
+                                        parsed_base.port or 443,
                                     )
-                                    passes.append({
-                                        "matched": observed_token == token,
-                                        "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
-                                        "status": response.status if response else None,
-                                        "origin": page.evaluate("() => location.origin"),
-                                    })
+
+                                    def xss_route(route):
+                                        request = route.request
+                                        request_url = urlsplit(request.url)
+                                        request_origin = (
+                                            request_url.scheme, (request_url.hostname or "").lower().rstrip("."),
+                                            request_url.port or (443 if request_url.scheme == "https" else 80),
+                                        )
+                                        safe_document = (
+                                            request.is_navigation_request()
+                                            and request.frame == xss_page.main_frame
+                                            and request.method.upper() == "GET"
+                                            and request_origin == expected_origin_tuple
+                                            and request_url.username is None
+                                            and request_url.password is None
+                                            and request_url.hostname in pinned_hosts
+                                            and any(url_is_in_scope(request.url.split("#", 1)[0], current)
+                                                    for current in latest_assets)
+                                            and xss_requests["document"] == 0
+                                        )
+                                        if safe_document:
+                                            xss_requests["document"] += 1
+                                            route.continue_()
+                                        else:
+                                            xss_requests["blocked"] += 1
+                                            route.abort()
+
+                                    xss_page.route("**/*", xss_route)
+                                    try:
+                                        response = xss_page.goto(
+                                            test_url, wait_until="domcontentloaded",
+                                            timeout=NAVIGATION_TIMEOUT_MS,
+                                        )
+                                        observed_token = xss_page.evaluate(
+                                            "() => document.documentElement.getAttribute('data-h350-xss')"
+                                        )
+                                        observed_origin = xss_page.evaluate("() => location.origin")
+                                        passes.append({
+                                            "matched": observed_token == token,
+                                            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                                            "status": response.status if response else None,
+                                            "origin": observed_origin,
+                                            "cookies_available_to_page": False,
+                                            "storage_available_to_page": False,
+                                            "external_requests_allowed": 0,
+                                            "state_changing_requests": 0,
+                                            "blocked_subresource_requests": xss_requests["blocked"],
+                                        })
+                                    finally:
+                                        xss_page.close()
+                                        xss_context.close()
                                 confirmed = len(passes) == 2 and all(row["matched"] for row in passes)
                                 expected_origin = urlsplit(base).scheme + "://" + urlsplit(base).netloc
                                 confirmed = confirmed and all(row["origin"] == expected_origin for row in passes)
