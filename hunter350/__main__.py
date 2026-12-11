@@ -12,6 +12,7 @@ from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
 from .validation_coordinator import run_validation_batch_from_env
 from .ssrf_validation import run_ssrf_plan
+from .worker import run_worker
 
 def run_discovery() -> int:
     try:
@@ -44,6 +45,8 @@ def main() -> None:
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     mode.add_argument("--hunt", action="store_true",
                       help="Run one scheduled, scope-bound Hunter350 research pass")
+    mode.add_argument("--worker", action="store_true",
+                      help="Run continuous hourly research cycles until the container stops")
     mode.add_argument("--validate-batch-env", action="store_true",
                       help="Run configured live validation plans from HUNTER350_VALIDATION_BATCH_JSON")
     mode.add_argument("--evidence-package", metavar="JSON_PATH",
@@ -58,6 +61,8 @@ def main() -> None:
         send_test_email()
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
+    elif args.worker:
+        raise SystemExit(run_worker())
     elif args.validate_batch_env:
         try:
             raise SystemExit(run_validation_batch_from_env())
