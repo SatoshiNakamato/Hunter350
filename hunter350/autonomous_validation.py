@@ -20,6 +20,7 @@ from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
+from .class_validators import coverage_catalog
 
 MAX_ENDPOINTS = 12
 MAX_REQUESTS = 30
@@ -476,8 +477,17 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
+        "class_coverage": coverage_catalog(),
         "limitations": {
-            "injection": "No destructive or data-extracting injection payloads are sent; use a controlled fixture for deeper proof.",
+            "injection": "SQL syntax canary is signal-only. SQLi, NoSQLi and command-injection proof require isolated class-specific fixtures.",
+            "dom_xss": "No DOM execution proof adapter is enabled; isolated browser fixture required.",
+            "xxe": "No entity-resolution payload is sent to live targets; isolated callback fixture required.",
+            "path_traversal": "No filesystem traversal payload is sent to live targets; synthetic-file fixture required.",
+            "csrf": "No state-changing cross-origin request is sent to live targets; isolated browser fixture required.",
+            "oauth_jwt": "Protocol-boundary checks require researcher-owned clients, tokens and fixture verifier.",
+            "race_condition": "Concurrency and invariant testing is restricted to resettable synthetic fixtures.",
+            "cache": "Cache poisoning/deception require isolated cache fixtures; no shared cache is modified.",
+            "request_smuggling": "Protocol desynchronization is never attempted against live services; isolated protocol fixture required.",
             "xss": "Reflection is detected, but script execution is not attempted against live users.",
             "template_injection": "An inert arithmetic expression canary is a signal only; no command or sensitive object access is attempted.",
             "business_logic": "Requires a researcher-owned sandbox and synthetic value; real transactions are never triggered.",

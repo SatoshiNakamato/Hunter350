@@ -6,6 +6,7 @@ It never treats AI output as evidence or permission.
 from __future__ import annotations
 from .policy import automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
+from .class_validators import CLASS_SPECS, coverage_catalog
 
 CLASS_REQUIREMENTS = {
     "authorization": "Use two distinct researcher-owned accounts and a synthetic resource. Compare owner access with the second account; never use another person's record.",
@@ -20,6 +21,28 @@ CLASS_REQUIREMENTS = {
     "cors": "Use a reserved .invalid Origin and preflight only; authenticated data exposure is not inferred.",
     "graphql": "Use a read-only __typename query only; never send mutations or broad introspection.",
     "template_injection": "Use one inert arithmetic expression in an observed query parameter; no file, environment, command, or object access.",
+    "sql_injection": "Use only a researcher-owned isolated fixture and synthetic records; no extraction or mutation of live data.",
+    "nosql_injection": "Use only a researcher-owned isolated fixture and synthetic records; no extraction or mutation of live data.",
+    "command_injection": "Use an isolated fixture and fixed non-sensitive marker; never execute arbitrary commands on live targets.",
+    "dom_xss": "Use an isolated researcher-owned browser fixture and inert DOM canary; no cookies, storage, or user data.",
+    "xxe": "Use an isolated fixture and controlled callback; never read local files or probe internal networks.",
+    "path_traversal": "Use a researcher-owned fixture with synthetic files and a harmless boundary marker.",
+    "csrf": "Use a researcher-owned browser session and isolated fixture; never trigger live account changes.",
+    "oauth": "Use researcher-owned OAuth clients and accounts in an approved fixture.",
+    "jwt": "Use researcher-owned tokens and an isolated verifier fixture; never forge tokens against live accounts.",
+    "websocket": "Use an isolated fixture and researcher-owned accounts; never send unauthorized live messages.",
+    "race_condition": "Use a controlled fixture with resettable synthetic state; never race live transactions.",
+    "cache_poisoning": "Use isolated cache fixtures and unique keys; never poison shared production caches.",
+    "request_smuggling": "Use an isolated protocol fixture only; never send ambiguous framing to live services.",
+    "prototype_pollution": "Use an isolated runtime fixture and inert marker; no live object mutation.",
+    "deserialization": "Use an isolated fixture and inert serialized marker; no gadget execution.",
+    "clickjacking": "Use framing-policy observation plus a controlled sensitive-action fixture; headers alone are not proof.",
+    "idor": "Use two researcher-owned accounts and a synthetic object marker only.",
+    "privilege_escalation": "Use two researcher-owned roles and synthetic resources only.",
+    "information_disclosure": "Use a synthetic secret canary and prove an unauthorized boundary; never collect real secrets.",
+    "http_host_header": "Use an isolated fixture and controlled URL-generation sink; no password-reset or real-user actions.",
+    "cache_deception": "Use an isolated cache fixture and synthetic private resource only.",
+    "ssrf_open_redirect_chain": "Use an in-scope redirector and researcher-controlled callback token only; no private-network probes.",
 }
 
 AUTOMATED_ADAPTERS = {
@@ -35,6 +58,13 @@ AUTOMATED_ADAPTERS = {
     "cors": "cors_preflight",
     "graphql": "graphql_read_only",
     "template_injection": "template_expression_canary",
+    "idor": "owned_synthetic_authorization",
+    "sql_injection": None, "nosql_injection": None, "command_injection": None,
+    "dom_xss": None, "xxe": None, "path_traversal": None, "csrf": None,
+    "oauth": None, "jwt": None, "websocket": None, "race_condition": None,
+    "cache_poisoning": None, "request_smuggling": None, "prototype_pollution": None,
+    "deserialization": None, "clickjacking": None, "privilege_escalation": None,
+    "information_disclosure": None, "http_host_header": None, "cache_deception": None,
 }
 
 
@@ -94,6 +124,8 @@ def build_validation_queue(program: dict, scan_result: dict,
             "safe_test_requirements": CLASS_REQUIREMENTS[kind],
             "adapter": AUTOMATED_ADAPTERS[kind],
             "status": "AUTOMATED_ADAPTER_AVAILABLE" if AUTOMATED_ADAPTERS[kind] else "OWNED_SANDBOX_FIXTURE_REQUIRED",
+            "coverage_mode": CLASS_SPECS.get(kind).mode if kind in CLASS_SPECS else "unclassified",
+            "evidence_contract": list(CLASS_SPECS[kind].evidence) if kind in CLASS_SPECS else [],
             "evidence_status": "NO_PROOF",
             "proof_status": "NOT_PROVEN",
         })
@@ -102,7 +134,8 @@ def build_validation_queue(program: dict, scan_result: dict,
     return {
         "status": "READY" if tasks else "EMPTY",
         "tasks": tasks,
-        "note": "AI recommendations are hypotheses. Supported checks are dispatched automatically by autonomous_validation; unsupported classes remain unproven and are not converted into manual plans.",
+        "note": "AI recommendations are hypotheses. Only implemented adapters execute; fixture-required classes remain unproven until their class-specific evidence contract passes.",
+        "class_coverage": coverage_catalog(),
     }
 
 
