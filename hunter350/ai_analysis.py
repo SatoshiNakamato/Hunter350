@@ -40,7 +40,7 @@ def _prompt(endpoints: list[dict]) -> str:
     schema = {"recommendations": [{
         "endpoint": "exact inventory URL", "priority": "P1|P2|IGNORE",
         "class": "authorization|authentication|ssrf|injection|xss|business_logic|file_handling|api_exposure|unknown",
-        "confidence": "low|medium|high", "rationale": "metadata-based reasoning",
+        "confidence": "low|medium|high", "severity": "low|medium|high|critical|unrated (hypothesis only)", "rationale": "metadata-based reasoning",
         "root_cause_hypothesis": "unverified technical hypothesis",
         "impact_hypothesis": "potential impact and prerequisites, not an observed fact",
         "validation_steps": ["non-destructive steps using researcher-owned accounts/data"],
@@ -109,9 +109,11 @@ def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
         confidence = str(item.get("confidence") or "low").lower()
         if url not in allowed_urls or priority not in ALLOWED_PRIORITIES or kind not in ALLOWED_CLASSES: continue
         if confidence not in {"low", "medium", "high"}: confidence = "low"
+        severity = str(item.get("severity") or "unrated").strip().lower()
+        if severity not in {"low", "medium", "high", "critical"}: severity = "unrated"
         steps, evidence, tests = item.get("validation_steps", []), item.get("evidence_needed", []), item.get("regression_tests", [])
         clean.append({
-            "endpoint": url, "priority": priority, "class": kind, "confidence": confidence,
+            "endpoint": url, "priority": priority, "class": kind, "confidence": confidence, "severity": severity,
             "rationale": str(item.get("rationale") or "")[:700],
             "root_cause_hypothesis": str(item.get("root_cause_hypothesis") or "")[:1200],
             "impact_hypothesis": str(item.get("impact_hypothesis") or "")[:1200],
