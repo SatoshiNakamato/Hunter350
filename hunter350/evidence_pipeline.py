@@ -183,6 +183,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
         validated.append((package, result, duplicate))
 
     if validated:
+        memory.save()
         lines = [
             "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
             "",
