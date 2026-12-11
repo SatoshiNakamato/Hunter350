@@ -39,14 +39,17 @@ class SSRFPlanTests(unittest.TestCase):
     def test_redirects_are_not_followed(self):
         self.assertIsNone(_NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://elsewhere.example"))
 
-    def run_with_mocked_network(self, verifier_bodies):
+    def run_with_mocked_network(self, verifier_bodies, *, redirector=False):
         captured = {}
         def capture_package(path):
             with open(path, encoding="utf-8") as handle:
                 captured["package"] = json.load(handle)
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 scope_reference="scope-123", instruction="")
-        if redirector:\n            self.plan["redirector_url_template"] = "https://in-scope.example/redirect?next={{callback_url}}"\n            self.plan["redirector_scope_reference"] = "scope-123"\n        responses = [(200, b"target accepted")] + [(200, body) for body in verifier_bodies]
+        if redirector:
+            self.plan["redirector_url_template"] = "https://in-scope.example/redirect?next={{callback_url}}"
+            self.plan["redirector_scope_reference"] = "scope-123"
+        responses = [(200, b"target accepted")] + [(200, body) for body in verifier_bodies]
         with (
             patch("hunter350.ssrf_validation.discover_programs", return_value=[
                 {"handle":"test-program", "policy":"Automated security testing is permitted"}]),
@@ -61,7 +64,6 @@ class SSRFPlanTests(unittest.TestCase):
         ):
             run_ssrf_plan(self.write_plan())
         return captured["package"], get.call_count
-
     def test_exact_callback_token_confirms(self):
         package, calls = self.run_with_mocked_network([
             json.dumps({"events":[{"token":"unique-test-token"}]}).encode()
