@@ -72,7 +72,7 @@ class AutonomousTests(unittest.TestCase):
             scan.assert_not_called()
             email.assert_not_called()
 
-    def test_permitted_program_scans_but_does_not_email_hypotheses_or_program_digest(self):
+    def test_permitted_program_runs_plan_free_live_checks_and_does_not_email_hypotheses(self):
         endpoint = "https://api.example.com/users"
         scan_result = {"status": "COMPLETED", "scanned": ["https://api.example.com/"], "observations": [{
             "scope_reference": "asset-1",
@@ -87,15 +87,19 @@ class AutonomousTests(unittest.TestCase):
                           "remediation": "Enforce server-side object-level authorization.",
                           "patch_example": "Framework context required for a precise patch.",
                           "regression_tests": ["Non-owner access is denied."]}
+        live = {"status": "COMPLETED", "checks_run": 1,
+                "results": [{"check": "CORS_PREFLIGHT", "proof_status": "NOT_PROVEN"}]}
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch("hunter350.autonomous.discover_programs", return_value=[self.second]),
             patch("hunter350.autonomous.scan_program", return_value=scan_result) as scan,
             patch("hunter350.autonomous.analyze_surface", return_value={"status": "ANALYZED", "provider": "groq", "model": "openai/gpt-oss-120b", "recommendations": [recommendation]}),
+            patch("hunter350.autonomous.run_autonomous_live_checks", return_value=live) as runner,
             patch("hunter350.alerts.send_program_digest") as email,
         ):
             self.assertEqual(run_autonomous_hunt(), 0)
             scan.assert_called_once()
+            runner.assert_called_once()
             email.assert_not_called()
         state = json.loads(Path(self.state).read_text())
         details = state["runs"][-1]["details"]
@@ -104,6 +108,7 @@ class AutonomousTests(unittest.TestCase):
         self.assertEqual(details["hypotheses"][0]["root_cause_hypothesis"], recommendation["root_cause_hypothesis"])
         self.assertEqual(details["validation_tasks"][0]["remediation"], recommendation["remediation"])
         self.assertEqual(details["validation_tasks"][0]["proof_status"], "NOT_PROVEN")
+        self.assertEqual(details["live_validation_checks_run"], 1)
 
     def test_transient_scan_error_is_not_marked_as_completed_or_24h_cooldown(self):
         with (
