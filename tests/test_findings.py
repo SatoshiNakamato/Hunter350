@@ -1,5 +1,5 @@
 import unittest
-from hunter350.reporting import FindingError, render_report, sanitize_evidence
+from hunter350.reporting import ReportError, render_report, redact
 
 def sample_case():
     f = {
@@ -13,7 +13,7 @@ def sample_case():
         "non_destructive": True, "impact_demonstrated": True,
         "reproduction_steps": ["Sign in with researcher-owned account.", "Request the seeded test resource.", "Record the response."],
         "impact": ["Access to a researcher-owned test resource was demonstrated."],
-        "evidence": [{"label": "Response", "content": "HTTP/1.1 200 OK\\nContent-Type: application/json"}],
+        "evidence": [{"label": "Response", "content": "HTTP/1.1 200 OK\nContent-Type: application/json"}],
         "references": [{"title": "Endpoint", "url": "https://api.example.com/test-resource"}],
         "limitations": "No third-party data accessed."
     }
@@ -32,22 +32,22 @@ class FindingReportTests(unittest.TestCase):
     def test_requires_demonstrated_impact(self):
         case = sample_case()
         case["findings"][0]["impact_demonstrated"] = False
-        with self.assertRaises(FindingError):
+        with self.assertRaises(ReportError):
             render_report(case)
     def test_requires_authorized_scope(self):
         case = sample_case()
         case["findings"][0]["scope_authorized"] = False
-        with self.assertRaises(FindingError):
+        with self.assertRaises(ReportError):
             render_report(case)
     def test_redacts_secrets(self):
-        cleaned = sanitize_evidence("Authorization: Bearer abc123\\nCookie: session=secret\\napi_key=secret")
+        cleaned = redact("Authorization: Bearer abc123\nCookie: session=secret\napi_key=secret")
         self.assertNotIn("abc123", cleaned)
         self.assertNotIn("session=secret", cleaned)
         self.assertNotIn("api_key=secret", cleaned)
     def test_rejects_unknown_related_id(self):
         case = sample_case()
         case["findings"][0]["related_ids"] = ["MISSING"]
-        with self.assertRaises(FindingError):
+        with self.assertRaises(ReportError):
             render_report(case)
 
 if __name__ == "__main__":
