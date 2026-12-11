@@ -69,7 +69,7 @@ jobs:
       - name: Discover public bounty programs
         if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
         run: python -m hunter350 --discover
-      - name: Run hourly autonomous random program selection and policy triage
+      - name: Run hourly sequential program research
         if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }}
         run: python -m hunter350 --hunt
       - name: Run configured live validation plans for this hourly hunt
