@@ -50,6 +50,18 @@ class ValidationEngineTests(unittest.TestCase):
         self.assertEqual(routes, classes)
         self.assertTrue(all(task["proof_status"] == "NOT_PROVEN" for task in queue["tasks"]))
 
+    def test_class_hints_autonomously_queue_fixture_work_without_ai(self):
+        scan = {"observations": [{"scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/search", "source": "browser",
+                "class_hints": ["sql_injection", "business_logic", "request_smuggling"],
+            }]}}]}
+        queue = build_validation_queue(self.program, scan, {"recommendations": []})
+        tasks = {task["class"]: task for task in queue["tasks"]}
+        self.assertEqual(set(tasks), {"sql_injection", "business_logic", "request_smuggling"})
+        self.assertTrue(all(task["status"] == "OWNED_SANDBOX_FIXTURE_REQUIRED" for task in tasks.values()))
+        self.assertTrue(all(task["proof_status"] == "NOT_PROVEN" for task in tasks.values()))
+
     def test_ai_cannot_invent_endpoint_or_class(self):
         ai = {"recommendations": [
             dict(self.ai["recommendations"][0], endpoint="https://outside.test/api"),
