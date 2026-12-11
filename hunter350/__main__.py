@@ -35,7 +35,9 @@ def main() -> None:
                       help="Discover and email open public HackerOne programs")
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
-    mode.add_argument("--validate-ssrf-plan", metavar="JSON_PATH",\n                      help="Run one scoped SSRF check using a researcher-owned public callback service")\n    mode.add_argument("--validate-auth-plan", metavar="JSON_PATH",
+    mode.add_argument("--validate-ssrf-plan", metavar="JSON_PATH",
+                      help="Run one scoped SSRF check using a researcher-owned public callback service")
+    mode.add_argument("--validate-auth-plan", metavar="JSON_PATH",
                       help="Run a bounded anonymous-vs-owner check for one researcher-owned synthetic API resource")
     mode.add_argument("--validate-plan", metavar="JSON_PATH",
                       help="Run a controlled two-account synthetic-resource authorization check and email evidence")
@@ -72,6 +74,11 @@ def main() -> None:
             send_detailed_report(build_report(args.report))
         except Exception as exc:
             raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
+    elif args.validate_ssrf_plan:
+        try:
+            raise SystemExit(run_ssrf_plan(args.validate_ssrf_plan))
+        except Exception as exc:
+            raise SystemExit(f"SSRF validation blocked: {type(exc).__name__}: {exc}")
     elif args.validate_auth_plan:
         try:
             raise SystemExit(run_auth_plan(args.validate_auth_plan))
