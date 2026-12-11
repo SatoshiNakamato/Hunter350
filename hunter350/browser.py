@@ -386,7 +386,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                         xss_page.close()
                                         xss_context.close()
                                 confirmed = len(passes) == 2 and all(row["matched"] for row in passes)
-                                expected_origin = urlsplit(base).scheme + "://" + urlsplit(base).netloc
+                                origin_parts = urlsplit(base)
+                                expected_origin = f"{origin_parts.scheme.lower()}://{origin_parts.hostname.lower().rstrip('.')}"
+                                if origin_parts.port and origin_parts.port != 443:
+                                    expected_origin += f":{origin_parts.port}"
                                 confirmed = confirmed and all(row["origin"] == expected_origin for row in passes)
                                 xss_result = {
                                     "status": "REFLECTED_XSS_CANARY_EXECUTED" if confirmed else "NO_EXECUTION_PROOF",
