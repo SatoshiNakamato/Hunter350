@@ -81,7 +81,10 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
     return {
         "status": status,
         "headers": {k: str(response_headers.get(k, ""))[:300]
-                    for k in ("Allow", "Location", "Content-Type", "Access-Control-Allow-Origin",
+                    for k in ("Allow", "Location", "Content-Type", "Content-Disposition",
+                              "Cache-Control", "Vary", "Age", "X-Cache", "X-Cache-Hits",
+                              "X-Frame-Options", "Content-Security-Policy",
+                              "Strict-Transport-Security", "Access-Control-Allow-Origin",
                               "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods")
                     if response_headers.get(k)},
         "body": payload.decode("utf-8", errors="replace"),
@@ -292,6 +295,41 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "note": "Literal path placeholders are never requested as concrete target URLs.",
             })
             continue
+
+        # 0. Passive HTTP security posture: one HEAD request only. This helps
+        # identify cache, framing, and file-response review candidates without
+        # downloading a response body or changing application state.
+        if requests < MAX_REQUESTS and permitted(endpoint):
+            head = _request(url, method="HEAD", timeout=6)
+            requests += 1
+            headers = head.get("headers") or {}
+            cache_control = str(headers.get("Cache-Control") or "")
+            vary = str(headers.get("Vary") or "")
+            frame_policy = str(headers.get("X-Frame-Options") or "")
+            csp = str(headers.get("Content-Security-Policy") or "")
+            disposition = str(headers.get("Content-Disposition") or "")
+            passive_signals = []
+            if not frame_policy and "frame-ancestors" not in csp.lower():
+                passive_signals.append("FRAMING_POLICY_NOT_OBSERVED")
+            if cache_control and any(token in cache_control.lower() for token in ("public", "s-maxage")):
+                passive_signals.append("SHARED_CACHE_DIRECTIVE_OBSERVED")
+            if disposition:
+                passive_signals.append("FILE_RESPONSE_METADATA_OBSERVED")
+            results.append({
+                "url": url, "scope_reference": endpoint["scope_reference"],
+                "check": "PASSIVE_HTTP_SECURITY_POSTURE",
+                "http_status": head.get("status"),
+                "cache_control": cache_control[:200],
+                "vary": vary[:200],
+                "age": headers.get("Age"),
+                "cache_indicator": headers.get("X-Cache") or headers.get("X-Cache-Hits"),
+                "frame_protection_observed": bool(frame_policy or "frame-ancestors" in csp.lower()),
+                "content_disposition_observed": bool(disposition),
+                "signals": passive_signals,
+                "response_body_collected": False,
+                "proof_status": "NOT_PROVEN",
+            })
+            time.sleep(pause)
 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         cors = probe_cors(url, timeout=8)
