@@ -28,6 +28,17 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                 "source": str(endpoint.get("source") or "")[:40],
                 "query_parameter_names": [str(x)[:80] for x in endpoint.get("query_parameter_names", [])[:20]],
                 "class_hints": [str(x)[:80] for x in endpoint.get("class_hints", [])[:10]],
+                "static_code_signals": [
+                    {
+                        "type": str(signal.get("type") or "")[:80],
+                        "line": int(signal.get("line") or 0),
+                        "key_name": str(signal.get("key_name") or "")[:80],
+                        "value_sha256": str(signal.get("value_sha256") or "")[:64],
+                        "status": str(signal.get("status") or "")[:80],
+                    }
+                    for signal in (manifest.get("code_signals") or [])[:20]
+                    if isinstance(signal, dict)
+                ],
             })
     seen, unique = set(), []
     for row in rows:
