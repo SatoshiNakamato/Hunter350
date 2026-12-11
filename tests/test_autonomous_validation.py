@@ -188,6 +188,36 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertEqual(plan["program_handle"], "demo")
         self.assertTrue(plan["accounts_are_distinct_researcher_owned"])
 
+    def test_ssrf_and_confirmed_open_redirect_are_dispatched_as_a_chain(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://app.example.test/api/fetch", "query_parameter_names": ["url"]},
+                {"url": "https://app.example.test/go", "query_parameter_names": ["next"]},
+            ]},
+        }]}
+        def fake_request(url, **kwargs):
+            from urllib.parse import urlsplit, parse_qs
+            values = parse_qs(urlsplit(url).query)
+            value = next(iter(values.values()))[0]
+            headers = {"Location": value} if value == "https://hunter350.invalid/" else {}
+            return {"status": 302 if headers else 200, "headers": headers, "body": value}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation._run_owned_ssrf_fixture",
+                  return_value={"status": "SSRF_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}) as ssrf,
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=2)
+        ssrf.assert_called_once()
+        redirector = ssrf.call_args.args[2]
+        self.assertEqual(redirector["url"], "https://app.example.test/go")
+        self.assertEqual(redirector["parameter"], "next")
+        self.assertTrue(any(x["check"] == "OWNED_SSRF_OPEN_REDIRECT_CHAIN" for x in result["results"]))
+
     def test_owned_ssrf_fixture_generates_target_from_discovered_param(self):
         endpoint = {"url": "https://app.example.test/api/fetch", "scope_reference": "asset-1",
                     "query_parameter_names": ["url"]}
