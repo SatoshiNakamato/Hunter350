@@ -1,6 +1,6 @@
 """Bounded dispatcher for explicitly configured, researcher-owned live validators.
 
-Only the two existing, evidence-gated validators can be dispatched. Gemini output
+Only explicitly configured, evidence-gated validators can be dispatched. Gemini output
 never supplies a plan. Every validator re-fetches current program policy/scope.
 """
 from __future__ import annotations
@@ -46,13 +46,14 @@ def load_batch(raw: str) -> dict[str, Any]:
 
 def run_validation_batch(raw: str) -> dict[str, Any]:
     """Run up to five preconfigured plans; each validator rechecks policy and scope."""
-    from .validation import run_auth_plan, run_validation_plan\n    from .ssrf_validation import run_ssrf_plan
+    from .validation import run_auth_plan, run_validation_plan
+    from .ssrf_validation import run_ssrf_plan
 
     batch = load_batch(raw)
     results = []
     for index, entry in enumerate(batch["plans"], 1):
-        suffix = ".auth.json" if entry["type"] == "api_exposure" else ".authorization.json"
-        runner = run_auth_plan if entry["type"] == "api_exposure" else run_validation_plan
+        suffix = {"api_exposure": ".auth.json", "authorization": ".authorization.json", "ssrf": ".ssrf.json"}[entry["type"]]
+        runner = {"api_exposure": run_auth_plan, "authorization": run_validation_plan, "ssrf": run_ssrf_plan}[entry["type"]]
         path = None
         try:
             with tempfile.NamedTemporaryFile(
