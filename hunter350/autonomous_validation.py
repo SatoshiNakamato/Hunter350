@@ -242,6 +242,34 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             })
             time.sleep(pause)
 
+        # 2b. SQL syntax-error canary: one inert quote perturbation per
+        # discovered query parameter. No boolean extraction, time delay, stacked
+        # query, write, or data retrieval is attempted. Server errors are signals,
+        # never proof.
+        if endpoint["query_parameter_names"] and requests < MAX_REQUESTS:
+            param = endpoint["query_parameter_names"][0]
+            if permitted(endpoint):
+                parsed = urlsplit(url)
+                marker = "h350" + secrets.token_hex(8)
+                test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
+                                       urlencode({param: marker + "'"}), ""))
+                observed = _request(test_url)
+                requests += 1
+                body = observed.pop("body", "")
+                lowered = body.lower()
+                signatures = ("sql syntax", "syntax error", "mysql_", "postgresql", "sqlite error",
+                              "odbc sql", "ora-")
+                signal = any(item in lowered for item in signatures)
+                results.append({
+                    "url": url, "scope_reference": endpoint["scope_reference"],
+                    "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
+                    "http_status": observed.get("status"), "database_error_signal": signal,
+                    "status": "ERROR_SIGNAL_ONLY" if signal else "NOT_OBSERVED",
+                    "proof_status": "NOT_PROVEN", "data_extracted": False,
+                    "note": "Single quote canary only; no boolean/time-based extraction or mutation.",
+                })
+                time.sleep(pause)
+
         # 3. Redirect parameter check: only discovered parameter names and one
         # reserved .invalid destination. Redirects are never followed.
         redirect_params = [p for p in endpoint["query_parameter_names"]
@@ -307,7 +335,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
         "checks_run": requests, "results": results[:MAX_REQUESTS],
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
-        "adapters": ["cors_preflight", "reflected_input_canary", "open_redirect_canary",
+        "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf"],
         "limitations": {
             "injection": "No destructive or data-extracting injection payloads are sent; use a controlled fixture for deeper proof.",
