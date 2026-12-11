@@ -97,8 +97,8 @@ def observe_url(url: str, timeout: int = 10) -> dict:
     for header, description in (
         ("strict-transport-security", "HSTS header not observed"),
         ("content-security-policy", "Content-Security-Policy header not observed"),
-        ("x-content-type-options", "X-Content-Type-Options header not observed"),
-        ("referrer-policy", "Referrer-Policy header not observed"),
+        ("x-content-type-options", "X-Content-Type-Options not observed"),
+        ("referrer-policy", "Referrer-Policy not observed"),
     ):
         if not headers.get(header):
             observations.append({"type": "header_posture", "detail": description, "confidence": "low"})
@@ -123,11 +123,11 @@ def observe_url(url: str, timeout: int = 10) -> dict:
 
 
 def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dict:
-    """Scan only currently eligible structured URL/DOMAIN assets for one chosen program."""
+    """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
     policy_status = automation_policy_status(policy)
-    if policy_status != "AUTOMATION_ALLOWED":
+    if policy_status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
@@ -228,7 +228,6 @@ def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
         correlation = record_observations(result)
         digest += "\n\n" + format_correlation_summary(correlation)
     except Exception as exc:
-        # Preserve the recon email even if local cross-run state is unavailable.
         digest += ("\n\nCROSS-RUN CORRELATION UNAVAILABLE: "
                    f"{type(exc).__name__}. Existing state was not intentionally reset.")
     send_scan_digest(digest)
