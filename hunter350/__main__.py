@@ -31,7 +31,7 @@ def main() -> None:
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
     mode.add_argument("--validate-plan", metavar="JSON_PATH",
-                      help="Run a controlled two-account synthetic-resource authorization check and email evidence")
+                      help="Run a single-account authenticated-vs-anonymous synthetic-resource check")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
