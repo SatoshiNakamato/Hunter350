@@ -1,4 +1,4 @@
-import os, tempfile, unittest
+import json, os, tempfile, unittest
 from pathlib import Path
 from unittest.mock import patch
 from hunter350.autonomous import run_autonomous_hunt
@@ -61,19 +61,36 @@ class AutonomousTests(unittest.TestCase):
             email.assert_not_called()
 
     def test_permitted_program_scans_but_does_not_email_hypotheses_or_program_digest(self):
-        scan_result = {"status": "COMPLETED", "scanned": ["https://api.example.com/"], "observations": []}
+        endpoint = "https://api.example.com/users"
+        scan_result = {"status": "COMPLETED", "scanned": ["https://api.example.com/"], "observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{"url": endpoint, "source": "javascript"}]},
+        }]}
         recommendation = {"priority": "P1", "class": "authorization", "confidence": "medium",
-                          "endpoint": "https://api.example.com/users", "rationale": "Potential object access boundary."}
+                          "endpoint": endpoint, "rationale": "Potential object access boundary.",
+                          "root_cause_hypothesis": "Possible missing object ownership check.",
+                          "impact_hypothesis": "A second researcher-owned account may access a synthetic record.",
+                          "validation_steps": ["Compare two researcher-owned accounts."],
+                          "evidence_needed": ["Owner and non-owner response comparison."],
+                          "remediation": "Enforce server-side object-level authorization.",
+                          "patch_example": "Framework context required for a precise patch.",
+                          "regression_tests": ["Non-owner access is denied."]}
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch("hunter350.autonomous.discover_programs", return_value=[self.second]),
             patch("hunter350.autonomous.scan_program", return_value=scan_result) as scan,
-            patch("hunter350.autonomous.analyze_surface", return_value={"status": "ANALYZED", "recommendations": [recommendation]}),
+            patch("hunter350.autonomous.analyze_surface", return_value={"status": "ANALYZED", "provider": "groq", "model": "openai/gpt-oss-120b", "recommendations": [recommendation]}),
             patch("hunter350.alerts.send_program_digest") as email,
         ):
             self.assertEqual(run_autonomous_hunt(), 0)
             scan.assert_called_once()
             email.assert_not_called()
+        state = json.loads(Path(self.state).read_text())
+        details = state["runs"][-1]["details"]
+        self.assertEqual(details["ai_provider"], "groq")
+        self.assertEqual(details["hypotheses"][0]["root_cause_hypothesis"], recommendation["root_cause_hypothesis"])
+        self.assertEqual(details["validation_tasks"][0]["remediation"], recommendation["remediation"])
+        self.assertEqual(details["validation_tasks"][0]["proof_status"], "NOT_PROVEN")
 
     def test_program_cooldown_prevents_repeated_selection_without_email(self):
         scan_result = {"status": "COMPLETED", "scanned": [], "observations": []}
