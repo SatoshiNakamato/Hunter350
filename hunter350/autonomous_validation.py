@@ -17,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status
+from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 MAX_ENDPOINTS = 12
@@ -41,7 +41,7 @@ def _current_assets(program: dict) -> list:
         if not asset or not asset.eligible_for_submission or not asset.eligible_for_bounty:
             continue
         instruction = str(asset.instruction or "").strip()
-        status = automation_policy_status(instruction) if instruction else "POLICY_MISSING"
+        status = asset_automation_policy_status(instruction, str(program.get("policy") or ""))
         # The program must explicitly allow automated testing. Asset instructions
         # may narrow that permission, never broaden it.
         if status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
