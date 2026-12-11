@@ -76,8 +76,16 @@ def _known_endpoints(scan_result: dict) -> dict[str, dict]:
         for endpoint in manifest.get("endpoints", []):
             url = str(endpoint.get("url") or "")
             if url.startswith("https://") and scope_ref:
-                known[url] = {"scope_reference": scope_ref, "source": str(endpoint.get("source") or "recon"),
-                              "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else []}
+                known[url] = {
+                    "scope_reference": scope_ref,
+                    "source": str(endpoint.get("source") or "recon"),
+                    "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else [],
+                    "query_parameter_names": (
+                        [str(value).strip()[:80] for value in endpoint.get("query_parameter_names", [])
+                         if str(value).strip()][:20]
+                        if isinstance(endpoint.get("query_parameter_names", []), list) else []
+                    ),
+                }
     return known
 
 
@@ -111,6 +119,8 @@ def build_validation_queue(program: dict, scan_result: dict,
             "scope_reference": known[endpoint]["scope_reference"],
             "source": known[endpoint]["source"],
             "class": kind,
+            "parameter": str(recommendation.get("parameter") or "")[:80],
+            "query_parameter_names": known[endpoint]["query_parameter_names"],
             "severity": severity if severity in {"low", "medium", "high", "critical"} else "unrated",
             "priority": recommendation.get("priority") if recommendation.get("priority") in {"P1", "P2"} else "P2",
             "confidence": recommendation.get("confidence") if recommendation.get("confidence") in {"low", "medium", "high"} else "low",
@@ -152,6 +162,7 @@ def build_validation_queue(program: dict, scan_result: dict,
                 "scope_reference": row["scope_reference"],
                 "source": row["source"],
                 "class": kind,
+                "query_parameter_names": row["query_parameter_names"],
                 "severity": "unrated",
                 "priority": "P2",
                 "confidence": "low",
