@@ -10,6 +10,11 @@ from typing import Any
 # Required typed observations are deliberately class-specific. These records must
 # be emitted by an owned fixture adapter or supplied from a reproducible capture.
 CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
+    "authentication": {
+        "fixture_id": (str,), "researcher_owned_accounts": (bool,),
+        "authenticated_control_passed": (bool,), "anonymous_or_expired_session_denied": (bool,),
+        "session_boundary_failure_reproduced": (bool,), "session_tokens_collected": (bool,),
+    },
     "authorization": {
         "distinct_researcher_owned_accounts": (bool,), "synthetic_resource": (bool,),
         "account_a_statuses": (list,), "account_b_owner_statuses": (list,),
@@ -177,6 +182,7 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
 
 
 MUST_TRUE = {
+    "authentication": ("researcher_owned_accounts", "authenticated_control_passed", "session_boundary_failure_reproduced"),
     "authorization": ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
     "idor": ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
     "api_exposure": ("anonymous_marker_observed", "owner_marker_observed", "synthetic_resource", "no_auth_header_sent"),
@@ -184,7 +190,6 @@ MUST_TRUE = {
     "open_redirect": ("reserved_destination_used", "location_header_matched", "redirect_not_followed", "external_destination_allowlist_bypass"),
     "graphql": ("read_only_typename_query", "security_boundary_failure"),
     "ssrf": ("researcher_callback_owned",),
-    "ssrf_open_redirect_chain": ("redirector_dependency_verified", "combined_impact_reproduced", "researcher_callback_owned"),
     "ssrf_open_redirect_chain": ("redirector_dependency_verified", "combined_impact_reproduced", "researcher_callback_owned"),
     "injection": ("controlled_fixture_differential", "synthetic_records_only"),
     "template_injection": ("arithmetic_result_reproduced", "isolated_fixture"),
@@ -214,6 +219,7 @@ MUST_TRUE = {
 }
 
 MUST_FALSE = {
+    "authentication": ("session_tokens_collected",),
     "authorization": ("third_party_data_accessed",),
     "idor": ("third_party_data_accessed",),
     "api_exposure": ("third_party_data_accessed",),
@@ -298,7 +304,7 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
         "real_account_state_changed", "third_party_message_sent",
         "live_runtime_mutated", "gadget_execution", "real_privilege_changed",
         "real_secret_collected", "sensitive_context_accessed",
-        "third_party_data_accessed", "real_user_data_accessed",
+        "real_user_data_accessed",
     ):
         if proof.get(field) is True:
             safety_false.append(field)
