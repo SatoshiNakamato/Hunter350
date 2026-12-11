@@ -1,10 +1,11 @@
-"""Hunter-350: HackerOne discovery and manual-only vulnerability report email."""
+"""Hunter-350 discovery, low-impact scope recon, and manual-only reporting."""
 from __future__ import annotations
 import argparse
 import os
 from .alerts import send_detailed_report, send_program_digest, send_test_email
 from .hackerone import discover_programs, format_digest
 from .reporting import build_report
+from .engine import run_scan
 
 def run_discovery() -> int:
     try:
@@ -22,22 +23,29 @@ def run_discovery() -> int:
         return 1
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hunter-350 HackerOne discovery and private report email")
+    parser = argparse.ArgumentParser(description="Hunter-350 HackerOne discovery and scope-bound recon")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
                       help="Discover and email open public HackerOne programs")
+    mode.add_argument("--scan", action="store_true",
+                      help="Choose one public bounty program and run bounded, low-impact checks on eligible structured scope assets")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
+    parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
     if args.test_email:
         send_test_email()
     elif args.report:
         try:
-            report = build_report(args.report)
-            send_detailed_report(report)
+            send_detailed_report(build_report(args.report))
         except Exception as exc:
             raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
+    elif args.scan:
+        try:
+            raise SystemExit(run_scan(max_assets=max(1, min(args.scan_assets, 20))))
+        except Exception as exc:
+            raise SystemExit(f"Recon blocked: {type(exc).__name__}: {exc}")
     else:
         raise SystemExit(run_discovery())
 
