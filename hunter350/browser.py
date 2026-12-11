@@ -114,8 +114,27 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     rendered = 0
     discovered = 0
     blocked_requests = 0
+    allowed_requests = 0
     page_results = []
     _HOST_CACHE.clear()
+    pinned_hosts = {}
+    for observation, seed, _asset in pages:
+        host = urlsplit(seed).hostname or ""
+        if host not in pinned_hosts:
+            try:
+                rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+                ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
+                if ips and all(ipaddress.ip_address(value).is_global for value in ips):
+                    pinned_hosts[host] = ips[0]
+            except (OSError, ValueError):
+                continue
+    pages = [(obs, seed, asset) for obs, seed, asset in pages
+             if (urlsplit(seed).hostname or "") in pinned_hosts]
+    if not pages:
+        return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
+                "pages_rendered": 0, "endpoints_discovered": 0}
+    resolver_rules = ",".join(f"MAP {host} {ip}" for host, ip in sorted(pinned_hosts.items()))
+    resolver_rules += ",EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
             browser = playwright.chromium.launch(headless=True, args=[
@@ -123,6 +142,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                 "--no-zygote", "--disable-background-networking",
                 "--disable-extensions", "--disable-sync", "--disable-default-apps",
                 "--no-first-run", "--no-default-browser-check",
+                f"--host-resolver-rules={resolver_rules}",
             ])
             context = browser.new_context(
                 accept_downloads=False, service_workers="block",
@@ -145,20 +165,21 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                 console_errors = []
 
                 def route_request(route):
-                    nonlocal blocked_requests
+                    nonlocal blocked_requests, allowed_requests
                     request = route.request
                     method = request.method.upper()
                     parsed = urlsplit(request.url)
                     safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme == "https"
                             and parsed.hostname and parsed.port in (None, 443)
                             and not parsed.username and not parsed.password
-                            and _public_host(parsed.hostname)
+                            and parsed.hostname.lower().rstrip(".") in pinned_hosts
                             and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
                                     for allowed in assets))
                     if not safe:
                         blocked_requests += 1
                         route.abort()
                         return
+                    allowed_requests += 1
                     if request.resource_type in {"xhr", "fetch"}:
                         item = _candidate(request.url, "browser_" + request.resource_type, method, assets)
                         if item:
@@ -207,6 +228,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     rendered += 1
                     page_results.append({
                         "url": seed, "status": status_code, "endpoints_added": count,
+                        "network_requests_allowed": allowed_requests,
                         "xhr_fetch_requests": len(requests),
                         "console_error_count": len(console_errors),
                         "console_error_hashes": console_errors[:20],
@@ -224,10 +246,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     except Exception as exc:
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
-                "blocked_requests": blocked_requests, "pages": page_results}
+                "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
+                "pages": page_results}
     return {
         "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
         "pages_rendered": rendered, "endpoints_discovered": discovered,
-        "blocked_requests": blocked_requests, "pages": page_results,
-        "forms_submitted": 0, "write_requests_allowed": 0,
+        "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
+        "pages": page_results, "forms_submitted": 0, "write_requests_allowed": 0,
     }
