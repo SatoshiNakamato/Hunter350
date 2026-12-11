@@ -376,8 +376,72 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "body_sha256": __import__("hashlib").sha256(body.encode()).hexdigest(),
                 "status": "REFLECTION_ONLY" if reflected else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN",
-                "note": "No browser execution was attempted; reflection is not XSS proof.",
+                "note": "Reflection alone is not XSS proof.",
             })
+            # Only a reflected marker earns the isolated browser execution check.
+            # Each attempt uses a fresh context, a new DOM-only token, and a new
+            # structured-scope refresh. Two independent executions are required
+            # before a reproducibility claim or report package can be created.
+            if reflected and requests + 2 <= request_limit and permitted(endpoint):
+                from .browser import run_isolated_reflected_xss_canary
+                proof_runs = []
+                for _attempt in range(2):
+                    if not permitted(endpoint):
+                        break
+                    proof = run_isolated_reflected_xss_canary(program, endpoint, param)
+                    proof_runs.append(proof)
+                    requests += 1
+                    if proof.get("proof_status") != "EXECUTION_OBSERVED":
+                        break
+                executed = len(proof_runs) == 2 and all(
+                    item.get("proof_status") == "EXECUTION_OBSERVED" for item in proof_runs
+                )
+                proof_row = {
+                    "url": url, "scope_reference": endpoint["scope_reference"],
+                    "check": "ISOLATED_BROWSER_XSS_EXECUTION",
+                    "parameter": param,
+                    "status": "REPRODUCED_DOM_EXECUTION" if executed else "NOT_REPRODUCED",
+                    "proof_status": "EXECUTION_OBSERVED" if executed else "NOT_PROVEN",
+                    "execution_count": sum(item.get("proof_status") == "EXECUTION_OBSERVED" for item in proof_runs),
+                    "proof_runs": proof_runs,
+                    "cookies_available_to_page": False,
+                    "storage_available_to_page": False,
+                    "external_requests_allowed": 0,
+                    "state_changing_requests": 0,
+                    "response_body_persisted": False,
+                }
+                if executed:
+                    tokens = [str(item.get("canary_token") or "") for item in proof_runs]
+                    proof_row["evidence_package"] = {
+                        "title": "Reflected cross-site scripting (isolated DOM execution)",
+                        "program": str(program.get("handle") or ""),
+                        "target": url,
+                        "validator": "xss",
+                        "impact_type": "reflected_xss",
+                        "root_cause": "Untrusted query parameter is reflected into an executable HTML context without context-appropriate output encoding.",
+                        "root_cause_explanation": "The supplied parameter value was interpreted as markup and its inert event handler executed in the target origin. This is distinct from plain text reflection.",
+                        "remediation": "Apply context-aware output encoding at the final HTML sink; avoid constructing HTML from untrusted input; use safe DOM APIs such as textContent; deploy a restrictive Content Security Policy as defense in depth.",
+                        "regression_tests": [
+                            "Verify the parameter is rendered as text in HTML text, attribute, URL and script contexts.",
+                            "Verify event-handler attributes and executable markup are not created from untrusted input.",
+                            "Run browser regression checks with a unique inert DOM marker and confirm it never executes.",
+                        ],
+                        "evidence": {
+                            "scope_confirmed": True, "policy_allows_test": True,
+                            "reproducible": True, "actual_security_failure": True,
+                            "demonstrated_impact": True, "researcher_controlled_data": True,
+                            "alternative_explanations_checked": True,
+                            "evidence_artifact": "Two independent fresh-browser executions on the same in-scope origin; unique DOM-only markers: " + ", ".join(tokens),
+                            "impact_statement": "Attacker-controlled input executes JavaScript in the target origin. The PoC only writes a unique attribute on document.documentElement; it does not read cookies, storage, page data, or send network requests.",
+                            "reproduction_steps": "1. Reconfirm the current program policy and exact in-scope asset. 2. Open the observed HTTPS endpoint with the recorded query parameter set to an inert HTML event-handler canary. 3. In a fresh browser context, observe the unique data-h350-proof attribute appear on document.documentElement. 4. Repeat with a new unique token in a second fresh context. 5. Confirm both tokens execute on the expected origin. No credentials, cookies, storage, external subresources, form submissions or state changes are used.",
+                        },
+                        "class_proof": {
+                            "browser_execution_verified": True,
+                            "researcher_canary": True,
+                            "expected_origin_verified": True,
+                        },
+                    }
+                results.append(proof_row)
             time.sleep(pause)
 
         # 2b. SQL syntax-error canary: one inert quote perturbation per
