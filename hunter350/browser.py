@@ -223,10 +223,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     # anonymous isolated browser context, unique DOM-only marker, no cookies,
                     # storage, dialogs, forms, or external script/network payloads.
                     xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
-                    sensitive_parameter_names = {
-                        "token", "access_token", "refresh_token", "auth", "authorization",
-                        "code", "state", "session", "password", "signature", "nonce",
-                        "csrf", "email", "key", "secret",
+                    safe_parameter_names = {
+                        "q", "query", "search", "term", "keyword", "message",
+                        "title", "text", "content", "lang", "locale", "theme",
+                        "color", "format",
                     }
                     stateful_path_terms = (
                         "/logout", "/delete", "/remove", "/unsubscribe", "/purchase",
@@ -238,7 +238,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                         if isinstance(row, dict)
                         and str(row.get("url") or "").startswith("https://")
                         and isinstance(row.get("query_parameter_names"), list)
-                        and any(str(name).lower() not in sensitive_parameter_names
+                        and any(str(name).lower() in safe_parameter_names
                                 for name in row.get("query_parameter_names", []))
                         and isinstance(row.get("declared_methods"), list)
                         and any(str(method).upper() == "GET" for method in row.get("declared_methods", []))
@@ -264,7 +264,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                             base = str(candidate.get("url") or "")
                             param = next(
                                 str(name)[:80] for name in candidate["query_parameter_names"]
-                                if str(name).lower() not in sensitive_parameter_names
+                                if str(name).lower() in safe_parameter_names
                             )
                             parsed_base = urlsplit(base)
                             if (current_assets and url_is_in_scope(base, current_assets[0])
