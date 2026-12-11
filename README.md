@@ -19,7 +19,7 @@ A completed or policy-skipped program receives the configured cooldown (default 
 
 Current automatic checks include CORS preflight, reflected-input canaries, SQL syntax-error canaries, inert template arithmetic, open-redirect canaries, read-only GraphQL, researcher-owned synthetic authorization/authentication checks, and owned-callback SSRF. When both components are found and an owned callback is configured, the worker can execute an SSRF-through-open-redirect chain.
 
-HTML form methods and OpenAPI methods are inventoried; known write-only routes are excluded from generic GET probes. JavaScript static indicators are analyzed with redacted source context.
+A headless Chromium browser renders up to two already-discovered in-scope pages per program. It inventories rendered links, forms, field names/types, XHR/fetch routes and console-error hashes. It blocks out-of-scope hosts, non-public DNS, downloads, WebSockets, service workers, form submissions and all write methods. A restricted worker terminal runs fixed DNS and TLS commands (dig and OpenSSL) against validated public in-scope hosts; it does not accept arbitrary AI-generated shell commands. HTML form methods and OpenAPI methods are inventoried; known write-only routes are excluded from generic GET probes. JavaScript static indicators are analyzed with redacted source context.
 
 Not every vulnerability class is universally automatable. Business logic and file-handling proof require researcher-owned sandbox fixtures; browser-executed XSS requires a controlled browser context; deeper injection proof requires class-specific controlled fixtures. Arbitrary vulnerability chains are not claimed as proven: the current executable end-to-end chain adapter is SSRF through an in-scope open redirect. Other combinations remain unproven until their own safe chain adapters exist.
 
@@ -49,6 +49,8 @@ Optional:
 - HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)
 - HUNTER350_PROGRAM_COOLDOWN_HOURS (default 24)
 - HUNTER350_WORKER_INTERVAL_SECONDS (default 3600)
+- HUNTER350_BROWSER_ENABLED (default true)
+- HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)
 - H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization fixtures
 - H350_SSRF_CALLBACK_URL_TEMPLATE and H350_SSRF_VERIFIER_URL_TEMPLATE for SSRF validation
 
