@@ -157,8 +157,8 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
         env=child_env,
     )
     if result.returncode:
-        detail = (result.stdout + "\\n" + result.stderr)[-4000:]
-        raise MaintenanceError(f"Command failed ({command[0]}):\\n{detail}")
+        detail = (result.stdout + "\n" + result.stderr)[-4000:]
+        raise MaintenanceError(f"Command failed ({command[0]}):\n{detail}")
     return result.stdout.strip()
 
 
@@ -171,7 +171,7 @@ def propose() -> int:
     if not api_key:
         raise MaintenanceError("Missing GEMINI_API_KEY secret. No files changed.")
     proposal = _ask_gemini(api_key, _context())
-    summary = re.sub(r"[\\r\\n\\x00-\\x1f]+", " ", str(
+    summary = re.sub(r"[\r\n\x00-\x1f]+", " ", str(
         proposal.get("summary") or "Automated maintenance proposal"
     ))[:240]
     changes = proposal["changes"]
@@ -200,7 +200,7 @@ def propose() -> int:
         if not isinstance(content, str) or not content.strip() or len(content) > MAX_FILE_CHARS:
             raise MaintenanceError("File content is empty or exceeds the size limit.")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content.rstrip() + "\\n", encoding="utf-8")
+        target.write_text(content.rstrip() + "\n", encoding="utf-8")
         changed.append(path_text)
 
     _metadata_path().write_text(json.dumps({
@@ -290,10 +290,10 @@ def publish() -> int:
     ], extra_env=push_env)
 
     body = (
-        "## Automated maintenance proposal\\n\\n"
-        + str(metadata.get("summary") or "Automated maintenance proposal") + "\\n\\n"
-        + "Changed files:\\n" + "\\n".join(f"- \`{p}\`" for p in changed)
-        + "\\n\\nPython compilation, the complete unittest suite, diff checks, and the changed-file allowlist passed before this PR was opened. "
+        "## Automated maintenance proposal\n\n"
+        + str(metadata.get("summary") or "Automated maintenance proposal") + "\n\n"
+        + "Changed files:\n" + "\n".join(f"- \`{p}\`" for p in changed)
+        + "\n\nPython compilation, the complete unittest suite, diff checks, and the changed-file allowlist passed before this PR was opened. "
         "The agent cannot modify workflows, permissions, secrets, protected security modules, or existing tests. "
         "No automatic merge or HackerOne submission is performed. Review the diff before merging."
     )
