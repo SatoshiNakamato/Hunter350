@@ -117,17 +117,35 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         safe_text(proof.get("observed_behavior") or proof.get("impact_statement")
                   or "Not supplied.", 3000),
         "",
-        "## 8. Demonstrated security impact",
-        safe_text(proof.get("impact_statement"), 3000),
-        "",
         "**Impact boundaries / what was not tested:**",
     ]
+    chain = package.get("chain_evidence") if isinstance(package.get("chain_evidence"), dict) else None
+    if chain:
+        lines += ["", "## 8. Chained impact and dependency proof",
+                  f"**Edge status:** {safe_text(chain.get('proof_status') or 'NOT_PROVEN', 100)}",
+                  f"**Dependency demonstrated:** {'Yes' if chain.get('dependency_proven') is True else 'No'}",
+                  safe_text(chain.get("dependency"), 2500),
+                  "**Components:**"]
+        for component in chain.get("components", [])[:6]:
+            if isinstance(component, dict):
+                lines.append(
+                    f"- {safe_text(component.get('class'), 80)} at {safe_url(component.get('target') or '')} "
+                    f"(scope reference: {safe_text(component.get('scope_reference') or 'Not recorded', 120)})"
+                )
+        lines += [
+            f"**Combined impact reproduced:** {'Yes' if chain.get('combined_impact_reproduced') is True else 'No'}",
+            safe_text(chain.get("combined_impact"), 2500),
+            f"**Edge evidence:** {safe_text(chain.get('evidence_artifact'), 2200)}",
+        ]
+    lines += ["", "## 9. Demonstrated security impact",
+              safe_text(proof.get("impact_statement"), 3000)]
+
     limits = _items(package.get("impact_boundaries") or proof.get("limitations"), 15)
     if limits:
         lines.extend(f"- {item}" for item in limits)
     else:
         lines.append("- Only the demonstrated researcher-controlled test case is claimed; broader impact is not inferred.")
-    lines += ["", "## 9. Captured technical evidence"]
+    lines += ["", "## 10. Captured technical evidence"]
     artifacts = package.get("artifacts") if isinstance(package.get("artifacts"), list) else []
     if artifacts:
         for index, artifact in enumerate(artifacts[:12], 1):
@@ -150,7 +168,7 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
             f"- Repetition count: {safe_text(proof.get('repetition_count') or 'Not recorded', 40)}",
             f"- Response bodies retained by Hunter350: {safe_text(proof.get('response_bodies_retained', False), 40)}",
         ]
-    lines += ["", "## 10. Root cause and remediation"]
+    lines += ["", "## 11. Root cause and remediation"]
     lines += [
         "**Root cause:**",
         safe_text(package.get("root_cause_explanation") or package.get("root_cause") or "Not established.", 2500),
@@ -164,19 +182,19 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         lines += ["", "**Illustrative patch (review against the actual framework/version):**",
                   "PATCH START", safe_text(patch, 6000), "PATCH END"]
     regressions = _items(package.get("regression_tests"), 15)
-    lines += ["", "## 11. Regression coverage"]
+    lines += ["", "## 12. Regression coverage"]
     if regressions:
         lines.extend(f"- {item}" for item in regressions)
     else:
         lines.append("- Add a regression test for the demonstrated boundary failure; no project-specific test was supplied.")
     lines += [
         "",
-        "## 12. Severity assessment",
+        "## 13. Severity assessment",
         f"**Program severity label supplied:** {safe_text(package.get('severity') or 'Not assigned', 80)}",
         f"**CVSS supplied:** {safe_text(package.get('cvss') or 'Not calculated', 80)}",
         f"**Severity rationale:** {safe_text(package.get('severity_rationale') or 'Not supplied; compare demonstrated impact with the current program rubric.', 2500)}",
         "",
-        "## 13. Limitations and researcher review",
+        "## 14. Limitations and researcher review",
         "- Reconfirm the current program policy, safe-harbor terms, asset eligibility, and submission rules immediately before reporting.",
         "- Verify every reproduction step and inspect the original evidence in the private working environment.",
         "- Redacted URLs retain parameter names but never query values; credentials and session data must not be included.",
