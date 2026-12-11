@@ -10,6 +10,37 @@ from typing import Any
 # Required typed observations are deliberately class-specific. These records must
 # be emitted by an owned fixture adapter or supplied from a reproducible capture.
 CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
+    "authorization": {
+        "distinct_researcher_owned_accounts": (bool,), "synthetic_resource": (bool,),
+        "account_a_statuses": (list,), "account_b_owner_statuses": (list,),
+        "account_a_marker_observed": (bool,), "account_b_owner_marker_observed": (bool,),
+        "third_party_data_accessed": (bool,),
+    },
+    "idor": {
+        "distinct_researcher_owned_accounts": (bool,), "synthetic_resource": (bool,),
+        "account_a_statuses": (list,), "account_b_owner_statuses": (list,),
+        "account_a_marker_observed": (bool,), "account_b_owner_marker_observed": (bool,),
+        "third_party_data_accessed": (bool,),
+    },
+    "api_exposure": {
+        "anonymous_statuses": (list,), "owner_statuses": (list,),
+        "anonymous_marker_observed": (bool,), "owner_marker_observed": (bool,),
+        "synthetic_resource": (bool,), "no_auth_header_sent": (bool,),
+        "third_party_data_accessed": (bool,),
+    },
+    "cors": {
+        "reserved_origin_used": (bool,), "isolated_browser_context": (bool,),
+        "cross_origin_read_verified": (bool,), "synthetic_response_marker": (bool,),
+        "real_user_data_accessed": (bool,),
+    },
+    "open_redirect": {
+        "reserved_destination_used": (bool,), "location_header_matched": (bool,),
+        "redirect_not_followed": (bool,), "external_destination_allowlist_bypass": (bool,),
+    },
+    "graphql": {
+        "read_only_typename_query": (bool,), "mutation_sent": (bool,),
+        "introspection_sent": (bool,), "security_boundary_failure": (bool,),
+    },
     "ssrf": {
         "callback_event_count": (int,), "callback_token_sha256": (str,),
         "callback_host": (str,), "target_request_count": (int,),
@@ -169,6 +200,7 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
         "real_account_state_changed", "third_party_message_sent",
         "live_runtime_mutated", "gadget_execution", "real_privilege_changed",
         "real_secret_collected", "sensitive_context_accessed",
+        "third_party_data_accessed", "real_user_data_accessed",
     ):
         if proof.get(field) is True:
             safety_false.append(field)
