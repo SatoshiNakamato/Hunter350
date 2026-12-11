@@ -19,15 +19,15 @@ class ValidationEngineTests(unittest.TestCase):
             "patch_example": "Patch requires source framework context.",
             "regression_tests": ["Non-owner request is denied."]}]}
 
-    def test_builds_manual_task_and_carries_remediation(self):
+    def test_builds_automatic_adapter_dispatch_and_carries_remediation(self):
         queue = build_validation_queue(self.program, self.scan, self.ai)
         self.assertEqual(queue["status"], "READY")
         self.assertEqual(len(queue["tasks"]), 1)
         task = queue["tasks"][0]
-        self.assertEqual(task["status"], "MANUAL_CONTROLLED_VALIDATION_REQUIRED")
+        self.assertEqual(task["status"], "AUTOMATED_ADAPTER_AVAILABLE")\n        self.assertEqual(task["adapter"], "owned_synthetic_authorization")
         self.assertEqual(task["evidence_status"], "NO_PROOF")
         self.assertEqual(task["proof_status"], "NOT_PROVEN")
-        self.assertIn("two distinct researcher-owned accounts", task["validation_plan"])
+        self.assertIn("two distinct researcher-owned accounts", task["safe_test_requirements"])
         self.assertIn("authorization", task["remediation"])
         self.assertTrue(task["validation_steps"])
         self.assertTrue(task["evidence_needed"])
