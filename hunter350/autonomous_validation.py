@@ -537,7 +537,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "race_condition": "Concurrency and invariant testing is restricted to resettable synthetic fixtures.",
             "cache": "Cache poisoning/deception require isolated cache fixtures; no shared cache is modified.",
             "request_smuggling": "Protocol desynchronization is never attempted against live services; isolated protocol fixture required.",
-            "xss": "Reflection is detected, but script execution is not attempted against live users.",
+            "xss": "A separate browser-stage adapter can execute an inert DOM-only canary in a fresh anonymous context, with current scope refresh, two repetitions, and no cookie/storage access. DOM-XSS source-to-sink analysis remains fixture-required.",
             "template_injection": "An inert arithmetic expression canary is a signal only; no command or sensitive object access is attempted.",
             "business_logic": "Requires a researcher-owned sandbox and synthetic value; real transactions are never triggered.",
             "file_handling": "Requires a researcher-created harmless file and an explicitly approved test workflow.",
