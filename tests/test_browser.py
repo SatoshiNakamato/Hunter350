@@ -46,6 +46,26 @@ class BrowserReconTests(unittest.TestCase):
         self.assertEqual(added, 1)
         self.assertEqual(len(observation["surface_manifest"]["endpoints"]), 2)
 
+    def test_missing_playwright_is_reported_without_crashing_the_worker(self):
+        raw = {"attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example.test",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "reference": "asset-1",
+        }}
+        scan = {"observations": [{
+            "url": "https://app.example.test/",
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": []},
+        }]}
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[raw]), \
+             patch("hunter350.browser._public_host", return_value=True):
+            result = run_browser_recon(
+                {"handle": "demo", "policy": "Automated security testing is permitted."},
+                scan,
+            )
+        self.assertEqual(result["status"], "BROWSER_UNAVAILABLE")
+        self.assertEqual(result["pages_rendered"], 0)
+
     def test_unclear_policy_blocks_browser_before_scope_or_network_calls(self):
         with patch("hunter350.browser.fetch_structured_scopes") as scopes:
             result = run_browser_recon({"handle": "demo", "policy": "Testing permitted."},
