@@ -82,7 +82,7 @@ class SurfaceMappingTests(unittest.TestCase):
 
     def test_javascript_static_signals_redact_secret_values(self):
         source = '''
-        const token = "super-secret-value-that-must-not-escape";
+        const api_key = "super-secret-value-that-must-not-escape";
         element.innerHTML = location.hash;
         eval(userInput);
         window.postMessage(payload, "*");
