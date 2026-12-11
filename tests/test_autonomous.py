@@ -39,10 +39,12 @@ class AutonomousTests(unittest.TestCase):
              patch("hunter350.autonomous.discover_programs",return_value=[self.program]), \
              patch("hunter350.autonomous.secrets.choice",return_value=self.program), \
              patch("hunter350.autonomous.scan_program",return_value=result) as scan, \
+             patch("hunter350.autonomous.analyze_surface",return_value={"status":"ANALYZED","recommendations":[{"priority":"P1","class":"authorization","confidence":"medium","endpoint":"https://api.example.com/users","rationale":"Route may expose object authorization checks.","manual_validation_plan":"Use two researcher-owned accounts and synthetic resources."}]}), \\
              patch("hunter350.autonomous.send_program_digest") as email:
             self.assertEqual(run_autonomous_hunt(),0)
             scan.assert_called_once()
             self.assertIn("AUTONOMOUS PROGRAM RESEARCH",email.call_args.args[0])
+            self.assertIn("HYPOTHESIS_ONLY",email.call_args.args[0])
     def test_prohibited_program_never_scanned(self):
         p=dict(self.program,policy="No automated scanning or testing.")
         with patch.dict(os.environ,self.env,clear=True), \
