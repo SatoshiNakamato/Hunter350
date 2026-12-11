@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import tempfile
 import time
@@ -121,6 +122,23 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     return rows
 
 
+def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
+    """Match a concrete synthetic-resource URL to an observed OpenAPI path template."""
+    resolved = urlsplit(resolved_url)
+    inventory = urlsplit(inventory_url)
+    if (resolved.scheme != "https" or inventory.scheme != "https"
+            or resolved.hostname != inventory.hostname
+            or resolved.port not in (None, 443) or inventory.port not in (None, 443)
+            or resolved.username or resolved.password or inventory.username or inventory.password):
+        return False
+    segments = inventory.path.split("/")
+    pattern = "/".join(
+        r"[^/]+" if segment.startswith("{") and segment.endswith("}") else re.escape(segment)
+        for segment in segments
+    )
+    return bool(re.fullmatch(pattern, resolved.path))
+
+
 def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     """Use researcher-owned synthetic fixture secrets when supplied; never invent records."""
     resource_id = os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
@@ -137,7 +155,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         if "{{resource_id_b}}" not in template:
             return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
         resolved = template.replace("{{resource_id_b}}", quote(resource_id, safe=""))
-        if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
+        if not _matches_inventory_endpoint(resolved, endpoint["url"]):
             return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
         plan = {
             "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
@@ -248,6 +266,29 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         url = endpoint["url"]
         if not permitted(endpoint):
             results.append({"url": url, "status": "BLOCKED_SCOPE_RECHECK"})
+            continue
+
+        # OpenAPI path templates are inventory, not literal request paths. They
+        # can be exercised only through a configured researcher-owned synthetic
+        # resource fixture that substitutes a real test identifier.
+        if re.search(r"\{[^{}]+\}", urlsplit(url).path):
+            auth_result = None
+            if (not auth_fixture_attempted and requests + 4 <= MAX_REQUESTS
+                    and any(h in {"authorization", "authentication", "api_exposure"}
+                            for h in endpoint["class_hints"]) and permitted(endpoint)):
+                auth_result = _run_owned_auth_fixture(program, endpoint)
+                if auth_result:
+                    results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
+                    if auth_result["status"] not in {"FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                                                     "BLOCKED_FIXTURE_TEMPLATE"}:
+                        auth_fixture_attempted = True
+                        requests += 4
+            results.append({
+                "url": url, "check": "OPENAPI_PATH_TEMPLATE",
+                "status": auth_result["status"] if auth_result else "SKIPPED_NO_OWNED_FIXTURE",
+                "proof_status": "NOT_PROVEN",
+                "note": "Literal path placeholders are never requested as concrete target URLs.",
+            })
             continue
 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
