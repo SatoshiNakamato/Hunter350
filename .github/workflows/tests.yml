@@ -17,3 +17,14 @@ jobs:
           python-version: "3.12"
       - run: python -m compileall -q hunter350 tests
       - run: python -m unittest discover -s tests -v
+      - name: Build worker image with Chromium and terminal tools
+        run: docker build --tag hunter350-ci .
+      - name: Smoke-test headless Chromium and terminal binaries
+        run: >-
+          docker run --rm --shm-size=256m --entrypoint python hunter350-ci -c
+          "import shutil; assert shutil.which('dig'); assert shutil.which('openssl');
+          from playwright.sync_api import sync_playwright;
+          p=sync_playwright().start();
+          b=p.chromium.launch(headless=True, args=['--no-sandbox','--disable-dev-shm-usage','--disable-gpu']);
+          print('Chromium launch OK; dig and OpenSSL available');
+          b.close(); p.stop()"
