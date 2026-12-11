@@ -134,7 +134,7 @@ def run_class_fixture_suite(*, program_authorized: bool = False,
             results.append({
                 "group": group,
                 "class": kind,
-                "status": "FIXTURE_VALIDATED" if qualified.get("qualified") else raw.get("status", qualified.get("status", "NOT_PROVEN")),
+                "status": "FIXTURE_CONTRACT_PASSED" if qualified.get("qualified") else raw.get("status", qualified.get("status", "NOT_PROVEN")),
                 "qualified": bool(qualified.get("qualified")),
                 "missing": qualified.get("missing", []),
                 "fixture_only": True,
@@ -142,10 +142,11 @@ def run_class_fixture_suite(*, program_authorized: bool = False,
             })
     return {
         "status": "COMPLETED",
+        "mode": "synthetic_contract_self_test",
         "fixture_only": True,
         "reportable_findings": 0,
         "classes_tested": len(results),
-        "classes_validated": sum(row["qualified"] for row in results),
+        "classes_contracts_passed": sum(row["qualified"] for row in results),
         "results": results,
     }
 

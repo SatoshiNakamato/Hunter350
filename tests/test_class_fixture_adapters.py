@@ -38,6 +38,21 @@ class ClassFixtureAdapterTests(unittest.TestCase):
         self.assertEqual(result["status"], "SKIPPED_NO_LOCAL_FIXTURE")
         self.assertEqual(result["reportable_findings"], 0)
 
+    def test_self_hosted_fixture_runs_all_registered_class_contracts(self):
+        from hunter350.fixture_service import start_fixture_service, stop_fixture_service
+        try:
+            with patch.dict(os.environ, {}, clear=True):
+                os.environ["H350_CLASS_FIXTURE_URL"] = start_fixture_service()
+                result = run_class_fixture_suite(program_authorized=True, scope_rechecked=True)
+            self.assertEqual(result["status"], "COMPLETED")
+            self.assertEqual(result["mode"], "synthetic_contract_self_test")
+            self.assertEqual(result["classes_tested"], sum(len(v) for v in FIXTURE_GROUPS.values()))
+            self.assertEqual(result["classes_contracts_passed"], result["classes_tested"])
+            self.assertEqual(result["reportable_findings"], 0)
+            self.assertTrue(all(row["status"] == "FIXTURE_CONTRACT_PASSED" for row in result["results"]))
+        finally:
+            stop_fixture_service()
+
     def test_fixture_suite_requires_authorization_context(self):
         with patch.dict(os.environ, {"H350_CLASS_FIXTURE_URL": "http://127.0.0.1:8765"}):
             result = run_class_fixture_suite(program_authorized=False, scope_rechecked=True)
