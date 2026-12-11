@@ -210,6 +210,8 @@ def run_ssrf_plan(path: str) -> int:
             "redirector_scope_reference": str(plan.get("redirector_scope_reference") or ""),
             "redirector_dependency_verified": bool(verified and redirector_template),
             "researcher_callback_owned": True,
+            "local_file_read": False, "internal_network_access": False,
+            "third_party_data_accessed": False,
         } if redirector_template else {
             "callback_verified": verified, "researcher_callback_endpoint": True,
             "unique_correlation_token": verified, "unique_callback_observed": verified,
@@ -219,6 +221,8 @@ def run_ssrf_plan(path: str) -> int:
             "callback_host": callback_origin[1],
             "target_request_count": 1,
             "researcher_callback_owned": True,
+            "local_file_read": False, "internal_network_access": False,
+            "third_party_data_accessed": False,
         }),
         "artifacts": [{
             "label": "SSRF callback verification",
