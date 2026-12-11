@@ -41,7 +41,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "selected_program": handle, "policy_status": status, "target_requests": 0,
         })
         print(f"Skipped program {sequence_number}/{discovered_count} @{handle}: policy={status}; no target contacted.")
-        return "SKIPPED_POLICY"
+        return {"status": "SKIPPED_POLICY", "target_requests": 0}
 
     delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
     try:
@@ -65,10 +65,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
         })
         print(f"Research failed for @{handle}: {type(exc).__name__}; retry in {retry['retry_after_minutes']} minutes.")
-        return "RETRY_SCHEDULED"
+        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
 
     final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
-    recon_requests = sum(1 + int((item.get("surface_manifest") or {}).get("requests", 0))
+    recon_requests = sum(2 + int((item.get("surface_manifest") or {}).get("requests", 0))
                          for item in scan_result.get("observations", []))
     live_requests = int(live_validation.get("checks_run", 0) or 0)
     chain_plans = (chain_queue or {}).get("plans", [])
@@ -101,7 +101,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"scan={final_status}; validation tasks={len(tasks)}; live checks={live_requests}; "
         f"chain hypotheses={len(chain_plans)}. No unproven report emailed; no HackerOne submission."
     )
-    return "PROCESSED"
+    return {"status": "PROCESSED", "target_requests": recon_requests + live_requests}
 
 
 def run_autonomous_hunt() -> int:
@@ -152,7 +152,7 @@ def run_autonomous_hunt() -> int:
     summary = {
         "discovered_programs": len(programs), "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
-        "batch_limit": batch_size, "outcomes": outcomes, "target_requests": 0,
+        "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],\n        "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
     }
     memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
