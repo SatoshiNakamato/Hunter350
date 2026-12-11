@@ -1,7 +1,8 @@
-"""Safe, evidence-limited differential authorization validation.
+"""Single-account, read-only authorization boundary validation.
 
-Only performs one GET per researcher-owned test account against one exact,
-currently eligible HackerOne structured-scope URL. No crawling or mutation.
+Confirms exposure only when a researcher-owned synthetic resource is readable
+with the researcher's token AND the same marker is returned without a token.
+No writes, crawling, redirects, or cross-user data access.
 """
 from __future__ import annotations
 
@@ -41,38 +42,38 @@ def load_plan(path: str) -> dict:
         raise ValidationError(f"Cannot read validation plan: {exc}") from exc
     if not isinstance(plan, dict):
         raise ValidationError("Validation plan must be a JSON object.")
-    required = ("program_handle", "scope_url", "scope_reference", "target_url",
-                "resource_id_b", "expected_synthetic_marker",
-                "account_a_token_env", "account_b_token_env")
+    required = ("program_handle", "scope_reference", "target_url", "resource_id",
+                "expected_synthetic_marker", "token_env")
     for key in required:
         if not isinstance(plan.get(key), str) or not plan[key].strip():
             raise ValidationError(f"Missing required plan field: {key}")
     if not MARKER.fullmatch(plan["expected_synthetic_marker"]):
         raise ValidationError("Synthetic marker must be 8–160 safe characters.")
-    for key in ("account_a_token_env", "account_b_token_env"):
-        if not ENV_NAME.fullmatch(plan[key]):
-            raise ValidationError(f"Invalid environment variable name: {key}")
-    if plan["account_a_token_env"] == plan["account_b_token_env"]:
-        raise ValidationError("Account A and B must use separate token environment variables.")
-    if "{{resource_id_b}}" not in plan["target_url"]:
-        raise ValidationError("target_url must contain the literal {{resource_id_b}} placeholder.")
+    if not ENV_NAME.fullmatch(plan["token_env"]):
+        raise ValidationError("Invalid token environment variable name.")
+    if "{{resource_id}}" not in plan["target_url"]:
+        raise ValidationError("target_url must contain the literal {{resource_id}} placeholder.")
+    parsed = urlparse(plan["target_url"].replace("{{resource_id}}", "synthetic-id"))
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValidationError("Target template must be HTTPS without embedded credentials.")
     return plan
 
 
-def _request_once(url: str, token: str) -> dict:
-    request = Request(url, method="GET", headers={
-        "User-Agent": "Hunter-350/2.0 (authorized synthetic-account validation)",
+def _request_once(url: str, token: str | None) -> dict:
+    headers = {
+        "User-Agent": "Hunter-350/3.0 (authorized single-account read-only validation)",
         "Accept": "application/json, text/plain;q=0.9",
-        "Authorization": f"Bearer {token}",
-    })
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(url, method="GET", headers=headers)
     opener = build_opener(_NoRedirect)
     try:
         with opener.open(request, timeout=10) as response:
-            status = response.status
-            headers = response.headers
+            status, response_headers = response.status, response.headers
             body = response.read(MAX_BODY + 1)
     except HTTPError as exc:
-        status, headers = exc.code, exc.headers
+        status, response_headers = exc.code, exc.headers
         body = exc.read(MAX_BODY + 1)
     except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
         raise ValidationError(f"Target request failed: {type(exc).__name__}") from exc
@@ -81,7 +82,7 @@ def _request_once(url: str, token: str) -> dict:
     text = body.decode("utf-8", errors="replace")
     safe_headers = {}
     for key in ("Content-Type", "Cache-Control", "Vary", "WWW-Authenticate"):
-        value = headers.get(key)
+        value = response_headers.get(key)
         if value:
             safe_headers[key] = str(value)[:300]
     return {
@@ -95,28 +96,26 @@ def _request_once(url: str, token: str) -> dict:
     }
 
 
-def differential_check(url: str, token_a: str, token_b: str, marker: str) -> dict:
-    if not token_a or not token_b or token_a == token_b:
-        raise ValidationError("Two distinct non-empty researcher test-account tokens are required.")
+def single_account_boundary_check(url: str, token: str, marker: str) -> dict:
+    if not token:
+        raise ValidationError("A non-empty researcher account token is required.")
     if not MARKER.fullmatch(marker):
         raise ValidationError("Invalid synthetic marker.")
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
-    result_a = _request_once(url, token_a)
-    result_b = _request_once(url, token_b)
-    result_a["marker_present"] = marker in result_a.pop("_body")
-    result_b["marker_present"] = marker in result_b.pop("_body")
+    owner = _request_once(url, token)
+    anonymous = _request_once(url, None)
+    owner["marker_present"] = marker in owner.pop("_body")
+    anonymous["marker_present"] = marker in anonymous.pop("_body")
     confirmed = (
-        200 <= result_b["status"] < 300
-        and result_b["marker_present"]
-        and 200 <= result_a["status"] < 300
-        and result_a["marker_present"]
+        200 <= owner["status"] < 300 and owner["marker_present"]
+        and 200 <= anonymous["status"] < 300 and anonymous["marker_present"]
     )
     return {
-        "status": "CONFIRMED_CROSS_ACCOUNT_READ" if confirmed else "NOT_CONFIRMED",
-        "account_a": result_a,
-        "account_b": result_b,
+        "status": "CONFIRMED_UNAUTHENTICATED_READ" if confirmed else "NOT_CONFIRMED",
+        "owner_authenticated": owner,
+        "anonymous": anonymous,
         "marker": marker,
         "method": "GET",
         "request_count": 2,
@@ -136,9 +135,7 @@ def run_validation_plan(path: str) -> int:
     if _automation_prohibited(program["policy"]):
         raise ValidationError("Program policy appears to prohibit automated testing; no target contacted.")
 
-    target = plan["target_url"].replace(
-        "{{resource_id_b}}", quote(plan["resource_id_b"], safe="")
-    )
+    target = plan["target_url"].replace("{{resource_id}}", quote(plan["resource_id"], safe=""))
     assets = []
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
@@ -147,50 +144,50 @@ def run_validation_plan(path: str) -> int:
                 and url_is_in_scope(target, asset)):
             assets.append(asset)
     if not assets:
-        raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
+        raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
 
-    token_a = os.getenv(plan["account_a_token_env"], "")
-    token_b = os.getenv(plan["account_b_token_env"], "")
-    result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"])
-    confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
+    token = os.getenv(plan["token_env"], "")
+    result = single_account_boundary_check(target, token, plan["expected_synthetic_marker"])
+    confirmed = result["status"] == "CONFIRMED_UNAUTHENTICATED_READ"
+    if not confirmed:
+        print("Validation not confirmed; no vulnerability PoC email sent.")
+        return 0
+
     report = [
-        "# Hunter-350 — Controlled authorization validation",
+        "# Hunter-350 — Validated unauthenticated resource exposure",
         "",
         f"Program: {program['name']} ({program['url']})",
         f"Target: {target}",
         f"Scope reference: {plan['scope_reference']}",
-        "Method: GET only; exactly two requests; redirects disabled.",
-        "Accounts: two researcher-controlled test accounts; synthetic test resource only.",
-        f"Result: {result['status']}",
+        "Bug type: Broken access control / unauthenticated read",
+        "Severity assessment: Requires researcher assessment against the current program rubric",
+        "Severity confidence: Impact demonstrated on one researcher-owned synthetic resource; broader impact untested",
+        "Method: Two GET requests; one authenticated control and one unauthenticated comparison; redirects disabled.",
+        "Test data: Researcher-owned resource and synthetic marker only.",
         "",
         "## Evidence",
-        f"- Account B response: HTTP {result['account_b']['status']}; synthetic marker present: {result['account_b']['marker_present']}.",
-        f"- Account A response: HTTP {result['account_a']['status']}; synthetic marker present: {result['account_a']['marker_present']}.",
+        f"- Authenticated owner response: HTTP {result['owner_authenticated']['status']}; marker present: {result['owner_authenticated']['marker_present']}.",
+        f"- Anonymous response: HTTP {result['anonymous']['status']}; same marker present: {result['anonymous']['marker_present']}.",
         f"- Synthetic marker: {plan['expected_synthetic_marker']}",
-        f"- Account A body SHA-256: {result['account_a']['body_sha256']}",
-        f"- Account B body SHA-256: {result['account_b']['body_sha256']}",
-        "- Response bodies were inspected in memory only and were not retained or emailed.",
+        f"- Authenticated response SHA-256: {result['owner_authenticated']['body_sha256']}",
+        f"- Anonymous response SHA-256: {result['anonymous']['body_sha256']}",
+        "- Response bodies were inspected in memory only and were not retained.",
         "",
-        "## PoC steps",
-        "1. Create two accounts controlled by the researcher in accordance with the program policy.",
-        "2. Create a synthetic resource under Account B containing the unique marker shown above.",
-        "3. Send the same read-only GET for that resource using Account B's token; verify the marker is returned.",
-        "4. Send the identical GET using Account A's token; verify whether the same marker is returned.",
-        "5. Recheck the result manually and preserve only redacted evidence.",
+        "## Reproduction / PoC",
+        "1. Create a resource using the researcher's own authorized account and place the unique synthetic marker in it.",
+        "2. Request the exact resource URL with the researcher's authenticated session; verify the marker is returned.",
+        "3. Repeat the identical GET without any authentication header.",
+        "4. Confirm the unauthenticated response returns the same synthetic marker.",
+        "5. Recheck manually and preserve redacted request/response evidence.",
         "",
-        "## Impact and confidence",
-        ("Account A received the synthetic Account B marker despite using a distinct account token. "
-         "This is evidence of a cross-account read authorization failure on the tested resource."
-         if confirmed else
-         "The controlled comparison did not demonstrate cross-account access. Do not report this as a confirmed vulnerability."),
-        "This result applies only to the tested endpoint, resource, and account pair; it does not establish broader access or severity.",
+        "## Demonstrated impact",
+        "The tested endpoint returned a researcher-owned resource marker to an unauthenticated request. This demonstrates an authentication/access-control boundary failure for this resource only; it does not establish exposure of other users' data.",
         "",
-        "## Safety and submission",
-        "No writes, deletes, state changes, brute force, crawling, or real-user data access were performed.",
-        "No report was submitted to HackerOne. This email is for researcher review and manual submission only.",
+        "## Limitations and safety",
+        "Exactly two read-only GET requests; no redirects, writes, deletes, brute force, crawling, or third-party data access.",
+        "Severity is not guaranteed; assess against the current program rubric. No report was submitted to HackerOne.",
     ]
     send_detailed_report("\n".join(report),
-        subject=("[Hunter-350] VALIDATED controlled authorization issue — manual review"
-                 if confirmed else "[Hunter-350] Authorization check inconclusive — manual review"))
-    print(f"Validation finished: {result['status']}; email sent; no HackerOne submission.")
+        subject="[Hunter-350] VALIDATED unauthenticated read — manual review")
+    print("Validation confirmed; detailed PoC emailed; no HackerOne submission.")
     return 0
