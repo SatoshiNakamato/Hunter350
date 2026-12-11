@@ -179,7 +179,8 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
                 "class_proof_gate": gate}
     # Bind the adapter's response to a digest without retaining raw response bodies.
     digest = hashlib.sha256(raw).hexdigest()
-    package["evidence_artifact"] = "Approved fixture response SHA-256: " + digest
+    original_artifact = str(package.get("evidence_artifact") or evidence.get("evidence_artifact") or "")[:1800]
+    package["evidence_artifact"] = (original_artifact + "\\nApproved fixture response SHA-256: " + digest).strip()
     package.setdefault("evidence", {})
     package["evidence"].update({
         "scope_confirmed": True, "policy_allows_test": True,
