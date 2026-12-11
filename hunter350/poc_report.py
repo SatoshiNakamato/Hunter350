@@ -48,12 +48,39 @@ def _items(value, limit=12):
     return [safe_text(item, 1000) for item in value[:limit] if str(item or "").strip()]
 
 
+def score_report_quality(package: dict) -> dict:
+    """Score report completeness, not vulnerability severity or truth."""
+    proof = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
+    checks = [
+        ("title", bool(str(package.get("title") or "").strip()), 5),
+        ("scope_reference", bool(str(package.get("scope_reference") or "").strip()), 5),
+        ("technical_description", bool(str(package.get("technical_details") or package.get("root_cause_explanation") or "").strip()), 10),
+        ("preconditions", bool(_items(package.get("preconditions"), 15)), 5),
+        ("reproduction_steps", bool(_items(proof.get("reproduction_steps") or package.get("reproduction_steps"), 20)), 15),
+        ("request_templates", bool(_items(package.get("request_examples"), 12)), 10),
+        ("expected_behavior", bool(str(proof.get("expected_behavior") or package.get("expected_behavior") or "").strip()), 5),
+        ("observed_behavior", bool(str(proof.get("observed_behavior") or "").strip()), 5),
+        ("demonstrated_impact", bool(str(proof.get("impact_statement") or "").strip()), 10),
+        ("captured_artifacts", bool(package.get("artifacts")), 10),
+        ("root_cause", bool(str(package.get("root_cause_explanation") or "").strip()), 5),
+        ("remediation", bool(str(package.get("remediation") or package.get("recommended_fix") or "").strip()), 10),
+        ("regression_tests", bool(_items(package.get("regression_tests"), 15)), 5),
+        ("severity_rationale", bool(str(package.get("severity_rationale") or "").strip()), 5),
+    ]
+    score = sum(weight for _, present, weight in checks if present)
+    missing = [name for name, present, _ in checks if not present]
+    grade = "A" if score >= 90 else "B" if score >= 80 else "C" if score >= 65 else "D"
+    return {"score": score, "grade": grade, "missing": missing,
+            "note": "Completeness only; does not establish severity, exploitability, or truth."}
+
+
 def render_poc_report(package: dict, result, duplicate: dict | None = None,
                       *, program_url: str = "", policy_snapshot_at: str = "") -> str:
     if not isinstance(package, dict) or not isinstance(package.get("evidence"), dict):
         raise ValueError("A validated evidence package is required.")
     proof = package["evidence"]
     now = datetime.now(timezone.utc).isoformat()
+    quality = score_report_quality(package)
     target = safe_url(package.get("target") or package.get("target_url") or "")
     lines = [
         "# Hunter350 — Security Finding / Proof of Concept",
@@ -70,6 +97,8 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         f"**Impact category:** {safe_text(result.impact_type, 100)}",
         f"**Internal evidence priority:** {result.priority}/100 (not CVSS, severity, or bounty prediction)",
         f"**Evidence status:** {safe_text(result.status, 100)}",
+        f"**PoC completeness:** {quality['score']}/100 ({quality['grade']}) — completeness only, not severity",
+        f"**Missing report details:** {', '.join(quality['missing']) if quality['missing'] else 'None identified by the completeness rubric'}",
         f"**Generated at (UTC):** {now}",
         f"**Current policy snapshot checked at:** {safe_text(policy_snapshot_at or proof.get('policy_checked_at') or 'Not recorded', 120)}",
         f"**Program policy URL:** {safe_url(package.get('program_policy_url') or program_url) if (package.get('program_policy_url') or program_url) else 'Not recorded'}",
