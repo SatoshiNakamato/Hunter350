@@ -44,10 +44,15 @@ def run_autonomous_hunt() -> int:
         print("No targets contacted: program is not currently public, open-submission, and bounty-eligible.")
         return 0
     policy = str(program.get("policy") or "")
-    from .engine import _automation_prohibited
-    if not policy.strip() or _automation_prohibited(policy):
-        memory.record_run("POLICY_BLOCKED", {"program": plan["program_handle"], "targets_contacted": 0})
+    from .policy import automation_policy_status
+    policy_status = automation_policy_status(policy)
+    if policy_status in ("POLICY_MISSING", "AUTOMATION_PROHIBITED"):
+        memory.record_run("POLICY_BLOCKED", {"program": plan["program_handle"], "policy_status": policy_status, "targets_contacted": 0})
         print("No targets contacted: current program policy is missing or prohibits automated testing.")
+        return 0
+    if policy_status == "PRIOR_APPROVAL_REQUIRED" and os.getenv("HUNTER350_PRIOR_APPROVAL_CONFIRMED", "").strip().lower() != "true":
+        memory.record_run("WAITING_FOR_PRIOR_APPROVAL", {"program": plan["program_handle"], "targets_contacted": 0})
+        print("No targets contacted: the program requires prior approval; confirm it through the program's authorized channel before enabling this plan.")
         return 0
 
     # The existing validator re-fetches current structured scope immediately
