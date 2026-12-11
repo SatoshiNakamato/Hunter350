@@ -20,9 +20,18 @@ EXPLICIT_PERMISSION = (
     r"(?:permitted|allowed) to use automated (?:testing|scanning|tools)",
     r"automation (?:is )?(?:permitted|allowed) within (?:the )?(?:defined )?scope",
 )
+# A numeric scanner rate limit is permission for rate-limited reconnaissance only.
+# It must never be promoted to permission for active exploit validation.
+SCANNER_LIMIT_PERMISSION = (
+    r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\bnot send more than\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
+    r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\b(?:send no more than|not exceed|at most)\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
+)
+
 
 def automation_policy_status(policy: str) -> str:
-    text = re.sub(r"\s+", " ", str(policy or "")).lower()
+    # Strip common Markdown emphasis so policy wording can be evaluated consistently.
+    text = re.sub(r"[*_`#]", "", str(policy or "").lower())
+    text = re.sub(r"\s+", " ", text)
     if not text.strip():
         return "POLICY_MISSING"
     if any(re.search(p, text) for p in PROHIBITED):
@@ -31,4 +40,6 @@ def automation_policy_status(policy: str) -> str:
         return "PRIOR_APPROVAL_REQUIRED"
     if any(re.search(p, text) for p in EXPLICIT_PERMISSION):
         return "AUTOMATION_ALLOWED"
+    if any(re.search(p, text) for p in SCANNER_LIMIT_PERMISSION):
+        return "AUTOMATED_SCANNING_ALLOWED"
     return "POLICY_PERMISSION_UNCLEAR"
