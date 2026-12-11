@@ -1,62 +1,94 @@
 import json
 import unittest
 from unittest.mock import patch
+from urllib.error import HTTPError
 
 from hunter350.ai_analysis import analyze_surface
 
 
-class GeminiSurfaceTriageTests(unittest.TestCase):
+class MultiProviderAnalysisTests(unittest.TestCase):
     def sample(self):
-        return {
-            "observations": [{
-                "scope_reference": "asset-1",
-                "surface_manifest": {"endpoints": [{
-                    "url": "https://app.example.test/api/users",
-                    "source": "javascript",
-                    "query_parameter_names": ["account"],
-                    "class_hints": ["authorization", "graphql_or_api"],
-                }]}
-            }]
-        }
+        return {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/users", "source": "javascript",
+                "query_parameter_names": ["account"], "class_hints": ["authorization", "graphql_or_api"],
+            }]}
+        }]}
 
-    def test_missing_key_skips_without_network(self):
-        with patch("hunter350.ai_analysis.urlopen") as request:
-            result = analyze_surface(self.sample(), api_key="")
+    def recommendation(self):
+        return {"recommendations": [{
+            "endpoint": "https://app.example.test/api/users", "priority": "P1",
+            "class": "authorization", "confidence": "medium",
+            "rationale": "Object route may need authorization review.",
+            "root_cause_hypothesis": "Possible missing object ownership check.",
+            "impact_hypothesis": "A second account might access a synthetic resource if access control is absent.",
+            "validation_steps": ["Create two researcher-owned accounts and a synthetic object."],
+            "evidence_needed": ["Owner versus non-owner response comparison."],
+            "remediation": "Enforce server-side ownership authorization on every object lookup.",
+            "patch_example": "Framework-specific patch unavailable until source framework is known.",
+            "regression_tests": ["Non-owner receives 403 or 404 for the synthetic object."],
+        }]}
+
+    def response(self, payload):
+        class FakeResponse:
+            def __enter__(self): return self
+            def __exit__(self, *args): return False
+            def read(self, size): return json.dumps(payload).encode()
+        return FakeResponse()
+
+    def test_missing_keys_skip_without_network(self):
+        with patch.dict("os.environ", {}, clear=True), patch("hunter350.ai_analysis.urlopen") as request:
+            result = analyze_surface(self.sample(), api_key="", groq_api_key="")
         request.assert_not_called()
         self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
 
-    def test_model_output_is_restricted_to_discovered_endpoints(self):
-        model_reply = {"recommendations": [
-            {"endpoint": "https://app.example.test/api/users", "priority": "P1",
-             "class": "authorization", "confidence": "medium",
-             "rationale": "User route may expose object-level authorization checks.",
-             "manual_validation_plan": "Use two researcher-owned accounts and a synthetic marker."},
-            {"endpoint": "https://evil.example/api/admin", "priority": "P1",
-             "class": "ssrf", "confidence": "high",
-             "rationale": "invented", "manual_validation_plan": "invented"},
-        ]}
+    def test_gemini_output_is_sanitized_and_limited_to_inventory(self):
+        model_reply = self.recommendation()
+        model_reply["recommendations"].append({
+            "endpoint": "https://outside.test/admin", "priority": "P1", "class": "ssrf",
+            "confidence": "high", "rationale": "invented",
+        })
         response = {"candidates": [{"content": {"parts": [{"text": json.dumps(model_reply)}]}}]}
-        class FakeResponse:
-            def __enter__(self): return self
-            def __exit__(self, *args): return False
-            def read(self, size): return json.dumps(response).encode()
-        with patch("hunter350.ai_analysis.urlopen", return_value=FakeResponse()) as request:
-            result = analyze_surface(self.sample(), api_key="test-key")
+        with patch("hunter350.ai_analysis.urlopen", return_value=self.response(response)) as request:
+            result = analyze_surface(self.sample(), api_key="test-key", provider="gemini")
         self.assertEqual(result["status"], "ANALYZED")
+        self.assertEqual(result["provider"], "gemini")
         self.assertEqual(len(result["recommendations"]), 1)
-        self.assertEqual(result["recommendations"][0]["status"], "HYPOTHESIS_ONLY")
+        rec = result["recommendations"][0]
+        self.assertEqual(rec["status"], "HYPOTHESIS_ONLY")
+        self.assertEqual(rec["proof_status"], "NOT_PROVEN")
+        self.assertIn("ownership", rec["remediation"])
         self.assertEqual(result["network_actions_from_model"], 0)
-        req = request.call_args.args[0]
-        self.assertEqual(req.get_header("X-goog-api-key"), "test-key")
+        self.assertEqual(request.call_args.args[0].get_header("X-goog-api-key"), "test-key")
 
-    def test_invalid_json_response_fails_closed(self):
-        class FakeResponse:
-            def __enter__(self): return self
-            def __exit__(self, *args): return False
-            def read(self, size): return b"not-json"
-        with patch("hunter350.ai_analysis.urlopen", return_value=FakeResponse()):
-            result = analyze_surface(self.sample(), api_key="test-key")
-        self.assertEqual(result["status"], "INVALID_MODEL_RESPONSE")
+    def test_groq_request_uses_openai_compatible_endpoint_and_parses_remediation(self):
+        payload = {"choices": [{"message": {"content": json.dumps(self.recommendation())}}]}
+        with patch("hunter350.ai_analysis.urlopen", return_value=self.response(payload)) as request:
+            result = analyze_surface(self.sample(), api_key="", groq_api_key="groq-test", provider="groq")
+        req = request.call_args.args[0]
+        self.assertEqual(req.full_url, "https://api.groq.com/openai/v1/chat/completions")
+        self.assertEqual(req.get_header("Authorization"), "Bearer groq-test")
+        self.assertEqual(result["provider"], "groq")
+        self.assertEqual(result["model"], "openai/gpt-oss-120b")
+        self.assertTrue(result["recommendations"][0]["regression_tests"])
+
+    def test_gemini_failure_falls_back_to_groq(self):
+        groq_payload = {"choices": [{"message": {"content": json.dumps(self.recommendation())}}]}
+        with patch("hunter350.ai_analysis.urlopen", side_effect=[
+            HTTPError("https://gemini.invalid", 429, "quota", {}, None),
+            self.response(groq_payload),
+        ]) as request:
+            result = analyze_surface(self.sample(), api_key="gemini-test", groq_api_key="groq-test")
+        self.assertEqual(result["status"], "ANALYZED")
+        self.assertEqual(result["provider"], "groq")
+        self.assertEqual(result["providers_attempted"], ["gemini", "groq"])
+        self.assertEqual(request.call_count, 2)
+
+    def test_invalid_model_json_fails_closed(self):
+        with patch("hunter350.ai_analysis.urlopen", return_value=self.response({"choices": [{"message": {"content": "not-json"}}]})):
+            result = analyze_surface(self.sample(), api_key="", groq_api_key="groq-test", provider="groq")
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
         self.assertEqual(result["recommendations"], [])
 
 
