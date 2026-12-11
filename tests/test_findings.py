@@ -1,5 +1,5 @@
 import unittest
-from hunter350.findings import FindingError, render_report, sanitize_evidence
+from hunter350.reporting import FindingError, render_report, sanitize_evidence
 
 def sample_case():
     f = {
