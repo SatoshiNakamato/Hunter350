@@ -101,13 +101,27 @@ def process_evidence_package(path: str) -> int:
             program_url = f"https://hackerone.com/{str(item.get('program') or '').strip()}"
             lines.extend([render_poc_report(item, result, dup, program_url=program_url), "", "---", ""])
         if chains:
-            lines += ["## Demonstrated vulnerability chains"]
-            for chain in chains:
-                lines.append(
-                    f"- {' → '.join(chain['finding_ids'])}: {_safe_text(chain['combined_impact'])} "
-                    f"(combined severity: {chain['combined_severity']}; {chain['severity_status']}; priority {chain['priority_score']}/100)"
-                )
-            lines.append("")
+            lines += ["## Demonstrated vulnerability chains", "",
+                      "A chain is included only when each component passed its own evidence gate and every dependency edge passed the explicit combined-impact contract.", ""]
+            for chain_index, chain in enumerate(chains, 1):
+                lines += [
+                    f"### Chain {chain_index}: {' → '.join(chain['finding_ids'])}",
+                    f"**Program:** {_safe_text(chain['program'], 120)}",
+                    f"**Combined demonstrated impact:** {_safe_text(chain['combined_impact'], 2500)}",
+                    f"**Severity:** {chain['combined_severity']} — {chain['severity_status']}",
+                    f"**Internal priority:** {chain['priority_score']}/100 (not a CVSS score or automatic severity upgrade)",
+                    "**Component targets:**",
+                ]
+                lines.extend(f"- {_safe_text(target, 500)}" for target in chain.get("targets", []))
+                lines.append("**Component evidence artifacts:**")
+                lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
+                lines.append("**Dependency-edge evidence:**")
+                lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
+                lines += [
+                    "",
+                    "Severity must be assessed against the current program rubric; chain length and component labels do not independently increase severity.",
+                    "",
+                ]
         lines += [
             "## Manual review",
             "Reconfirm current policy/scope, inspect raw evidence in your private working environment, compare possible duplicates, and submit manually if appropriate.",
