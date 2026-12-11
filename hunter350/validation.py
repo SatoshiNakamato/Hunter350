@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .alerts import send_detailed_report
 from .hackerone import discover_programs, fetch_structured_scopes
 from .scope import scope_asset_from_api, url_is_in_scope
+from .policy import automation_policy_status
 
 MAX_BODY = 65536
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,80}$")
@@ -137,9 +138,11 @@ def run_validation_plan_data(plan: dict) -> int:
         raise ValidationError("Program is not currently public, open for submissions, and bounty-eligible.")
     if not program.get("policy", "").strip():
         raise ValidationError("Current program policy is missing; no target contacted.")
-    from .engine import _automation_prohibited
-    if _automation_prohibited(program["policy"]):
-        raise ValidationError("Program policy appears to prohibit automated testing; no target contacted.")
+    policy_status = automation_policy_status(program["policy"])
+    if policy_status in ("POLICY_MISSING", "AUTOMATION_PROHIBITED"):
+        raise ValidationError("Program policy does not permit automated testing; no target contacted.")
+    if policy_status == "PRIOR_APPROVAL_REQUIRED" and os.getenv("HUNTER350_PRIOR_APPROVAL_CONFIRMED", "").strip().lower() != "true":
+        raise ValidationError("Program requires prior approval; no target contacted.")
 
     target = plan["target_url"].replace(
         "{{resource_id_b}}", quote(plan["resource_id_b"], safe="")
