@@ -328,6 +328,15 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                             "textContent, and enforce a nonce-based strict Content Security Policy "
                                             "as defense in depth."
                                         ),
+                                        "request_examples": [
+                                            f"GET {base}?{param}=[URL-ENCODED INERT SVG DOM-MARKER CANARY]; use a fresh unique marker for each isolated-browser repetition.",
+                                            "Expected canary action: set only document.documentElement[data-h350-xss]; no cookie, storage, network, dialog, or form access.",
+                                        ],
+                                        "severity_rationale": (
+                                            "Reflected script execution is reproduced in an anonymous isolated browser. "
+                                            "Final severity depends on reachable users, affected origin context, authentication requirements, "
+                                            "CSP and the program rubric; Hunter350 does not assign a CVSS score automatically."
+                                        ),
                                         "regression_tests": [
                                             "Render the same parameter as text and verify markup is not created.",
                                             "Test HTML text, attribute, URL, and JavaScript contexts with context-specific encoding.",
