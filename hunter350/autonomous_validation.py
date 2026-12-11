@@ -182,6 +182,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [], "reportable_findings": 0}
 
     limit = max(1, min(int(max_checks), MAX_ENDPOINTS))
+    has_inventory = any(
+        isinstance((observation.get("surface_manifest") or {}).get("endpoints"), list)
+        and (observation.get("surface_manifest") or {}).get("endpoints")
+        for observation in scan_result.get("observations", [])
+    )
+    if not has_inventory:
+        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
     assets = _current_assets(program)
     endpoints = _safe_endpoints(scan_result, assets, limit)
     if not endpoints:
