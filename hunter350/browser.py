@@ -294,6 +294,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                         "title": "Reflected input executes a researcher-controlled DOM canary",
                                         "program": str(program.get("handle") or ""),
                                         "target": urlunsplit((parsed_base.scheme, parsed_base.netloc, parsed_base.path, "", "")),
+                                        "scope_reference": str(observation.get("scope_reference") or ""),
+                                        "program_policy_url": f"https://hackerone.com/{str(program.get('handle') or '')}",
+                                        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
                                         "validator": "xss",
                                         "impact_type": "unknown",
                                         "root_cause": "unescaped-reflected-input-in-html-context",
@@ -334,6 +337,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                             "reproducible": confirmed, "actual_security_failure": confirmed,
                                             "demonstrated_impact": confirmed, "researcher_controlled_data": True,
                                             "alternative_explanations_checked": confirmed,
+                                            "non_destructive": True,
                                             "evidence_artifact": (
                                                 f"Two unique DOM-only canaries; executions={sum(1 for row in passes if row['matched'])}; "
                                                 f"origin={expected_origin}; parameter={param}; cookies/storage accessed=false."
