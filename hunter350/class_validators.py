@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 import os
+from .class_proof_contracts import contract_catalog
 
 
 @dataclass(frozen=True)
@@ -136,6 +137,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
 def coverage_catalog() -> dict[str, dict[str, Any]]:
     """Return machine-readable implementation and runtime readiness separately."""
     catalog = {}
+    typed_contracts = contract_catalog()
     for name, spec in CLASS_SPECS.items():
         ready, runtime_status = _adapter_runtime_status(spec.adapter, spec.mode)
         catalog[name] = {
@@ -151,6 +153,7 @@ def coverage_catalog() -> dict[str, dict[str, Any]]:
             "runtime_ready": ready,
             "runtime_status": runtime_status,
             "required_evidence": list(spec.evidence),
+            "typed_proof_contract_fields": typed_contracts.get(name, []),
             "prohibited_evidence_methods": list(spec.forbidden),
         }
     return catalog
