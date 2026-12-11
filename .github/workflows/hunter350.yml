@@ -57,6 +57,7 @@ jobs:
       ALERT_TO: ${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
       HUNTER350_RESEARCH_STATE: ".hunter350-state/research.json"
       HUNTER350_AUTOMATION_APPROVED: ${{ vars.HUNTER350_AUTOMATION_APPROVED }}
+      HUNTER350_PROGRAM_ALLOWLIST: ${{ vars.HUNTER350_PROGRAM_ALLOWLIST }}
       HUNTER350_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       HUNTER350_RUN_STATUS: failure
     steps:
