@@ -1,11 +1,12 @@
-# Hunter350 single-researcher research setup
+# Hunter350 autonomous research operating model
 
 ## Operating model
 
 - Use your one existing HackerOne researcher account and its API token for program discovery.
-- Gemini proposes repository improvements; GitHub Actions runs tests and scheduled program/policy monitoring.
-- Hunter350 checks public program eligibility, current published policy, and your exact program allowlist.
-- You collect evidence only through activities expressly permitted by the program, using your own account, resources, synthetic data, and sandbox/test workflows.
+- Gemini proposes repository improvements; GitHub Actions runs tests and scheduled discovery/policy triage.
+- Hunter350 discovers public open-submission bounty programs and randomly selects one every six hours.
+- The selected program's published policy is triaged and emailed for review.
+- Program selection is not authorization. Before any target-side testing, current policy, safe-harbor terms, structured asset scope, asset-specific instructions, exclusions, and researcher eligibility must be confirmed.
 - Hunter350 qualifies evidence, checks impact, compares duplicates, builds only proven chains, and emails qualifying PoCs.
 - You manually review and submit any report. No automatic HackerOne submission or automatic code merge.
 
@@ -13,26 +14,28 @@
 
 You do not need a second HackerOne account, a second KYC identity, or another bank account. Do not create another HackerOne identity.
 
-The scheduled research workflow is now **single-researcher evidence mode**. It performs program discovery and policy monitoring only. It makes zero target-application requests and does not require two target-account tokens.
+The scheduled workflow no longer requires a manually maintained program allowlist. It discovers eligible public bounty programs and randomly selects one for policy triage.
 
-A separate legacy two-account authorization validator remains an explicitly manual/optional capability for a future situation where a program permits two researcher-controlled test accounts on the target application. It is not called by the scheduled workflow and is not required for Hunter350 to run.
+## Current automation boundary
 
-## Required repository variables
+The current scheduled coordinator makes **zero target-application requests**. It does not yet autonomously discover or validate vulnerabilities. Random selection and public policy triage are now automated; active vulnerability research is a separate development stage.
 
-- `HUNTER350_AUTOMATION_APPROVED=true`: set only after reviewing the current program policy. This enables program monitoring, not active target testing.
-- `HUNTER350_PROGRAM_ALLOWLIST=exact-program-handle`: exact public HackerOne program handle(s), separated by commas only if you have reviewed each program.
+A separate legacy two-target-account authorization validator remains explicitly manual/optional. It is not called by the scheduled workflow and is not required for Hunter350 to run.
 
-No `HUNTER350_ACCOUNT_A_TOKEN`, `HUNTER350_ACCOUNT_B_TOKEN`, or private two-account validation plan is required for scheduled operation.
+## Required repository variable
 
-## Scheduled operation
+- HUNTER350_AUTOMATION_APPROVED=true: enables scheduled program discovery and random selection only. It does not authorize target testing.
 
-- Hourly: discover eligible public bounty programs.
-- Every six hours: recheck allowlisted program eligibility and published policy; record which programs are ready for researcher-collected evidence.
-- Weekly: Gemini may propose code changes through a pull request; tests run before human review.
-- Research memory is stored using GitHub Actions cache. Cache eviction is possible, so it is continuity support rather than permanent archival storage.
-- Failure notifications are emailed when SMTP is configured.
+Existing secrets remain:
+- HACKERONE_USERNAME
+- HACKERONE_API_TOKEN
+- SMTP_HOST
+- SMTP_PORT
+- SMTP_USER
+- SMTP_APP_PASSWORD
+- GEMINI_API_KEY
 
-The scheduled research coordinator makes **zero target requests**. It does not claim to autonomously discover vulnerabilities by itself. Active vulnerability testing must be implemented per class and only where program policy explicitly permits it.
+No HUNTER350_PROGRAM_ALLOWLIST, second HackerOne account, or target-account token is required for this stage.
 
 ## Evidence and vulnerability classes
 
@@ -46,15 +49,13 @@ For single-account work, prioritize:
 - Business-logic checks only in sandbox/test flows with synthetic value.
 - SSRF checks only where the program expressly permits a researcher-controlled callback test.
 
-A single-account observation cannot prove cross-account IDOR/BOLA. Such a claim must remain unconfirmed unless an authorized comparison is available. Do not infer unauthorized access from a successful request to your own resource.
+A single-account observation cannot prove cross-account IDOR/BOLA. Such a claim must remain unconfirmed unless an authorized comparison is available.
 
 ## Manual evidence ingestion
 
 Use a reviewed, sanitized evidence package with:
 
-```bash
-python -m hunter350 --evidence-package /private/path/evidence-package.json
-```
+    python -m hunter350 --evidence-package /private/path/evidence-package.json
 
 The evidence pipeline rejects incomplete class proof, checks impact gates, marks possible duplicates for human review, and builds chains only from reproduced dependencies with combined-impact evidence.
 
