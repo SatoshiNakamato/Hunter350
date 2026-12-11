@@ -19,7 +19,7 @@ INFRASTRUCTURE_COMPONENTS = {
     "dns_and_tls_recon": "AUTOMATED",
     "passive_http_metadata": "AUTOMATED",
     "headless_browser_recon": "AUTOMATED_BOUNDED",
-    "loopback_fixture_service": "AUTOMATED_SYNTHETIC_ONLY",
+    "live_class_validation": "LIVE_TARGET_RESEARCH_PATH",
     "persistent_research_queue": "AUTOMATED",
     "email_delivery": "CONFIGURED_EXTERNAL_DEPENDENCY",
     "hackerone_submission": "DISABLED_MANUAL_ONLY",
@@ -35,9 +35,9 @@ def _class_layer(name: str, spec) -> dict:
     elif mode == "owned_callback":
         validation = "CONTROLLED_CALLBACK_ADAPTER"
     elif spec.adapter:
-        validation = "OWNED_FIXTURE_ADAPTER"
+        validation = "RESEARCHER_OWNED_RESOURCE_REQUIRED"
     else:
-        validation = "FIXTURE_REQUIRED_NO_EXECUTOR"
+        validation = "NO_LIVE_VALIDATOR"
 
     # An adapter or fixture contract is not sufficient for report-grade proof.
     # Proof capability is deliberately conservative and requires a dedicated
@@ -49,24 +49,16 @@ def _class_layer(name: str, spec) -> dict:
         "class": name,
         "hypothesis_coverage": "CLASS_REGISTERED",
         "validation_coverage": validation,
-        "synthetic_fixture_contract": "REGISTERED" if mode in {
-            "owned_fixture", "owned_browser_fixture", "isolated_protocol_fixture",
-            "owned_callback", "bounded_live_signal", "signal_only"
-        } else "NOT_REGISTERED",
         "live_vulnerability_proof": proof,
         "report_grade_proof_count": 0,
         "required_evidence": list(spec.evidence),
         "coverage_warning": (
-            "Infrastructure and fixture contract coverage do not establish a vulnerability "
-            "on a bounty target."
+            "Only independently reproducible live-target impact evidence qualifies as a finding."
         ),
     }
 
 
-def build_coverage_assessment(*, fixture_status: str = "NOT_RUN",
-                              fixture_tested: int = 0,
-                              fixture_passed: int = 0,
-                              browser_status: str = "NOT_RUN",
+def build_coverage_assessment(*, browser_status: str = "NOT_RUN",
                               storage_ready: bool | None = None) -> dict:
     """Return auditable coverage layers without conflating self-tests and findings."""
     classes = {name: _class_layer(name, spec) for name, spec in CLASS_SPECS.items()}
@@ -80,20 +72,11 @@ def build_coverage_assessment(*, fixture_status: str = "NOT_RUN",
         else "UNAVAILABLE" if storage_ready is False
         else "NOT_CHECKED"
     )
-    contract_total = max(0, int(fixture_tested))
-    contract_passed = max(0, min(int(fixture_passed), contract_total))
     return {
         "schema_version": 1,
         "assessment_type": "CAPABILITY_COVERAGE_NOT_TARGET_FINDINGS",
         "infrastructure_coverage": {
             "components": infra,
-            "fixture_service": {
-                "status": fixture_status,
-                "contracts_tested": contract_total,
-                "contracts_passed": contract_passed,
-                "contract_pass_rate": (contract_passed / contract_total) if contract_total else None,
-                "counts_as_vulnerability_coverage": False,
-            },
         },
         "vulnerability_coverage": {
             "registered_classes": len(classes),
@@ -109,8 +92,7 @@ def build_coverage_assessment(*, fixture_status: str = "NOT_RUN",
             "classes": classes,
         },
         "interpretation": (
-            "A green worker, browser, DNS/TLS check, fixture service, or synthetic contract "
-            "suite proves infrastructure readiness only. Vulnerability coverage requires "
+             "A green worker, browser, DNS/TLS check proves infrastructure readiness only. Live vulnerability coverage requires 
             "class-specific execution against an authorized target or researcher-owned lab, "
             "independent evidence capture, reproducibility, demonstrated impact, and current "
             "scope/policy checks. This assessment does not establish a vulnerability or prove any target findings."
