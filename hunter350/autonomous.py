@@ -141,9 +141,61 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
         )
         tasks = prioritize_tasks(list(tasks) + adaptive_tasks, prior_leads)
+        # Spend remaining validation budget on adaptive hypotheses whose endpoints
+        # did not receive an active check in the first pass. This avoids blindly
+        # repeating probes while allowing the reasoning pass to advance untouched
+        # in-scope routes.
+        actively_checked = set()
+        for result_row in combined_live_results:
+            if not isinstance(result_row, dict):
+                continue
+            result_url = str(result_row.get("url") or result_row.get("target_url") or "")
+            result_status = str(result_row.get("status") or "")
+            if result_url and (
+                result_row.get("http_status") is not None
+                or result_status not in {
+                    "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "BLOCKED_SCOPE_RECHECK",
+                    "SKIPPED_NO_OWNED_FIXTURE", "OPENAPI_PATH_TEMPLATE",
+                }
+            ):
+                actively_checked.add(result_url)
+        adaptive_urls = {
+            str(task.get("endpoint") or "") for task in adaptive_tasks
+            if str(task.get("endpoint") or "") not in actively_checked
+        }
+        adaptive_validation = {
+            "status": "NO_UNCHECKED_ADAPTIVE_ENDPOINTS", "checks_run": 0, "results": [],
+        }
+        if adaptive_urls:
+            adaptive_observations = []
+            for observation in scan_result.get("observations", []):
+                manifest = observation.get("surface_manifest") or {}
+                filtered = [
+                    endpoint for endpoint in manifest.get("endpoints", [])
+                    if isinstance(endpoint, dict) and str(endpoint.get("url") or "") in adaptive_urls
+                ]
+                if filtered:
+                    adaptive_observations.append({
+                        **observation,
+                        "surface_manifest": {**manifest, "endpoints": filtered},
+                    })
+            if adaptive_observations:
+                adaptive_validation = run_autonomous_live_checks(
+                    selected,
+                    {"status": "ADAPTIVE_UNCHECKED_ENDPOINT_PASS", "scanned": [],
+                     "observations": adaptive_observations},
+                    max_checks=min(
+                        _bounded_int("HUNTER350_MAX_ADAPTIVE_CHECKS", 20, 1, 40),
+                        max(1, len(adaptive_urls)),
+                    ),
+                    delay=delay,
+                )
+                combined_live_results.extend(adaptive_validation.get("results", []))
+                live_requests += int(adaptive_validation.get("checks_run", 0) or 0)
         memory.record_checkpoint(handle, "VALIDATION_COMPLETED", {
             "live_checks": int(live_validation.get("checks_run", 0) or 0),
             "followup_checks": int(followup_validation.get("checks_run", 0) or 0),
+            "adaptive_checks": int(adaptive_validation.get("checks_run", 0) or 0),
             "adaptive_hypotheses": len(adaptive_tasks),
         })
         try:
@@ -276,6 +328,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "followup_validation_checks_run": followup_validation.get("checks_run", 0),
         "followup_validation_results": followup_validation.get("results", [])[:30],
         "live_validation_results": live_validation.get("results", [])[:50],
+        "adaptive_validation_status": adaptive_validation.get("status"),
+        "adaptive_validation_checks_run": adaptive_validation.get("checks_run", 0),
+        "adaptive_validation_results": adaptive_validation.get("results", [])[:30],
         "evidence_state_summary": evidence_summary,
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
