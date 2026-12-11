@@ -42,7 +42,8 @@ class AutonomousResearchEngineTests(unittest.TestCase):
         ]
         with patch("hunter350.engine.fetch_structured_scopes", return_value=raw), \
              patch("hunter350.engine.observe_url", return_value={"url":"https://allowed.example/","observations":[]}) as observe, \
-             patch("hunter350.engine.time.sleep"):
+             patch("hunter350.engine.time.sleep"), \\
+             patch("hunter350.engine.discover_surface", return_value={"endpoints": [], "requests": 1}):
             result=scan_program(self.program,max_assets=5)
         observe.assert_called_once_with("https://allowed.example/")
         self.assertEqual(result["scanned"],["https://allowed.example/"])
