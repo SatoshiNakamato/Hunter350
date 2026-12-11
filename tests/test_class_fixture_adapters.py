@@ -43,20 +43,21 @@ class ClassFixtureAdapterTests(unittest.TestCase):
         try:
             with patch.dict(os.environ, {}, clear=True):
                 os.environ["H350_CLASS_FIXTURE_URL"] = start_fixture_service()
-                result = run_class_fixture_suite(program_authorized=True, scope_rechecked=True)
+                result = run_class_fixture_suite()
             self.assertEqual(result["status"], "COMPLETED")
             self.assertEqual(result["mode"], "synthetic_contract_self_test")
             self.assertEqual(result["classes_tested"], sum(len(v) for v in FIXTURE_GROUPS.values()))
             self.assertEqual(result["classes_contracts_passed"], result["classes_tested"])
             self.assertEqual(result["reportable_findings"], 0)
             self.assertTrue(all(row["status"] == "FIXTURE_CONTRACT_PASSED" for row in result["results"]))
+            self.assertTrue(all(row["proof_status"] == "NOT_PROVEN" for row in result["results"]))
+            self.assertTrue(all(row["live_vulnerability_proof"] is False for row in result["results"]))
+            self.assertEqual(result["live_target_tests"], 0)
+            self.assertEqual(result["evidence_scope"], "INFRASTRUCTURE_CONTRACT_ONLY")
         finally:
             stop_fixture_service()
 
-    def test_fixture_suite_requires_authorization_context(self):
-        with patch.dict(os.environ, {"H350_CLASS_FIXTURE_URL": "http://127.0.0.1:8765"}):
-            result = run_class_fixture_suite(program_authorized=False, scope_rechecked=True)
-        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION_CONTEXT")
+
 
 
 if __name__ == "__main__":

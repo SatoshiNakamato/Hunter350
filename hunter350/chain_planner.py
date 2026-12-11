@@ -74,7 +74,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 "component_severities": severities,
                 "endpoints": [item["endpoint"] for item in group],
                 "status": (
-                    "AUTOMATIC_CHAIN_ADAPTER_AVAILABLE"
+                    "CHAIN_EXECUTOR_REGISTERED_COMPONENTS_UNPROVEN"
                     if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
                     else "AUTOMATIC_COMPONENT_VALIDATION_ONLY"
                 ),
@@ -99,12 +99,13 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                     "Program severity rubric applied to the demonstrated combined impact",
                 ],
                 "execution": (
-                    "AUTONOMOUS_SSRF_OPEN_REDIRECT_ADAPTER"
+                    "BOUNDED_SSRF_OPEN_REDIRECT_VALIDATOR_REGISTERED; component and dependency evidence remain unproven until captured"
                     if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
                     else "AUTONOMOUS_COMPONENT_ADAPTERS_RUN_INDEPENDENTLY; no generic chain proof is claimed"
                 ),
                 "unsupported_chain_reason": (
-                    None if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
+                    "The chain validator is registered, but this plan is not proof. It must capture a reproducible dependency and combined impact before severity or reportability can be raised."
+                    if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
                     else "No safe class-specific end-to-end adapter exists for this combination yet; component checks continue automatically and combined impact remains unproven."
                 ),
             })

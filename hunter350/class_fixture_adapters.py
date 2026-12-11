@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
-from .class_validators import CLASS_SPECS, qualify_class_evidence
+from .class_validators import CLASS_SPECS
 
 FIXTURE_PATH = "/__hunter350__/v1/validate"
 TIMEOUT_SECONDS = 5
@@ -78,8 +78,7 @@ def _request_fixture(base: str, vulnerability_class: str) -> dict:
     return result
 
 
-def run_class_fixture_suite(*, program_authorized: bool = False,
-                            scope_rechecked: bool = False) -> dict:
+def run_class_fixture_suite() -> dict:
     """Run all registered class cases against the configured local fixture service.
 
     The local lab must affirm researcher ownership, synthetic data, and repeatable
@@ -95,14 +94,6 @@ def run_class_fixture_suite(*, program_authorized: bool = False,
             "classes_tested": 0,
             "groups": list(FIXTURE_GROUPS),
         }
-    if not (program_authorized and scope_rechecked):
-        return {
-            "status": "BLOCKED_AUTHORIZATION_CONTEXT",
-            "fixture_only": True,
-            "reportable_findings": 0,
-            "classes_tested": 0,
-        }
-
     results = []
     for group, classes in FIXTURE_GROUPS.items():
         for kind in classes:
@@ -119,34 +110,40 @@ def run_class_fixture_suite(*, program_authorized: bool = False,
                     "results": results,
                 }
             evidence = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
-            # Fixture-only proof has separate labels and cannot be reused as live
-            # program evidence. It must still satisfy each class evidence contract.
-            proof = dict(evidence)
-            proof.update({
-                "scope_rechecked": True,
-                "program_authorized": True,
-                "researcher_owned_test_data": raw.get("researcher_owned_test_data") is True,
-                "reproducible": raw.get("reproducible") is True,
-                "evidence_artifact": str(raw.get("evidence_artifact") or ""),
-                "impact_statement": str(raw.get("impact_statement") or ""),
-            })
-            qualified = qualify_class_evidence(kind, proof)
+            # This is a schema/transport contract check only. The fixture service
+            # emits synthetic placeholder evidence and must never qualify a real
+            # vulnerability or satisfy a report evidence gate.
+            expected = set(CLASS_SPECS[kind].evidence)
+            contract_passed = (
+                raw.get("mode") == "synthetic_contract_self_test"
+                and raw.get("researcher_owned_test_data") is True
+                and raw.get("reproducible") is True
+                and set(evidence) == expected
+                and all(value is True for value in evidence.values())
+                and bool(str(raw.get("evidence_artifact") or "").strip())
+                and "no vulnerability" in str(raw.get("impact_statement") or "").lower()
+            )
             results.append({
                 "group": group,
                 "class": kind,
-                "status": "FIXTURE_CONTRACT_PASSED" if qualified.get("qualified") else raw.get("status", qualified.get("status", "NOT_PROVEN")),
-                "qualified": bool(qualified.get("qualified")),
-                "missing": qualified.get("missing", []),
+                "status": "FIXTURE_CONTRACT_PASSED" if contract_passed else "FIXTURE_CONTRACT_FAILED",
+                "contract_passed": contract_passed,
                 "fixture_only": True,
+                "live_target_tested": False,
+                "live_vulnerability_proof": False,
+                "proof_status": "NOT_PROVEN",
                 "reportable": False,
             })
     return {
         "status": "COMPLETED",
         "mode": "synthetic_contract_self_test",
+        "evidence_scope": "INFRASTRUCTURE_CONTRACT_ONLY",
         "fixture_only": True,
+        "live_target_tests": 0,
+        "live_vulnerability_proofs": 0,
         "reportable_findings": 0,
         "classes_tested": len(results),
-        "classes_contracts_passed": sum(row["qualified"] for row in results),
+        "classes_contracts_passed": sum(row["contract_passed"] for row in results),
         "results": results,
     }
 

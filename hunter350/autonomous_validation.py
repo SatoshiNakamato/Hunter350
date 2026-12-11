@@ -517,9 +517,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
         "class_coverage": coverage_catalog(),
-        "controlled_fixture_validation": run_class_fixture_suite(
-            program_authorized=True, scope_rechecked=True
-        ),
+        "controlled_fixture_validation": run_class_fixture_suite(),
         "limitations": {
             "injection": "SQL syntax canary is signal-only. SQLi, NoSQLi and command-injection proof require isolated class-specific fixtures.",
             "dom_xss": "No DOM execution proof adapter is enabled; isolated browser fixture required.",
