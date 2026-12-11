@@ -148,6 +148,8 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     child_env.pop("GEMINI_API_KEY", None)
     child_env.pop("GH_TOKEN", None)
     child_env.pop("GITHUB_TOKEN", None)
+    child_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
+    child_env["GIT_CONFIG_NOSYSTEM"] = "1"
     if use_github_token and os.getenv("GH_TOKEN"):
         child_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
     if extra_env:
@@ -248,6 +250,8 @@ def validate() -> int:
     info_attributes = ROOT / ".git" / "info" / "attributes"
     if info_attributes.exists() and info_attributes.read_text(encoding="utf-8").strip():
         raise MaintenanceError("Generated tests changed Git info attributes; refusing to publish.")
+    if (ROOT / ".gitattributes").exists():
+        raise MaintenanceError("Generated tests created a Git attributes file; refusing to publish.")
     status = _run(["git", "status", "--porcelain"])
     actual_paths = {line[3:] for line in status.splitlines() if len(line) >= 4}
     if actual_paths != set(changed):
