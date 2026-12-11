@@ -85,11 +85,15 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
         missing = [key for key in required if class_proof.get(key) is not True]
         class_gate = {"qualified": not missing, "status": "LEGACY_CLASS_PROOF", "missing": missing}
     else:
-        merged_proof = dict(class_proof)
+        merged_proof = dict(evidence)
+        merged_proof.update(class_proof)
+        merged_proof.setdefault("scope_rechecked", evidence.get("scope_confirmed") is True)
+        merged_proof.setdefault("program_authorized", evidence.get("policy_allows_test") is True)
+        merged_proof.setdefault("researcher_owned_test_data", evidence.get("researcher_controlled_data") is True)
         for key in ("scope_rechecked", "program_authorized", "researcher_owned_test_data",
                     "reproducible", "evidence_artifact", "impact_statement"):
             if key in package:
-                merged_proof.setdefault(key, package[key])
+                merged_proof[key] = package[key]
         class_gate = qualify_class_evidence(kind, merged_proof)
         missing = class_gate.get("missing", [])
     if gate.status == "BLOCKED":
