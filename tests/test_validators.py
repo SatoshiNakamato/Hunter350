@@ -49,6 +49,44 @@ class ValidatorTests(unittest.TestCase):
         self.assertFalse(result.reportable)
         self.assertEqual(result.status, "EVIDENCE_INCOMPLETE")
 
+    def test_advanced_class_proof_uses_policy_and_ownership_gate(self):
+        from hunter350.validators import validate_evidence_package
+        evidence = {
+            "scope_confirmed": True, "policy_allows_test": True, "reproducible": True,
+            "actual_security_failure": True, "demonstrated_impact": True,
+            "researcher_controlled_data": True, "alternative_explanations_checked": True,
+            "evidence_artifact": "fixture://sql-differential",
+            "impact_statement": "Synthetic fixture query behavior differed across baseline and canary.",
+            "reproduction_steps": "Run the controlled fixture test twice.",
+        }
+        proof = {
+            "controlled_fixture_differential": True,
+            "reproducible_query_effect": True,
+            "no_data_extraction": True,
+        }
+        result = validate_evidence_package({
+            "validator": "sql_injection", "impact_type": "sensitive_data_exposure",
+            "evidence": evidence, "class_proof": proof,
+        })
+        self.assertTrue(result.reportable)
+        self.assertEqual(result.status, "VALIDATED_FOR_MANUAL_REVIEW")
+
+    def test_advanced_class_rejects_missing_class_specific_proof(self):
+        from hunter350.validators import validate_evidence_package
+        evidence = {
+            "scope_confirmed": True, "policy_allows_test": True, "reproducible": True,
+            "actual_security_failure": True, "demonstrated_impact": True,
+            "researcher_controlled_data": True, "alternative_explanations_checked": True,
+            "evidence_artifact": "fixture://missing-proof",
+            "impact_statement": "Synthetic fixture only.",
+            "reproduction_steps": "Fixture reproduction steps.",
+        }
+        result = validate_evidence_package({
+            "validator": "sql_injection", "impact_type": "sensitive_data_exposure",
+            "evidence": evidence, "class_proof": {"controlled_fixture_differential": True},
+        })
+        self.assertFalse(result.reportable)
+
     def test_unknown_validator_rejected(self):
         with self.assertRaises(ValueError): validate_evidence_package({"validator":"unknown","evidence":{}})
 
