@@ -61,3 +61,46 @@ The pipeline rejects incomplete class proof, checks the impact gate, marks possi
 ## Manual-only submission
 
 Hunter350 has no automatic HackerOne submission action. Every PoC email is sent to Ineed2pnaga@gmail.com for your review. The recipient is fixed in the mail sender; no HackerOne submission endpoint is used. Reconfirm current policy and scope, reproduce the PoC, compare possible duplicates, and submit manually only if the evidence supports it.
+
+
+## Scheduled live validation coordinator
+
+The six-hour hunt can now dispatch up to five explicitly configured live validation plans after recon and Gemini triage. Add a GitHub Actions secret named `HUNTER350_VALIDATION_BATCH_JSON` containing a JSON object with a `plans` array. Keep actual account tokens in separate GitHub Actions secrets; each plan refers to token environment-variable names, never token values.
+
+Example shape (replace every placeholder with a researcher-owned synthetic resource and a current structured-scope reference):
+
+    {
+      "plans": [
+        {
+          "type": "api_exposure",
+          "plan": {
+            "program_handle": "your-program",
+            "scope_reference": "exact-current-scope-reference",
+            "target_url": "https://in-scope.example/api/private/{{resource_id}}",
+            "resource_id": "your-synthetic-resource-id",
+            "expected_synthetic_marker": "unique-marker-12345",
+            "owner_token_env": "H350_OWNER_TOKEN",
+            "researcher_owns_resource": true,
+            "resource_requires_auth": true
+          }
+        },
+        {
+          "type": "authorization",
+          "plan": {
+            "program_handle": "your-program",
+            "scope_url": "https://hackerone.com/your-program",
+            "scope_reference": "exact-current-scope-reference",
+            "target_url": "https://in-scope.example/api/items/{{resource_id_b}}",
+            "resource_id_b": "synthetic-resource-owned-by-account-b",
+            "expected_synthetic_marker": "unique-marker-67890",
+            "account_a_token_env": "H350_ACCOUNT_A_TOKEN",
+            "account_b_token_env": "H350_ACCOUNT_B_TOKEN",
+            "accounts_are_distinct_researcher_owned": true
+          }
+        }
+      ]
+    }
+
+Configure the referenced token environment variables as GitHub Actions secrets too. The coordinator caps each batch at five plans, accepts only the two implemented validator types, deletes its temporary plan files, and reports exception types without printing exception messages. Each validator independently fetches the current program policy and structured scope before contacting the target. Only reproducible evidence that passes the existing impact and class-proof gates can generate a PoC email.
+
+The batch is optional: without the secret, scheduled hunting still performs discovery, bounded reconnaissance, and hypothesis triage, but does not run live validation plans. The coordinator does not infer resource IDs, create accounts, or turn Gemini suggestions into test payloads. SSRF, injection, XSS, file-handling, and business-logic live validators are not implemented yet and are rejected by the coordinator rather than falsely reported as tested. No HackerOne submission is made.
