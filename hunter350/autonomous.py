@@ -15,6 +15,8 @@ from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
+from .adaptive_research import sanitize_validation_feedback
+from .evidence_pipeline import process_live_evidence_results
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -49,9 +51,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
 
     delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
     try:
+        memory.record_checkpoint(handle, "PROGRAM_STARTED", {
+            "sequence_number": sequence_number,
+            "discovered_programs": discovered_count,
+        })
         scan_result = scan_program(
             selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 20), delay=delay,
         )
+        memory.record_checkpoint(handle, "SURFACE_DISCOVERED", {
+            "scanned_assets": len(scan_result.get("scanned", [])),
+            "observations": len(scan_result.get("observations", [])),
+        })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
         if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             try:
@@ -71,6 +81,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "observations": list(scan_result.get("observations", []))
                 + list(followup_inventory.get("observations", [])),
         }
+        research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
         ai_result = analyze_surface(research_inventory)
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
         tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads)
@@ -89,6 +100,41 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         )
         retained_lead_count = 0
         combined_live_results = list(followup_validation.get("results", [])) + list(live_validation.get("results", []))
+        # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
+        # AI provider. It may revise hypotheses and remediation, never authorize probes.
+        feedback_inventory = {
+            **research_inventory,
+            "validation_feedback": sanitize_validation_feedback(combined_live_results),
+        }
+        feedback_ai_result = analyze_surface(feedback_inventory)
+        feedback_queue = build_validation_queue(selected, research_inventory, feedback_ai_result)
+        feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads)
+        known_endpoints = {
+            str(endpoint.get("url") or "")
+            for observation in research_inventory.get("observations", [])
+            for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", [])
+            if isinstance(endpoint, dict)
+        }
+        existing_task_keys = {(str(row.get("endpoint") or ""), str(row.get("class") or ""))
+                              for row in tasks if isinstance(row, dict)}
+        from .adaptive_research import select_feedback_tasks
+        adaptive_tasks = select_feedback_tasks(
+            feedback_tasks, known_endpoints=known_endpoints,
+            already_queued=existing_task_keys,
+            limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
+        )
+        tasks = prioritize_tasks(list(tasks) + adaptive_tasks, prior_leads)
+        memory.record_checkpoint(handle, "VALIDATION_COMPLETED", {
+            "live_checks": int(live_validation.get("checks_run", 0) or 0),
+            "followup_checks": int(followup_validation.get("checks_run", 0) or 0),
+            "adaptive_hypotheses": len(adaptive_tasks),
+        })
+        try:
+            evidence_report = process_live_evidence_results(combined_live_results, handle)
+        except Exception as evidence_exc:
+            evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
+                               "error_type": type(evidence_exc).__name__,
+                               "hackerone_submissions": 0}
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
@@ -170,12 +216,21 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     evidence_summary = summarize_evidence_states(combined_live_results)
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
                            len(scan_result.get("scanned", [])))
+    memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
+        "chain_plans": len(chain_plans),
+        "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+        "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
+    })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
         "sequence_number": sequence_number, "selected_program": handle,
         "policy_status": status, "scan_status": final_status,
         "target_requests": recon_requests + browser_requests + live_requests + int(followup_validation.get("checks_run", 0) or 0) + sum(int(row.get("checks_run", 0) or 0) for row in chain_execution.get("results", []) if isinstance(row, dict)),
-        "research_intelligence": {"prioritized_task_count": len(tasks), "top_tasks": tasks[:15], "evidence_summary": evidence_summary},
+        "research_intelligence": {"prioritized_task_count": len(tasks), "top_tasks": tasks[:15],
+                                   "adaptive_hypotheses": len(adaptive_tasks),
+                                   "feedback_ai_status": (feedback_ai_result or {}).get("status", "NOT_RUN"),
+                                   "evidence_summary": evidence_summary},
+        "evidence_report_gate": evidence_report,
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
         "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
         "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
@@ -248,6 +303,7 @@ def run_autonomous_hunt() -> int:
 
     cooldown_hours = _bounded_int("HUNTER350_PROGRAM_COOLDOWN_HOURS", 24, 1, 168)
     due = [p for p in programs if memory.program_due(str(p.get("handle") or ""), cooldown_hours)]
+    due = memory.rank_programs(due)
     if not due:
         memory.record_run("PROGRAM_COOLDOWN_NO_DUE_PROGRAMS", {
             "discovered_programs": len(programs), "cooldown_hours": cooldown_hours, "target_requests": 0,
