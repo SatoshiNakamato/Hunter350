@@ -57,6 +57,23 @@ class ResearchMemory:
             raise MemoryError("Research memory schema is invalid; refusing to overwrite it.")
         return state
 
+    def storage_status(self) -> dict:
+        """Report whether the configured state location is backed by writable storage."""
+        parent = self.path.parent
+        data_root = Path("/data")
+        requires_mount = self.path == data_root or data_root in self.path.parents
+        mount_active = data_root.is_mount() if requires_mount else None
+        parent_exists = parent.exists()
+        writable = parent_exists and os.access(parent, os.W_OK)
+        return {
+            "path": str(self.path),
+            "parent_exists": parent_exists,
+            "writable": writable,
+            "requires_data_mount": requires_mount,
+            "data_mount_active": mount_active,
+            "ready": bool(parent_exists and writable and (not requires_mount or mount_active)),
+        }
+
     def save(self):
         self.path.parent.mkdir(parents=True, exist_ok=True)
         fd, tmp = tempfile.mkstemp(prefix="research-", suffix=".tmp", dir=str(self.path.parent))
