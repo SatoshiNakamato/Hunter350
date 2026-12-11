@@ -70,6 +70,39 @@ class AutonomousTests(unittest.TestCase):
             self.assertEqual(run_autonomous_hunt(), 0)
             scan.assert_not_called()
 
+    def test_validation_queue_is_included_for_observed_gemini_hypothesis(self):
+        endpoint = "https://api.example.com/users"
+        result = {"status": "COMPLETED", "scanned": ["https://api.example.com/"],
+                  "observations": [{"scope_reference": "asset-1",
+                    "surface_manifest": {"requests": 1, "endpoints": [
+                      {"url": endpoint, "source": "javascript"}]}}]}
+        recommendation = {"priority": "P1", "class": "authorization",
+                          "confidence": "high", "endpoint": endpoint,
+                          "rationale": "Object route may require authorization review."}
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch("hunter350.autonomous.discover_programs", return_value=[self.program]),
+            patch("hunter350.autonomous.scan_program", return_value=result),
+            patch("hunter350.autonomous.analyze_surface", return_value={"status": "ANALYZED", "recommendations": [recommendation]}),
+            patch("hunter350.autonomous.send_program_digest") as email,
+        ):
+            self.assertEqual(run_autonomous_hunt(), 0)
+            body = email.call_args.args[0]
+            self.assertIn("CONTROLLED VALIDATION WORK QUEUE", body)
+            self.assertIn("MANUAL_CONTROLLED_VALIDATION_REQUIRED", body)
+
+    def test_program_cooldown_prevents_repeated_selection(self):
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch("hunter350.autonomous.discover_programs", return_value=[self.program]),
+            patch("hunter350.autonomous.scan_program", return_value={"status": "COMPLETED", "scanned": [], "observations": []}) as scan,
+            patch("hunter350.autonomous.analyze_surface", return_value={"status": "SKIPPED", "recommendations": []}),
+            patch("hunter350.autonomous.send_program_digest"),
+        ):
+            self.assertEqual(run_autonomous_hunt(), 0)
+            self.assertEqual(run_autonomous_hunt(), 0)
+            scan.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

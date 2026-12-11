@@ -1,0 +1,62 @@
+import unittest
+
+from hunter350.validation_engine import build_validation_queue, validate_task_binding
+
+
+class ValidationEngineTests(unittest.TestCase):
+    def setUp(self):
+        self.program = {
+            "handle": "demo",
+            "url": "https://hackerone.com/demo",
+            "policy": "Automated security testing is permitted within scope.",
+        }
+        self.scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/users",
+                "source": "javascript",
+            }]},
+        }]}
+        self.ai = {"recommendations": [{
+            "endpoint": "https://app.example.test/api/users",
+            "class": "authorization", "priority": "P1", "confidence": "medium",
+            "rationale": "Object route may need authorization review.",
+        }]}
+
+    def test_builds_manual_task_only_for_observed_endpoint(self):
+        queue = build_validation_queue(self.program, self.scan, self.ai)
+        self.assertEqual(queue["status"], "READY")
+        self.assertEqual(len(queue["tasks"]), 1)
+        task = queue["tasks"][0]
+        self.assertEqual(task["status"], "MANUAL_CONTROLLED_VALIDATION_REQUIRED")
+        self.assertEqual(task["evidence_status"], "NO_PROOF")
+        self.assertIn("two distinct researcher-owned accounts", task["validation_plan"])
+        self.assertNotIn("request", task["status"].lower())
+
+    def test_ai_cannot_invent_endpoint_or_class(self):
+        ai = {"recommendations": [
+            dict(self.ai["recommendations"][0], endpoint="https://outside.test/api"),
+            dict(self.ai["recommendations"][0], **{"class": "arbitrary_payload"}),
+        ]}
+        self.assertEqual(build_validation_queue(self.program, self.scan, ai)["tasks"], [])
+
+    def test_policy_unclear_blocks_queue(self):
+        program = dict(self.program, policy="Testing within scope is permitted.")
+        result = build_validation_queue(program, self.scan, self.ai)
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["tasks"], [])
+
+    def test_current_structured_scope_is_rechecked(self):
+        task = build_validation_queue(self.program, self.scan, self.ai)["tasks"][0]
+        scopes = [{"id": "asset-1", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example.test",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "reference": "asset-1",
+        }}]
+        self.assertTrue(validate_task_binding(task, self.program, scopes))
+        self.assertFalse(validate_task_binding(task, dict(self.program, policy="No automated testing."), scopes))
+        self.assertFalse(validate_task_binding(dict(task, scope_reference="wrong"), self.program, scopes))
+
+
+if __name__ == "__main__":
+    unittest.main()

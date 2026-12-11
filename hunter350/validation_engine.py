@@ -1,0 +1,117 @@
+"""Scope-bound validation work queue.
+
+This module converts recon/Gemini leads into deterministic researcher tasks. It
+never sends target traffic and never treats AI output as evidence or permission.
+"""
+from __future__ import annotations
+
+from urllib.parse import urlsplit
+
+from .policy import automation_policy_status
+from .scope import scope_asset_from_api, url_is_in_scope
+
+CLASS_GUIDANCE = {
+    "authorization": (
+        "Use two distinct researcher-owned accounts and a synthetic resource. "
+        "Compare owner access with the second account; never use another person's record."
+    ),
+    "authentication": (
+        "Use only researcher-owned accounts and sessions. Verify a session boundary "
+        "with a harmless authenticated/unauthenticated comparison."
+    ),
+    "ssrf": (
+        "Use only a researcher-controlled callback domain and unique correlation token. "
+        "Do not probe loopback, private networks, cloud metadata, or third-party services."
+    ),
+    "injection": (
+        "Use a controlled test fixture and inert canary. Do not execute commands, "
+        "alter records, extract data, or use destructive payloads."
+    ),
+    "xss": (
+        "Use an inert researcher-owned canary in a controlled browser context. "
+        "Reflection alone is not proof; do not access cookies, storage, or user data."
+    ),
+    "business_logic": (
+        "Use a program-approved sandbox, researcher-owned test accounts, and synthetic "
+        "value only. Do not move real funds or trigger irreversible actions."
+    ),
+    "file_handling": (
+        "Use a harmless researcher-created file in an approved test workflow. "
+        "Do not read server files, cloud metadata, or files belonging to others."
+    ),
+    "api_exposure": (
+        "Use only researcher-owned test data and documented, in-scope read-only routes. "
+        "Do not enumerate identifiers or access other users' data."
+    ),
+}
+
+def _known_endpoints(scan_result: dict) -> dict[str, dict]:
+    known = {}
+    for observation in scan_result.get("observations", []):
+        manifest = observation.get("surface_manifest") or {}
+        scope_ref = str(observation.get("scope_reference") or "")
+        for endpoint in manifest.get("endpoints", []):
+            url = str(endpoint.get("url") or "")
+            if url.startswith("https://") and scope_ref:
+                known[url] = {"scope_reference": scope_ref, "source": str(endpoint.get("source") or "recon")}
+    return known
+
+def build_validation_queue(program: dict, scan_result: dict,
+                           ai_result: dict | None = None, *, max_tasks: int = 20) -> dict:
+    """Build a bounded, scope-bound manual validation queue from observed URLs."""
+    policy_status = automation_policy_status(str(program.get("policy") or ""))
+    if policy_status != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_POLICY", "policy_status": policy_status, "tasks": []}
+    known = _known_endpoints(scan_result)
+    if not known:
+        return {"status": "EMPTY", "tasks": []}
+
+    tasks, seen = [], set()
+    recommendations = (ai_result or {}).get("recommendations", [])
+    for recommendation in recommendations:
+        if not isinstance(recommendation, dict):
+            continue
+        endpoint = str(recommendation.get("endpoint") or "")
+        kind = str(recommendation.get("class") or "").lower()
+        if endpoint not in known or kind not in CLASS_GUIDANCE:
+            continue
+        key = (endpoint, kind)
+        if key in seen:
+            continue
+        seen.add(key)
+        tasks.append({
+            "id": f"{kind}:{len(tasks)+1}",
+            "program": str(program.get("handle") or ""),
+            "program_url": str(program.get("url") or ""),
+            "endpoint": endpoint,
+            "scope_reference": known[endpoint]["scope_reference"],
+            "source": known[endpoint]["source"],
+            "class": kind,
+            "priority": recommendation.get("priority") if recommendation.get("priority") in {"P1", "P2"} else "P2",
+            "confidence": recommendation.get("confidence") if recommendation.get("confidence") in {"low", "medium", "high"} else "low",
+            "rationale": str(recommendation.get("rationale") or "")[:500],
+            "validation_plan": CLASS_GUIDANCE[kind],
+            "status": "MANUAL_CONTROLLED_VALIDATION_REQUIRED",
+            "evidence_status": "NO_PROOF",
+        })
+        if len(tasks) >= max(1, min(int(max_tasks), 20)):
+            break
+    return {"status": "READY" if tasks else "EMPTY", "tasks": tasks,
+            "note": "Tasks are hypotheses only. No candidate endpoint was requested and no vulnerability is confirmed."}
+
+def validate_task_binding(task: dict, program: dict, raw_scopes: list[dict]) -> bool:
+    """Re-check current structured scope immediately before a researcher acts."""
+    if not isinstance(task, dict) or not isinstance(program, dict):
+        return False
+    if str(task.get("program") or "") != str(program.get("handle") or ""):
+        return False
+    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
+        return False
+    target = str(task.get("endpoint") or "")
+    for raw in raw_scopes:
+        asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
+        if (asset and asset.eligible_for_submission and asset.eligible_for_bounty
+                and asset.scope_reference == str(task.get("scope_reference") or "")
+                and url_is_in_scope(target, asset)):
+            return True
+    return False

@@ -1,14 +1,24 @@
 """Impact-gated evidence ingestion, duplicate review, and chain reporting."""
 from __future__ import annotations
 import json
+import re
 from pathlib import Path
 from .alerts import send_detailed_report
 from .research_memory import ResearchMemory
 from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
+from .reporting import redact
 
 class EvidencePackageError(ValueError):
     pass
+
+_URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.I)
+
+def _safe_text(value, limit: int = 2000) -> str:
+    """Redact secrets and query values before any evidence reaches email."""
+    text = redact(str(value or ""))
+    text = _URL.sub(lambda match: match.group(0).split("?", 1)[0].split("#", 1)[0], text)
+    return text[:limit]
 
 def load_package(path: str) -> dict:
     try:
@@ -19,6 +29,8 @@ def load_package(path: str) -> dict:
         raise EvidencePackageError("Package must contain a packages array.")
     if not value["packages"]:
         raise EvidencePackageError("At least one evidence package is required.")
+    if len(value["packages"]) > 50:
+        raise EvidencePackageError("Evidence package exceeds the 50-finding processing limit.")
     return value
 
 def process_evidence_package(path: str) -> int:
@@ -26,6 +38,8 @@ def process_evidence_package(path: str) -> int:
     memory = ResearchMemory()
     validated, pending, duplicates = [], [], []
     for item in case["packages"]:
+        if not isinstance(item, dict):
+            raise EvidencePackageError("Every package entry must be an object.")
         result = validate_evidence_package(item)
         record = {
             "program": item.get("program"), "target": item.get("target"),
@@ -59,56 +73,57 @@ def process_evidence_package(path: str) -> int:
             "actual_security_failure": proof.get("actual_security_failure") is True,
             "demonstrated_impact": proof.get("demonstrated_impact") is True,
             "researcher_controlled_data": proof.get("researcher_controlled_data") is True,
-            "evidence_artifact": str(proof.get("evidence_artifact") or ""),
-            "impact_statement": str(proof.get("impact_statement") or ""),
-            "reproduction_steps": str(proof.get("reproduction_steps") or ""),
+            "evidence_artifact": _safe_text(proof.get("evidence_artifact")),
+            "impact_statement": _safe_text(proof.get("impact_statement")),
+            "reproduction_steps": _safe_text(proof.get("reproduction_steps")),
         })
     dependencies = case.get("dependencies", [])
+    if not isinstance(dependencies, list):
+        raise EvidencePackageError("dependencies must be an array.")
     chains = discover_chains(chain_findings, dependencies) if chain_findings else []
     memory.record_run("EVIDENCE_INGESTED", {
         "validated": len(validated), "pending": len(pending),
         "possible_duplicates": len(duplicates), "chains": len(chains),
     })
 
-    # Do not email weak leads. Validated packages get one consolidated PoC email.
+    # Do not email weak leads. Validated packages get one consolidated, redacted PoC email.
     if validated:
         lines = [
-            "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE",
-            "",
+            "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
             "Manual review only. No HackerOne report was submitted.",
             f"Validated packages: {len(validated)}",
             f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
-            f"Evidence-backed chains: {len(chains)}",
-            "",
+            f"Evidence-backed chains: {len(chains)}", "",
         ]
         for index, row in enumerate(validated, 1):
             item, result, dup = row["package"], row["result"], row["duplicate"]
+            proof = item["evidence"]
             lines += [
-                f"## {index}. {item.get('title') or result.validator}",
-                f"Program: {item.get('program')}",
-                f"Target: {item.get('target')}",
+                f"## {index}. {_safe_text(item.get('title') or result.validator, 180)}",
+                f"Program: {_safe_text(item.get('program'), 120)}",
+                f"Target: {_safe_text(item.get('target'), 500)}",
                 f"Validator: {result.validator}",
                 f"Impact class: {result.impact_type}",
                 f"Internal impact priority: {result.priority}/100 (not a CVSS or bounty prediction)",
                 f"Duplicate review: {dup['disposition']} ({dup['fingerprint']})",
-                f"Impact: {item['evidence']['impact_statement']}",
-                f"Evidence artifact: {item['evidence']['evidence_artifact']}",
+                f"Impact: {_safe_text(proof.get('impact_statement'))}",
+                f"Evidence artifact: {_safe_text(proof.get('evidence_artifact'))}",
                 "Reproduction steps:",
-                str(item["evidence"]["reproduction_steps"]),
+                _safe_text(proof.get("reproduction_steps")),
                 "",
             ]
         if chains:
             lines += ["## Demonstrated vulnerability chains"]
             for chain in chains:
                 lines.append(
-                    f"- {' → '.join(chain['finding_ids'])}: {chain['combined_impact']} "
+                    f"- {' → '.join(chain['finding_ids'])}: {_safe_text(chain['combined_impact'])} "
                     f"(priority {chain['priority_score']}/100)"
                 )
             lines.append("")
         lines += [
             "## Manual review",
             "Reconfirm current policy/scope, inspect raw evidence in your private working environment, compare possible duplicates, and submit manually if appropriate.",
-            "The email intentionally contains only evidence references and sanitized summaries; do not place credentials or real-user data in evidence packages.",
+            "Email content is redacted and excludes URL query values. Do not put credentials or real-user data in evidence packages.",
         ]
         send_detailed_report("\n".join(lines))
     print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
