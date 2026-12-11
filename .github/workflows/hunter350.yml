@@ -29,14 +29,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     env:
-      HACKERONE_USERNAME: \${{ secrets.HACKERONE_USERNAME }}
-      HACKERONE_API_TOKEN: \${{ secrets.HACKERONE_API_TOKEN }}
+      HACKERONE_USERNAME: ${{ secrets.HACKERONE_USERNAME }}
+      HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
       HACKERONE_MAX_PAGES: "5"
-      SMTP_HOST: \${{ secrets.SMTP_HOST }}
-      SMTP_PORT: \${{ secrets.SMTP_PORT || '587' }}
-      SMTP_USER: \${{ secrets.SMTP_USER }}
-      SMTP_APP_PASSWORD: \${{ secrets.SMTP_APP_PASSWORD }}
-      ALERT_TO: \${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+      ALERT_TO: ${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -47,11 +47,11 @@ jobs:
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Test SMTP configuration
-        if: \${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
         run: python -m hunter350 --test-email
       - name: Discover public bounty programs
-        if: \${{ (github.event_name == 'schedule' && github.event.schedule == '17 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
         run: python -m hunter350 --discover
       - name: Run bounded scope reconnaissance
-        if: \${{ (github.event_name == 'schedule' && github.event.schedule == '47 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan') }}
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '47 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan') }}
         run: python -m hunter350 --scan --scan-assets 12
