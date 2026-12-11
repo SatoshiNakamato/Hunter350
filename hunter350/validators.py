@@ -15,6 +15,8 @@ VALIDATOR_TYPES = {
     "xss": "Execution in the intended browser security context with a unique researcher-controlled canary.",
     "business_logic": "A demonstrated unauthorized state transition using test accounts and non-production value.",
     "authentication": "A reproducible authentication/session boundary failure using researcher-controlled accounts.",
+    "api_exposure": "Unauthenticated access to a private researcher-owned synthetic API resource.",
+    "file_handling": "A file access or processing boundary failure using a harmless researcher-created file in an approved test workflow.",
 }
 
 @dataclass(frozen=True)
@@ -44,6 +46,8 @@ def validation_checklist(kind: str) -> list[str]:
         "xss": ["Verify the canary executes in the relevant browser origin; distinguish inert reflection from execution."],
         "business_logic": ["Demonstrate the prohibited state transition in a sandbox/test workflow; do not move real funds or affect real users."],
         "authentication": ["Demonstrate the authentication/session failure using accounts and sessions owned by the researcher."],
+        "api_exposure": ["Compare anonymous access with owner access to a private synthetic resource; do not enumerate identifiers or read other users' data."],
+        "file_handling": ["Use only a harmless file created by the researcher in an approved test workflow; do not read server files or other users' files."],
     }
     return common + specific[kind]
 
@@ -67,6 +71,8 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
         "xss": ("browser_execution_verified", "researcher_canary", "expected_origin_verified"),
         "business_logic": ("unauthorized_transition_reproduced", "test_environment", "synthetic_value_only"),
         "authentication": ("session_boundary_failure_reproduced", "researcher_accounts", "session_evidence"),
+        "api_exposure": ("unauthenticated_resource_access", "owner_resource_marker_verified", "synthetic_resource"),
+        "file_handling": ("file_access_boundary_failure", "researcher_created_file", "approved_test_workflow"),
     }[kind]
     missing = [key for key in required if class_proof.get(key) is not True]
     if gate.status == "BLOCKED":

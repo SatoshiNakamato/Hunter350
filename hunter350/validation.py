@@ -30,6 +30,11 @@ class ValidationError(ValueError):
     pass
 
 
+def _asset_allows_automation(instruction: str) -> bool:
+    status = automation_policy_status(str(instruction or ""))
+    return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -62,12 +67,14 @@ def load_plan(path: str) -> dict:
     return plan
 
 
-def _request_once(url: str, token: str) -> dict:
-    request = Request(url, method="GET", headers={
-        "User-Agent": "Hunter-350/2.0 (authorized synthetic-account validation)",
+def _request_once(url: str, token: str | None) -> dict:
+    headers = {
+        "User-Agent": "Hunter-350/2.1 (authorized synthetic-resource validation)",
         "Accept": "application/json, text/plain;q=0.9",
-        "Authorization": f"Bearer {token}",
-    })
+    }
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    request = Request(url, method="GET", headers=headers)
     opener = build_opener(_NoRedirect)
     try:
         with opener.open(request, timeout=10) as response:
@@ -131,6 +138,112 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str) -> dic
     }
 
 
+
+def anonymous_access_check(url: str, owner_token: str, marker: str) -> dict:
+    """Compare anonymous access with owner access to one synthetic private resource."""
+    if not owner_token or not MARKER.fullmatch(marker):
+        raise ValidationError("A researcher-owned resource token and valid marker are required.")
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
+    pairs = []
+    for _ in range(2):
+        anonymous = _request_once(url, None)
+        owner = _request_once(url, owner_token)
+        anonymous["marker_present"] = marker in anonymous.pop("_body")
+        owner["marker_present"] = marker in owner.pop("_body")
+        pairs.append({"anonymous": anonymous, "owner": owner})
+    confirmed = all(
+        200 <= p["anonymous"]["status"] < 300 and p["anonymous"]["marker_present"]
+        and 200 <= p["owner"]["status"] < 300 and p["owner"]["marker_present"]
+        for p in pairs
+    )
+    return {"status": "CONFIRMED_UNAUTHENTICATED_SYNTHETIC_RESOURCE_ACCESS" if confirmed else "NOT_CONFIRMED",
+            "pairs": pairs, "request_count": 4, "reproducible": confirmed,
+            "response_bodies_retained": False}
+
+
+def load_auth_plan(path: str) -> dict:
+    try:
+        plan = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValidationError(f"Cannot read authentication validation plan: {type(exc).__name__}") from exc
+    if not isinstance(plan, dict):
+        raise ValidationError("Authentication validation plan must be a JSON object.")
+    for key in ("program_handle", "scope_reference", "target_url", "resource_id",
+                "expected_synthetic_marker", "owner_token_env"):
+        if not isinstance(plan.get(key), str) or not plan[key].strip():
+            raise ValidationError(f"Missing required plan field: {key}")
+    if not ENV_NAME.fullmatch(plan["owner_token_env"]) or "{{resource_id}}" not in plan["target_url"]:
+        raise ValidationError("Invalid owner token variable or missing resource placeholder.")
+    if plan.get("researcher_owns_resource") is not True or plan.get("resource_requires_auth") is not True:
+        raise ValidationError("Plan must confirm a researcher-owned private synthetic resource.")
+    if not MARKER.fullmatch(plan["expected_synthetic_marker"]):
+        raise ValidationError("Synthetic marker must be 8–160 safe characters.")
+    return plan
+
+
+def run_auth_plan(path: str) -> int:
+    plan = load_auth_plan(path)
+    programs = discover_programs(max_pages=10, page_size=100)
+    program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
+    if not program or not program.get("policy", "").strip() or automation_policy_status(program["policy"]) != "AUTOMATION_ALLOWED":
+        raise ValidationError("Current public program policy does not explicitly permit automated testing; no target contacted.")
+    target = plan["target_url"].replace("{{resource_id}}", quote(plan["resource_id"], safe=""))
+    matched = False
+    for raw in fetch_structured_scopes(plan["program_handle"]):
+        asset = scope_asset_from_api(raw, plan["program_handle"])
+        if asset and asset.eligible_for_submission and asset.eligible_for_bounty and _asset_allows_automation(asset.instruction) and asset.scope_reference == plan["scope_reference"] and url_is_in_scope(target, asset):
+            matched = True
+            break
+    if not matched:
+        raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+    owner_token = os.getenv(plan["owner_token_env"], "")
+    result = anonymous_access_check(target, owner_token, plan["expected_synthetic_marker"])
+    confirmed = result["reproducible"]
+    latest = result["pairs"][-1]
+    package = {"packages": [{
+        "title": "Unauthenticated access to researcher-owned synthetic API resource",
+        "program": program["handle"], "target": target,
+        "root_cause": "unauthenticated-api-resource-access",
+        "validator": "api_exposure", "impact_type": "sensitive_data_exposure",
+        "evidence": {
+            "scope_confirmed": True, "policy_allows_test": True,
+            "reproducible": confirmed, "actual_security_failure": confirmed,
+            "demonstrated_impact": confirmed, "researcher_controlled_data": True,
+            "alternative_explanations_checked": confirmed,
+            "evidence_artifact": (
+                f"4 read-only GETs; anonymous-status={latest['anonymous']['status']}; "
+                f"owner-status={latest['owner']['status']}; "
+                f"anonymous-marker={latest['anonymous']['marker_present']}; "
+                f"owner-marker={latest['owner']['marker_present']}; "
+                f"anonymous-sha256={latest['anonymous']['body_sha256']}; "
+                f"owner-sha256={latest['owner']['body_sha256']}"
+            ),
+            "impact_statement": (
+                "An unauthenticated request repeatedly retrieved a unique marker from a private "
+                "researcher-owned synthetic resource." if confirmed else
+                "The repeated anonymous comparison did not demonstrate unauthenticated access."
+            ),
+            "reproduction_steps": (
+                "Create a private synthetic resource; verify its unique marker as owner; "
+                "request the exact resource twice without Authorization; compare status and marker presence."
+            ),
+        },
+        "class_proof": {
+            "unauthenticated_resource_access": confirmed,
+            "owner_resource_marker_verified": latest["owner"]["marker_present"],
+            "synthetic_resource": True,
+        },
+    }], "dependencies": []}
+    from .evidence_pipeline import process_evidence_package
+    with __import__("tempfile").NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+        json.dump(package, handle)
+        handle.flush()
+        process_evidence_package(handle.name)
+    print(f"Read-only authentication check: {result['status']}; email occurs only if evidence passes the impact gate.")
+    return 0
+
 def run_validation_plan(path: str) -> int:
     return run_validation_plan_data(load_plan(path))
 
@@ -158,6 +271,7 @@ def run_validation_plan_data(plan: dict) -> int:
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
         if (asset and asset.eligible_for_submission and asset.eligible_for_bounty
+                and _asset_allows_automation(asset.instruction)
                 and asset.scope_reference == plan["scope_reference"]
                 and url_is_in_scope(target, asset)):
             assets.append(asset)
