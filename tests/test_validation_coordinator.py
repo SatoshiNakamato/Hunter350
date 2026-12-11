@@ -1,17 +1,25 @@
 import json
+import os
 import unittest
 from unittest.mock import patch
 
 from hunter350.validation_coordinator import (
     BatchConfigurationError, load_batch, run_validation_batch,
+    run_validation_batch_from_env,
 )
 
 
 class ValidationCoordinatorTests(unittest.TestCase):
-    def test_rejects_empty_or_invalid_configuration(self):
+    def test_rejects_empty_or_invalid_explicit_configuration(self):
         for raw in ("", "not-json", "{}", '{"plans":[]}'):
             with self.subTest(raw=raw), self.assertRaises(BatchConfigurationError):
                 load_batch(raw)
+
+    def test_missing_optional_env_configuration_is_a_successful_skip(self):
+        with patch.dict(os.environ, {}, clear=True), patch("builtins.print") as output:
+            self.assertEqual(run_validation_batch_from_env(), 0)
+        self.assertIn("Autonomous HackerOne discovery and scoped research are unaffected.",
+                      output.call_args.args[0])
 
     def test_rejects_unsupported_validator_instead_of_claiming_it_ran(self):
         raw = json.dumps({"plans": [{"type": "injection", "plan": {}}]})
