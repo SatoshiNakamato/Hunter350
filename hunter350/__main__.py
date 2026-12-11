@@ -1,12 +1,10 @@
-"""Hunter-350: read-only HackerOne program discovery and email digests."""
+"""Hunter-350: HackerOne discovery and manual-only vulnerability report email."""
 from __future__ import annotations
-
 import argparse
 import os
-
-from .alerts import send_detailed_report, send_program_digest, send_test_email\nfrom .reporting import build_report
+from .alerts import send_detailed_report, send_program_digest, send_test_email
 from .hackerone import discover_programs, format_digest
-
+from .reporting import build_report
 
 def run_discovery() -> int:
     try:
@@ -20,23 +18,28 @@ def run_discovery() -> int:
         send_program_digest(format_digest(programs))
         return 0
     except Exception as exc:
-        # Never expose credentials or request headers in workflow logs.
         print(f"Discovery blocked: {type(exc).__name__}: {exc}")
         return 1
 
-
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hunter-350 read-only HackerOne discovery")
+    parser = argparse.ArgumentParser(description="Hunter-350 HackerOne discovery and private report email")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
-                      help="Discover and email open public HackerOne bounty programs")
-    mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")\n    mode.add_argument("--report", metavar="JSON_PATH", help="Validate a finding/chain JSON file and email the detailed report; never submits it")
+                      help="Discover and email open public HackerOne programs")
+    mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
+    mode.add_argument("--report", metavar="JSON_PATH",
+                      help="Validate a detailed finding/chain JSON file and email it; never submits it")
     args = parser.parse_args()
     if args.test_email:
         send_test_email()
+    elif args.report:
+        try:
+            report = build_report(args.report)
+            send_detailed_report(report)
+        except Exception as exc:
+            raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
     else:
         raise SystemExit(run_discovery())
-
 
 if __name__ == "__main__":
     main()
