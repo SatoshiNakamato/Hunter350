@@ -252,7 +252,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     if not endpoints:
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
 
-    results, requests = [], 0\n    request_limit = MAX_REQUESTS
+    results, requests = [], 0
+    request_limit = MAX_REQUESTS
     redirector_candidates = []
     ssrf_candidates = []
     auth_fixture_attempted = False
