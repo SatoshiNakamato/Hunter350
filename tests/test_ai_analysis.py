@@ -76,14 +76,15 @@ class MultiProviderAnalysisTests(unittest.TestCase):
     def test_gemini_failure_falls_back_to_groq(self):
         groq_payload = {"choices": [{"message": {"content": json.dumps(self.recommendation())}}]}
         with patch("hunter350.ai_analysis.urlopen", side_effect=[
-            HTTPError("https://gemini.invalid", 429, "quota", {}, None),
+            HTTPError("https://gemini.invalid", 429, "quota", {"Retry-After": "0"}, None),
+            HTTPError("https://gemini.invalid", 429, "quota", {"Retry-After": "0"}, None),
             self.response(groq_payload),
-        ]) as request:
+        ]) as request, patch("hunter350.ai_analysis.time.sleep"):
             result = analyze_surface(self.sample(), api_key="gemini-test", groq_api_key="groq-test")
         self.assertEqual(result["status"], "ANALYZED")
         self.assertEqual(result["provider"], "groq")
         self.assertEqual(result["providers_attempted"], ["gemini", "groq"])
-        self.assertEqual(request.call_count, 2)
+        self.assertEqual(request.call_count, 3)
 
     def test_gemini_rate_limit_retries_then_falls_back_to_groq(self):
         groq_payload = {"choices": [{"message": {"content": json.dumps(self.recommendation())}}]}
