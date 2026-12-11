@@ -9,6 +9,8 @@ def package(kind):
       "xss":{"browser_execution_verified":True,"researcher_canary":True,"expected_origin_verified":True},
       "business_logic":{"unauthorized_transition_reproduced":True,"test_environment":True,"synthetic_value_only":True},
       "authentication":{"session_boundary_failure_reproduced":True,"researcher_accounts":True,"session_evidence":True},
+      "api_exposure":{"unauthenticated_resource_access":True,"owner_resource_marker_verified":True,"synthetic_resource":True},
+      "file_handling":{"file_access_boundary_failure":True,"researcher_created_file":True,"approved_test_workflow":True},
     }[kind]
     return {"validator":kind,"impact_type":"sensitive_data_exposure","class_proof":proof,"evidence":{
       "scope_confirmed":True,"policy_allows_test":True,"reproducible":True,
@@ -20,7 +22,7 @@ def package(kind):
 
 class ValidatorTests(unittest.TestCase):
     def test_each_registered_validator_accepts_complete_evidence(self):
-        for kind in ("authorization","ssrf","injection","xss","business_logic","authentication"):
+        for kind in ("authorization","ssrf","injection","xss","business_logic","authentication","api_exposure","file_handling"):
             with self.subTest(kind=kind):
                 self.assertTrue(validate_evidence_package(package(kind)).reportable)
     def test_incomplete_class_proof_does_not_validate(self):
