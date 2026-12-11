@@ -594,7 +594,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
         "checks_run": requests, "results": results[:request_limit],
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
-        "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
+        "adapters": ["cors_preflight", "reflected_input_canary", "isolated_browser_xss_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
         "class_coverage": coverage_catalog(),
         "limitations": {
@@ -607,7 +607,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "race_condition": "Concurrency and invariant testing is restricted to resettable synthetic fixtures.",
             "cache": "Cache poisoning/deception require isolated cache fixtures; no shared cache is modified.",
             "request_smuggling": "Protocol desynchronization is never attempted against live services; isolated protocol fixture required.",
-            "xss": "Reflection is detected, but script execution is not attempted against live users.",
+            "xss": "Reflected XSS is tested only after reflection, using two fresh credential-free browser contexts, a DOM-only canary, same-origin document navigation, and no external subresources or state changes. DOM XSS source-to-sink analysis remains fixture-required.",
             "template_injection": "An inert arithmetic expression canary is a signal only; no command or sensitive object access is attempted.",
             "business_logic": "Requires a researcher-owned sandbox and synthetic value; real transactions are never triggered.",
             "file_handling": "Requires a researcher-created harmless file and an explicitly approved test workflow.",
