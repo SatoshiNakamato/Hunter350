@@ -346,7 +346,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # A random inert marker is sent once; response content is inspected in memory
         # and never retained. Reflection alone is not XSS proof.
         for param in endpoint["query_parameter_names"][:2]:
-            if requests >= MAX_REQUESTS:
+            if requests >= request_limit:
                 break
             if not permitted(endpoint):
                 break
@@ -373,7 +373,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # discovered query parameter. No boolean extraction, time delay, stacked
         # query, write, or data retrieval is attempted. Server errors are signals,
         # never proof.
-        if endpoint["query_parameter_names"] and requests < MAX_REQUESTS:
+        if endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 parsed = urlsplit(url)
@@ -470,7 +470,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if (not auth_fixture_attempted and requests + 4 <= MAX_REQUESTS
+        if (not auth_fixture_attempted and requests + 4 <= request_limit
                 and any(h in {"authorization", "authentication", "api_exposure"} for h in endpoint["class_hints"])):
             if permitted(endpoint):
                 auth_result = _run_owned_auth_fixture(program, endpoint)
@@ -511,7 +511,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     return {
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
-        "checks_run": requests, "results": results[:MAX_REQUESTS],
+        "checks_run": requests, "results": results[:request_limit],
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
