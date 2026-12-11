@@ -223,14 +223,27 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     # anonymous isolated browser context, unique DOM-only marker, no cookies,
                     # storage, dialogs, forms, or external script/network payloads.
                     xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
+                    sensitive_parameter_names = {
+                        "token", "access_token", "refresh_token", "auth", "authorization",
+                        "code", "state", "session", "password", "signature", "nonce",
+                        "csrf", "email", "key", "secret",
+                    }
+                    stateful_path_terms = (
+                        "/logout", "/delete", "/remove", "/unsubscribe", "/purchase",
+                        "/checkout", "/transfer", "/activate", "/deactivate", "/revoke",
+                        "/reset", "/confirm", "/submit",
+                    )
                     candidate_rows = [
                         row for row in (observation.get("surface_manifest") or {}).get("endpoints", [])
                         if isinstance(row, dict)
                         and str(row.get("url") or "").startswith("https://")
                         and isinstance(row.get("query_parameter_names"), list)
-                        and row.get("query_parameter_names")
-                        and (not row.get("declared_methods")
-                             or any(str(method).upper() == "GET" for method in row.get("declared_methods", [])))
+                        and any(str(name).lower() not in sensitive_parameter_names
+                                for name in row.get("query_parameter_names", []))
+                        and isinstance(row.get("declared_methods"), list)
+                        and any(str(method).upper() == "GET" for method in row.get("declared_methods", []))
+                        and not any(term in urlsplit(str(row.get("url") or "")).path.lower()
+                                    for term in stateful_path_terms)
                     ]
                     candidate = next((row for row in candidate_rows
                                       if url_is_in_scope(str(row.get("url") or ""), asset)), None)
@@ -249,7 +262,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                             ]
                             assets = current_assets
                             base = str(candidate.get("url") or "")
-                            param = str(candidate["query_parameter_names"][0])[:80]
+                            param = next(
+                                str(name)[:80] for name in candidate["query_parameter_names"]
+                                if str(name).lower() not in sensitive_parameter_names
+                            )
                             parsed_base = urlsplit(base)
                             if (current_assets and url_is_in_scope(base, current_assets[0])
                                     and parsed_base.scheme == "https"
