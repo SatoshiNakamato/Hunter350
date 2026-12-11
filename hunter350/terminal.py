@@ -66,9 +66,11 @@ def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
     dns_a_code, dns_a = _run(["/usr/bin/dig", "+short", "A", host], timeout=5)
     dns_aaaa_code, dns_aaaa = _run(["/usr/bin/dig", "+short", "AAAA", host], timeout=5)
     # Only public addresses already resolved by the process resolver are retained.
+    pinned_ip = addresses[0]
+    connect_target = f"[{pinned_ip}]:443" if ":" in pinned_ip else f"{pinned_ip}:443"
     tls_code, tls_output = _run([
-        "/usr/bin/openssl", "s_client", "-connect", f"{host}:443",
-        "-servername", host, "-brief",
+        "/usr/bin/openssl", "s_client", "-connect", connect_target,
+        "-servername", host, "-verify_hostname", host, "-brief", "-verify_return_error",
     ])
     protocol = next((line.split(":", 1)[1].strip() for line in tls_output.splitlines()
                      if line.strip().startswith("Protocol version:")), None)
