@@ -47,7 +47,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
     try:
         scan_result = scan_program(
-            selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 5, 1, 5), delay=delay,
+            selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 20), delay=delay,
         )
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
         if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
@@ -65,7 +65,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         chain_queue = build_chain_validation_queue(tasks)
         live_validation = run_autonomous_live_checks(
             selected, scan_result,
-            max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 10, 1, 10),
+            max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
             delay=delay,
         )
     except Exception as exc:
@@ -112,10 +112,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "terminal_recon": [item.get("terminal_recon") for item in scan_result.get("observations", [])][:10],
         "live_validation_status": live_validation.get("status"),
         "live_validation_checks_run": live_requests,
-        "live_validation_results": live_validation.get("results", [])[:10],
+        "live_validation_results": live_validation.get("results", [])[:50],
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
-        "chain_test_execution": "Only independently proven findings may enter evidence-backed chain assessment; AI chain plans are hypotheses, not executed proof.",
+        "retained_leads": len(memory.open_leads(handle)),\n        "chain_test_execution": "Low, medium, high, critical, and unrated leads are retained for cross-endpoint chain investigation; plans remain hypotheses until the dependency and combined impact are reproduced.",
         "hackerone_submissions": 0,
     })
     print(
