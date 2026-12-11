@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.scope import ScopedAsset
-from hunter350.surface import _record, discover_surface
+from hunter350.surface import _javascript_signals, _record, discover_surface
 
 
 class SurfaceMappingTests(unittest.TestCase):
@@ -78,7 +78,23 @@ class SurfaceMappingTests(unittest.TestCase):
         self.assertEqual(result["endpoint_requests_made"], 0)
         self.assertEqual(result["openapi_documents"][0]["paths_discovered"], 2)
         users = next(row for row in result["endpoints"] if row["url"].endswith("/api/users"))
-        self.assertEqual(users["declared_methods"], ["GET", "POST"])
+        self.assertEqual(users["declared_methods"], ["GET", "POST"])\n        self.assertEqual(users["query_parameter_names"], ["account_id"])
+
+    def test_javascript_static_signals_redact_secret_values(self):
+        source = '''
+        const token = "super-secret-value-that-must-not-escape";
+        element.innerHTML = location.hash;
+        eval(userInput);
+        window.postMessage(payload, "*");
+        '''
+        signals = _javascript_signals(source, "https://app.example.test/assets/app.js")
+        kinds = {item["type"] for item in signals}
+        self.assertIn("possible_client_secret", kinds)
+        self.assertIn("dom_html_sink", kinds)
+        self.assertIn("dynamic_code_execution", kinds)
+        self.assertIn("wildcard_postmessage", kinds)
+        self.assertNotIn("super-secret-value-that-must-not-escape", repr(signals))
+        self.assertTrue(all(item["status"].startswith("STATIC_SIGNAL_ONLY") for item in signals))
 
     def test_no_network_when_seed_is_out_of_scope(self):
         with patch("hunter350.surface._fetch_text") as fetch:
