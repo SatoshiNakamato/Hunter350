@@ -148,6 +148,17 @@ def coverage_catalog() -> dict[str, dict[str, Any]]:
     typed_contracts = contract_catalog()
     for name, spec in CLASS_SPECS.items():
         ready, runtime_status = _adapter_runtime_status(spec.adapter, spec.mode)
+        if spec.mode == "approved_fixture":
+            try:
+                from .approved_fixture_validators import fixture_readiness
+                readiness = fixture_readiness()
+                ready = name in readiness.get("ready_classes", [])
+                runtime_status = (
+                    "APPROVED_CLASS_FIXTURE_CONFIGURED"
+                    if ready else readiness.get("blocked_classes", {}).get(name, "APPROVED_CLASS_FIXTURE_CONFIGURATION_MISSING")
+                )
+            except Exception:
+                ready, runtime_status = False, "APPROVED_CLASS_FIXTURE_READINESS_ERROR"
         catalog[name] = {
             "adapter": spec.adapter,
             "mode": spec.mode,
