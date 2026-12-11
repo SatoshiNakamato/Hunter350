@@ -292,7 +292,7 @@ def publish() -> int:
     body = (
         "## Automated maintenance proposal\n\n"
         + str(metadata.get("summary") or "Automated maintenance proposal") + "\n\n"
-        + "Changed files:\n" + "\n".join(f"- \`{p}\`" for p in changed)
+        + "Changed files:\n" + "\n".join(f"- `{p}`" for p in changed)
         + "\n\nPython compilation, the complete unittest suite, diff checks, and the changed-file allowlist passed before this PR was opened. "
         "The agent cannot modify workflows, permissions, secrets, protected security modules, or existing tests. "
         "No automatic merge or HackerOne submission is performed. Review the diff before merging."
