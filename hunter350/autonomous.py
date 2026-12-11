@@ -152,7 +152,8 @@ def run_autonomous_hunt() -> int:
     summary = {
         "discovered_programs": len(programs), "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
-        "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],\n        "target_requests": sum(row["target_requests"] for row in outcomes),
+        "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
+        "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
     }
     memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
