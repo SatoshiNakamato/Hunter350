@@ -198,6 +198,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             lines.extend([
                 f"## {index}. {_safe_text(package.get('title') or result.validator, 180)}",
                 f"Target: {_safe_text(package.get('target'), 500)}",
+                f"Parameter: {_safe_text(package.get('parameter_name') or 'not applicable', 120)}",
                 f"Class: {result.validator}",
                 f"Impact: {result.impact_type}",
                 f"Internal evidence priority: {result.priority}/100 (not a severity prediction)",
