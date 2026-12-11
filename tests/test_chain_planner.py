@@ -30,7 +30,7 @@ class ChainPlannerTests(unittest.TestCase):
         result = build_chain_validation_queue([
             task("a", "authorization"), task("b", "authentication", "high")
         ])
-        self.assertEqual(result["plans"][0]["status"], "AUTOMATIC_CHAIN_VALIDATION_QUEUED")
+        self.assertEqual(result["plans"][0]["status"], "AUTOMATIC_COMPONENT_VALIDATION_ONLY")
         self.assertEqual(result["plans"][0]["execution_adapter"], None)
         self.assertIn("no safe class-specific end-to-end adapter", result["plans"][0]["unsupported_chain_reason"])
         self.assertEqual(result["plans"][0]["severity_assessment"], "UNRATED_PENDING_COMBINED_IMPACT_EVIDENCE")
@@ -42,7 +42,7 @@ class ChainPlannerTests(unittest.TestCase):
         ])
         self.assertEqual(len(result["plans"]), 1)
         plan = result["plans"][0]
-        self.assertEqual(plan["status"], "AUTOMATIC_CHAIN_VALIDATION_QUEUED")
+        self.assertEqual(plan["status"], "AUTOMATIC_CHAIN_ADAPTER_AVAILABLE")
         self.assertEqual(plan["execution_adapter"], "ssrf_open_redirect_chain")
         self.assertEqual(plan["execution"], "AUTONOMOUS_SSRF_OPEN_REDIRECT_ADAPTER")
         self.assertIsNone(plan["unsupported_chain_reason"])
