@@ -74,14 +74,15 @@ def fixture_readiness() -> dict:
             "configured": bool(ready), "supported_classes": sorted(SUPPORTED_FIXTURES)}
 
 
-def _current_asset(program: dict, row: dict):
+def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = None):
     handle, policy = str(program.get("handle") or ""), str(program.get("policy") or "")
     if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
         return None, "PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED"
-    try:
-        raw_scopes = fetch_structured_scopes(handle)
-    except Exception:
-        return None, "STRUCTURED_SCOPE_REFRESH_FAILED"
+    if raw_scopes is None:
+        try:
+            raw_scopes = fetch_structured_scopes(handle)
+        except Exception:
+            return None, "STRUCTURED_SCOPE_REFRESH_FAILED"
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, handle)
         if (asset and asset.eligible_for_bounty and asset.eligible_for_submission
@@ -200,6 +201,12 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
                           "scope_reference": str(row.get("scope_reference") or "")})
     results, executed = [], set()
     max_checks = max(1, min(int(limit), 12))
+    try:
+        current_scopes = fetch_structured_scopes(handle)
+    except Exception:
+        return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
+                "results": [{"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}],
+                "readiness": readiness}
     for task in scheduled:
         kind = task["class"]
         if kind in executed or task["program"] != handle:
@@ -207,7 +214,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         row = mapping.get(kind)
         if not isinstance(row, dict):
             continue
-        asset, reason = _current_asset(program, row)
+        asset, reason = _current_asset(program, row, current_scopes)
         if not asset:
             results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
             executed.add(kind)
