@@ -119,9 +119,16 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         "",
         "**Impact boundaries / what was not tested:**",
     ]
+    lines += ["", "## 8. Demonstrated security impact",
+              safe_text(proof.get("impact_statement"), 3000)]
+    limits = _items(package.get("impact_boundaries") or proof.get("limitations"), 15)
+    if limits:
+        lines.extend(f"- {item}" for item in limits)
+    else:
+        lines.append("- Only the demonstrated researcher-controlled test case is claimed; broader impact is not inferred.")
     chain = package.get("chain_evidence") if isinstance(package.get("chain_evidence"), dict) else None
     if chain:
-        lines += ["", "## 8. Chained impact and dependency proof",
+        lines += ["", "## 9. Chained impact and dependency proof",
                   f"**Edge status:** {safe_text(chain.get('proof_status') or 'NOT_PROVEN', 100)}",
                   f"**Dependency demonstrated:** {'Yes' if chain.get('dependency_proven') is True else 'No'}",
                   safe_text(chain.get("dependency"), 2500),
@@ -137,14 +144,6 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
             safe_text(chain.get("combined_impact"), 2500),
             f"**Edge evidence:** {safe_text(chain.get('evidence_artifact'), 2200)}",
         ]
-    lines += ["", "## 9. Demonstrated security impact",
-              safe_text(proof.get("impact_statement"), 3000)]
-
-    limits = _items(package.get("impact_boundaries") or proof.get("limitations"), 15)
-    if limits:
-        lines.extend(f"- {item}" for item in limits)
-    else:
-        lines.append("- Only the demonstrated researcher-controlled test case is claimed; broader impact is not inferred.")
     lines += ["", "## 10. Captured technical evidence"]
     artifacts = package.get("artifacts") if isinstance(package.get("artifacts"), list) else []
     if artifacts:
