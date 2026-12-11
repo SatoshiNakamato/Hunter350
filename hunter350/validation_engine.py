@@ -76,7 +76,7 @@ def _known_endpoints(scan_result: dict) -> dict[str, dict]:
         for endpoint in manifest.get("endpoints", []):
             url = str(endpoint.get("url") or "")
             if url.startswith("https://") and scope_ref:
-                known[url] = {"scope_reference": scope_ref, "source": str(endpoint.get("source") or "recon")}
+                known[url] = {"scope_reference": scope_ref, "source": str(endpoint.get("source") or "recon"),\n                              "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else []}
     return known
 
 
@@ -129,6 +129,49 @@ def build_validation_queue(program: dict, scan_result: dict,
             "evidence_status": "NO_PROOF",
             "proof_status": "NOT_PROVEN",
         })
+        if len(tasks) >= max(1, min(int(max_tasks), 20)):
+            break
+
+    # Autonomous fallback: route and browser class hints are enough to enqueue
+    # research/fixture tasks even when an AI provider returns no recommendations.
+    # Unsupported classes remain explicitly fixture-required; no generic payload
+    # is sent merely because a hint exists.
+    for endpoint, row in known.items():
+        for raw_kind in row.get("class_hints", []):
+            kind = str(raw_kind or "").strip().lower()
+            if kind not in CLASS_REQUIREMENTS or (endpoint, kind) in seen:
+                continue
+            seen.add((endpoint, kind))
+            adapter = AUTOMATED_ADAPTERS.get(kind)
+            tasks.append({
+                "id": f"{kind}:{len(tasks)+1}",
+                "program": str(program.get("handle") or ""),
+                "program_url": str(program.get("url") or ""),
+                "endpoint": endpoint,
+                "scope_reference": row["scope_reference"],
+                "source": row["source"],
+                "class": kind,
+                "severity": "unrated",
+                "priority": "P2",
+                "confidence": "low",
+                "rationale": "Automatically inferred from discovered route/browser metadata; hypothesis only.",
+                "root_cause_hypothesis": "",
+                "impact_hypothesis": "",
+                "validation_steps": [],
+                "evidence_needed": list(CLASS_SPECS[kind].evidence),
+                "remediation": "",
+                "patch_example": "",
+                "regression_tests": [],
+                "safe_test_requirements": CLASS_REQUIREMENTS[kind],
+                "adapter": adapter,
+                "status": "AUTOMATED_ADAPTER_AVAILABLE" if adapter else "OWNED_SANDBOX_FIXTURE_REQUIRED",
+                "coverage_mode": CLASS_SPECS[kind].mode if kind in CLASS_SPECS else "unclassified",
+                "evidence_contract": list(CLASS_SPECS[kind].evidence) if kind in CLASS_SPECS else [],
+                "evidence_status": "NO_PROOF",
+                "proof_status": "NOT_PROVEN",
+            })
+            if len(tasks) >= max(1, min(int(max_tasks), 20)):
+                break
         if len(tasks) >= max(1, min(int(max_tasks), 20)):
             break
     return {
