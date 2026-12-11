@@ -23,6 +23,12 @@ class BrowserReconTests(unittest.TestCase):
             self.assertIsNone(_clean_url("http://app.example.test/api/users",
                                          "https://app.example.test/", [self.asset]))
 
+    def test_out_of_scope_hostname_is_rejected_before_dns_lookup(self):
+        with patch("hunter350.browser._public_host") as dns:
+            self.assertIsNone(_clean_url("https://outside.example/api/users",
+                                         "https://app.example.test/", [self.asset]))
+        dns.assert_not_called()
+
     def test_candidate_keeps_parameter_names_but_not_values(self):
         with patch("hunter350.browser._public_host", return_value=True):
             row = _candidate("https://app.example.test/api/users?id=private-value",
