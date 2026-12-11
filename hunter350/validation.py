@@ -230,6 +230,10 @@ def run_auth_plan(path: str) -> int:
             "This proves only the observed unauthenticated boundary failure on the supplied resource.",
         ],
         "remediation": "Enforce authentication and object-level authorization on every resource read. Deny by default, bind resource ownership to the authenticated principal, and ensure caches cannot serve private responses to anonymous callers. Add server-side authorization checks rather than relying on client-side route hiding.",
+        "request_examples": [
+            'Anonymous request: curl -i "$TARGET_URL" (no Authorization header).',
+            'Owner control: curl -i -H "Authorization: Bearer $H350_OWNER_TOKEN" "$TARGET_URL".',
+        ],
         "regression_tests": [
             "Anonymous GET to the private synthetic resource returns 401 or 403 and never contains the marker.",
             "Owner account can retrieve the resource.",
@@ -366,6 +370,10 @@ def run_validation_plan_data(plan: dict) -> int:
                 "The result demonstrates an authorization boundary failure for the tested object only.",
             ],
             "remediation": "Enforce object-level authorization on the server for every read and mutation. Derive the principal from the validated session, verify ownership or explicit sharing before resolving the object, and deny by default. Do not rely on opaque identifiers or frontend checks as authorization controls.",
+            "request_examples": [
+                'Account A: curl -i -H "Authorization: Bearer $H350_ACCOUNT_A_TOKEN" "$TARGET_URL".',
+                'Owner Account B control: curl -i -H "Authorization: Bearer $H350_ACCOUNT_B_TOKEN" "$TARGET_URL".',
+            ],
             "regression_tests": [
                 "Account B can retrieve its own synthetic object.",
                 "Account A receives 403 or a non-disclosing 404 for Account B's object unless explicit sharing is granted.",
