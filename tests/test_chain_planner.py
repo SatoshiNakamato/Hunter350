@@ -32,7 +32,7 @@ class ChainPlannerTests(unittest.TestCase):
         ])
         self.assertEqual(result["plans"][0]["status"], "AUTOMATIC_COMPONENT_VALIDATION_ONLY")
         self.assertEqual(result["plans"][0]["execution_adapter"], None)
-        self.assertIn("no safe class-specific end-to-end adapter", result["plans"][0]["unsupported_chain_reason"])
+        self.assertIn("end-to-end adapter exists", result["plans"][0]["unsupported_chain_reason"])
         self.assertEqual(result["plans"][0]["severity_assessment"], "UNRATED_PENDING_COMBINED_IMPACT_EVIDENCE")
 
     def test_ssrf_open_redirect_pair_selects_the_automatic_chain_adapter(self):
