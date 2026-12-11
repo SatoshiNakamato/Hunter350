@@ -49,15 +49,15 @@ def run_worker(
     os.environ["H350_CLASS_FIXTURE_URL"] = fixture_url
     print("Local class-fixture contract service ready at 127.0.0.1:8765; synthetic-only mode.", flush=True)
     try:
-        fixture_check = fixture_self_test_fn(program_authorized=True, scope_rechecked=True)
+        fixture_check = fixture_self_test_fn()
         tested = int(fixture_check.get("classes_tested", 0))
         passed = int(fixture_check.get("classes_contracts_passed", 0))
         reportable = int(fixture_check.get("reportable_findings", 0))
         mode = fixture_check.get("mode", "unknown")
         print(
-            f"Startup fixture self-test: status={fixture_check.get('status')} "
+            f"Startup fixture contract self-test: status={fixture_check.get('status')} "
             f"mode={mode} contracts={passed}/{tested} reportable={reportable}. "
-            "Synthetic contract testing only; not live vulnerability proof.",
+            "Infrastructure contract only; zero live target tests and zero vulnerability proofs.",
             flush=True,
         )
         if fixture_check.get("status") != "COMPLETED" or passed != tested or reportable != 0:
