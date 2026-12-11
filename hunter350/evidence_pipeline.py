@@ -8,6 +8,7 @@ from .research_memory import ResearchMemory
 from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
 from .reporting import redact
+from .poc_report import render_poc_report
 
 class EvidencePackageError(ValueError):
     pass
@@ -95,29 +96,10 @@ def process_evidence_package(path: str) -> int:
             f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
             f"Evidence-backed chains: {len(chains)}", "",
         ]
-        for index, row in enumerate(validated, 1):
+        for row in validated:
             item, result, dup = row["package"], row["result"], row["duplicate"]
-            proof = item["evidence"]
-            lines += [
-                f"## {index}. {_safe_text(item.get('title') or result.validator, 180)}",
-                f"Program: {_safe_text(item.get('program'), 120)}",
-                f"Target: {_safe_text(item.get('target'), 500)}",
-                f"Validator: {result.validator}",
-                f"Impact class: {result.impact_type}",
-                f"Internal impact priority: {result.priority}/100 (not a CVSS or bounty prediction)",
-                f"Duplicate review: {dup['disposition']} ({dup['fingerprint']})",
-                f"Root cause: {_safe_text(item.get('root_cause_explanation') or item.get('root_cause'), 1800)}",
-                f"Impact: {_safe_text(proof.get('impact_statement'))}",
-                f"Evidence artifact: {_safe_text(proof.get('evidence_artifact'))}",
-                "Reproduction steps:",
-                _safe_text(proof.get("reproduction_steps")),
-                "Remediation:",
-                _safe_text(item.get("remediation") or item.get("recommended_fix") or "Not supplied; researcher review required.", 1800),
-                "Regression tests:",
-                *([f"- {_safe_text(step, 500)}" for step in item.get("regression_tests", [])[:8]]
-                  if isinstance(item.get("regression_tests"), list) else ["- Not supplied; add a regression test before considering the issue fixed."]),
-                "",
-            ]
+            program_url = f"https://hackerone.com/{str(item.get('program') or '').strip()}"
+            lines.extend([render_poc_report(item, result, dup, program_url=program_url), "", "---", ""])
         if chains:
             lines += ["## Demonstrated vulnerability chains"]
             for chain in chains:
@@ -193,24 +175,9 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             f"Incomplete or unbound packages withheld: {pending}",
             "",
         ]
-        for index, (package, result, duplicate) in enumerate(validated, 1):
-            proof = package.get("evidence") or {}
-            lines.extend([
-                f"## {index}. {_safe_text(package.get('title') or result.validator, 180)}",
-                f"Target: {_safe_text(package.get('target'), 500)}",
-                f"Class: {result.validator}",
-                f"Impact: {result.impact_type}",
-                f"Internal evidence priority: {result.priority}/100 (not a severity prediction)",
-                f"Duplicate review: {duplicate['disposition']} ({duplicate['fingerprint']})",
-                f"Root cause: {_safe_text(package.get('root_cause_explanation') or package.get('root_cause'), 1600)}",
-                f"Demonstrated impact: {_safe_text(proof.get('impact_statement'), 1600)}",
-                f"Evidence artifact: {_safe_text(proof.get('evidence_artifact'), 1600)}",
-                "Reproduction steps:",
-                _safe_text(proof.get("reproduction_steps"), 1800),
-                "Remediation:",
-                _safe_text(package.get("remediation") or package.get("recommended_fix"), 1600),
-                "",
-            ])
+        for package, result, duplicate in validated:
+            program_url = f"https://hackerone.com/{str(program_handle or '').strip()}"
+            lines.extend([render_poc_report(package, result, duplicate, program_url=program_url), "", "---", ""])
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
         send_detailed_report("\n".join(lines))
     return {"validated": len(validated), "pending": pending,
