@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import secrets
 import tempfile
 import time
@@ -121,6 +122,23 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     return rows
 
 
+def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
+    """Match a concrete synthetic-resource URL to an observed OpenAPI path template."""
+    resolved = urlsplit(resolved_url)
+    inventory = urlsplit(inventory_url)
+    if (resolved.scheme != "https" or inventory.scheme != "https"
+            or resolved.hostname != inventory.hostname
+            or resolved.port not in (None, 443) or inventory.port not in (None, 443)
+            or resolved.username or resolved.password or inventory.username or inventory.password):
+        return False
+    segments = inventory.path.split("/")
+    pattern = "/".join(
+        r"[^/]+" if segment.startswith("{") and segment.endswith("}") else re.escape(segment)
+        for segment in segments
+    )
+    return bool(re.fullmatch(pattern, resolved.path))
+
+
 def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     """Use researcher-owned synthetic fixture secrets when supplied; never invent records."""
     resource_id = os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
@@ -137,7 +155,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         if "{{resource_id_b}}" not in template:
             return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
         resolved = template.replace("{{resource_id_b}}", quote(resource_id, safe=""))
-        if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
+        if not _matches_inventory_endpoint(resolved, endpoint["url"]):
             return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
         plan = {
             "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
