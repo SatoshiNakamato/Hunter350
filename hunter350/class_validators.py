@@ -8,6 +8,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import os
 
 
 @dataclass(frozen=True)
@@ -96,10 +97,39 @@ CLASS_SPECS: dict[str, ClassSpec] = {
 }
 
 
+def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
+    """Describe actual adapter/config availability without exposing secret values."""
+    if not adapter:
+        return False, "FIXTURE_OR_PROTOCOL_IMPLEMENTATION_REQUIRED"
+    if mode == "signal_only":
+        return True, "SIGNAL_ONLY_NOT_REPORT_PROOF"
+    if mode == "owned_fixture":
+        configured = bool(
+            os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
+            and os.getenv("H350_SYNTHETIC_MARKER", "").strip()
+            and os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
+            and (
+                (os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
+                 and os.getenv("H350_ACCOUNT_B_TOKEN", "").strip())
+                or os.getenv("H350_OWNER_TOKEN", "").strip()
+            )
+        )
+        return configured, "OWNED_FIXTURE_CONFIGURED" if configured else "OWNED_FIXTURE_CONFIGURATION_MISSING"
+    if mode == "owned_callback":
+        configured = bool(
+            os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
+            and os.getenv("H350_SSRF_VERIFIER_URL_TEMPLATE", "").strip()
+        )
+        return configured, "OWNED_CALLBACK_CONFIGURED" if configured else "OWNED_CALLBACK_CONFIGURATION_MISSING"
+    return True, "BOUNDED_CHECK_NOT_REPORT_PROOF"
+
+
 def coverage_catalog() -> dict[str, dict[str, Any]]:
-    """Return machine-readable current support without overstating proof."""
-    return {
-        name: {
+    """Return machine-readable implementation and runtime readiness separately."""
+    catalog = {}
+    for name, spec in CLASS_SPECS.items():
+        ready, runtime_status = _adapter_runtime_status(spec.adapter, spec.mode)
+        catalog[name] = {
             "adapter": spec.adapter,
             "mode": spec.mode,
             "status": (
@@ -108,11 +138,12 @@ def coverage_catalog() -> dict[str, dict[str, Any]]:
                 else "AUTOMATED_OWNED_FIXTURE" if spec.adapter
                 else "NOT_YET_AUTOMATED_FIXTURE_REQUIRED"
             ),
+            "runtime_ready": ready,
+            "runtime_status": runtime_status,
             "required_evidence": list(spec.evidence),
             "prohibited_evidence_methods": list(spec.forbidden),
         }
-        for name, spec in CLASS_SPECS.items()
-    }
+    return catalog
 
 
 def qualify_class_evidence(vulnerability_class: str, evidence: dict) -> dict:
