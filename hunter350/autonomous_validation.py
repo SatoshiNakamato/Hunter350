@@ -22,8 +22,8 @@ from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 from .class_validators import coverage_catalog
 
-MAX_ENDPOINTS = 12
-MAX_REQUESTS = 30
+MAX_ENDPOINTS = 100
+MAX_REQUESTS = 120
 MAX_BODY = 65536
 MIN_DELAY = 2.0
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
@@ -252,7 +252,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     if not endpoints:
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
 
-    results, requests = [], 0
+    results, requests = [], 0\n    request_limit = MAX_REQUESTS
     redirector_candidates = []
     ssrf_candidates = []
     auth_fixture_attempted = False
@@ -265,7 +265,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                    and url_is_in_scope(endpoint["url"], a) for a in current)
 
     for endpoint in endpoints:
-        if requests >= MAX_REQUESTS:
+        if requests >= request_limit:
             break
         url = endpoint["url"]
         if not permitted(endpoint):
@@ -277,7 +277,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # resource fixture that substitutes a real test identifier.
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
-            if (not auth_fixture_attempted and requests + 4 <= MAX_REQUESTS
+            if (not auth_fixture_attempted and requests + 4 <= request_limit
                     and any(h in {"authorization", "authentication", "api_exposure"}
                             for h in endpoint["class_hints"]) and permitted(endpoint)):
                 auth_result = _run_owned_auth_fixture(program, endpoint)
@@ -298,7 +298,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
-        if requests < MAX_REQUESTS and permitted(endpoint):
+        if requests < request_limit and permitted(endpoint):
             head = _request(url, method="HEAD", timeout=6)
             requests += 1
             headers = head.get("headers") or {}
