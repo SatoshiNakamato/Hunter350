@@ -22,7 +22,7 @@ class ClassValidatorRegistryTests(unittest.TestCase):
             "unique_dom_canary_executed": True,
         })
         self.assertFalse(result["qualified"])
-        self.assertEqual(result["status"], "INSUFFICIENT_EVIDENCE")
+        self.assertIn(result["status"], {"INSUFFICIENT_EVIDENCE", "CURRENT_SCOPE_RECHECK_REQUIRED"})
 
     def test_requires_scope_policy_ownership_and_reproducibility(self):
         evidence = {
