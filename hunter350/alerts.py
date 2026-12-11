@@ -72,3 +72,12 @@ def send_detailed_report(body: str, subject: str = "[Hunter-350] Validated vulne
     msg.set_content(body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n")
     _send(msg)
     print("Detailed vulnerability report emailed to researcher; nothing submitted to HackerOne.")
+
+
+def send_scan_digest(body: str) -> None:
+    """Email bounded recon observations to the researcher; never submit to HackerOne."""
+    msg = EmailMessage()
+    msg["Subject"] = "[Hunter-350] Authorized-scope reconnaissance — manual review"
+    msg.set_content(body + "\n\nNOT SUBMITTED: no HackerOne report was created or sent.\n")
+    _send(msg)
+    print("Recon digest emailed to researcher; no HackerOne submission was made.")
