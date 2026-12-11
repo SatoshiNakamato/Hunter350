@@ -8,10 +8,12 @@
 4. Re-fetch current structured scope and enforce submission/bounty eligibility plus asset-specific restrictions.
 5. Require explicit program-level automated-testing permission for active validation. Scanner-rate limits alone authorize reconnaissance only. An asset instruction can narrow, never broaden, program permission.
 6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
-7. Send sanitized inventory and redacted code indicators to Gemini/Groq for vulnerability hypotheses and remediation guidance.
-8. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
-9. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
-10. Continue to the next due program automatically. Hunter350 never submits reports to HackerOne.
+7. Run a restricted command-line toolkit inside the worker container for DNS and TLS metadata, using fixed `dig` and `openssl s_client` commands with no shell and no AI-generated commands.
+8. Launch a headless Chromium browser to render up to two discovered scoped pages per program. The browser inventories rendered routes, forms, input names/types, XHR/fetch endpoints and console-error hashes. It does not submit forms or allow write methods.
+9. Send sanitized inventory, browser-discovered endpoints and redacted code indicators to Gemini/Groq for vulnerability hypotheses and remediation guidance.
+10. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
+11. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
+12. Continue to the next due program automatically. Hunter350 never submits reports to HackerOne.
 
 ## Automated validation coverage
 
@@ -28,9 +30,15 @@ The worker can automatically perform:
 
 Recon inventories OpenAPI methods and HTML form methods. Generic GET canaries are not sent to known write-only routes; the GraphQL adapter is the exception and sends only its read-only query.
 
+## Browser and terminal isolation
+
+The terminal runs inside the worker's own Linux container. It is not an unrestricted shell exposed to AI-generated commands: only fixed DNS and TLS commands are accepted, with bounded time/output, no shell, and public-IP checks. Chromium runs headless in the same container with a fresh anonymous context per program. Requests are intercepted and limited to HTTPS, safe methods, current structured scope, and pinned public DNS addresses. Out-of-scope hosts, private/loopback/link-local destinations, downloads, WebSockets, service workers, and write methods are blocked. Form values, cookies, local storage values, response bodies and page contents are not persisted. The browser does not log in or submit forms.
+
+No separate user-managed sandbox workflow is required for ordinary browsing and reconnaissance. Controlled test fixtures are still necessary when a vulnerability class requires test identities, records, uploads, transactions or callback verification. Those fixtures are test data/resources, not a separate Hunter350 workflow.
+
 ## What is not universally automated
 
-A public bounty program does not provide a universal sandbox or test account. The following require class-specific, researcher-owned fixtures before Hunter350 can prove them safely:
+A public bounty program does not provide a universal sandbox or test account. The browser and terminal expand live-target coverage, but do not remove the need for class-specific proof. The following require controlled test identities/resources or a specialized proof engine before Hunter350 can prove them safely:
 - Business-logic state transitions and payment/transaction workflows.
 - File upload, processing, and retrieval boundary failures.
 - Browser-executed XSS proof in a controlled browser context.
@@ -60,6 +68,7 @@ Optional queue controls:
 - HUNTER350_PROGRAM_COOLDOWN_HOURS (default 24, range 1–168).
 - HUNTER350_WORKER_INTERVAL_SECONDS (default 3600, range 60–86400).
 - HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_REQUEST_DELAY.
+- HUNTER350_BROWSER_ENABLED (default true) and HUNTER350_BROWSER_MAX_PAGES (default 2, max 2).
 
 Optional researcher-owned authorization fixture:
 - H350_SYNTHETIC_RESOURCE_ID
