@@ -12,7 +12,7 @@ import secrets
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode, urlsplit, urlunsplit, parse_qsl
+from urllib.parse import quote, urlencode, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .engine import probe_cors
@@ -159,7 +159,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict) -> dict | None:
     if not candidates:
         return None
     param = candidates[0]
-    target_template = endpoint["url"] + "?" + urlencode({param: "{{callback_url}}"})
+    target_template = endpoint["url"] + "?" + quote(param, safe="") + "={{callback_url}}"
     plan = {
         "program_handle": program["handle"],
         "scope_reference": endpoint["scope_reference"],
