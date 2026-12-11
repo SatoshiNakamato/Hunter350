@@ -217,6 +217,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
 
     results, requests = [], 0
+    auth_fixture_attempted = False
+    ssrf_fixture_attempted = False
     pause = max(MIN_DELAY, min(float(delay), 10.0))
 
     def permitted(endpoint: dict) -> bool:
@@ -345,17 +347,25 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if requests < MAX_REQUESTS and any(h in {"authorization", "api_exposure"} for h in endpoint["class_hints"]):
+        if (not auth_fixture_attempted and requests + 4 <= MAX_REQUESTS
+                and any(h in {"authorization", "authentication", "api_exposure"} for h in endpoint["class_hints"])):
             if permitted(endpoint):
                 auth_result = _run_owned_auth_fixture(program, endpoint)
                 if auth_result:
-                    results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
-                                    **auth_result})
+                    results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
+                    if auth_result["status"] not in {"FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                                                     "BLOCKED_FIXTURE_TEMPLATE"}:
+                        auth_fixture_attempted = True
+                        requests += 4
         # 6. SSRF callback fixture is attempted only when researcher-owned callback
         # and verifier endpoints are configured and an SSRF-like parameter exists.
-        if requests < MAX_REQUESTS and permitted(endpoint):
+        if (not ssrf_fixture_attempted and requests + 4 <= MAX_REQUESTS
+                and any(p.lower() in SSRF_PARAMS for p in endpoint["query_parameter_names"])
+                and permitted(endpoint)):
             ssrf_result = _run_owned_ssrf_fixture(program, endpoint)
             if ssrf_result:
+                ssrf_fixture_attempted = True
+                requests += 4  # one target request and at most three verifier polls
                 results.append({"url": url, "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
 
         time.sleep(pause)
