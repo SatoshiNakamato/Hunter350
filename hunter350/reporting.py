@@ -5,9 +5,9 @@ import re
 from pathlib import Path
 from urllib.parse import urlparse
 
-SECRET_HEADER = re.compile(r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\\s*:\\s*.*$")
-BEARER = re.compile(r"(?i)\\bBearer\\s+[A-Za-z0-9._~+/-]+=*")
-TOKEN = re.compile(r"(?i)(access_token|refresh_token|api[_-]?key|password|client_secret)(\\s*[=:]\\s*)[^\\s&,;]+")
+SECRET_HEADER = re.compile(r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:\s*.*$")
+BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+TOKEN = re.compile(r"(?i)(access_token|refresh_token|api[_-]?key|password|client_secret)(\s*[=:]\s*)[^\s&,;]+")
 
 class ReportError(ValueError):
     pass
@@ -25,9 +25,9 @@ def https_url(value, field):
     return value
 
 def redact(text):
-    text = SECRET_HEADER.sub(r"\\1: [REDACTED]", text)
+    text = SECRET_HEADER.sub(r"\1: [REDACTED]", text)
     text = BEARER.sub("Bearer [REDACTED]", text)
-    return TOKEN.sub(r"\\1\\2[REDACTED]", text)
+    return TOKEN.sub(r"\1\2[REDACTED]", text)
 
 def load_case(path):
     try:
@@ -67,7 +67,10 @@ def validate_case(case):
             required(ev, "label")
             required(ev, "content")
     for f in findings:
-        for related in f.get("related_ids", []):
+        related_ids = f.get("related_ids", [])
+        if not isinstance(related_ids, list):
+            raise ReportError(f"{f['id']}: related_ids must be an array.")
+        for related in related_ids:
             if related not in by_id or related == f["id"]:
                 raise ReportError(f"{f['id']}: invalid related finding id {related}.")
     return findings
@@ -121,7 +124,7 @@ def render_report(case):
         "- Check public disclosures and your own report history; private duplicates cannot be ruled out.",
         "- Submit manually only after your review.", "",
         "**Hunter-350 has no report-submission action and will not submit to HackerOne.**"]
-    return "\\n".join(lines)
+    return "\n".join(lines)
 
 def build_report(path):
     return render_report(load_case(path))
