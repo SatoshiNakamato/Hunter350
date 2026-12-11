@@ -14,6 +14,14 @@ from .validation_engine import build_validation_queue
 def run_autonomous_hunt() -> int:
     """Process the first due program in discovery order; never email program digests."""
     memory = ResearchMemory()
+    storage = memory.storage_status()
+    print(
+        f"Research storage: path={storage['path']}; writable={storage['writable']}; "
+        f"/data mount active={storage['data_mount_active'] if storage['requires_data_mount'] else 'not required'}."
+    )
+    if not storage["ready"]:
+        print("Research paused: persistent storage is unavailable or /data is not mounted. No program discovered or target contacted.")
+        return 0
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
         memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"target_requests": 0})
         print("Autonomous research paused: HUNTER350_AUTOMATION_APPROVED is not true.")
