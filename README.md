@@ -1,56 +1,47 @@
 # Hunter-350
 
-A Hookdeck bug-bounty research assistant. GitHub Actions runs a scheduled, low-volume research cycle, checks the published policy, enforces exact host allowlisting, records observations, and can email potential findings for human verification.
+Hunter-350 is a GitHub Actions-based, **read-only HackerOne public bounty-program discovery assistant**. It lists public programs currently accepting submissions, filters to open-scope bounty programs, ranks programs by the lowest explicitly disclosed minimum bounty where available, and emails a digest for your manual review.
 
-**This is an initial monitoring foundation, not a finished vulnerability-discovery engine.** It currently performs one low-rate HTTPS root request per configured host. It does not yet contain authenticated vulnerability checks, deep discovery modules, or an automatic PoC generator. A scanner observation is not a confirmed bounty finding.
+**Important:** this version discovers and ranks programs. It is not an automated vulnerability scanner and does not test targets, access program assets, generate proof-of-concept exploits, or submit HackerOne reports. A low bounty threshold does not mean a program is easy or guarantee a reward.
 
-## GitHub-only setup
+## GitHub setup
 
-1. Keep this repository on GitHub. No Voroa worker is required.
-2. Open **Settings → Secrets and variables → Actions**.
-3. Under **Secrets**, add:
+1. Open **Settings → Secrets and variables → Actions**.
+2. Under **Repository secrets**, add:
+   - `HACKERONE_USERNAME` = your HackerOne username (not your email unless that is your username).
+   - `HACKERONE_API_TOKEN` = your HackerOne API token.
    - `SMTP_HOST` = `smtp.gmail.com`
    - `SMTP_PORT` = `587`
-   - `SMTP_USER` = your Gmail sending address
-   - `SMTP_APP_PASSWORD` = your Google App Password (not your normal password)
-4. Under **Variables**, add:
-   - `ALERT_TO` = `Ineed2pnaga@gmail.com`
-   - `HUNTER_TARGETS` = `api.hookdeck.com,dashboard.hookdeck.com,console.hookdeck.com,outpost.hookdeck.com,api.outpost.hookdeck.com`
-   - `HUNTER_ARMED` = `false`
-5. Open **Actions → Hunter-350 scheduled research → Run workflow** and choose **test-email**.
-6. After the test email arrives, choose **scan** to run one cycle manually. Scheduled runs are set for minute 17 and 47 of each hour (UTC).
+   - `SMTP_USER` = your Gmail sending address.
+   - `SMTP_APP_PASSWORD` = your Gmail App Password (not your normal Gmail password).
+3. Under **Repository variables**, optionally add `ALERT_TO` = `Ineed2pnaga@gmail.com`. If omitted, that address is used.
+4. Open **Actions → Hunter-350 HackerOne discovery → Run workflow**.
+5. Choose **test-email** first. After the test arrives, run **discover**.
 
-Do not set `HUNTER_ARMED=true` until every test account/resource is enrolled and the current program policy has been reviewed. The runner fails closed if policy parsing fails or a blackout is active.
+The workflow also runs automatically at minutes 17 and 47 of each hour (UTC). It uses the HackerOne Hacker API read-only endpoint `GET /v1/hackers/programs` with Basic authentication. Each run is bounded to at most five pages (up to 500 program records) to avoid excessive API use.
 
-## Scheduling and evidence
+## Ranking and program eligibility
 
-GitHub-hosted runners are temporary. Each scheduled run starts fresh and exits after one cycle. Evidence is uploaded as a workflow artifact and retained for 14 days. Download important evidence before expiry. A local `data/HALT` file pauses a run, but does not persist between fresh GitHub-hosted runners; persistent cross-run pause/state storage is not implemented yet.
+- Only programs marked public, accepting submissions, with open scope, and offering bounties are included.
+- Programs with an explicitly returned minimum bounty are sorted lowest first.
+- If the API does not expose a minimum bounty, the email says **Minimum not disclosed**; it is never treated as zero.
+- API results can change. Open each program's current HackerOne page and read the full policy, structured scope, exclusions, eligibility, and safe-harbor rules before doing anything.
+- The program list API may not expose all directory fields (including a minimum bounty). Unknown values are reported as unknown, not guessed.
 
-GitHub scheduled workflows can be delayed and are not an always-on worker. They may be disabled by GitHub in inactive public repositories.
+## Safety
 
-## Authorized scope and safety
+This workflow only retrieves program metadata and sends you a digest. It does not send requests to program assets or run security tests. You must manually verify that you are eligible and that a target is explicitly in scope before testing. No brute force, denial-of-service, destructive activity, testing other users' data, or automatic report submission is implemented.
 
-Only exact hostnames explicitly allowlisted in `hunter350/scope.py` are accepted:
-- `dashboard.hookdeck.com`
-- `api.hookdeck.com`
-- `console.hookdeck.com`
-- `outpost.hookdeck.com`
-- `api.outpost.hookdeck.com`
-
-Use only accounts, organizations, resources, API keys, deployments, and synthetic data that you control and have enrolled in the program. Hookdeck-issued deployment/source URLs must be added individually after confirming ownership and authorization. Never test other customers' data, third-party destinations, internal infrastructure, development environments, or excluded services. No brute force, flooding, DoS, destructive testing, or automatic report submission.
-
-The bot does not submit HackerOne reports. You manually verify any potential finding and prepare the PoC/report.
-
-## Local tests
+## Local checks
 
 ```bash
 python -m unittest discover -s tests -v
-python -m hunter350 --once
+python -m hunter350 --discover
 python -m hunter350 --test-email
 ```
 
-## Policy source
+No Voroa worker or local Android Termux process is required; GitHub Actions runs the scheduled workflow.
 
-https://hookdeck.com/bug-bounty
+## Official API reference
 
-The policy can change. The runner refreshes it before each scan and blocks the cycle if required policy sections or blackout dates cannot be parsed.
+https://api.hackerone.com/hacker-resources/

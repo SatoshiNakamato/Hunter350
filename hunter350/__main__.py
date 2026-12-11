@@ -1,65 +1,41 @@
-"""Hunter-350 entry point for continuous workers and scheduled GitHub Actions runs."""
+"""Hunter-350: read-only HackerOne program discovery and email digests."""
 from __future__ import annotations
 
 import argparse
 import os
-import time
 
-from .alerts import send_test_email
-from .engine import run_cycle
-from .findings import HALT_FILE
-from .scope import fetch_policy, validate_target
+from .alerts import send_program_digest, send_test_email
+from .hackerone import discover_programs, format_digest
 
 
-def env_bool(name: str, default: bool = False) -> bool:
-    return os.getenv(name, str(default)).strip().lower() in {"1", "true", "yes", "on"}
-
-
-def run_once() -> int:
-    raw_targets = [x.strip() for x in os.getenv("HUNTER_TARGETS", "").split(",") if x.strip()]
-    targets = sorted({validate_target(x) for x in raw_targets})
-    if not targets:
-        print("BLOCKED: no valid exact in-scope targets configured.")
-        return 2
-    timeout = min(20, max(5, int(os.getenv("REQUEST_TIMEOUT", "12"))))
-    print(f"Hunter-350 scheduled run; targets={targets}")
-    if os.path.exists(HALT_FILE):
-        print("PAUSED: data/HALT exists. Manual review required before another scan.")
-        return 0
+def run_discovery() -> int:
     try:
-        _, policy = fetch_policy(timeout)
-        print(f"Policy checked at {policy.checked_at}; blackout={policy.blackout_active}")
-        if not env_bool("HUNTER_ARMED", False):
-            print("DISARMED: set repository variable HUNTER_ARMED=true only after enrollment and scope review.")
-            return 0
-        if policy.blackout_active:
-            print("BLACKOUT ACTIVE: testing paused.")
-            return 0
-        stopped = run_cycle(targets, timeout, delay=2.0, evidence_path="data/observations.jsonl")
-        print("Cycle stopped after a potential finding." if stopped else "Cycle completed.")
+        pages = max(1, min(10, int(os.getenv("HACKERONE_MAX_PAGES", "5"))))
+        programs = discover_programs(max_pages=pages, page_size=100)
+        print(f"HackerOne discovery complete: {len(programs)} open public bounty programs.")
+        for index, program in enumerate(programs[:20], 1):
+            minimum = program["minimum_bounty"]
+            bounty = f'{program["currency"]} {minimum:g}' if minimum is not None else "not disclosed"
+            print(f'{index}. {program["name"]} (@{program["handle"]}) — minimum bounty: {bounty}')
+        send_program_digest(format_digest(programs))
         return 0
     except Exception as exc:
-        print(f"Cycle blocked (fail-closed): {type(exc).__name__}: {exc}")
+        # Never expose credentials or request headers in workflow logs.
+        print(f"Discovery blocked: {type(exc).__name__}: {exc}")
         return 1
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hunter-350 safe bug-bounty research runner")
+    parser = argparse.ArgumentParser(description="Hunter-350 read-only HackerOne discovery")
     mode = parser.add_mutually_exclusive_group()
-    mode.add_argument("--once", action="store_true", help="Run one cycle and exit (GitHub Actions)")
-    mode.add_argument("--test-email", action="store_true", help="Send a configuration test email")
+    mode.add_argument("--once", "--discover", dest="discover", action="store_true",
+                      help="Discover and email open public HackerOne bounty programs")
+    mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     args = parser.parse_args()
     if args.test_email:
         send_test_email()
-        return
-    if args.once:
-        raise SystemExit(run_once())
-
-    poll = max(900, int(os.getenv("POLL_SECONDS", "3600")))
-    print("Hunter-350 continuous worker starting")
-    while True:
-        run_once()
-        time.sleep(poll)
+    else:
+        raise SystemExit(run_discovery())
 
 
 if __name__ == "__main__":

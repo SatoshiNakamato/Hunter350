@@ -1,4 +1,4 @@
-"""Email alerts with sanitized reproduction notes."""
+"""Email alerts and HackerOne program discovery digests."""
 from __future__ import annotations
 
 import os
@@ -39,7 +39,16 @@ def send_test_email() -> None:
     print("SMTP test email sent.")
 
 
+def send_program_digest(body: str) -> None:
+    msg = EmailMessage()
+    msg["Subject"] = "[Hunter-350] HackerOne program discovery"
+    msg.set_content(body)
+    _send(msg)
+    print("HackerOne program digest email sent.")
+
+
 def send_alert(finding: dict) -> None:
+    """Legacy helper retained for manually supplied, sanitized potential findings."""
     msg = EmailMessage()
     msg["Subject"] = f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}"
     msg.set_content(
@@ -50,9 +59,7 @@ def send_alert(finding: dict) -> None:
         f"Observation:\n{finding.get('description', '')}\n\n"
         f"Evidence (sanitized):\n{finding.get('evidence', '')}\n\n"
         f"PoC / reproduction notes:\n{finding.get('poc_steps', 'Not yet available')}\n\n"
-        "This is a potential finding, not a confirmed vulnerability. Verify only with enrolled "
-        "accounts, organizations, resources and synthetic data you control. Demonstrate actual "
-        "security impact before submitting.\n"
+        "This is a potential finding, not a confirmed vulnerability. Verify only within current, explicitly authorized program scope.\n"
     )
     _send(msg)
     print("Finding alert email sent.")

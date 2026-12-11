@@ -1,34 +1,35 @@
-name: Hunter-350 scheduled research
+name: Hunter-350 HackerOne discovery
 
 on:
+  pull_request:
   schedule:
     - cron: "17,47 * * * *"
   workflow_dispatch:
     inputs:
       mode:
-        description: "Run a safe scan cycle or test Gmail SMTP"
+        description: "Discover programs or test Gmail SMTP"
         required: true
-        default: "scan"
+        default: "discover"
         type: choice
         options:
-          - scan
+          - discover
           - test-email
 
 permissions:
   contents: read
 
 concurrency:
-  group: hunter350-scheduled
+  group: hunter350-discovery
   cancel-in-progress: false
 
 jobs:
-  hunter:
+  discovery:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     env:
-      HUNTER_TARGETS: ${{ vars.HUNTER_TARGETS }}
-      HUNTER_ARMED: ${{ vars.HUNTER_ARMED || 'false' }}
-      REQUEST_TIMEOUT: "12"
+      HACKERONE_USERNAME: ${{ secrets.HACKERONE_USERNAME }}
+      HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
+      HACKERONE_MAX_PAGES: "5"
       SMTP_HOST: ${{ secrets.SMTP_HOST }}
       SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
       SMTP_USER: ${{ secrets.SMTP_USER }}
@@ -46,14 +47,6 @@ jobs:
       - name: Test SMTP configuration
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
         run: python -m hunter350 --test-email
-      - name: Run one safe research cycle
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan') }}
-        run: python -m hunter350 --once
-      - name: Preserve run evidence
-        if: always()
-        uses: actions/upload-artifact@v4
-        with:
-          name: hunter350-evidence-${{ github.run_id }}
-          path: data/
-          if-no-files-found: ignore
-          retention-days: 14
+      - name: Discover open public HackerOne programs
+        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
+        run: python -m hunter350 --discover
