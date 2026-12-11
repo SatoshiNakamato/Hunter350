@@ -44,12 +44,15 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
     "ssrf": {
         "callback_event_count": (int,), "callback_token_sha256": (str,),
         "callback_host": (str,), "target_request_count": (int,),
-        "researcher_callback_owned": (bool,),
+        "researcher_callback_owned": (bool,), "local_file_read": (bool,),
+        "internal_network_access": (bool,), "third_party_data_accessed": (bool,),
     },
     "ssrf_open_redirect_chain": {
         "callback_event_count": (int,), "callback_token_sha256": (str,),
         "redirector_scope_reference": (str,), "redirector_dependency_verified": (bool,),
         "combined_impact_reproduced": (bool,), "researcher_callback_owned": (bool,),
+        "local_file_read": (bool,), "internal_network_access": (bool,),
+        "third_party_data_accessed": (bool,),
     },
     "injection": {
         "fixture_id": (str,), "baseline_sha256": (str,),
@@ -182,6 +185,7 @@ MUST_TRUE = {
     "graphql": ("read_only_typename_query", "security_boundary_failure"),
     "ssrf": ("researcher_callback_owned",),
     "ssrf_open_redirect_chain": ("redirector_dependency_verified", "combined_impact_reproduced", "researcher_callback_owned"),
+    "ssrf_open_redirect_chain": ("redirector_dependency_verified", "combined_impact_reproduced", "researcher_callback_owned"),
     "injection": ("controlled_fixture_differential", "synthetic_records_only"),
     "template_injection": ("arithmetic_result_reproduced", "isolated_fixture"),
     "sql_injection": ("deterministic_differential", "synthetic_records_only"),
@@ -215,6 +219,8 @@ MUST_FALSE = {
     "api_exposure": ("third_party_data_accessed",),
     "cors": ("real_user_data_accessed",),
     "graphql": ("mutation_sent", "introspection_sent"),
+    "ssrf": ("local_file_read", "internal_network_access", "third_party_data_accessed"),
+    "ssrf_open_redirect_chain": ("local_file_read", "internal_network_access", "third_party_data_accessed"),
     "injection": ("data_extracted",),
     "template_injection": ("sensitive_context_accessed",),
     "sql_injection": ("data_extracted",),
