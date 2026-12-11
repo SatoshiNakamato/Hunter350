@@ -1,6 +1,8 @@
+import os
 import unittest
+from unittest.mock import patch
 
-from hunter350.self_maintenance import MaintenanceError, allowed_change
+from hunter350.self_maintenance import MaintenanceError, _run, allowed_change
 
 
 class SelfMaintenanceGuardTests(unittest.TestCase):
@@ -26,6 +28,23 @@ class SelfMaintenanceGuardTests(unittest.TestCase):
     def test_existing_tests_cannot_be_overwritten(self):
         with self.assertRaises(MaintenanceError):
             allowed_change("tests/test_impact_gate.py", "update")
+
+
+    def test_subprocesses_do_not_inherit_model_or_github_secrets(self):
+        with patch.dict(os.environ, {
+            "GEMINI_API_KEY": "must-not-leak",
+            "GH_TOKEN": "must-not-leak",
+            "GITHUB_TOKEN": "must-not-leak",
+        }, clear=False):
+            with patch("hunter350.self_maintenance.subprocess.run") as run:
+                run.return_value.returncode = 0
+                run.return_value.stdout = "ok"
+                run.return_value.stderr = ""
+                _run(["python", "-c", "pass"])
+                child_env = run.call_args.kwargs["env"]
+                self.assertNotIn("GEMINI_API_KEY", child_env)
+                self.assertNotIn("GH_TOKEN", child_env)
+                self.assertNotIn("GITHUB_TOKEN", child_env)
 
     def test_new_tests_must_follow_test_prefix(self):
         with self.assertRaises(MaintenanceError):
