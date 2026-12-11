@@ -40,8 +40,13 @@ jobs:
       HUNTER350_RESEARCH_STATE: ".hunter350-state/research.json"
       HUNTER350_MAX_PROGRAMS_PER_RUN: "1"
       HUNTER350_MAX_ASSETS_PER_PROGRAM: "5"
+      HUNTER350_AUTOMATION_APPROVED: ${{ vars.HUNTER350_AUTOMATION_APPROVED }}
+      HUNTER350_PROGRAM_ALLOWLIST: ${{ vars.HUNTER350_PROGRAM_ALLOWLIST }}
+      HUNTER350_VALIDATION_PLAN_JSON: ${{ secrets.HUNTER350_VALIDATION_PLAN_JSON }}
+      HUNTER350_ACCOUNT_A_TOKEN: ${{ secrets.HUNTER350_ACCOUNT_A_TOKEN }}
+      HUNTER350_ACCOUNT_B_TOKEN: ${{ secrets.HUNTER350_ACCOUNT_B_TOKEN }}
       HUNTER350_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
-      HUNTER350_RUN_STATUS: ${{ job.status }}
+      HUNTER350_RUN_STATUS: failure
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
