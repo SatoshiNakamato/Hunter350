@@ -172,6 +172,73 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
 }
 
 
+MUST_TRUE = {
+    "authorization": ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
+    "idor": ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
+    "api_exposure": ("anonymous_marker_observed", "owner_marker_observed", "synthetic_resource", "no_auth_header_sent"),
+    "cors": ("reserved_origin_used", "isolated_browser_context", "cross_origin_read_verified", "synthetic_response_marker"),
+    "open_redirect": ("reserved_destination_used", "location_header_matched", "redirect_not_followed", "external_destination_allowlist_bypass"),
+    "graphql": ("read_only_typename_query", "security_boundary_failure"),
+    "ssrf": ("researcher_callback_owned",),
+    "ssrf_open_redirect_chain": ("redirector_dependency_verified", "combined_impact_reproduced", "researcher_callback_owned"),
+    "injection": ("controlled_fixture_differential", "synthetic_records_only"),
+    "template_injection": ("arithmetic_result_reproduced", "isolated_fixture"),
+    "sql_injection": ("deterministic_differential", "synthetic_records_only"),
+    "nosql_injection": ("operator_semantics_reproduced", "synthetic_records_only"),
+    "command_injection": ("out_of_band_fixture_confirmation", "fixed_non_sensitive_command_only"),
+    "xxe": ("unique_callback_verified", "external_entity_resolution"),
+    "path_traversal": ("synthetic_boundary_crossing",),
+    "dom_xss": ("unique_dom_canary_executed", "isolated_context"),
+    "xss": ("unique_dom_canary_executed", "isolated_context"),
+    "file_handling": ("boundary_failure_reproduced", "researcher_created_file"),
+    "business_logic": ("invariant_violation", "reset_verified"),
+    "race_condition": ("invariant_violation", "reset_verified"),
+    "cache_poisoning": ("cross_request_cache_effect", "controlled_victim_context"),
+    "cache_deception": ("private_resource_cached", "controlled_cache_retrieval"),
+    "request_smuggling": ("parser_disagreement_reproduced", "isolated_fixture_only"),
+    "http_host_header": ("host_input_reached_sink", "researcher_owned_mailbox_or_sink"),
+    "jwt": ("verification_failure_reproduced", "researcher_owned_token"),
+    "oauth": ("researcher_owned_client", "state_or_redirect_boundary_failure", "researcher_owned_accounts"),
+    "csrf": ("researcher_owned_session", "cross_origin_request_reproduced", "fixture_state_change_only"),
+    "websocket": ("researcher_owned_accounts", "message_authorization_boundary_failure"),
+    "prototype_pollution": ("security_relevant_gadget_effect",),
+    "deserialization": ("controlled_type_confusion_effect",),
+    "privilege_escalation": ("two_owned_roles", "role_boundary_violation", "synthetic_resource_only"),
+    "information_disclosure": ("unauthorized_boundary",),
+    "clickjacking": ("framing_policy_observed", "sensitive_action_context_verified"),
+}
+
+MUST_FALSE = {
+    "authorization": ("third_party_data_accessed",),
+    "idor": ("third_party_data_accessed",),
+    "api_exposure": ("third_party_data_accessed",),
+    "cors": ("real_user_data_accessed",),
+    "graphql": ("mutation_sent", "introspection_sent"),
+    "injection": ("data_extracted",),
+    "template_injection": ("sensitive_context_accessed",),
+    "sql_injection": ("data_extracted",),
+    "nosql_injection": ("data_extracted",),
+    "command_injection": ("command_output_collected",),
+    "xxe": ("local_file_read", "internal_network_access"),
+    "path_traversal": ("host_files_read",),
+    "dom_xss": ("cookies_or_storage_accessed",),
+    "xss": ("cookies_or_storage_accessed",),
+    "file_handling": ("third_party_file_accessed",),
+    "business_logic": ("real_value_moved",),
+    "race_condition": ("real_transaction",),
+    "cache_poisoning": ("shared_production_cache_modified",),
+    "cache_deception": ("third_party_data_accessed",),
+    "http_host_header": ("real_user_action_triggered",),
+    "jwt": ("live_account_access_attempted",),
+    "csrf": ("real_account_state_changed",),
+    "websocket": ("third_party_message_sent",),
+    "prototype_pollution": ("live_runtime_mutated",),
+    "deserialization": ("gadget_execution",),
+    "privilege_escalation": ("real_privilege_changed",),
+    "information_disclosure": ("real_secret_collected",),
+    "clickjacking": ("real_action_triggered",),
+}
+
 def validate_class_proof(kind: str, proof: Any) -> dict:
     """Return missing/type/safety failures; never infer a fact from absent data."""
     contract = CONTRACTS.get(str(kind or "").strip().lower())
@@ -190,6 +257,30 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
             invalid.append(field)
         elif types == (str,) and not value.strip():
             missing.append(field)
+    required_true = [field for field in MUST_TRUE.get(str(kind).lower(), ())
+                     if proof.get(field) is not True]
+    required_false = [field for field in MUST_FALSE.get(str(kind).lower(), ())
+                      if proof.get(field) is not False]
+    if required_true or required_false:
+        invalid.extend("must_be_true:" + field for field in required_true)
+        invalid.extend("must_be_false:" + field for field in required_false)
+    for field in ("callback_event_count", "target_request_count", "concurrency_level", "repetitions"):
+        if field in proof and (type(proof[field]) is not int or proof[field] < 1):
+            invalid.append(field + ":must_be_positive_integer")
+    for field in ("baseline_sha256", "true_case_sha256", "false_case_sha256",
+                  "canary_sha256", "callback_token_sha256", "fixed_marker_sha256",
+                  "synthetic_file_marker_sha256", "owned_file_sha256",
+                  "synthetic_secret_sha256"):
+        if field in proof and (not isinstance(proof[field], str)
+                               or len(proof[field]) != 64
+                               or any(ch not in "0123456789abcdef" for ch in proof[field].lower())):
+            invalid.append(field + ":must_be_sha256")
+    for field in ("account_a_statuses", "account_b_owner_statuses",
+                  "anonymous_statuses", "owner_statuses"):
+        if field in proof and (not isinstance(proof[field], list) or len(proof[field]) < 2
+                               or any(type(code) is not int or code < 100 or code > 599
+                                      for code in proof[field])):
+            invalid.append(field + ":must_contain_two_http_statuses")
     safety_false = []
     for field in (
         "data_extracted", "command_output_collected", "local_file_read",
