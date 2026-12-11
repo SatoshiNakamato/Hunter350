@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import re
+import secrets
 import socket
-from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
+import time
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
@@ -261,4 +263,157 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
         "pages_rendered": rendered, "endpoints_discovered": discovered,
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
         "pages": page_results, "forms_submitted": 0, "write_requests_allowed": 0,
+    }
+
+
+def run_isolated_reflected_xss_canary(program: dict, endpoint: dict, parameter: str) -> dict:
+    """Execute a DOM-only canary in a fresh, credential-free browser context.
+
+    This is a narrowly bounded proof check: one observed parameter, GET navigation
+    only, no cookies/storage, no external subresources, no form submission, and
+    no network API access from page JavaScript. It records only whether the unique
+    DOM marker executed; response bodies and query values are never persisted.
+    """
+    handle = str(program.get("handle") or "")
+    policy = automation_policy_status(str(program.get("policy") or ""))
+    if policy != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_POLICY", "proof_status": "NOT_PROVEN"}
+    base_url = str(endpoint.get("url") or "")
+    parsed = urlsplit(base_url)
+    parameter = str(parameter or "").strip()
+    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            or parsed.port not in (None, 443) or not parameter
+            or parameter not in endpoint.get("query_parameter_names", [])):
+        return {"status": "BLOCKED_INVALID_INVENTORY_BINDING", "proof_status": "NOT_PROVEN"}
+    try:
+        raw_assets = fetch_structured_scopes(handle)
+        assets = [scope_asset_from_api(raw, handle) for raw in raw_assets]
+        assets = [asset for asset in assets if asset and asset.eligible_for_bounty
+                  and asset.eligible_for_submission
+                  and asset_automation_policy_status(asset.instruction, str(program.get("policy") or ""))
+                  == "AUTOMATION_ALLOWED"]
+    except Exception:
+        return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}
+    asset = next((item for item in assets
+                  if item.scope_reference == endpoint.get("scope_reference")
+                  and url_is_in_scope(base_url, item)), None)
+    if not asset:
+        return {"status": "BLOCKED_SCOPE_RECHECK", "proof_status": "NOT_PROVEN"}
+    if not _public_host(parsed.hostname):
+        return {"status": "BLOCKED_NON_PUBLIC_HOST", "proof_status": "NOT_PROVEN"}
+    try:
+        from playwright.sync_api import sync_playwright
+    except ImportError:
+        return {"status": "BROWSER_UNAVAILABLE", "proof_status": "NOT_PROVEN"}
+
+    token = "h350dom" + secrets.token_hex(12)
+    # The payload only writes a random attribute on the current document element.
+    payload = (
+        '"><img src=x onerror="document.documentElement.setAttribute(\'data-h350-proof\',\''
+        + token + '\')">'
+    )
+    test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
+                           urlencode({parameter: payload}), ""))
+    if not url_is_in_scope(test_url.split("?", 1)[0], asset):
+        return {"status": "BLOCKED_SCOPE_RECHECK", "proof_status": "NOT_PROVEN"}
+    allowed_origin = (parsed.scheme, parsed.hostname.lower().rstrip("."), parsed.port or 443)
+    request_counts = {"allowed_document": 0, "blocked": 0}
+    execution = False
+    status_code = None
+    _HOST_CACHE.clear()
+    try:
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(headless=True, args=[
+                "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
+                "--no-zygote", "--disable-background-networking", "--disable-extensions",
+                "--disable-sync", "--disable-default-apps",
+            ])
+            context = browser.new_context(
+                accept_downloads=False, service_workers="block",
+                ignore_https_errors=False, java_script_enabled=True,
+            )
+            context.add_init_script("""
+                (() => {
+                  try {
+                    Object.defineProperty(Document.prototype, 'cookie', {
+                      configurable: false, get: () => '', set: () => {}
+                    });
+                  } catch (_) {}
+                  for (const name of ['localStorage', 'sessionStorage']) {
+                    try { Object.defineProperty(window, name, {
+                      configurable: false, get: () => { throw new Error('storage disabled'); }
+                    }); } catch (_) {}
+                  }
+                  window.fetch = () => Promise.reject(new Error('network disabled'));
+                  window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
+                  window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
+                  window.EventSource = class { constructor() { throw new Error('network disabled'); } };
+                  window.open = () => null;
+                  window.alert = () => {};
+                  window.confirm = () => false;
+                  window.prompt = () => null;
+                  document.addEventListener('submit', event => event.preventDefault(), true);
+                })();
+            """)
+            page = context.new_page()
+            page.set_default_timeout(10000)
+
+            def route_request(route):
+                request = route.request
+                req_url = urlsplit(request.url)
+                origin = (req_url.scheme, (req_url.hostname or "").lower().rstrip("."),
+                          req_url.port or (443 if req_url.scheme == "https" else 80))
+                # Only the single top-level GET document is permitted. All
+                # scripts, images, fonts, XHR/fetch, frames and other requests
+                # are aborted; an aborted image still fires its inert onerror.
+                safe = (request.is_navigation_request() and request.method.upper() == "GET"
+                        and origin == allowed_origin and req_url.username is None
+                        and req_url.password is None and url_is_in_scope(request.url.split("#", 1)[0], asset))
+                if safe and request_counts["allowed_document"] == 0:
+                    request_counts["allowed_document"] += 1
+                    route.continue_()
+                else:
+                    request_counts["blocked"] += 1
+                    route.abort()
+
+            page.route("**/*", route_request)
+            response = page.goto(test_url, wait_until="domcontentloaded", timeout=15000)
+            status_code = response.status if response else None
+            try:
+                page.wait_for_function(
+                    "(token) => document.documentElement.getAttribute('data-h350-proof') === token",
+                    arg=token, timeout=2500,
+                )
+            except Exception:
+                pass
+            execution = page.evaluate(
+                "(token) => document.documentElement.getAttribute('data-h350-proof') === token",
+                token,
+            )
+            page.close()
+            context.close()
+            browser.close()
+    except Exception as exc:
+        return {"status": "BROWSER_PROOF_FAILED_" + type(exc).__name__,
+                "proof_status": "NOT_PROVEN", "scope_rechecked": True,
+                "external_requests_allowed": 0, "state_changing_requests": 0}
+
+    return {
+        "status": "DOM_CANARY_EXECUTED" if execution else "DOM_CANARY_NOT_EXECUTED",
+        "proof_status": "EXECUTION_OBSERVED" if execution else "NOT_PROVEN",
+        "browser_execution_in_isolated_context": bool(execution),
+        "unique_dom_canary_executed": bool(execution),
+        "expected_origin_verified": bool(execution),
+        "expected_origin": parsed.scheme + "://" + parsed.netloc,
+        "parameter_name": parameter[:80],
+        "canary_token": token if execution else "",
+        "http_status": status_code,
+        "scope_rechecked": True,
+        "cookies_available_to_page": False,
+        "storage_available_to_page": False,
+        "external_requests_allowed": 0,
+        "state_changing_requests": 0,
+        "blocked_subresource_requests": request_counts["blocked"],
+        "response_body_persisted": False,
+        "query_value_persisted": False,
     }
