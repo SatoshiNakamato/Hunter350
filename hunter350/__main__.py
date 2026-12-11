@@ -4,7 +4,7 @@ from __future__ import annotations
 import argparse
 import os
 
-from .alerts import send_program_digest, send_test_email
+from .alerts import send_detailed_report, send_program_digest, send_test_email\nfrom .reporting import build_report
 from .hackerone import discover_programs, format_digest
 
 
@@ -30,7 +30,7 @@ def main() -> None:
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
                       help="Discover and email open public HackerOne bounty programs")
-    mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
+    mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")\n    mode.add_argument("--report", metavar="JSON_PATH", help="Validate a finding/chain JSON file and email the detailed report; never submits it")
     args = parser.parse_args()
     if args.test_email:
         send_test_email()
