@@ -218,5 +218,5 @@ def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
         digest += ("\n\nCROSS-RUN CORRELATION UNAVAILABLE: "
                    f"{type(exc).__name__}. Existing state was not intentionally reset.")
     send_scan_digest(digest)
-    print(f"Recon complete for {selected['handle']}: {len(result.get('scanned', []))} URLs; email sent.")
+    print(f"Recon complete for {selected['handle']}: {len(result.get('scanned', []))} URLs; posture-only digest intentionally suppressed; no vulnerability report emailed.")
     return 0
