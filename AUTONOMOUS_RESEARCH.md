@@ -26,7 +26,9 @@ Class-specific proof is evidence-driven:
 - Business logic: sandbox/test workflows and synthetic value only.
 - Authentication/session: researcher-owned accounts and sessions only.
 
-Some validation types require a human-operated test fixture, browser, callback service, or separately supplied evidence. Hunter350 does not claim to autonomously prove every vulnerability class. Gemini recommendations are hypotheses, never proof.
+The read-only API exposure validator compares an unauthenticated request with the owner's request for one researcher-owned private synthetic resource. It is capped at four GET requests, follows no redirects, retains no response bodies, and rechecks current policy and structured scope before traffic. Run it with: python -m hunter350 --validate-auth-plan /private/path/auth-plan.json. The plan must name a researcher-owned private synthetic resource, exact scope reference, and an environment-variable name for the owner's token. Never put the token in the plan file.
+
+Authorization uses the separate two-researcher-account synthetic-resource validator. File-handling, SSRF, injection, XSS, and business-logic findings still need their dedicated approved file workflow, researcher callback service, controlled browser/fixture, or sandbox adapter. Their evidence gates are implemented, but they are not falsely represented as automated live exploit validators. Hunter350 does not claim to autonomously prove every vulnerability class. Gemini recommendations are hypotheses, never proof.
 
 ## Research memory and cooldown
 
@@ -58,4 +60,4 @@ The pipeline rejects incomplete class proof, checks the impact gate, marks possi
 
 ## Manual-only submission
 
-Hunter350 has no automatic HackerOne submission action. Every PoC email is for your review. Reconfirm current policy and scope, reproduce the PoC, compare possible duplicates, and submit manually only if the evidence supports it.
+Hunter350 has no automatic HackerOne submission action. Every PoC email is sent to Ineed2pnaga@gmail.com for your review. The recipient is fixed in the mail sender; no HackerOne submission endpoint is used. Reconfirm current policy and scope, reproduce the PoC, compare possible duplicates, and submit manually only if the evidence supports it.
