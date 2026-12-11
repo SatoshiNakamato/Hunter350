@@ -22,7 +22,7 @@ def _automation_prohibited(policy: str) -> bool:
     text = re.sub(r"\s+", " ", policy or "").lower()
     patterns = (
         r"no automated (?:scanning|testing|tools)",
-        r"automated (?:scanning|testing|tools).{0,80}(?:prohibited|prohibited|not allowed|not permitted|forbidden)",
+        r"automated (?:scanning|testing|tools).{0,80}(?:prohibited|not allowed|not permitted|forbidden)",
         r"(?:prohibited|not allowed|not permitted|forbidden).{0,80}automated (?:scanning|testing|tools)",
         r"do not use automated (?:scanners|tools)",
     )
