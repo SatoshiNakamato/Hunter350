@@ -113,6 +113,6 @@ def build_coverage_assessment(*, fixture_status: str = "NOT_RUN",
             "suite proves infrastructure readiness only. Vulnerability coverage requires "
             "class-specific execution against an authorized target or researcher-owned lab, "
             "independent evidence capture, reproducibility, demonstrated impact, and current "
-            "scope/policy checks. This assessment itself proves no vulnerabilities."
+            "scope/policy checks. This assessment does not establish a vulnerability or prove any target findings."
         ),
     }
