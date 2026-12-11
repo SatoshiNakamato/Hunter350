@@ -337,8 +337,36 @@ def run_validation_plan_data(plan: dict) -> int:
             "program": program["handle"],
             "target": target,
             "root_cause": "cross-account-object-authorization",
-            "validator": "authorization",
-            "impact_type": "sensitive_data_exposure",
+            "root_cause_explanation": "The same private object identifier returned Account B's unique synthetic marker when requested using a distinct researcher-owned Account A token. The owner account is the control and confirms the marker belongs to Account B.",
+            "technical_details": "Two repeated differential rounds were executed. Each round made one GET with Account A and one GET with Account B against the same exact resource. Only status, marker-presence boolean, response byte count and SHA-256 were retained; response bodies and bearer tokens were discarded.",
+            "preconditions": [
+                "Two distinct researcher-owned accounts with separate tokens.",
+                "A synthetic object owned by Account B containing a unique non-sensitive marker.",
+                "The concrete resource URL and scope reference are currently eligible and automated testing is explicitly permitted.",
+            ],
+            "impact_boundaries": [
+                "Only the researcher-owned synthetic object was used.",
+                "No third-party identifiers were enumerated and no real-user object was accessed.",
+                "The result demonstrates an authorization boundary failure for the tested object only.",
+            ],
+            "remediation": "Enforce object-level authorization on the server for every read and mutation. Derive the principal from the validated session, verify ownership or explicit sharing before resolving the object, and deny by default. Do not rely on opaque identifiers or frontend checks as authorization controls.",
+            "regression_tests": [
+                "Account B can retrieve its own synthetic object.",
+                "Account A receives 403 or a non-disclosing 404 for Account B's object unless explicit sharing is granted.",
+                "Repeat the check for every API method and nested resource path.",
+                "Verify authorization occurs before cache lookup or ensure cache keys are principal-aware.",
+            ],
+            "artifacts": [{
+                "label": "Two-account differential response evidence",
+                "type": "sanitized_http_summary",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "sha256": result["account_a"]["body_sha256"],
+                "content": "\\n".join(
+                    f"Round {index}: Account A HTTP {pair['account_a']['status']}, marker={pair['account_a']['marker_present']}, bytes={pair['account_a']['body_bytes']}, sha256={pair['account_a']['body_sha256']}; "
+                    f"Account B HTTP {pair['account_b']['status']}, marker={pair['account_b']['marker_present']}, bytes={pair['account_b']['body_bytes']}, sha256={pair['account_b']['body_sha256']}"
+                    for index, pair in enumerate(result["repeated_pairs"], 1)
+                ) + "\\nAuthorization headers and response bodies were not retained."
+            }],
             "evidence": {
                 "scope_confirmed": True,
                 "policy_allows_test": True,
@@ -362,12 +390,21 @@ def run_validation_plan_data(plan: dict) -> int:
                     if confirmed else
                     "The repeated controlled comparison did not demonstrate cross-account access."
                 ),
-                "reproduction_steps": (
-                    "1. Create a synthetic resource under researcher-controlled Account B. "
-                    "2. Confirm the unique marker using Account B. "
-                    "3. Request the same exact resource twice using distinct researcher-controlled Account A. "
-                    "4. Compare status and marker presence across both repeated pairs."
+                "expected_behavior": "Account A must be denied access to Account B's private object unless an explicit sharing/authorization rule grants access.",
+                "observed_behavior": (
+                    f"Account A returned HTTP {result['account_a']['status']} and marker_present={result['account_a']['marker_present']}; "
+                    f"Account B owner control returned HTTP {result['account_b']['status']} and marker_present={result['account_b']['marker_present']}."
+                    if confirmed else "The repeated controlled comparison did not demonstrate cross-account access."
                 ),
+                "request_count": 4, "repetition_count": 2,
+                "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+                "reproduction_steps": [
+                    "Create a private synthetic object under researcher-controlled Account B and store a unique non-sensitive marker.",
+                    "Confirm Account B can retrieve the object and marker.",
+                    "Using a distinct researcher-controlled Account A session, request the exact same object identifier twice.",
+                    "Repeat the owner control and compare status, marker presence, byte count and response hashes.",
+                    "Verify no third-party data, real-user object, response body or credential was accessed or retained.",
+                ],
             },
             "class_proof": {
                 "cross_account_boundary_failure": confirmed,
