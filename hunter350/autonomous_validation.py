@@ -285,7 +285,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         requests += 4
             results.append({
                 "url": url, "check": "OPENAPI_PATH_TEMPLATE",
-                "status": "OWNED_FIXTURE_PROCESSED" if auth_result else "SKIPPED_NO_OWNED_FIXTURE",
+                "status": auth_result["status"] if auth_result else "SKIPPED_NO_OWNED_FIXTURE",
                 "proof_status": "NOT_PROVEN",
                 "note": "Literal path placeholders are never requested as concrete target URLs.",
             })
