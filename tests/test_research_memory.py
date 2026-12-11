@@ -25,6 +25,15 @@ class ResearchMemoryTests(unittest.TestCase):
         a={"program":"demo","target":"https://app.test/a","root_cause":"bola","impact_type":"data"}
         b=dict(a,root_cause="auth-bypass")
         self.assertNotEqual(fingerprint_finding(a),fingerprint_finding(b))
+    def test_storage_status_reports_writable_state_directory(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "state.json")
+            status = ResearchMemory(path).storage_status()
+            self.assertTrue(status["parent_exists"])
+            self.assertTrue(status["writable"])
+            self.assertTrue(status["ready"])
+            self.assertFalse(status["requires_data_mount"])
+
     def test_corrupt_state_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"state.json"; p.write_text("{bad")
