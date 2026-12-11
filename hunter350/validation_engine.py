@@ -51,20 +51,20 @@ AUTOMATED_ADAPTERS = {
     "ssrf": "owned_callback_ssrf",
     "injection": "sql_syntax_error_canary",
     "xss": "isolated_browser_dom_canary",
-    "business_logic": None,
-    "file_handling": None,
+    "business_logic": "approved_class_fixture",
+    "file_handling": "approved_class_fixture",
     "api_exposure": "owned_synthetic_authorization",
     "open_redirect": "open_redirect_canary",
     "cors": "cors_preflight",
     "graphql": "graphql_read_only",
     "template_injection": "template_expression_canary",
     "idor": "owned_synthetic_authorization",
-    "sql_injection": None, "nosql_injection": None, "command_injection": None,
-    "dom_xss": None, "xxe": None, "path_traversal": None, "csrf": None,
-    "oauth": None, "jwt": None, "websocket": None, "race_condition": None,
-    "cache_poisoning": None, "request_smuggling": None, "prototype_pollution": None,
+    "sql_injection": "approved_class_fixture", "nosql_injection": "approved_class_fixture", "command_injection": "approved_class_fixture",
+    "dom_xss": "approved_class_fixture", "xxe": "approved_class_fixture", "path_traversal": "approved_class_fixture", "csrf": None,
+    "oauth": None, "jwt": None, "websocket": None, "race_condition": "approved_class_fixture",
+    "cache_poisoning": "approved_class_fixture", "request_smuggling": "approved_class_fixture", "prototype_pollution": None,
     "deserialization": None, "clickjacking": None, "privilege_escalation": None,
-    "information_disclosure": None, "http_host_header": None, "cache_deception": None,
+    "information_disclosure": None, "http_host_header": None, "cache_deception": "approved_class_fixture",
 }
 
 
@@ -189,7 +189,7 @@ def build_validation_queue(program: dict, scan_result: dict,
     return {
         "status": "READY" if tasks else "EMPTY",
         "tasks": tasks,
-        "note": "AI recommendations are hypotheses. Only implemented adapters execute; fixture-required classes remain unproven until their class-specific evidence contract passes.",
+        "note": "AI recommendations are hypotheses. Live class-specific checks run only through explicitly configured, current-scope approved fixture endpoints; arbitrary discovered endpoints are never used for these active cases.",
         "class_coverage": coverage_catalog(),
     }
 
