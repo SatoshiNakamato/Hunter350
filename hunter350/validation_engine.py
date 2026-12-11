@@ -171,7 +171,7 @@ def build_validation_queue(program: dict, scan_result: dict,
                 "evidence_status": "NO_PROOF",
                 "proof_status": "NOT_PROVEN",
             })
-            if len(tasks) >= max(1, min(int(max_tasks), 20)):
+            if len(tasks) >= max(1, min(int(max_tasks), 500)):
                 break
         if len(tasks) >= max(1, min(int(max_tasks), 20)):
             break
