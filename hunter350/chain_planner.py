@@ -76,6 +76,19 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 "component_task_ids": [str(item.get("id") or "") for item in group],
                 "component_classes": classes,
                 "component_severities": severities,
+                "components": [{
+                    "task_id": str(item.get("id") or ""),
+                    "endpoint": item["endpoint"],
+                    "scope_reference": item["scope_reference"],
+                    "class": item["class"],
+                    "severity": item["severity"],
+                    "parameter_names": (
+                        [str(item.get("parameter"))[:80]]
+                        if item.get("parameter") else
+                        [str(value)[:80] for value in item.get("query_parameter_names", [])
+                         if str(value).strip()][:10]
+                    ),
+                } for item in group],
                 "endpoints": [item["endpoint"] for item in group],
                 "origins": sorted({
                     (urlsplit(item["endpoint"]).scheme + "://" +

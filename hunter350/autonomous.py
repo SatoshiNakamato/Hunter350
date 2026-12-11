@@ -13,6 +13,7 @@ from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
+from .chain_executor import execute_chain_revalidation
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -141,6 +142,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     retained_tasks = lead_chain_tasks(handle, memory.open_leads(handle))
     chain_queue = build_chain_validation_queue(list(tasks) + retained_tasks)
     chain_plans = (chain_queue or {}).get("plans", [])
+    # Execute a bounded revalidation pass for the highest-priority chain components.
+    # This is component revalidation, not proof of a dependency or combined impact.
+    chain_execution = execute_chain_revalidation(
+        selected, chain_plans, run_autonomous_live_checks,
+        max_endpoints=_bounded_int("HUNTER350_MAX_CHAIN_ENDPOINTS", 4, 1, 8),
+        delay=delay,
+    )
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
                            len(scan_result.get("scanned", [])))
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
@@ -157,6 +165,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
         "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
         "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
+        "chain_execution_status": chain_execution.get("status"),
+        "chain_components_revalidated": chain_execution.get("components_revalidated", 0),
+        "chain_component_results": chain_execution.get("results", [])[:30],
+        "chain_execution_note": chain_execution.get("note"),
         "browser_status": browser_result.get("status"),
         "browser_pages_rendered": browser_result.get("pages_rendered", 0),
         "browser_endpoints_discovered": browser_result.get("endpoints_discovered", 0),
