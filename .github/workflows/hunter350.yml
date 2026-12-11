@@ -42,7 +42,8 @@ jobs:
           python -m unittest discover -s tests -v
 
   hunter350:
-    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
+    # Never expose repository secrets to a manually dispatched non-main ref.
+    if: ${{ github.ref == 'refs/heads/main' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
