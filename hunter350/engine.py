@@ -14,6 +14,7 @@ from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
 from .scope import observation_targets, scope_asset_from_api
 from .policy import automation_policy_status
+from .surface import discover_surface
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -156,6 +157,9 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
     results = []
     for index, (asset, url) in enumerate(assets):
         result = observe_url(url)
+        result["surface_manifest"] = discover_surface(
+            url, asset, max_scripts=3, max_endpoints=50, delay=delay
+        )
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
             "asset_type": asset.asset_type, "max_severity": asset.max_severity,
@@ -188,6 +192,17 @@ def format_scan_digest(result: dict) -> str:
                       for obs in item["observations"]]
         else:
             lines.append("- No posture observations generated.")
+        surface = item.get("surface_manifest") or {}
+        endpoints = surface.get("endpoints", [])
+        lines += [
+            f"- Same-origin surface requests: {surface.get('requests', 0)}",
+            f"- Candidate API/form routes discovered: {len(endpoints)}",
+            "- Candidate routes were inventoried only; no discovered route was requested.",
+        ]
+        for endpoint in endpoints[:20]:
+            hints = ", ".join(endpoint.get("class_hints", [])) or "unclassified"
+            params = ", ".join(endpoint.get("query_parameter_names", [])) or "none"
+            lines.append(f"  - {endpoint['url']} | source={endpoint['source']} | hints={hints} | parameter names={params}")
         lines += [f"Scope reference: {item.get('scope_reference', 'n/a')}", ""]
     if result.get("skipped"):
         lines += ["## Skipped scope entries"] + [f"- {item}" for item in result["skipped"][:30]] + [""]
