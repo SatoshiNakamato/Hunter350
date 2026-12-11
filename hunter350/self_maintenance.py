@@ -143,39 +143,42 @@ Repository context follows:
     return parsed
 
 
-def _run(command: list[str], include_github_auth: bool = False) -> str:
+def _run(command: list[str], *, extra_env: dict | None = None, use_github_token: bool = False) -> str:
     child_env = os.environ.copy()
-    # Generated code and tests must never inherit model/GitHub credentials.
     child_env.pop("GEMINI_API_KEY", None)
     child_env.pop("GH_TOKEN", None)
     child_env.pop("GITHUB_TOKEN", None)
-    if include_github_auth:
-        if os.getenv("GH_TOKEN"):
-            child_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
+    if use_github_token and os.getenv("GH_TOKEN"):
+        child_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
+    if extra_env:
+        child_env.update(extra_env)
     result = subprocess.run(
         command, cwd=ROOT, text=True, capture_output=True, check=False,
         env=child_env,
     )
     if result.returncode:
-        # Avoid printing environment or credentials; only bounded command output.
-        detail = (result.stdout + "\n" + result.stderr)[-4000:]
-        raise MaintenanceError(f"Command failed ({command[0]}):\n{detail}")
+        detail = (result.stdout + "\\n" + result.stderr)[-4000:]
+        raise MaintenanceError(f"Command failed ({command[0]}):\\n{detail}")
     return result.stdout.strip()
 
 
-def main() -> int:
+def _metadata_path() -> Path:
+    return ROOT / ".git" / "hunter350-maintenance-proposal.json"
+
+
+def propose() -> int:
     api_key = os.getenv("GEMINI_API_KEY", "").strip()
-    token = os.getenv("GH_TOKEN", "").strip()
-    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
-    run_id = os.getenv("GITHUB_RUN_ID", "").strip()
     if not api_key:
         raise MaintenanceError("Missing GEMINI_API_KEY secret. No files changed.")
-    if not token or not repository or not run_id:
-        raise MaintenanceError("Missing GitHub Actions token/repository/run context.")
     proposal = _ask_gemini(api_key, _context())
-    summary = re.sub(r"[\\r\\n\\x00-\\x1f]+", " ", str(proposal.get("summary") or "Automated maintenance proposal"))[:240]
+    summary = re.sub(r"[\\r\\n\\x00-\\x1f]+", " ", str(
+        proposal.get("summary") or "Automated maintenance proposal"
+    ))[:240]
     changes = proposal["changes"]
     if not changes:
+        _metadata_path().write_text(json.dumps({
+            "summary": summary, "changes": [], "validated": False
+        }), encoding="utf-8")
         print("No safe, worthwhile changes proposed. Repository left unchanged.")
         return 0
     if len(changes) > MAX_CHANGES:
@@ -186,50 +189,132 @@ def main() -> int:
     for item in changes:
         if not isinstance(item, dict):
             raise MaintenanceError("Invalid change item.")
-        action = item.get("action")
         path_text = item.get("path")
+        if not isinstance(path_text, str):
+            raise MaintenanceError("Change path must be a string.")
         if path_text in seen_paths:
             raise MaintenanceError("A file may appear only once in a model proposal.")
         seen_paths.add(path_text)
-        target = allowed_change(path_text, action)
+        target = allowed_change(path_text, item.get("action"))
         content = item.get("content")
         if not isinstance(content, str) or not content.strip() or len(content) > MAX_FILE_CHARS:
             raise MaintenanceError("File content is empty or exceeds the size limit.")
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content.rstrip() + "\n", encoding="utf-8")
-        changed.append(item["path"])
+        target.write_text(content.rstrip() + "\\n", encoding="utf-8")
+        changed.append(path_text)
 
+    _metadata_path().write_text(json.dumps({
+        "summary": summary, "changes": changed, "validated": False
+    }), encoding="utf-8")
+    print(f"Generated a constrained proposal touching {len(changed)} file(s).")
+    return 0
+
+
+def validate() -> int:
+    try:
+        metadata = json.loads(_metadata_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise MaintenanceError("No valid proposal metadata; generate a proposal first.") from None
+    changed = metadata.get("changes")
+    if not isinstance(changed, list) or not all(isinstance(p, str) for p in changed):
+        raise MaintenanceError("Invalid proposal metadata.")
+    if not changed:
+        metadata["validated"] = True
+        _metadata_path().write_text(json.dumps(metadata), encoding="utf-8")
+        print("No proposed changes; validation is a no-op.")
+        return 0
+
+    expected_head = _run(["git", "rev-parse", "HEAD"])
+    expected_branch = _run(["git", "branch", "--show-current"])
+    if expected_branch != "main":
+        raise MaintenanceError("Validation must run from main.")
+    expected_remote = "https://github.com/" + os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350") + ".git"
     _run([sys.executable, "-m", "compileall", "-q", "hunter350", "tests"])
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
     _run(["git", "diff", "--check"])
-    status = _run(["git", "status", "--short"])
-    if not status:
-        print("No effective changes after validation.")
-        return 0
 
+    if _run(["git", "rev-parse", "HEAD"]) != expected_head:
+        raise MaintenanceError("Generated tests changed the checked-out Git commit; refusing to publish.")
+    if _run(["git", "branch", "--show-current"]) != expected_branch:
+        raise MaintenanceError("Generated tests changed the active branch; refusing to publish.")
+    actual_remote = _run(["git", "remote", "get-url", "origin"])
+    if actual_remote != expected_remote:
+        raise MaintenanceError("Generated tests changed the Git remote; refusing to publish.")
+    status = _run(["git", "status", "--porcelain"])
+    actual_paths = {line[3:] for line in status.splitlines() if len(line) >= 4}
+    if actual_paths != set(changed):
+        raise MaintenanceError("Tests or generated code changed unexpected repository files; refusing to publish.")
+
+    metadata["validated"] = True
+    _metadata_path().write_text(json.dumps(metadata), encoding="utf-8")
+    print("Compilation, full unit tests, diff checks, and changed-file allowlist passed.")
+    return 0
+
+
+def publish() -> int:
+    try:
+        metadata = json.loads(_metadata_path().read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        raise MaintenanceError("No validated proposal metadata found.") from None
+    changed = metadata.get("changes")
+    if not metadata.get("validated") or not isinstance(changed, list):
+        raise MaintenanceError("Proposal has not passed the separate validation step.")
+    if not changed:
+        print("No proposal to publish.")
+        return 0
+    token = os.getenv("GH_TOKEN", "").strip()
+    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
+    run_id = os.getenv("GITHUB_RUN_ID", "").strip()
+    if not token or not repository or not run_id:
+        raise MaintenanceError("Missing GitHub publication credentials/context.")
+
+    expected_remote = "https://github.com/" + repository + ".git"
+    _run(["git", "remote", "set-url", "origin", expected_remote])
     branch = f"bot/self-maintenance-{run_id}"
     _run(["git", "config", "user.name", "Hunter350 Maintenance Bot"])
     _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
     _run(["git", "checkout", "-b", branch])
     _run(["git", "add", "--", *changed])
-    _run(["git", "commit", "-m", "Hunter350: automated maintenance proposal"])
-    _run(["gh", "auth", "setup-git"], include_github_auth=True)
-    _run(["git", "push", "--set-upstream", "origin", branch], include_github_auth=True)
+    _run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Hunter350: automated maintenance proposal"])
+
+    import base64
+    auth = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
+    push_env = {
+        "GIT_CONFIG_COUNT": "1",
+        "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
+        "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,
+    }
+    _run([
+        "git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
+        "push", "--set-upstream", "origin", branch,
+    ], extra_env=push_env)
+
     body = (
-        "## Automated maintenance proposal\n\n"
-        + summary + "\n\n"
-        + "Changed files:\n" + "\n".join(f"- `{p}`" for p in changed)
-        + "\n\nPython compilation and the complete unittest suite passed before this PR was opened. "
-        "This bot cannot modify workflows, permissions, secrets, protected security modules, or existing tests. "
+        "## Automated maintenance proposal\\n\\n"
+        + str(metadata.get("summary") or "Automated maintenance proposal") + "\\n\\n"
+        + "Changed files:\\n" + "\\n".join(f"- \`{p}\`" for p in changed)
+        + "\\n\\nPython compilation, the complete unittest suite, diff checks, and the changed-file allowlist passed before this PR was opened. "
+        "The agent cannot modify workflows, permissions, secrets, protected security modules, or existing tests. "
         "No automatic merge or HackerOne submission is performed. Review the diff before merging."
     )
     output = _run([
         "gh", "pr", "create", "--repo", repository, "--base", "main",
         "--head", branch, "--title", "Hunter350 automated maintenance proposal",
         "--body", body,
-    ], include_github_auth=True)
+    ], use_github_token=True)
     print(output)
     return 0
+
+
+def main() -> int:
+    mode = sys.argv[1] if len(sys.argv) > 1 else "propose"
+    if mode == "propose":
+        return propose()
+    if mode == "validate":
+        return validate()
+    if mode == "publish":
+        return publish()
+    raise MaintenanceError("Usage: self_maintenance.py [propose|validate|publish]")
 
 
 if __name__ == "__main__":
