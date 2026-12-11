@@ -69,7 +69,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         if not headers.get(header):
             observations.append({"type": "header_posture", "detail": description, "confidence": "low"})
     server = headers.get("Server")
-    if server and re.search(r"/\d|\\b(?:apache|nginx|iis)[ /][0-9]", server, re.I):
+    if server and re.search(r"/\d|\b(?:apache|nginx|iis)[ /][0-9]", server, re.I):
         observations.append({"type": "banner_disclosure", "detail": "Server response exposes a product/version banner.", "evidence": server[:160], "confidence": "low"})
     powered = headers.get("X-Powered-By")
     if powered:
@@ -93,6 +93,8 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
     """Scan only currently eligible structured URL/DOMAIN assets for one chosen program."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
+    if not policy.strip():
+        return {"program": program, "status": "BLOCKED_POLICY_MISSING", "scanned": [], "skipped": [], "observations": []}
     if _automation_prohibited(policy):
         return {"program": program, "status": "BLOCKED_POLICY_AUTOMATION_PROHIBITED", "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
@@ -164,6 +166,8 @@ def format_scan_digest(result: dict) -> str:
         lines += ["## Skipped scope entries"] + [f"- {item}" for item in result["skipped"][:30]] + [""]
     if result.get("status") == "BLOCKED_POLICY_AUTOMATION_PROHIBITED":
         lines += ["The program policy appears to prohibit automated scanning. No targets were contacted."]
+    if result.get("status") == "BLOCKED_POLICY_MISSING":
+        lines += ["The program policy was unavailable in the API response. No targets were contacted."]
     lines += [
         "## What this means",
         "Missing headers or version banners are usually hardening observations, not automatically bounty-eligible bugs. They do not establish high severity or a vulnerability chain.",
