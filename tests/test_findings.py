@@ -1,6 +1,7 @@
 import unittest
 from hunter350.reporting import ReportError, render_report, redact
 
+
 def sample_case():
     f = {
         "title": "Controlled test resource access control failure",
@@ -20,35 +21,60 @@ def sample_case():
     return {"program": {"name": "Example", "url": "https://hackerone.com/example"},
             "findings": [{"id": "F-001", **f, "related_ids": ["F-002"]},
                          {"id": "F-002", **{**f, "title": "Secondary weakness"}, "related_ids": ["F-001"]}],
-            "chain_assessment": "Two weaknesses were linked in a controlled test."}
+            "chain_assessment": "Two findings are related; no chain has been proven."}
+
 
 class FindingReportTests(unittest.TestCase):
-    def test_renders_chain_and_manual_only_notice(self):
+    def test_related_findings_are_not_mislabeled_as_a_chain(self):
         report = render_report(sample_case())
         self.assertIn("Reproduction / PoC steps", report)
-        self.assertIn("Combined chain assessment", report)
+        self.assertIn("Related findings — chain not established", report)
         self.assertIn("NOT SUBMITTED", report)
-        self.assertIn("F-002", report)
+
+    def test_demonstrated_chain_requires_end_to_end_evidence(self):
+        case = sample_case()
+        case["chain_edges"] = [{"from": "F-001", "to": "F-002",
+                                "dependency": "Controlled proof of dependency",
+                                "demonstrated": True}]
+        case["chain_impact_demonstrated"] = True
+        with self.assertRaises(ReportError):
+            render_report(case)
+
+    def test_renders_chain_only_with_demonstrated_dependencies_and_evidence(self):
+        case = sample_case()
+        case["chain_edges"] = [{"from": "F-001", "to": "F-002",
+                                "dependency": "Controlled proof of dependency",
+                                "demonstrated": True}]
+        case["chain_impact_demonstrated"] = True
+        case["chain_evidence"] = [{"label": "End-to-end proof", "content": "Synthetic Account B marker reached through tested dependency."}]
+        report = render_report(case)
+        self.assertIn("Demonstrated vulnerability chain", report)
+        self.assertIn("F-001 → F-002", report)
+
     def test_requires_demonstrated_impact(self):
         case = sample_case()
         case["findings"][0]["impact_demonstrated"] = False
         with self.assertRaises(ReportError):
             render_report(case)
+
     def test_requires_authorized_scope(self):
         case = sample_case()
         case["findings"][0]["scope_authorized"] = False
         with self.assertRaises(ReportError):
             render_report(case)
+
     def test_redacts_secrets(self):
         cleaned = redact("Authorization: Bearer abc123\nCookie: session=secret\napi_key=secret")
         self.assertNotIn("abc123", cleaned)
         self.assertNotIn("session=secret", cleaned)
         self.assertNotIn("api_key=secret", cleaned)
+
     def test_rejects_unknown_related_id(self):
         case = sample_case()
         case["findings"][0]["related_ids"] = ["MISSING"]
         with self.assertRaises(ReportError):
             render_report(case)
+
 
 if __name__ == "__main__":
     unittest.main()

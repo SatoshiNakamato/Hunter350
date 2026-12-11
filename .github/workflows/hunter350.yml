@@ -37,6 +37,7 @@ jobs:
       SMTP_USER: ${{ secrets.SMTP_USER }}
       SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
       ALERT_TO: ${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
+      HUNTER350_STATE_PATH: ".hunter350-state/observations.json"
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -44,6 +45,14 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Restore sanitized cross-run observation fingerprints
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '47 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan') }}
+        uses: actions/cache/restore@v4
+        with:
+          path: .hunter350-state
+          key: hunter350-observations-${{ github.run_id }}
+          restore-keys: |
+            hunter350-observations-
       - name: Run unit tests
         run: python -m unittest discover -s tests -v
       - name: Test SMTP configuration
@@ -52,6 +61,12 @@ jobs:
       - name: Discover public bounty programs
         if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
         run: python -m hunter350 --discover
-      - name: Run bounded scope reconnaissance
+      - name: Run bounded scope reconnaissance and correlation
         if: ${{ (github.event_name == 'schedule' && github.event.schedule == '47 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan') }}
         run: python -m hunter350 --scan --scan-assets 12
+      - name: Save sanitized cross-run observation fingerprints
+        if: ${{ always() && ((github.event_name == 'schedule' && github.event.schedule == '47 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan')) }}
+        uses: actions/cache/save@v4
+        with:
+          path: .hunter350-state
+          key: hunter350-observations-${{ github.run_id }}

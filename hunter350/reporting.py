@@ -1,4 +1,4 @@
-"""Evidence-first finding validation, chaining, and manual report rendering."""
+"""Evidence-first finding validation, explicit chain verification, and manual report rendering."""
 from __future__ import annotations
 import json
 import re
@@ -9,8 +9,10 @@ SECRET_HEADER = re.compile(r"(?im)^(authorization|proxy-authorization|cookie|set
 BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
 TOKEN = re.compile(r"(?i)(access_token|refresh_token|api[_-]?key|password|client_secret)(\s*[=:]\s*)[^\s&,;]+")
 
+
 class ReportError(ValueError):
     pass
+
 
 def required(obj, key):
     value = obj.get(key)
@@ -18,16 +20,19 @@ def required(obj, key):
         raise ReportError(f"Missing required field: {key}")
     return value.strip()
 
+
 def https_url(value, field):
     parsed = urlparse(value)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ReportError(f"{field} must be an HTTPS URL without embedded credentials.")
     return value
 
+
 def redact(text):
     text = SECRET_HEADER.sub(r"\1: [REDACTED]", text)
     text = BEARER.sub("Bearer [REDACTED]", text)
     return TOKEN.sub(r"\1\2[REDACTED]", text)
+
 
 def load_case(path):
     try:
@@ -37,6 +42,7 @@ def load_case(path):
     if not isinstance(data, dict) or not isinstance(data.get("findings"), list):
         raise ReportError("Input must contain a findings array.")
     return data
+
 
 def validate_case(case):
     findings = case.get("findings")
@@ -73,7 +79,34 @@ def validate_case(case):
         for related in related_ids:
             if related not in by_id or related == f["id"]:
                 raise ReportError(f"{f['id']}: invalid related finding id {related}.")
+
+    edges = case.get("chain_edges", [])
+    if not isinstance(edges, list):
+        raise ReportError("chain_edges must be an array.")
+    if edges:
+        if case.get("chain_impact_demonstrated") is not True:
+            raise ReportError("A vulnerability chain requires demonstrated combined impact.")
+        chain_evidence = case.get("chain_evidence")
+        if not isinstance(chain_evidence, list) or not chain_evidence:
+            raise ReportError("A vulnerability chain requires separate end-to-end evidence.")
+        for evidence in chain_evidence:
+            if not isinstance(evidence, dict):
+                raise ReportError("Each chain evidence item must be an object.")
+            required(evidence, "label")
+            required(evidence, "content")
+        for edge in edges:
+            if not isinstance(edge, dict):
+                raise ReportError("Every chain edge must be an object.")
+            source, target = required(edge, "from"), required(edge, "to")
+            if source not in by_id or target not in by_id or source == target:
+                raise ReportError("Chain edge references an unknown or identical finding.")
+            required(edge, "dependency")
+            if edge.get("demonstrated") is not True:
+                raise ReportError("Every chain dependency must be demonstrated, not hypothesized.")
+    elif case.get("chain_impact_demonstrated") is True or case.get("chain_evidence"):
+        raise ReportError("Chain impact/evidence cannot be asserted without explicit chain_edges.")
     return findings
+
 
 def render_report(case):
     findings = validate_case(case)
@@ -105,17 +138,29 @@ def render_report(case):
                    "### Remediation", f.get("remediation", "Not supplied."), "",
                    "### Limitations", f.get("limitations", "Not supplied."), ""]
         if f.get("related_ids"):
-            lines += ["### Related findings / vulnerability chain"]
+            lines += ["### Related findings (relationship does not itself prove a chain)"]
             for rid in f["related_ids"]:
-                lines.append(f"- **{rid} — {by_id[rid]['title']}**: {f.get('chain_explanation', 'Relationship supplied for review; independently verify the end-to-end chain.')}")
+                lines.append(f"- **{rid} — {by_id[rid]['title']}**: {f.get('chain_explanation', 'Related for researcher review; no end-to-end chain claim is made.')}")
             lines.append("")
         if f.get("references"):
             lines += ["### Supporting links"] + [f"- [{r.get('title') or r['url']}]({r['url']})" for r in f["references"]] + [""]
         lines += ["---", ""]
-    if len(findings) > 1:
-        lines += ["## Combined chain assessment", "",
-            str(case.get("chain_assessment") or "Explain prerequisites, dependencies, end-to-end reproduction, and impact demonstrated. Combined severity is never inferred automatically."), "",
-            "**Linking bugs does not by itself prove exploitability or justify severity escalation.**", ""]
+
+    edges = case.get("chain_edges", [])
+    if edges:
+        lines += ["## Demonstrated vulnerability chain", "",
+            str(case.get("chain_assessment") or "Combined impact demonstrated in the controlled test described below."), "",
+            "### Demonstrated dependencies"]
+        for edge in edges:
+            lines.append(f"- **{edge['from']} → {edge['to']}**: {edge['dependency']}")
+        lines += ["", "### End-to-end chain evidence"]
+        for ev in case["chain_evidence"]:
+            lines += [f"**{ev['label']}**", "", "~~~~text", redact(ev["content"]), "~~~~", ""]
+        lines += ["Combined severity is not automatically escalated; map demonstrated impact to the program rubric.", ""]
+    elif len(findings) > 1:
+        lines += ["## Related findings — chain not established", "",
+            "These findings are reported together for context. The data does not establish a demonstrated end-to-end vulnerability chain.", ""]
+
     lines += ["## Manual HackerOne submission checklist", "",
         "- Re-open the current program policy and verify every asset is in scope.",
         "- Confirm testing used researcher-controlled accounts/resources and synthetic data.",
@@ -125,6 +170,7 @@ def render_report(case):
         "- Submit manually only after your review.", "",
         "**Hunter-350 has no report-submission action and will not submit to HackerOne.**"]
     return "\n".join(lines)
+
 
 def build_report(path):
     return render_report(load_case(path))
