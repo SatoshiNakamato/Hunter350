@@ -1,6 +1,6 @@
 # Hunter-350
 
-Hunter-350 discovers public HackerOne bounty programs, retrieves current structured scope, performs bounded low-impact reconnaissance, correlates observations across scheduled runs, and includes a controlled differential authorization-validation module. It emails findings and PoCs to the researcher. **It never submits reports to HackerOne.**
+Hunter-350 discovers public HackerOne bounty programs, retrieves current structured scope, performs bounded low-impact reconnaissance, correlates observations locally, and includes a controlled differential authorization-validation module. It emails findings and PoCs to the researcher. **It never submits reports to HackerOne.**
 
 ## Autonomous background operation
 
@@ -8,7 +8,6 @@ GitHub Actions is the background runner; no phone, Termux session, Voroa worker,
 
 - Every hour at minute 17 UTC: discover public, open-submission bounty programs and email the digest.
 - Reconnaissance sends one unauthenticated HTTPS GET and one CORS OPTIONS preflight per selected URL. It does not crawl, enumerate paths/subdomains, follow redirects, collect response bodies, authenticate, or mutate data.
-- Emails distinguish new and recurring observations. Repeated observations are deduplication signals, not confirmed vulnerabilities or exploit chains.
 
 GitHub may delay scheduled workflows, and scheduled Actions can be disabled by GitHub after long periods of repository inactivity. Check the Actions tab for actual run status.
 
