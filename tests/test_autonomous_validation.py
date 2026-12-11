@@ -183,7 +183,7 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=False), \
              patch("hunter350.validation.run_validation_plan_data") as run:
             result = _run_owned_auth_fixture(self.program, endpoint)
-        self.assertEqual(result["status"], "AUTH_FIXTURE_PROCESSED")
+        self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
         plan = run.call_args.args[0]
         self.assertEqual(plan["program_handle"], "demo")
         self.assertTrue(plan["accounts_are_distinct_researcher_owned"])
