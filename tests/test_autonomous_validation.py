@@ -254,6 +254,8 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         }]}
         seen = []
         def fake_request(url, **kwargs):
+            if kwargs.get("method") == "HEAD":
+                return {"status": 200, "headers": {}, "body": ""}
             from urllib.parse import urlsplit, parse_qs
             seen.append(parse_qs(urlsplit(url).query)["q"][0])
             return {"status": 200, "headers": {}, "body": "result 512647"}
