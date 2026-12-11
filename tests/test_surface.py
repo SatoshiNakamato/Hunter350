@@ -45,14 +45,14 @@ class SurfaceMappingTests(unittest.TestCase):
                 '<script src="https://cdn.third-party.test/vendor.js"></script>'
                 '<a href="/api/users?account=mine">users</a>'
                 '<form action="/api/profile"></form></html>')
-        js = 'const a="/api/orders"; const b="https://api.other.test/api/admin";'
+        js = 'const a="/api/orders"; const b="https://api.other.test/api/admin"; element.innerHTML = location.hash;'
         with patch("hunter350.surface._fetch_text", side_effect=[
             (200, html, "text/html"), (200, js, "application/javascript")
         ]) as fetch, patch("hunter350.surface.time.sleep"):
             result = discover_surface("https://app.example.test/", self.asset, delay=1)
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(fetch.call_args_list[1].args[0], "https://app.example.test/assets/app.js")
-        self.assertEqual(result["endpoint_requests_made"], 0)
+        self.assertEqual(result["endpoint_requests_made"], 0)\n        self.assertGreaterEqual(result["code_signal_count"], 1)
         urls = [row["url"] for row in result["endpoints"]]
         self.assertIn("https://app.example.test/api/users", urls)
         self.assertIn("https://app.example.test/api/profile", urls)
