@@ -70,7 +70,7 @@ class SurfaceMappingTests(unittest.TestCase):
             "openapi": "3.0.0",
             "paths": {
                 "/api/users": {"get": {"parameters": [{"name": "account_id", "in": "query"}]}, "post": {}},
-                "/api/orders/{order_id}": {"get": {}},
+                "/api/orders/{order_id}": {"parameters": [{"name": "order_id", "in": "path"}], "get": {}},
                 "/api/files": {"post": {"requestBody": {"content": {"multipart/form-data": {"schema": {"type": "object"}}}}}},
                 "https://outside.test/api/admin": {"get": {}},
             },
@@ -89,6 +89,8 @@ class SurfaceMappingTests(unittest.TestCase):
         users = next(row for row in result["endpoints"] if row["url"].endswith("/api/users"))
         self.assertEqual(users["declared_methods"], ["GET", "POST"])
         self.assertEqual(users["query_parameter_names"], ["account_id"])
+        orders = next(row for row in result["endpoints"] if "/api/orders/" in row["url"])
+        self.assertEqual(orders["path_parameter_names"], ["order_id"])
 
     def test_javascript_static_signals_redact_secret_values(self):
         source = '''
