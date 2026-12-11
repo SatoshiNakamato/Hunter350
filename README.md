@@ -1,13 +1,12 @@
 # Hunter-350
 
-Hunter-350 discovers public HackerOne bounty programs, retrieves current structured scope, performs bounded low-impact reconnaissance, correlates observations across scheduled runs, and includes a controlled differential authorization-validation module. It emails findings and PoCs to the researcher. **It never submits reports to HackerOne.**
+Hunter-350 discovers public HackerOne bounty programs, retrieves current structured scope, performs bounded low-impact reconnaissance, correlates observations across scheduled runs, and includes a controlled single-account authorization-boundary validator. It emails findings and PoCs to the researcher. **It never submits reports to HackerOne.**
 
 ## Autonomous background operation
 
 GitHub Actions is the background runner; no phone, Termux session, Voroa worker, or always-open browser is required while scheduled workflows are enabled.
 
 - Every hour at minute 17 UTC: discover public, open-submission bounty programs and email the digest.
-- Every hour at minute 47 UTC: select one program without bounty-size ranking, recheck current structured scope and policy, and run bounded reconnaissance on at most 12 eligible URL/domain roots.
 - Reconnaissance sends one unauthenticated HTTPS GET and one CORS OPTIONS preflight per selected URL. It does not crawl, enumerate paths/subdomains, follow redirects, collect response bodies, authenticate, or mutate data.
 - A sanitized cross-run fingerprint store is restored and saved using GitHub Actions cache. It retains only program handle, scope reference, query-free HTTPS URL, observation type/detail, timestamps, and counts. It does not store credentials, response bodies, or account data.
 - Emails distinguish new and recurring observations. Repeated observations are deduplication signals, not confirmed vulnerabilities or exploit chains.
@@ -28,17 +27,17 @@ The worker observes eligible URL/domain roots only. Missing headers, banners, an
 
 ## Stage 2 — controlled authorization validation
 
-`hunter350/validation.py` adds an evidence-limited differential test for cross-account read authorization failures. It is deliberately not an arbitrary exploit runner:
+`hunter350/validation.py` adds an evidence-limited authenticated-versus-anonymous check for accidental public exposure of a researcher-owned resource. It is deliberately not an arbitrary exploit runner:
 
 - The target must match a current HackerOne structured-scope asset eligible for both submission and bounty.
 - The current program policy must be present and must not clearly prohibit automated testing.
-- A private local plan must name the program, exact target URL, scope reference, a synthetic Account-B resource ID, and a unique synthetic marker.
-- Two distinct researcher-controlled test-account tokens are read from environment variables; tokens are never placed in the plan or report.
-- Exactly two HTTPS GET requests are made to the same resource: once as Account A and once as Account B. Redirects are disabled, response size is capped at 64 KiB, and no writes or state changes are attempted.
-- A positive result requires the synthetic marker to be returned to both accounts, with Account B establishing that the resource exists and Account A demonstrating cross-account access.
+- A private plan names the program, exact target URL, scope reference, a researcher-owned resource ID, a unique synthetic marker, and one token environment-variable name.
+- One researcher-controlled account token is read from the runtime environment; the token is never placed in the plan or report.
+- Exactly two HTTPS GET requests are made to the same resource: first with the researcher's token as the authenticated control, then without authentication. Redirects are disabled, response size is capped at 64 KiB, and no writes or state changes are attempted.
+- A positive result requires the synthetic marker to be returned in both responses. This proves unauthenticated access to that researcher-owned resource only; it does not establish cross-account exposure or access to other users' data.
 - Only status, selected safe headers, body hashes, and marker presence are retained. Response bodies and tokens are not emailed or persisted.
 
-This module currently runs only when explicitly invoked with a private validation plan. The scheduled worker does **not** run authenticated tests automatically because test-account tokens, synthetic fixtures, and program-specific authorization are not configured in this repository. Never put personal or real-user account credentials into GitHub secrets for this purpose.
+This module currently runs only when explicitly invoked with a private validation plan. The scheduled worker does **not** run authenticated tests automatically because a researcher-owned synthetic fixture and its exact endpoint must be configured per program. Never put personal or real-user account credentials into GitHub secrets for this purpose.
 
 ### Private validation plan
 
@@ -47,21 +46,18 @@ Create a private JSON file outside the repository. Example structure:
 ```json
 {
   "program_handle": "your-program",
-  "scope_url": "https://hackerone.com/your-program",
   "scope_reference": "the-current-structured-scope-reference",
-  "target_url": "https://app.example.com/api/items/{{resource_id_b}}",
-  "resource_id_b": "synthetic-resource-id-created-by-you",
+  "target_url": "https://app.example.com/api/items/{{resource_id}}",
+  "resource_id": "synthetic-resource-id-created-by-you",
   "expected_synthetic_marker": "H350-SYNTHETIC-UNIQUE-12345",
-  "account_a_token_env": "H350_ACCOUNT_A_TOKEN",
-  "account_b_token_env": "H350_ACCOUNT_B_TOKEN"
+  "token_env": "HUNTER350_TEST_TOKEN"
 }
 ```
 
-The exact URL must already be in current eligible structured scope. The resource must be created by you under Account B and contain the unique marker. Use only two accounts you control and follow the current program policy. Set the two token environment variables in your private runtime, then run:
+The exact URL must already be in current eligible structured scope. Create the resource yourself while signed in to your authorized account and place the unique marker in it. Set the one token environment variable in your private runtime, then run:
 
 ```bash
-export H350_ACCOUNT_A_TOKEN='your-account-a-test-token'
-export H350_ACCOUNT_B_TOKEN='your-account-b-test-token'
+export HUNTER350_TEST_TOKEN='your-researcher-account-test-token'
 python -m hunter350 --validate-plan /private/path/validation-plan.json
 ```
 
