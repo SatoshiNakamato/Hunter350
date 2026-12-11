@@ -11,7 +11,8 @@ from .autonomous import run_autonomous_hunt
 from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
 from .validation_coordinator import run_validation_batch_from_env
-from .ssrf_validation import run_ssrf_plan\nfrom .worker import run_worker
+from .ssrf_validation import run_ssrf_plan
+from .worker import run_worker
 
 def run_discovery() -> int:
     try:
