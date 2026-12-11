@@ -73,7 +73,11 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 "component_classes": [item["class"] for item in group],
                 "component_severities": severities,
                 "endpoints": [item["endpoint"] for item in group],
-                "status": "AUTOMATIC_CHAIN_VALIDATION_QUEUED",
+                "status": (
+                    "AUTOMATIC_CHAIN_ADAPTER_AVAILABLE"
+                    if set(item["class"] for item in group) == {"ssrf", "open_redirect"}
+                    else "AUTOMATIC_COMPONENT_VALIDATION_ONLY"
+                ),
                 "proof_status": "NOT_PROVEN",
                 "execution_adapter": (
                     "ssrf_open_redirect_chain"
