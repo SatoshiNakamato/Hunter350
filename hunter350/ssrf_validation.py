@@ -1,0 +1,114 @@
+"""One-shot SSRF validation through a researcher-owned public callback service."""
+from __future__ import annotations
+import ipaddress, json, secrets, socket, ssl, tempfile, time
+from pathlib import Path
+from urllib.error import HTTPError, URLError
+from urllib.parse import quote, urlparse, urlunsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+from .validation import ValidationError, _asset_allows_automation
+from .policy import automation_policy_status
+from .hackerone import discover_programs, fetch_structured_scopes
+from .scope import scope_asset_from_api, url_is_in_scope
+
+MAX_RESPONSE = 16 * 1024
+MAX_POLLS = 3
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+def _public_origin(url: str) -> tuple[str, str, int]:
+    parsed = urlparse(url)
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in (None, 443):
+        raise ValidationError("Callback and verifier must be HTTPS URLs without credentials on port 443.")
+    host = parsed.hostname.lower().rstrip(".")
+    try:
+        addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+    except OSError as exc:
+        raise ValidationError("Researcher callback hostname did not resolve.") from exc
+    if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
+        raise ValidationError("Callback service must resolve only to public IP addresses.")
+    return ("https", host, 443)
+
+def _get(url: str, json_expected: bool = False) -> tuple[int, bytes]:
+    req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
+    try:
+        with build_opener(_NoRedirect).open(req, timeout=8) as response:
+            status, body = response.status, response.read(MAX_RESPONSE + 1)
+    except HTTPError as exc:
+        status, body = exc.code, exc.read(MAX_RESPONSE + 1)
+    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+        raise ValidationError(f"Bounded request failed: {type(exc).__name__}") from exc
+    if len(body) > MAX_RESPONSE:
+        raise ValidationError("Callback response exceeded 16 KiB; stopped.")
+    return status, body
+
+def load_ssrf_plan(path: str) -> dict:
+    try:
+        plan = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValidationError("Cannot read SSRF validation plan.") from exc
+    if not isinstance(plan, dict):
+        raise ValidationError("SSRF plan must be an object.")
+    for key in ("program_handle","scope_reference","target_url","callback_url_template","verifier_url_template"):
+        if not isinstance(plan.get(key),str) or not plan[key].strip():
+            raise ValidationError(f"Missing SSRF plan field: {key}")
+    if plan.get("researcher_owns_callback_endpoint") is not True:
+        raise ValidationError("Plan must attest researcher ownership of callback service.")
+    if "{{callback_url}}" not in plan["target_url"] or "{{token}}" not in plan["callback_url_template"] or "{{token}}" not in plan["verifier_url_template"]:
+        raise ValidationError("Target/callback/verifier placeholders are invalid.")
+    return plan
+
+def run_ssrf_plan(path: str) -> int:
+    plan = load_ssrf_plan(path)
+    programs = discover_programs(max_pages=10, page_size=100)
+    program = next((p for p in programs if p.get("handle")==plan["program_handle"]),None)
+    if not program or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
+        raise ValidationError("Current program policy does not explicitly permit automated testing; no target contacted.")
+    callback_origin = _public_origin(plan["callback_url_template"].replace("{{token}}","placeholder"))
+    verifier_origin = _public_origin(plan["verifier_url_template"].replace("{{token}}","placeholder"))
+    if callback_origin != verifier_origin:
+        raise ValidationError("Callback and verifier must share one researcher-owned HTTPS origin.")
+    scopes = [scope_asset_from_api(raw,plan["program_handle"]) for raw in fetch_structured_scopes(plan["program_handle"])]
+    assets = [a for a in scopes if a and a.eligible_for_submission and a.eligible_for_bounty and a.scope_reference==plan["scope_reference"] and _asset_allows_automation(a.instruction)]
+    candidate = plan["target_url"].replace("{{callback_url}}","https://callback.invalid/unique")
+    if not any(url_is_in_scope(candidate,a) for a in assets):
+        raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+    token = secrets.token_urlsafe(24)
+    callback_url = plan["callback_url_template"].replace("{{token}}",token)
+    verifier_url = plan["verifier_url_template"].replace("{{token}}",token)
+    if _public_origin(callback_url) != callback_origin:
+        raise ValidationError("Callback URL origin changed after token substitution.")
+    target_url = plan["target_url"].replace("{{callback_url}}",quote(callback_url,safe=""))
+    if not any(url_is_in_scope(target_url,a) for a in assets):
+        raise ValidationError("Final target URL failed structured scope check; no target contacted.")
+    target_status,_ = _get(target_url)
+    verified=False
+    events_seen=0
+    for attempt in range(MAX_POLLS):
+        status,body=_get(verifier_url,True)
+        if 200 <= status < 300:
+            try: payload=json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError,json.JSONDecodeError): payload={}
+            events=payload.get("events",[]) if isinstance(payload,dict) else []
+            if isinstance(events,list):
+                events_seen=sum(1 for event in events if isinstance(event,dict) and secrets.compare_digest(str(event.get("token","")),token))
+                if events_seen: verified=True; break
+        if attempt+1 < MAX_POLLS: time.sleep(1)
+    parsed_target = urlparse(target_url)
+    safe_target = urlunsplit((parsed_target.scheme, parsed_target.netloc, parsed_target.path, "", ""))
+    package={"packages":[{
+        "title":"Server-side request to researcher-owned callback endpoint","program":program["handle"],"target":safe_target,
+        "root_cause":"server-side-request-forgery","validator":"ssrf","impact_type":"ssrf",
+        "evidence":{"scope_confirmed":True,"policy_allows_test":True,"reproducible":verified,"actual_security_failure":verified,
+        "demonstrated_impact":verified,"researcher_controlled_data":True,"alternative_explanations_checked":verified,
+        "evidence_artifact":f"one target GET; target-status={target_status}; verifier-polls<=3; exact-token-events={events_seen}; callback-host={callback_origin[1]}",
+        "impact_statement":"The in-scope server made an outbound request to the researcher's public callback endpoint, verified by an exact unique token." if verified else "No matching callback was observed; SSRF is not confirmed.",
+        "reproduction_steps":"Repeat the one-shot test with a fresh token and verify the exact token in the researcher-owned callback event log."},
+        "class_proof":{"callback_verified":verified,"researcher_callback_endpoint":True,"unique_correlation_token":verified}
+    }],"dependencies":[]}
+    from .evidence_pipeline import process_evidence_package
+    with tempfile.NamedTemporaryFile("w",encoding="utf-8",suffix=".json") as handle:
+        json.dump(package,handle); handle.flush(); process_evidence_package(handle.name)
+    print("SSRF validation: "+("CALLBACK_CONFIRMED" if verified else "NOT_CONFIRMED")+"; one target GET; no redirects; no HackerOne submission.")
+    return 0

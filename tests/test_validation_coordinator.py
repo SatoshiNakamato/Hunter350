@@ -14,7 +14,7 @@ class ValidationCoordinatorTests(unittest.TestCase):
                 load_batch(raw)
 
     def test_rejects_unsupported_validator_instead_of_claiming_it_ran(self):
-        raw = json.dumps({"plans": [{"type": "ssrf", "plan": {}}]})
+        raw = json.dumps({"plans": [{"type": "injection", "plan": {}}]})
         with self.assertRaises(BatchConfigurationError):
             load_batch(raw)
 
@@ -29,14 +29,17 @@ class ValidationCoordinatorTests(unittest.TestCase):
         raw = json.dumps({"plans": [
             {"type": "authorization", "plan": {"program_handle": "a"}},
             {"type": "api_exposure", "plan": {"program_handle": "b"}},
+            {"type": "ssrf", "plan": {"program_handle": "c"}},
         ]})
         with (
             patch("hunter350.validation.run_validation_plan") as auth,
             patch("hunter350.validation.run_auth_plan") as api,
+            patch("hunter350.ssrf_validation.run_ssrf_plan") as ssrf,
         ):
             result = run_validation_batch(raw)
         auth.assert_called_once()
         api.assert_called_once()
+        ssrf.assert_called_once()
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["hackerone_submissions"], 0)
         self.assertEqual(result["email_recipient"], "Ineed2pnaga@gmail.com")

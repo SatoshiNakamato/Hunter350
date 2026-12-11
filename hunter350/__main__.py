@@ -11,6 +11,7 @@ from .autonomous import run_autonomous_hunt
 from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
 from .validation_coordinator import run_validation_batch_from_env
+from .ssrf_validation import run_ssrf_plan
 
 def run_discovery() -> int:
     try:
@@ -34,6 +35,8 @@ def main() -> None:
                       help="Discover and email open public HackerOne programs")
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
+    mode.add_argument("--validate-ssrf-plan", metavar="JSON_PATH",
+                      help="Run one scoped SSRF check using a researcher-owned public callback service")
     mode.add_argument("--validate-auth-plan", metavar="JSON_PATH",
                       help="Run a bounded anonymous-vs-owner check for one researcher-owned synthetic API resource")
     mode.add_argument("--validate-plan", metavar="JSON_PATH",
@@ -71,6 +74,11 @@ def main() -> None:
             send_detailed_report(build_report(args.report))
         except Exception as exc:
             raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
+    elif args.validate_ssrf_plan:
+        try:
+            raise SystemExit(run_ssrf_plan(args.validate_ssrf_plan))
+        except Exception as exc:
+            raise SystemExit(f"SSRF validation blocked: {type(exc).__name__}: {exc}")
     elif args.validate_auth_plan:
         try:
             raise SystemExit(run_auth_plan(args.validate_auth_plan))
