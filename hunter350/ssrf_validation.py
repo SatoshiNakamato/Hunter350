@@ -3,7 +3,7 @@ from __future__ import annotations
 import ipaddress, json, secrets, socket, ssl, tempfile, time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse, urlunsplit
+from urllib.parse import quote, urlparse, urlunsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .validation import ValidationError, _asset_allows_automation
 from .policy import automation_policy_status
@@ -95,8 +95,10 @@ def run_ssrf_plan(path: str) -> int:
                 events_seen=sum(1 for event in events if isinstance(event,dict) and secrets.compare_digest(str(event.get("token","")),token))
                 if events_seen: verified=True; break
         if attempt+1 < MAX_POLLS: time.sleep(1)
+    parsed_target = urlparse(target_url)
+    safe_target = urlunsplit((parsed_target.scheme, parsed_target.netloc, parsed_target.path, "", ""))
     package={"packages":[{
-        "title":"Server-side request to researcher-owned callback endpoint","program":program["handle"],"target":target_url,
+        "title":"Server-side request to researcher-owned callback endpoint","program":program["handle"],"target":safe_target,
         "root_cause":"server-side-request-forgery","validator":"ssrf","impact_type":"ssrf",
         "evidence":{"scope_confirmed":True,"policy_allows_test":True,"reproducible":verified,"actual_security_failure":verified,
         "demonstrated_impact":verified,"researcher_controlled_data":True,"alternative_explanations_checked":verified,
