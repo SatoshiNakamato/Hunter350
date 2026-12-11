@@ -7,7 +7,7 @@ from __future__ import annotations
 from .policy import automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
-CLASS_GUIDANCE = {
+CLASS_REQUIREMENTS = {
     "authorization": "Use two distinct researcher-owned accounts and a synthetic resource. Compare owner access with the second account; never use another person's record.",
     "authentication": "Use only researcher-owned accounts and sessions. Verify a session boundary with a harmless authenticated/unauthenticated comparison.",
     "ssrf": "Use only a researcher-controlled callback domain and unique correlation token. Do not probe loopback, private networks, cloud metadata, or third-party services.",
@@ -33,7 +33,7 @@ def _known_endpoints(scan_result: dict) -> dict[str, dict]:
 
 def build_validation_queue(program: dict, scan_result: dict,
                            ai_result: dict | None = None, *, max_tasks: int = 20) -> dict:
-    """Build a bounded manual validation queue from observed, currently permitted URLs."""
+    """Build automatic adapter-dispatch metadata from observed, currently permitted URLs."""
     policy_status = automation_policy_status(str(program.get("policy") or ""))
     if policy_status != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "policy_status": policy_status, "tasks": []}
@@ -46,7 +46,7 @@ def build_validation_queue(program: dict, scan_result: dict,
             continue
         endpoint = str(recommendation.get("endpoint") or "")
         kind = str(recommendation.get("class") or "").lower()
-        if endpoint not in known or kind not in CLASS_GUIDANCE:
+        if endpoint not in known or kind not in CLASS_REQUIREMENTS:
             continue
         key = (endpoint, kind)
         if key in seen:
@@ -82,7 +82,7 @@ def build_validation_queue(program: dict, scan_result: dict,
     return {
         "status": "READY" if tasks else "EMPTY",
         "tasks": tasks,
-        "note": "AI analysis is hypothesis only. No candidate endpoint was requested and no vulnerability is confirmed.",
+        "note": "AI recommendations are hypotheses. Supported checks are dispatched automatically by autonomous_validation; unsupported classes remain unproven and are not converted into manual plans.",
     }
 
 
