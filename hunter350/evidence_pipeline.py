@@ -203,12 +203,20 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
                 f"Internal evidence priority: {result.priority}/100 (not a severity prediction)",
                 f"Duplicate review: {duplicate['disposition']} ({duplicate['fingerprint']})",
                 f"Root cause: {_safe_text(package.get('root_cause_explanation') or package.get('root_cause'), 1600)}",
+                f"Preconditions: {_safe_text(package.get('preconditions') or 'Program authorization and current scope confirmed; researcher-controlled canary data only.', 900)}",
+                f"Security boundary: {_safe_text(package.get('security_boundary') or 'See impact statement and evidence artifact.', 900)}",
+                f"Expected result: {_safe_text(package.get('expected_result') or 'Untrusted input is rendered inert and cannot execute script.', 900)}",
+                f"Actual result: {_safe_text(package.get('actual_result') or proof.get('impact_statement'), 1200)}",
                 f"Demonstrated impact: {_safe_text(proof.get('impact_statement'), 1600)}",
                 f"Evidence artifact: {_safe_text(proof.get('evidence_artifact'), 1600)}",
                 "Reproduction steps:",
-                _safe_text(proof.get("reproduction_steps"), 1800),
+                _safe_text(proof.get("reproduction_steps"), 2200),
+                f"Safe PoC payload/template: {_safe_text(package.get('poc_payload') or 'Not supplied; inspect the private evidence artifact.', 900)}",
                 "Remediation:",
-                _safe_text(package.get("remediation") or package.get("recommended_fix"), 1600),
+                _safe_text(package.get("remediation") or package.get("recommended_fix"), 1800),
+                "Regression tests:",
+                *([f"- {_safe_text(step, 500)}" for step in package.get("regression_tests", [])[:10]]
+                  if isinstance(package.get("regression_tests"), list) else ["- Add a regression test that proves the same security boundary is closed."]),
                 "",
             ])
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
