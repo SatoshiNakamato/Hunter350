@@ -87,7 +87,8 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
     },
     "xxe": {
         "fixture_id": (str,), "unique_callback_verified": (bool,),
-        "callback_token_sha256": (str,), "external_entity_resolution": (bool,),
+        "callback_event_count": (int,), "callback_token_sha256": (str,),
+        "external_entity_resolution": (bool,),
         "local_file_read": (bool,), "internal_network_access": (bool,),
     },
     "path_traversal": {
@@ -306,17 +307,24 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
             statuses = proof.get(field)
             if isinstance(statuses, list) and any(not 200 <= code < 300 for code in statuses if type(code) is int):
                 invalid.append(field + ":expected_successful_marker_read")
-    if kind_name in {"sql_injection", "nosql_injection", "injection"}:
+    if kind_name in {"sql_injection", "nosql_injection"}:
         left, right = proof.get("true_case_sha256"), proof.get("false_case_sha256")
         if left and right and left == right:
             invalid.append("true_false_cases_must_differ")
+    if kind_name == "injection":
+        left, right = proof.get("baseline_sha256"), proof.get("canary_sha256")
+        if left and right and left == right:
+            invalid.append("baseline_canary_must_differ")
     if kind_name == "business_logic":
         left, right = proof.get("precondition_state_sha256"), proof.get("postcondition_state_sha256")
         if left and right and left == right:
             invalid.append("state_hashes_must_show_invariant_change")
     if kind_name == "xss":
-        origin = urlsplit(str(proof.get("execution_origin") or ""))
-        if origin.scheme != "https" or not origin.hostname or origin.path not in {"", "/"}:
+        try:
+            origin = urlsplit(str(proof.get("execution_origin") or ""))
+            if origin.scheme != "https" or not origin.hostname or origin.path not in {"", "/"}:
+                invalid.append("execution_origin_must_be_https_origin")
+        except ValueError:
             invalid.append("execution_origin_must_be_https_origin")
     safety_false = []
     for field in (
