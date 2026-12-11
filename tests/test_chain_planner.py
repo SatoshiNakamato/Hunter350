@@ -30,8 +30,23 @@ class ChainPlannerTests(unittest.TestCase):
         result = build_chain_validation_queue([
             task("a", "authorization"), task("b", "authentication", "high")
         ])
-        self.assertEqual(result["plans"][0]["status"], "MANUAL_CONTROLLED_CHAIN_TEST_REQUIRED")
+        self.assertEqual(result["plans"][0]["status"], "AUTOMATIC_CHAIN_VALIDATION_QUEUED")
+        self.assertEqual(result["plans"][0]["execution_adapter"], None)
+        self.assertIn("no safe class-specific end-to-end adapter", result["plans"][0]["unsupported_chain_reason"])
         self.assertEqual(result["plans"][0]["severity_assessment"], "UNRATED_PENDING_COMBINED_IMPACT_EVIDENCE")
+
+    def test_ssrf_open_redirect_pair_selects_the_automatic_chain_adapter(self):
+        result = build_chain_validation_queue([
+            task("fetcher", "ssrf", "high"),
+            task("redirector", "open_redirect", "medium"),
+        ])
+        self.assertEqual(len(result["plans"]), 1)
+        plan = result["plans"][0]
+        self.assertEqual(plan["status"], "AUTOMATIC_CHAIN_VALIDATION_QUEUED")
+        self.assertEqual(plan["execution_adapter"], "ssrf_open_redirect_chain")
+        self.assertEqual(plan["execution"], "AUTONOMOUS_SSRF_OPEN_REDIRECT_ADAPTER")
+        self.assertIsNone(plan["unsupported_chain_reason"])
+        self.assertEqual(plan["proof_status"], "NOT_PROVEN")
 
     def test_cross_program_or_cross_origin_tasks_do_not_combine(self):
         result = build_chain_validation_queue([
