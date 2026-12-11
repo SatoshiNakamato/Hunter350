@@ -183,8 +183,10 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
     package.setdefault("evidence", {})
     package["evidence"].update({
         "scope_confirmed": True, "policy_allows_test": True,
-        "reproducible": True, "actual_security_failure": True,
-        "demonstrated_impact": True, "researcher_controlled_data": True,
+        "scope_rechecked": True, "program_authorized": True,
+        "researcher_owned_test_data": True, "reproducible": True,
+        "actual_security_failure": True, "demonstrated_impact": True,
+        "researcher_controlled_data": True,
         "alternative_explanations_checked": True,
         "evidence_artifact": package["evidence_artifact"],
     })
