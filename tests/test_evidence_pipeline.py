@@ -10,7 +10,10 @@ def pkg(identifier, validator, impact, root):
     }
     return {
       "id":identifier,"title":identifier,"program":"demo","target":"https://app.example.test/api/item",
-      "root_cause":root,"validator":validator,"impact_type":impact,"class_proof":proofs[validator],
+      "root_cause":root,"root_cause_explanation":"The server failed to enforce the expected security boundary.",
+      "remediation":"Enforce the authorization check at the server-side resource boundary.",
+      "regression_tests":["Owner can access the synthetic resource.","A second account is denied access."],
+      "validator":validator,"impact_type":impact,"class_proof":proofs[validator],
       "evidence":{
         "scope_confirmed":True,"policy_allows_test":True,"reproducible":True,
         "actual_security_failure":True,"demonstrated_impact":True,
@@ -51,6 +54,20 @@ class EvidencePipelineTests(unittest.TestCase):
                 process_evidence_package(str(p))
             state=json.loads((Path(tmp)/"state.json").read_text())
             self.assertEqual(next(iter(state["findings"].values()))["seen_count"],2)
+
+    def test_report_includes_root_cause_remediation_and_regression_tests(self):
+        package = {"packages": [pkg("A", "authorization", "authorization_bypass", "cross-account-bola")]}
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"p.json"; p.write_text(json.dumps(package))
+            env={"HUNTER350_RESEARCH_STATE":str(Path(tmp)/"state.json")}
+            with patch("hunter350.evidence_pipeline.send_detailed_report") as send, patch.dict("os.environ",env):
+                process_evidence_package(str(p))
+            body=send.call_args.args[0]
+            self.assertIn("Root cause:", body)
+            self.assertIn("Remediation:", body)
+            self.assertIn("Regression tests:", body)
+            self.assertIn("server-side resource boundary", body)
+            self.assertIn("A second account is denied access.", body)
 
     def test_email_redacts_credentials_and_url_query_values(self):
         package = {"packages": [pkg("A", "authorization", "authorization_bypass", "cross-account-bola")]}
