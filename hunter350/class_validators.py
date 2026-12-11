@@ -40,35 +40,35 @@ CLASS_SPECS: dict[str, ClassSpec] = {
         ("read_only_typename_response",)),
     "injection": ClassSpec("sql_syntax_error_canary", "signal_only",
         ("controlled_fixture_differential", "reproducible_backend_interpretation")),
-    "sql_injection": ClassSpec(None, "owned_fixture",
+    "sql_injection": ClassSpec("approved_class_fixture", "approved_fixture",
         ("controlled_fixture_differential", "reproducible_query_effect", "no_data_extraction")),
-    "nosql_injection": ClassSpec(None, "owned_fixture",
+    "nosql_injection": ClassSpec("approved_class_fixture", "approved_fixture",
         ("controlled_fixture_differential", "reproducible_query_effect", "synthetic_records_only")),
-    "command_injection": ClassSpec(None, "owned_fixture",
+    "command_injection": ClassSpec("approved_class_fixture", "approved_fixture",
         ("fixed_non_sensitive_command_marker", "out_of_band_fixture_confirmation"),
         ("shell_expansion_on_live_target", "command_output_exfiltration")),
     "template_injection": ClassSpec("template_expression_canary", "signal_only",
         ("inert_expression_evaluated", "controlled_template_context_proof")),
     "xss": ClassSpec("reflected_input_canary", "signal_only",
         ("browser_execution_in_isolated_context", "unique_dom_canary_executed")),
-    "dom_xss": ClassSpec(None, "owned_browser_fixture",
+    "dom_xss": ClassSpec("approved_class_fixture", "approved_fixture",
         ("source_to_sink_trace", "unique_dom_canary_executed", "isolated_context")),
-    "xxe": ClassSpec(None, "owned_fixture",
+    "xxe": ClassSpec("approved_class_fixture", "approved_fixture",
         ("synthetic_entity_resolution_proof", "controlled_callback_match"),
         ("local_file_read", "internal_network_access")),
-    "path_traversal": ClassSpec(None, "owned_fixture",
+    "path_traversal": ClassSpec("approved_class_fixture", "approved_fixture",
         ("synthetic_file_boundary_crossing", "expected_canary_match")),
-    "file_handling": ClassSpec(None, "owned_fixture",
+    "file_handling": ClassSpec("approved_class_fixture", "approved_fixture",
         ("researcher_file_upload", "isolated_retrieval_or_processing", "content_boundary_verified")),
-    "business_logic": ClassSpec(None, "owned_fixture",
+    "business_logic": ClassSpec("approved_class_fixture", "approved_fixture",
         ("precondition_snapshot", "invariant_violation", "postcondition_snapshot", "reproducible_reset")),
-    "race_condition": ClassSpec(None, "owned_fixture",
+    "race_condition": ClassSpec("approved_class_fixture", "approved_fixture",
         ("controlled_concurrent_fixture", "invariant_violation", "repeatable_run")),
-    "cache_poisoning": ClassSpec(None, "owned_fixture",
+    "cache_poisoning": ClassSpec("approved_class_fixture", "approved_fixture",
         ("unique_cache_key", "cross_request_cache_effect", "controlled_victim_context")),
-    "cache_deception": ClassSpec(None, "owned_fixture",
+    "cache_deception": ClassSpec("approved_class_fixture", "approved_fixture",
         ("private_synthetic_resource", "cache_retrieval_proof", "controlled_cache")),
-    "request_smuggling": ClassSpec(None, "isolated_protocol_fixture",
+    "request_smuggling": ClassSpec("approved_class_fixture", "approved_fixture",
         ("front_back_parser_disagreement", "isolated_fixture_confirmation")),
     "http_host_header": ClassSpec(None, "owned_fixture",
         ("host_input_reaches_security_sensitive_url", "controlled_effect")),
@@ -131,6 +131,14 @@ def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
             and os.getenv("H350_SSRF_VERIFIER_URL_TEMPLATE", "").strip()
         )
         return configured, "OWNED_CALLBACK_CONFIGURED" if configured else "OWNED_CALLBACK_CONFIGURATION_MISSING"
+    if mode == "approved_fixture":
+        try:
+            from .approved_fixture_validators import fixture_readiness
+            readiness = fixture_readiness()
+            ready = adapter == "approved_class_fixture" and bool(readiness.get("ready_classes"))
+            return ready, "APPROVED_CLASS_FIXTURE_CONFIGURED" if ready else "APPROVED_CLASS_FIXTURE_CONFIGURATION_MISSING"
+        except Exception:
+            return False, "APPROVED_CLASS_FIXTURE_READINESS_ERROR"
     return True, "BOUNDED_CHECK_NOT_REPORT_PROOF"
 
 
@@ -147,6 +155,7 @@ def coverage_catalog() -> dict[str, dict[str, Any]]:
                 "AUTOMATED_SIGNAL_ONLY" if spec.mode == "signal_only"
                 else "AUTOMATED_BOUNDED_PROOF" if spec.mode == "bounded_live_proof"
                 else "AUTOMATED_BOUNDED_CHECK" if spec.mode == "bounded_live_signal"
+                else "AUTOMATED_APPROVED_FIXTURE" if spec.mode == "approved_fixture" and spec.adapter
                 else "AUTOMATED_OWNED_FIXTURE" if spec.adapter
                 else "NOT_YET_AUTOMATED_FIXTURE_REQUIRED"
             ),
