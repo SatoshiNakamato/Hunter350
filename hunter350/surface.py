@@ -189,6 +189,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                 scripts.append(item)
 
     fetched_scripts = []
+    code_signals = []
     for script_url in scripts[:max(0, min(int(max_scripts), MAX_SCRIPT_FETCHES))]:
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
@@ -198,6 +199,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                                 "content_type": js_type[:100]})
         if not js_text:
             continue
+        code_signals.extend(_javascript_signals(js_text, script_url, max_signals=20))
         for raw in JS_ROUTE.findall(js_text):
             safe = _safe_candidate(raw, script_url, asset)
             if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
@@ -235,8 +237,16 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                     method.upper() for method in operations
                     if method.lower() in {"get", "head", "options", "post", "put", "patch", "delete"}
                 ) if isinstance(operations, dict) else []
+                parameter_names = set()
+                if isinstance(operations, dict):
+                    for operation in operations.values():
+                        params = operation.get("parameters", []) if isinstance(operation, dict) else []
+                        if isinstance(params, list):
+                            for parameter in params:
+                                if isinstance(parameter, dict) and parameter.get("in") == "query" and parameter.get("name"):
+                                    parameter_names.add(str(parameter["name"])[:80])
                 endpoints[safe] = {
-                    "url": safe, "source": "openapi", "query_parameter_names": [],
+                    "url": safe, "source": "openapi", "query_parameter_names": sorted(parameter_names)[:20],
                     "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
                 }
                 discovered += 1
@@ -259,6 +269,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "scripts": fetched_scripts,
         "openapi_documents": openapi_documents,
         "endpoints": rows,
+        "code_signals": code_signals[:100],
+        "code_signal_count": len(code_signals),
         "endpoint_requests_made": 0,
         "response_bodies_retained": False,
         "redirects_followed": False,
