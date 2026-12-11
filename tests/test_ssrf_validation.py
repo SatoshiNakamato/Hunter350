@@ -80,7 +80,7 @@ class SSRFPlanTests(unittest.TestCase):
         ], redirector=True)
         finding = package["packages"][0]
         self.assertEqual(calls, 2)
-        self.assertIn("open-redirect chain", finding["title"])
+        self.assertIn("open redirect", finding["title"])
         self.assertTrue(finding["class_proof"]["redirect_chain_verified"])
         self.assertIn("redirect-chain=yes", finding["evidence"]["evidence_artifact"])
         self.assertTrue(finding["evidence"]["demonstrated_impact"])
