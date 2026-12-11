@@ -41,7 +41,7 @@ These are not marked as proven. The worker still runs supported component checks
 
 ## Authorization and safety
 
-Program selection is not authorization. Current program policy must explicitly permit automated testing. Current structured scope must confirm both bounty and submission eligibility. Asset-specific bans, prior-approval requirements, scanner-only restrictions, or unclear permission block the affected active checks. Asset instructions never override a stricter program policy.
+Program selection is not authorization. Current program policy must explicitly permit automated testing. Current structured scope must confirm both bounty and submission eligibility. Asset-specific explicit bans, prior-approval requirements, and scanner-only limits narrow or block affected checks. Ambiguous program policy blocks active checks; asset notes that do not express a testing restriction inherit the program permission. Asset instructions never override a stricter program policy.
 
 Requests are bounded, rate-limited, HTTPS-only, and non-destructive. Generic probes do not send credentials or follow redirects. No brute force, real-user data access, private-network/metadata probing, persistence, exfiltration, state-changing business actions, or direct report submission is performed. Researcher-owned tokens are used only by the corresponding synthetic fixture validators.
 
