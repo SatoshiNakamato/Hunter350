@@ -100,6 +100,7 @@ class AutonomousTests(unittest.TestCase):
         state = json.loads(Path(self.state).read_text())
         details = state["runs"][-1]["details"]
         self.assertEqual(details["ai_provider"], "groq")
+        self.assertEqual(details["ai_recommendation_count"], 1)
         self.assertEqual(details["hypotheses"][0]["root_cause_hypothesis"], recommendation["root_cause_hypothesis"])
         self.assertEqual(details["validation_tasks"][0]["remediation"], recommendation["remediation"])
         self.assertEqual(details["validation_tasks"][0]["proof_status"], "NOT_PROVEN")
