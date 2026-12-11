@@ -1,6 +1,5 @@
 """Low-impact, scope-bound HTTP posture reconnaissance (not exploit testing)."""
 from __future__ import annotations
-import json
 import os
 import re
 import socket
@@ -11,12 +10,15 @@ from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .alerts import send_scan_digest
+from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
 from .scope import observation_targets, scope_asset_from_api
+
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
 
 def _automation_prohibited(policy: str) -> bool:
     text = re.sub(r"\s+", " ", policy or "").lower()
@@ -28,6 +30,7 @@ def _automation_prohibited(policy: str) -> bool:
     )
     return any(re.search(pattern, text) for pattern in patterns)
 
+
 def _cookie_observations(headers) -> list[str]:
     results = []
     for raw in headers.get_all("Set-Cookie", []) or []:
@@ -38,6 +41,7 @@ def _cookie_observations(headers) -> list[str]:
         if missing:
             results.append(f"Cookie '{name}' missing attributes: {', '.join(missing)}")
     return results
+
 
 def probe_cors(url: str, timeout: int = 8) -> dict:
     """Send a single non-mutating OPTIONS preflight with a researcher-controlled origin."""
@@ -51,8 +55,7 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
     opener = build_opener(_NoRedirect)
     try:
         with opener.open(request, timeout=timeout) as response:
-            headers = response.headers
-            status = response.status
+            headers, status = response.headers, response.status
     except HTTPError as exc:
         headers, status = exc.headers, exc.code
     except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
@@ -64,12 +67,9 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
         detail = "Server reflected an arbitrary Origin and allowed credentials; browser-based impact still requires controlled validation."
     elif allowed_origin == "*":
         detail = "Server returned wildcard Access-Control-Allow-Origin; impact depends on response sensitivity and browser credential rules."
-    return {
-        "status": status,
-        "allow_origin": allowed_origin[:200],
-        "allow_credentials": allow_credentials,
-        "observation": detail,
-    }
+    return {"status": status, "allow_origin": allowed_origin[:200],
+            "allow_credentials": allow_credentials, "observation": detail}
+
 
 def observe_url(url: str, timeout: int = 10) -> dict:
     """One unauthenticated HTTPS GET, no redirect following, no response body collection."""
@@ -80,21 +80,22 @@ def observe_url(url: str, timeout: int = 10) -> dict:
     })
     started = time.monotonic()
     opener = build_opener(_NoRedirect)
-    status, headers = None, {}
     try:
         with opener.open(request, timeout=timeout) as response:
-            status = response.status
-            headers = response.headers
+            status, headers = response.status, response.headers
     except HTTPError as exc:
-        status = exc.code
-        headers = exc.headers
+        status, headers = exc.code, exc.headers
     except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
-        return {"url": url, "error": type(exc).__name__, "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
+        return {"url": url, "error": type(exc).__name__,
+                "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
 
     observations = []
     cors = probe_cors(url)
     if cors.get("observation"):
-        observations.append({"type": "cors_posture", "detail": cors["observation"], "evidence": {"allow_origin": cors.get("allow_origin"), "allow_credentials": cors.get("allow_credentials"), "preflight_status": cors.get("status")}, "confidence": "low"})
+        observations.append({"type": "cors_posture", "detail": cors["observation"],
+            "evidence": {"allow_origin": cors.get("allow_origin"),
+                         "allow_credentials": cors.get("allow_credentials"),
+                         "preflight_status": cors.get("status")}, "confidence": "low"})
     for header, description in (
         ("strict-transport-security", "HSTS header not observed"),
         ("content-security-policy", "Content-Security-Policy header not observed"),
@@ -105,36 +106,36 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             observations.append({"type": "header_posture", "detail": description, "confidence": "low"})
     server = headers.get("Server")
     if server and re.search(r"/\d|\b(?:apache|nginx|iis)[ /][0-9]", server, re.I):
-        observations.append({"type": "banner_disclosure", "detail": "Server response exposes a product/version banner.", "evidence": server[:160], "confidence": "low"})
+        observations.append({"type": "banner_disclosure", "detail": "Server response exposes a product/version banner.", "evidence": str(server)[:160], "confidence": "low"})
     powered = headers.get("X-Powered-By")
     if powered:
-        observations.append({"type": "banner_disclosure", "detail": "X-Powered-By response header is present.", "evidence": powered[:160], "confidence": "low"})
-    observations.extend({"type": "cookie_posture", "detail": item, "confidence": "low"} for item in _cookie_observations(headers))
+        observations.append({"type": "banner_disclosure", "detail": "X-Powered-By response header is present.", "evidence": str(powered)[:160], "confidence": "low"})
+    observations.extend({"type": "cookie_posture", "detail": item, "confidence": "low"}
+                         for item in _cookie_observations(headers))
     safe_headers = {}
     for key, value in headers.items():
-        if key.lower() in {"set-cookie", "authorization", "proxy-authorization"}:
-            safe_headers[key] = "[REDACTED]"
-        else:
-            safe_headers[key] = str(value)[:500]
-    return {
-        "url": url, "status": status, "headers": safe_headers,
-        "observations": observations, "response_body_collected": False,
-        "redirects_followed": False,
-        "elapsed_seconds": round(time.monotonic() - started, 3),
-        "observed_at": datetime.now(timezone.utc).isoformat(),
-    }
+        safe_headers[key] = "[REDACTED]" if key.lower() in {
+            "set-cookie", "authorization", "proxy-authorization"
+        } else str(value)[:500]
+    return {"url": url, "status": status, "headers": safe_headers,
+            "observations": observations, "response_body_collected": False,
+            "redirects_followed": False,
+            "elapsed_seconds": round(time.monotonic() - started, 3),
+            "observed_at": datetime.now(timezone.utc).isoformat()}
+
 
 def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dict:
     """Scan only currently eligible structured URL/DOMAIN assets for one chosen program."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
     if not policy.strip():
-        return {"program": program, "status": "BLOCKED_POLICY_MISSING", "scanned": [], "skipped": [], "observations": []}
+        return {"program": program, "status": "BLOCKED_POLICY_MISSING",
+                "scanned": [], "skipped": [], "observations": []}
     if _automation_prohibited(policy):
-        return {"program": program, "status": "BLOCKED_POLICY_AUTOMATION_PROHIBITED", "scanned": [], "skipped": [], "observations": []}
+        return {"program": program, "status": "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
+                "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
-    assets = []
-    skipped = []
+    assets, skipped = [], []
     for raw in raw_assets:
         asset = scope_asset_from_api(raw, handle)
         if asset is None:
@@ -148,80 +149,74 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
         except ValueError as exc:
             skipped.append(f"{asset.identifier}: {exc}")
             continue
-        for url in urls:
-            assets.append((asset, url))
-    # Stable per-program ordering; bounded work each run.
+        assets.extend((asset, url) for url in urls)
     assets = assets[:max(1, min(int(max_assets), 20))]
     results = []
     for index, (asset, url) in enumerate(assets):
         result = observe_url(url)
-        result.update({
-            "program": handle,
-            "program_url": program.get("url"),
-            "scope_url": program.get("url"),
-            "scope_reference": asset.scope_reference,
-            "asset_type": asset.asset_type,
-            "max_severity": asset.max_severity,
-            "scope_instruction": asset.instruction[:1000],
-        })
+        result.update({"program": handle, "program_url": program.get("url"),
+            "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
+            "asset_type": asset.asset_type, "max_severity": asset.max_severity,
+            "scope_instruction": asset.instruction[:1000]})
         results.append(result)
         if index + 1 < len(assets):
             time.sleep(max(1.0, min(float(delay), 10.0)))
-    return {
-        "program": program, "status": "COMPLETED",
-        "scanned": [url for _, url in assets],
-        "skipped": skipped, "observations": results,
-    }
+    return {"program": program, "status": "COMPLETED",
+            "scanned": [url for _, url in assets], "skipped": skipped,
+            "observations": results}
+
 
 def format_scan_digest(result: dict) -> str:
     program = result.get("program") or {}
     lines = [
-        "HUNTER-350 — AUTHORIZED SCOPE RECONNAISSANCE",
-        "",
+        "HUNTER-350 — AUTHORIZED SCOPE RECONNAISSANCE", "",
         f"Program: {program.get('name', 'Unknown')} ({program.get('url', '')})",
         f"Status: {result.get('status')}",
-        f"Scoped URLs observed: {len(result.get('scanned', []))}",
-        "",
+        f"Scoped URLs observed: {len(result.get('scanned', []))}", "",
         "IMPORTANT: These are low-confidence configuration observations, NOT confirmed vulnerabilities.",
         "No exploit payloads, authentication attempts, crawling, brute force, redirects, or response-body collection were performed.",
-        "No HackerOne report was submitted.",
-        "",
+        "No HackerOne report was submitted.", "",
     ]
     for item in result.get("observations", []):
         lines += [f"## {item.get('url')} — HTTP {item.get('status', item.get('error', 'unknown'))}",
                   f"Observed at: {item.get('observed_at')}",
                   f"Response time: {item.get('elapsed_seconds', 'n/a')} seconds"]
         if item.get("observations"):
-            lines += [f"- {obs['type']}: {obs['detail']} (confidence: {obs['confidence']})" for obs in item["observations"]]
+            lines += [f"- {obs['type']}: {obs['detail']} (confidence: {obs['confidence']})"
+                      for obs in item["observations"]]
         else:
             lines.append("- No posture observations generated.")
-        lines.append(f"Scope reference: {item.get('scope_reference', 'n/a')}")
-        lines.append("")
+        lines += [f"Scope reference: {item.get('scope_reference', 'n/a')}", ""]
     if result.get("skipped"):
         lines += ["## Skipped scope entries"] + [f"- {item}" for item in result["skipped"][:30]] + [""]
     if result.get("status") == "BLOCKED_POLICY_AUTOMATION_PROHIBITED":
-        lines += ["The program policy appears to prohibit automated scanning. No targets were contacted."]
+        lines.append("The program policy appears to prohibit automated scanning. No targets were contacted.")
     if result.get("status") == "BLOCKED_POLICY_MISSING":
-        lines += ["The program policy was unavailable in the API response. No targets were contacted."]
-    lines += [
-        "## What this means",
+        lines.append("The program policy was unavailable in the API response. No targets were contacted.")
+    lines += ["## What this means",
         "Missing headers or version banners are usually hardening observations, not automatically bounty-eligible bugs. They do not establish high severity or a vulnerability chain.",
         "A reportable chain requires separately verified weaknesses and a safe, demonstrated end-to-end impact using researcher-controlled accounts/resources.",
-        "Review the current policy and scope before any deeper manual validation.",
-    ]
+        "Review the current policy and scope before any deeper manual validation."]
     return "\n".join(lines)
 
+
 def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
-    """Choose a program without bounty ranking and email one bounded recon digest."""
+    """Choose a program without bounty ranking, correlate leads, and email the digest."""
     import random
     from .hackerone import discover_programs
     programs = discover_programs(max_pages=int(os.getenv("HACKERONE_MAX_PAGES", "5")), page_size=100)
     if not programs:
         raise RuntimeError("No public, open-submission bounty programs matched discovery filters.")
-    rng = random.SystemRandom()
-    selected = rng.choice(programs)
+    selected = random.SystemRandom().choice(programs)
     result = scan_program(selected, max_assets=max_assets)
     digest = format_scan_digest(result)
+    try:
+        correlation = record_observations(result)
+        digest += "\n\n" + format_correlation_summary(correlation)
+    except Exception as exc:
+        # Preserve the recon email even if local cross-run state is unavailable.
+        digest += ("\n\nCROSS-RUN CORRELATION UNAVAILABLE: "
+                   f"{type(exc).__name__}. Existing state was not intentionally reset.")
     send_scan_digest(digest)
     print(f"Recon complete for {selected['handle']}: {len(result.get('scanned', []))} URLs; email sent.")
     return 0
