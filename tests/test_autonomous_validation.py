@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.autonomous_validation import (
-    run_autonomous_live_checks, _run_owned_auth_fixture, _run_owned_ssrf_fixture,
+    run_autonomous_live_checks, _run_owned_auth_fixture, _run_owned_ssrf_fixture, _matches_inventory_endpoint,
 )
 
 
@@ -240,8 +240,22 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertFalse(gql["introspection_sent"])
         self.assertEqual(gql["proof_status"], "NOT_PROVEN")
 
+    def test_synthetic_resource_matches_observed_openapi_path_template(self):
+        self.assertTrue(_matches_inventory_endpoint(
+            "https://app.example.test/api/users/test-id",
+            "https://app.example.test/api/users/{user_id}",
+        ))
+        self.assertFalse(_matches_inventory_endpoint(
+            "https://outside.example/api/users/test-id",
+            "https://app.example.test/api/users/{user_id}",
+        ))
+        self.assertFalse(_matches_inventory_endpoint(
+            "https://app.example.test/api/admin/test-id",
+            "https://app.example.test/api/users/{user_id}",
+        ))
+
     def test_owned_auth_fixture_is_generated_from_global_env_not_per_target_plan(self):
-        endpoint = {"url": "https://app.example.test/api/users/test-id", "scope_reference": "asset-1"}
+        endpoint = {"url": "https://app.example.test/api/users/{user_id}", "scope_reference": "asset-1"}
         env = {
             "H350_SYNTHETIC_RESOURCE_ID": "test-id",
             "H350_SYNTHETIC_MARKER": "synthetic-marker-123",
