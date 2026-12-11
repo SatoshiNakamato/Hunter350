@@ -1,0 +1,176 @@
+"""Professional, evidence-grounded PoC report rendering.
+
+The renderer never invents missing details or upgrades severity. It removes secrets,
+URL query values, and untrusted response bodies unless a package explicitly supplies
+short, sanitized excerpts captured by an adapter.
+"""
+from __future__ import annotations
+
+import re
+from datetime import datetime, timezone
+from urllib.parse import urlsplit, urlunsplit
+
+from .reporting import redact
+
+_SECRET_VALUE = re.compile(
+    r"(?i)(authorization|cookie|set-cookie|x-api-key|password|token|secret)"
+    r"(\s*[:=]\s*)([^\s,;]+)"
+)
+_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+
+
+def safe_text(value, limit: int = 2400) -> str:
+    text = redact(str(value or ""))
+    text = _BEARER.sub("Bearer [REDACTED]", text)
+    text = _SECRET_VALUE.sub(r"\1\2[REDACTED]", text)
+    return text[:max(1, min(int(limit), 12000))]
+
+
+def safe_url(value: str) -> str:
+    parsed = urlsplit(str(value or ""))
+    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+        return "[URL withheld: invalid or credential-bearing URL]"
+    query_names = []
+    for pair in parsed.query.split("&") if parsed.query else []:
+        name = pair.split("=", 1)[0][:80]
+        if name and name not in query_names:
+            query_names.append(name)
+    query = "&".join(name + "=[REDACTED]" for name in query_names[:30])
+    return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", query, ""))
+
+
+def _items(value, limit=12):
+    if not isinstance(value, list):
+        return []
+    return [safe_text(item, 1000) for item in value[:limit] if str(item or "").strip()]
+
+
+def render_poc_report(package: dict, result, duplicate: dict | None = None,
+                      *, program_url: str = "", policy_snapshot_at: str = "") -> str:
+    if not isinstance(package, dict) or not isinstance(package.get("evidence"), dict):
+        raise ValueError("A validated evidence package is required.")
+    proof = package["evidence"]
+    now = datetime.now(timezone.utc).isoformat()
+    target = safe_url(package.get("target") or package.get("target_url") or "")
+    lines = [
+        "# Hunter350 — Security Finding / Proof of Concept",
+        "",
+        "> STATUS: EVIDENCE GATE PASSED — RESEARCHER REVIEW REQUIRED — NOT SUBMITTED",
+        "",
+        "## 1. Executive summary",
+        f"**Title:** {safe_text(package.get('title') or result.validator, 220)}",
+        f"**Program:** {safe_text(package.get('program'), 140)}",
+        f"**Affected endpoint:** {target}",
+        f"**Vulnerability class:** {safe_text(result.validator, 100)}",
+        f"**Impact category:** {safe_text(result.impact_type, 100)}",
+        f"**Internal evidence priority:** {result.priority}/100 (not CVSS, severity, or bounty prediction)",
+        f"**Evidence status:** {safe_text(result.status, 100)}",
+        f"**Generated at (UTC):** {now}",
+        f"**Current policy snapshot checked at:** {safe_text(policy_snapshot_at or proof.get('policy_checked_at') or 'Not recorded', 120)}",
+        f"**Program policy URL:** {safe_url(program_url) if program_url else 'Not recorded'}",
+        "",
+        "## 2. Scope, authorization, and test boundaries",
+        f"- Scope confirmed: {'Yes' if proof.get('scope_confirmed') is True else 'No'}",
+        f"- Program policy allowed this test: {'Yes' if proof.get('policy_allows_test') is True else 'No'}",
+        f"- Researcher-controlled test data: {'Yes' if proof.get('researcher_controlled_data') is True else 'No'}",
+        f"- Non-destructive validation: {'Yes' if proof.get('non_destructive') is True else 'Not explicitly recorded'}",
+        f"- Reproducible: {'Yes' if proof.get('reproducible') is True else 'No'}",
+        f"- Alternative explanations checked: {'Yes' if proof.get('alternative_explanations_checked') is True else 'No'}",
+        f"- Duplicate review: {safe_text((duplicate or {}).get('disposition') or 'Not checked', 100)}",
+        "",
+        "## 3. Preconditions and test setup",
+    ]
+    preconditions = _items(package.get("preconditions"), 15)
+    if preconditions:
+        lines.extend(f"- {item}" for item in preconditions)
+    else:
+        lines.append("- Preconditions were not supplied by the adapter; researcher must add account roles, fixture ownership, and setup details before submission.")
+    lines += ["", "## 4. Technical description", safe_text(
+        package.get("technical_details") or package.get("root_cause_explanation")
+        or package.get("root_cause") or "Root-cause explanation not supplied.", 5000
+    ), "", "## 5. Exact reproduction procedure"]
+    steps = _items(proof.get("reproduction_steps") or package.get("reproduction_steps"), 20)
+    if steps:
+        lines.extend(f"{index}. {step}" for index, step in enumerate(steps, 1))
+    else:
+        lines.append("1. Reproduction steps were not supplied. Do not submit until exact steps are documented.")
+    lines += [
+        "",
+        "## 6. Expected versus observed behavior",
+        "**Expected secure behavior:**",
+        safe_text(proof.get("expected_behavior") or package.get("expected_behavior")
+                  or "Not supplied; describe the intended authorization/validation boundary.", 2000),
+        "",
+        "**Observed behavior:**",
+        safe_text(proof.get("observed_behavior") or proof.get("impact_statement")
+                  or "Not supplied.", 3000),
+        "",
+        "## 7. Demonstrated security impact",
+        safe_text(proof.get("impact_statement"), 3000),
+        "",
+        "**Impact boundaries / what was not tested:**",
+    ]
+    limits = _items(package.get("impact_boundaries") or proof.get("limitations"), 15)
+    if limits:
+        lines.extend(f"- {item}" for item in limits)
+    else:
+        lines.append("- Only the demonstrated researcher-controlled test case is claimed; broader impact is not inferred.")
+    lines += ["", "## 8. Captured technical evidence"]
+    artifacts = package.get("artifacts") if isinstance(package.get("artifacts"), list) else []
+    if artifacts:
+        for index, artifact in enumerate(artifacts[:12], 1):
+            if not isinstance(artifact, dict):
+                continue
+            lines += [
+                f"### Artifact {index}: {safe_text(artifact.get('label') or 'Captured artifact', 160)}",
+                f"- Type: {safe_text(artifact.get('type') or 'unspecified', 80)}",
+                f"- Timestamp: {safe_text(artifact.get('timestamp') or 'Not recorded', 100)}",
+                f"- SHA-256: {safe_text(artifact.get('sha256') or 'Not recorded', 100)}",
+                "EVIDENCE START",
+                safe_text(artifact.get("content") or artifact.get("summary") or "No excerpt supplied.", 5000),
+                "EVIDENCE END",
+                "",
+            ]
+    else:
+        lines += [
+            f"- Evidence artifact summary: {safe_text(proof.get('evidence_artifact'), 2500)}",
+            f"- Request count: {safe_text(proof.get('request_count') or 'Not recorded', 40)}",
+            f"- Repetition count: {safe_text(proof.get('repetition_count') or 'Not recorded', 40)}",
+            f"- Response bodies retained by Hunter350: {safe_text(proof.get('response_bodies_retained', False), 40)}",
+        ]
+    lines += ["", "## 9. Root cause and remediation"]
+    lines += [
+        "**Root cause:**",
+        safe_text(package.get("root_cause_explanation") or package.get("root_cause") or "Not established.", 2500),
+        "",
+        "**Recommended fix:**",
+        safe_text(package.get("remediation") or package.get("recommended_fix")
+                  or "Root-cause-specific remediation was not supplied; request a code-level fix review.", 3500),
+    ]
+    patch = package.get("patch_example")
+    if patch:
+        lines += ["", "**Illustrative patch (review against the actual framework/version):**",
+                  "PATCH START", safe_text(patch, 6000), "PATCH END"]
+    regressions = _items(package.get("regression_tests"), 15)
+    lines += ["", "## 10. Regression coverage"]
+    if regressions:
+        lines.extend(f"- {item}" for item in regressions)
+    else:
+        lines.append("- Add a regression test for the demonstrated boundary failure; no project-specific test was supplied.")
+    lines += [
+        "",
+        "## 11. Severity assessment",
+        f"**Program severity label supplied:** {safe_text(package.get('severity') or 'Not assigned', 80)}",
+        f"**CVSS supplied:** {safe_text(package.get('cvss') or 'Not calculated', 80)}",
+        f"**Severity rationale:** {safe_text(package.get('severity_rationale') or 'Not supplied; compare demonstrated impact with the current program rubric.', 2500)}",
+        "",
+        "## 12. Limitations and researcher review",
+        "- Reconfirm the current program policy, safe-harbor terms, asset eligibility, and submission rules immediately before reporting.",
+        "- Verify every reproduction step and inspect the original evidence in the private working environment.",
+        "- Redacted URLs retain parameter names but never query values; credentials and session data must not be included.",
+        "- Do not generalize from a synthetic resource to real-user exposure unless separately and safely demonstrated.",
+        "- Possible duplicates require human comparison; they are not automatically discarded.",
+        "",
+        "**HackerOne submission:** MANUAL ONLY. Hunter350 did not and cannot submit this report.",
+    ]
+    return "\n".join(lines)
