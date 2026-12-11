@@ -91,15 +91,32 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
+            check = str(observation.get("check") or "").strip().upper()
+            # Generic response-header posture (missing CSP/HSTS/frame headers,
+            # banners, cookie flags) is not a vulnerability lead and must not
+            # pollute the retained-lead ledger or chain planner.
+            if check in {"PASSIVE_HTTP_SECURITY_POSTURE", "PASSIVE_HTTP_POSTURE"}:
+                continue
             signals = observation.get("signals")
             has_signal = (
                 (isinstance(signals, list) and bool(signals))
                 or observation.get("marker_reflected") is True
-                or bool(observation.get("observation"))
-                or bool(observation.get("allow_origin"))
+                or observation.get("database_error_signal") is True
+                or observation.get("arithmetic_result_observed") is True
+                or observation.get("external_location") is True
+                or observation.get("typename_returned") is True
                 or observation.get("callback_observed") is True
+                or bool(observation.get("observation"))
                 or observation.get("proof_status") == "EVIDENCE_CAPTURED"
             )
+            # CORS headers alone are not a lead: retain only an actual reflected
+            # reserved origin with credentials enabled, or a stronger observation.
+            if check == "CORS_PREFLIGHT":
+                has_signal = bool(
+                    observation.get("allow_origin") == "https://hunter350.invalid"
+                    and observation.get("allow_credentials") is True
+                    and observation.get("observation")
+                )
             if not has_signal or not str(observation.get("url") or "").strip():
                 continue
             summary_parts = []
