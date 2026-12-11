@@ -29,8 +29,6 @@ def run_autonomous_hunt() -> int:
         return 0
 
     cooldown_hours = max(1, min(168, int(os.getenv("HUNTER350_PROGRAM_COOLDOWN_HOURS", "24"))))
-    # discover_programs returns a stable alphabetical list. Taking the first due
-    # entry makes each worker cycle advance through program 1, 2, 3... in order.
     due = [p for p in programs if memory.program_due(str(p.get("handle") or ""), cooldown_hours)]
     if not due:
         memory.record_run("PROGRAM_COOLDOWN_NO_DUE_PROGRAMS", {
@@ -44,8 +42,9 @@ def run_autonomous_hunt() -> int:
     selected = due[0]
     sequence_number = programs.index(selected) + 1
     status = automation_policy_status(str(selected.get("policy") or ""))
+    scanner_policy_ok = status in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
 
-    if status != "AUTOMATION_ALLOWED":
+    if not scanner_policy_ok:
         memory.record_program(selected, f"SKIPPED_{status}", 0)
         memory.record_run("PROGRAM_SKIPPED_POLICY", {
             "discovered_programs": len(programs),
@@ -67,10 +66,9 @@ def run_autonomous_hunt() -> int:
             delay=max(2.0, min(10.0, float(os.getenv("HUNTER350_REQUEST_DELAY", "3")))),
         )
         ai_result = analyze_surface(scan_result)
+        # Active validation queue remains gated by explicit permission for automated testing.
         validation_queue = build_validation_queue(selected, scan_result, ai_result)
     except Exception as exc:
-        # Record the attempt so a transient failure cannot trap the sequential queue
-        # on the same first program forever. No program/status email is sent.
         memory.record_program(selected, f"RESEARCH_ERROR_{type(exc).__name__}", 0)
         memory.record_run("PROGRAM_RESEARCH_ERROR", {
             "sequence_number": sequence_number,
