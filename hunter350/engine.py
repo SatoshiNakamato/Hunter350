@@ -39,6 +39,38 @@ def _cookie_observations(headers) -> list[str]:
             results.append(f"Cookie '{name}' missing attributes: {', '.join(missing)}")
     return results
 
+def probe_cors(url: str, timeout: int = 8) -> dict:
+    """Send a single non-mutating OPTIONS preflight with a researcher-controlled origin."""
+    origin = "https://hunter350.invalid"
+    request = Request(url, method="OPTIONS", headers={
+        "User-Agent": "Hunter-350/1.1 (authorized-scope CORS posture check)",
+        "Origin": origin,
+        "Access-Control-Request-Method": "GET",
+        "Access-Control-Request-Headers": "content-type",
+    })
+    opener = build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            headers = response.headers
+            status = response.status
+    except HTTPError as exc:
+        headers, status = exc.headers, exc.code
+    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+        return {"status": None, "error": type(exc).__name__, "observation": None}
+    allowed_origin = str(headers.get("Access-Control-Allow-Origin", "")).strip()
+    allow_credentials = str(headers.get("Access-Control-Allow-Credentials", "")).strip().lower() == "true"
+    detail = None
+    if allowed_origin == origin and allow_credentials:
+        detail = "Server reflected an arbitrary Origin and allowed credentials; browser-based impact still requires controlled validation."
+    elif allowed_origin == "*":
+        detail = "Server returned wildcard Access-Control-Allow-Origin; impact depends on response sensitivity and browser credential rules."
+    return {
+        "status": status,
+        "allow_origin": allowed_origin[:200],
+        "allow_credentials": allow_credentials,
+        "observation": detail,
+    }
+
 def observe_url(url: str, timeout: int = 10) -> dict:
     """One unauthenticated HTTPS GET, no redirect following, no response body collection."""
     request = Request(url, method="GET", headers={
@@ -60,6 +92,9 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         return {"url": url, "error": type(exc).__name__, "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
 
     observations = []
+    cors = probe_cors(url)
+    if cors.get("observation"):
+        observations.append({"type": "cors_posture", "detail": cors["observation"], "evidence": {"allow_origin": cors.get("allow_origin"), "allow_credentials": cors.get("allow_credentials"), "preflight_status": cors.get("status")}, "confidence": "low"})
     for header, description in (
         ("strict-transport-security", "HSTS header not observed"),
         ("content-security-policy", "Content-Security-Policy header not observed"),
