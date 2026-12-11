@@ -11,6 +11,7 @@ from .autonomous import run_autonomous_hunt
 from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
 from .validation_coordinator import run_validation_batch_from_env
+from .ssrf_validation import run_ssrf_plan
 
 def run_discovery() -> int:
     try:
@@ -34,7 +35,7 @@ def main() -> None:
                       help="Discover and email open public HackerOne programs")
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
-    mode.add_argument("--validate-auth-plan", metavar="JSON_PATH",
+    mode.add_argument("--validate-ssrf-plan", metavar="JSON_PATH",\n                      help="Run one scoped SSRF check using a researcher-owned public callback service")\n    mode.add_argument("--validate-auth-plan", metavar="JSON_PATH",
                       help="Run a bounded anonymous-vs-owner check for one researcher-owned synthetic API resource")
     mode.add_argument("--validate-plan", metavar="JSON_PATH",
                       help="Run a controlled two-account synthetic-resource authorization check and email evidence")
