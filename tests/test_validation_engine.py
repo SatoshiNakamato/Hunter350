@@ -24,7 +24,8 @@ class ValidationEngineTests(unittest.TestCase):
         self.assertEqual(queue["status"], "READY")
         self.assertEqual(len(queue["tasks"]), 1)
         task = queue["tasks"][0]
-        self.assertEqual(task["status"], "AUTOMATED_ADAPTER_AVAILABLE")\n        self.assertEqual(task["adapter"], "owned_synthetic_authorization")
+        self.assertEqual(task["status"], "AUTOMATED_ADAPTER_AVAILABLE")
+        self.assertEqual(task["adapter"], "owned_synthetic_authorization")
         self.assertEqual(task["evidence_status"], "NO_PROOF")
         self.assertEqual(task["proof_status"], "NOT_PROVEN")
         self.assertIn("two distinct researcher-owned accounts", task["safe_test_requirements"])
