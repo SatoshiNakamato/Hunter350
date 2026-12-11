@@ -116,6 +116,12 @@ def _record(raw: str, base: str, source: str, asset: ScopedAsset) -> dict | None
     }
 
 
+def _redacted_js_line(line: str) -> str:
+    # Preserve code structure for analysis while removing quoted values that may
+    # contain credentials, customer data, or proprietary literals.
+    return re.sub(r"""(['\"]).*?(?<!\\)\\1""", '"[STRING_REDACTED]"', line)[:240]
+
+
 def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) -> list[dict]:
     """Extract privacy-minimal static indicators; never retain source or secret values."""
     patterns = (
