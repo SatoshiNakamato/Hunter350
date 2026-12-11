@@ -4,8 +4,10 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import re
+import secrets
 import socket
-from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
+from datetime import datetime, timezone
+from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
@@ -164,9 +166,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
             for observation, seed, asset in pages:
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
+                page_assets = assets
                 requests = []
                 endpoints = []
                 console_errors = []
+                page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
                 def route_request(route):
                     nonlocal blocked_requests, allowed_requests
@@ -215,6 +219,296 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                         item = _candidate(link, "browser_link", "GET", assets)
                         if item:
                             endpoints.append(item)
+                    # Safe reflected-XSS execution proof: one observed GET parameter,
+                    # anonymous isolated browser context, unique DOM-only marker, no cookies,
+                    # storage, dialogs, forms, or external script/network payloads.
+                    xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
+                    safe_parameter_names = {
+                        "q", "query", "search", "term", "keyword", "message",
+                        "title", "text", "content", "lang", "locale", "theme",
+                        "color", "format",
+                    }
+                    stateful_path_terms = (
+                        "/logout", "/delete", "/remove", "/unsubscribe", "/purchase",
+                        "/checkout", "/transfer", "/activate", "/deactivate", "/revoke",
+                        "/reset", "/confirm", "/submit",
+                    )
+                    candidate_rows = [
+                        row for row in (observation.get("surface_manifest") or {}).get("endpoints", [])
+                        if isinstance(row, dict)
+                        and str(row.get("url") or "").startswith("https://")
+                        and isinstance(row.get("query_parameter_names"), list)
+                        and any(str(name).lower() in safe_parameter_names
+                                for name in row.get("query_parameter_names", []))
+                        and isinstance(row.get("declared_methods"), list)
+                        and any(str(method).upper() == "GET" for method in row.get("declared_methods", []))
+                        and not any(term in urlsplit(str(row.get("url") or "")).path.lower()
+                                    for term in stateful_path_terms)
+                    ]
+                    candidate = next((row for row in candidate_rows
+                                      if url_is_in_scope(str(row.get("url") or ""), asset)), None)
+                    if candidate and automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED":
+                        try:
+                            current_raw = fetch_structured_scopes(str(program.get("handle") or ""))
+                            current_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
+                                              for raw in current_raw]
+                            current_assets = [
+                                current for current in current_assets
+                                if current and current.eligible_for_bounty and current.eligible_for_submission
+                                and current.scope_reference == observation.get("scope_reference")
+                                and asset_automation_policy_status(
+                                    current.instruction, str(program.get("policy") or "")
+                                ) == "AUTOMATION_ALLOWED"
+                            ]
+                            assets = current_assets
+                            base = str(candidate.get("url") or "")
+                            param = next(
+                                str(name)[:80] for name in candidate["query_parameter_names"]
+                                if str(name).lower() in safe_parameter_names
+                            )
+                            parsed_base = urlsplit(base)
+                            if (current_assets and url_is_in_scope(base, current_assets[0])
+                                    and parsed_base.scheme == "https"
+                                    and parsed_base.hostname in pinned_hosts):
+                                passes = []
+                                for _attempt in range(2):
+                                    # Refresh the program's structured scope before each active canary request.
+                                    latest_raw = fetch_structured_scopes(str(program.get("handle") or ""))
+                                    latest_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
+                                                     for raw in latest_raw]
+                                    latest_assets = [
+                                        current for current in latest_assets
+                                        if current and current.eligible_for_bounty and current.eligible_for_submission
+                                        and current.scope_reference == observation.get("scope_reference")
+                                        and asset_automation_policy_status(
+                                            current.instruction, str(program.get("policy") or "")
+                                        ) == "AUTOMATION_ALLOWED"
+                                    ]
+                                    if not latest_assets:
+                                        break
+                                    assets = latest_assets
+                                    token = "h350" + secrets.token_hex(12)
+                                    payload = (
+                                        '<svg xmlns="http://www.w3.org/2000/svg" '
+                                        'onload="document.documentElement.setAttribute(\'data-h350-xss\',\''
+                                        + token + '\')"></svg>'
+                                    )
+                                    test_url = urlunsplit((
+                                        parsed_base.scheme, parsed_base.netloc, parsed_base.path,
+                                        urlencode({param: payload}), "",
+                                    ))
+                                    if not any(url_is_in_scope(test_url, current) for current in latest_assets):
+                                        break
+                                    # A separate fresh context for each proof run prevents
+                                    # reuse of cookies, storage, cache, or page state from recon.
+                                    xss_context = browser.new_context(
+                                        accept_downloads=False, service_workers="block",
+                                        ignore_https_errors=False, java_script_enabled=True,
+                                    )
+                                    xss_context.add_init_script("""
+                                        (() => {
+                                          try { Object.defineProperty(Document.prototype, 'cookie', {
+                                            configurable: false, get: () => '', set: () => {}
+                                          }); } catch (_) {}
+                                          for (const name of ['localStorage', 'sessionStorage']) {
+                                            try { Object.defineProperty(window, name, {
+                                              configurable: false, get: () => { throw new Error('storage disabled'); }
+                                            }); } catch (_) {}
+                                          }
+                                          window.fetch = () => Promise.reject(new Error('network disabled'));
+                                          window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
+                                          window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
+                                          window.EventSource = class { constructor() { throw new Error('network disabled'); } };
+                                          if (navigator.sendBeacon) navigator.sendBeacon = () => false;
+                                          window.open = () => null;
+                                          window.alert = () => {};
+                                          window.confirm = () => false;
+                                          window.prompt = () => null;
+                                          document.addEventListener('submit', event => event.preventDefault(), true);
+                                        })();
+                                    """)
+                                    xss_page = xss_context.new_page()
+                                    xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
+                                    xss_requests = {"document": 0, "blocked": 0}
+                                    expected_origin_tuple = (
+                                        parsed_base.scheme, (parsed_base.hostname or "").lower().rstrip("."),
+                                        parsed_base.port or 443,
+                                    )
+
+                                    def xss_route(route):
+                                        request = route.request
+                                        request_url = urlsplit(request.url)
+                                        request_origin = (
+                                            request_url.scheme, (request_url.hostname or "").lower().rstrip("."),
+                                            request_url.port or (443 if request_url.scheme == "https" else 80),
+                                        )
+                                        safe_document = (
+                                            request.is_navigation_request()
+                                            and request.frame == xss_page.main_frame
+                                            and request.method.upper() == "GET"
+                                            and request_origin == expected_origin_tuple
+                                            and request_url.username is None
+                                            and request_url.password is None
+                                            and request_url.hostname in pinned_hosts
+                                            and any(url_is_in_scope(request.url.split("#", 1)[0], current)
+                                                    for current in latest_assets)
+                                            and xss_requests["document"] == 0
+                                        )
+                                        if safe_document:
+                                            xss_requests["document"] += 1
+                                            route.continue_()
+                                        else:
+                                            xss_requests["blocked"] += 1
+                                            route.abort()
+
+                                    xss_page.route("**/*", xss_route)
+                                    try:
+                                        response = xss_page.goto(
+                                            test_url, wait_until="domcontentloaded",
+                                            timeout=NAVIGATION_TIMEOUT_MS,
+                                        )
+                                        observed_token = xss_page.evaluate(
+                                            "() => document.documentElement.getAttribute('data-h350-xss')"
+                                        )
+                                        observed_origin = xss_page.evaluate("() => location.origin")
+                                        passes.append({
+                                            "matched": observed_token == token,
+                                            "token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+                                            "status": response.status if response else None,
+                                            "origin": observed_origin,
+                                            "cookies_available_to_page": False,
+                                            "storage_available_to_page": False,
+                                            "external_requests_allowed": 0,
+                                            "state_changing_requests": 0,
+                                            "blocked_subresource_requests": xss_requests["blocked"],
+                                        })
+                                    finally:
+                                        xss_page.close()
+                                        xss_context.close()
+                                confirmed = len(passes) == 2 and all(row["matched"] for row in passes)
+                                origin_parts = urlsplit(base)
+                                expected_origin = f"{origin_parts.scheme.lower()}://{origin_parts.hostname.lower().rstrip('.')}"
+                                if origin_parts.port and origin_parts.port != 443:
+                                    expected_origin += f":{origin_parts.port}"
+                                confirmed = confirmed and all(row["origin"] == expected_origin for row in passes)
+                                xss_result = {
+                                    "status": "REFLECTED_XSS_CANARY_EXECUTED" if confirmed else "NO_EXECUTION_PROOF",
+                                    "proof_status": "EVIDENCE_CAPTURED" if confirmed else "NOT_PROVEN",
+                                    "endpoint": base,
+                                    "parameter": param,
+                                    "repetitions": len(passes),
+                                    "passes": passes,
+                                    "evidence_package": ({
+                                        "title": "Reflected input executes a researcher-controlled DOM canary",
+                                        "program": str(program.get("handle") or ""),
+                                        "target": urlunsplit((parsed_base.scheme, parsed_base.netloc, parsed_base.path, "", "")),
+                                        "scope_reference": str(observation.get("scope_reference") or ""),
+                                        "program_policy_url": f"https://hackerone.com/{str(program.get('handle') or '')}",
+                                        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+                                        "validator": "xss",
+                                        "proof_adapter": "isolated_browser_dom_canary.v1",
+                                        "impact_type": "unknown",
+                                        "root_cause": "unescaped-reflected-input-in-html-context",
+                                        "root_cause_explanation": (
+                                            "A query parameter was reflected into an executable HTML context. "
+                                            "A unique inert SVG onload handler executed in the isolated browser "
+                                            "and set a DOM-only marker on the expected origin."
+                                        ),
+                                        "technical_details": (
+                                            "Two independent GET requests used unique DOM-only canaries. "
+                                            "The isolated Playwright context had no researcher session or credentials. "
+                                            "The handler only set a document attribute; it did not access cookies, "
+                                            "storage, dialogs, or external resources."
+                                        ),
+                                        "preconditions": [
+                                            "The exact endpoint and parameter were present in the observed in-scope inventory.",
+                                            "The current program policy and structured scope were refreshed immediately before the canary.",
+                                            "The browser used a fresh anonymous isolated context with no account session.",
+                                        ],
+                                        "impact_boundaries": [
+                                            "Execution was demonstrated only in the researcher's isolated anonymous browser.",
+                                            "No victim session, cookie, storage, or personal data was accessed.",
+                                            "No form submission, state-changing request, or external payload was used.",
+                                        ],
+                                        "remediation": (
+                                            "Apply context-aware output encoding at the final HTML sink. "
+                                            "Avoid inserting untrusted input into markup; use safe DOM APIs such as "
+                                            "textContent, and enforce a nonce-based strict Content Security Policy "
+                                            "as defense in depth."
+                                        ),
+                                        "request_examples": [
+                                            f"GET {base}?{param}=[URL-ENCODED INERT SVG DOM-MARKER CANARY]; use a fresh unique marker for each isolated-browser repetition.",
+                                            '<svg xmlns="http://www.w3.org/2000/svg" onload="document.documentElement.setAttribute(\'data-h350-xss\',\'UNIQUE_MARKER\')"></svg>',
+                                            "Expected canary action: set only document.documentElement[data-h350-xss]; no cookie, storage, network, dialog, or form access.",
+                                        ],
+                                        "severity_rationale": (
+                                            "Reflected script execution is reproduced in an anonymous isolated browser. "
+                                            "Final severity depends on reachable users, affected origin context, authentication requirements, "
+                                            "CSP and the program rubric; Hunter350 does not assign a CVSS score automatically."
+                                        ),
+                                        "regression_tests": [
+                                            "Render the same parameter as text and verify markup is not created.",
+                                            "Test HTML text, attribute, URL, and JavaScript contexts with context-specific encoding.",
+                                            "Verify a strict CSP blocks inline event handlers as defense in depth.",
+                                        ],
+                                        "evidence": {
+                                            "scope_confirmed": True, "policy_allows_test": True,
+                                            "reproducible": confirmed, "actual_security_failure": confirmed,
+                                            "demonstrated_impact": confirmed, "researcher_controlled_data": True,
+                                            "alternative_explanations_checked": confirmed,
+                                            "non_destructive": True,
+                                            "evidence_artifact": (
+                                                f"Two unique DOM-only canaries; executions={sum(1 for row in passes if row['matched'])}; "
+                                                f"origin={expected_origin}; parameter={param}; cookies/storage accessed=false."
+                                            ),
+                                            "impact_statement": (
+                                                "The endpoint executed attacker-controlled markup in the page's origin "
+                                                "in two independent isolated-browser runs. A user who opens a crafted "
+                                                "URL may therefore execute attacker-supplied script in that page origin; "
+                                                "no victim data was accessed during validation."
+                                            ),
+                                            "expected_behavior": "The parameter is rendered as inert text and cannot create executable DOM elements or event handlers.",
+                                            "observed_behavior": "The unique SVG onload canary executed twice and set the expected DOM marker in the page origin.",
+                                            "reproduction_steps": [
+                                                f"Open the in-scope endpoint with a unique inert SVG DOM-marker canary in parameter {param}.",
+                                                "Observe the data-h350-xss DOM attribute being set to the unique token.",
+                                                "Repeat with a new token and confirm the marker again.",
+                                                "Confirm both executions occur on the exact expected origin in a fresh anonymous browser context.",
+                                            ],
+                                            "request_count": len(passes), "repetition_count": len(passes),
+                                            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+                                        },
+                                        "class_proof": {
+                                            "browser_execution_verified": confirmed,
+                                            "browser_execution_in_isolated_context": True,
+                                            "controlled_template_context_proof": confirmed,
+                                            "researcher_canary": True,
+                                            "expected_origin_verified": confirmed,
+                                            "fixture_id": "hunter350-isolated-anonymous-browser",
+                                            "execution_origin": expected_origin,
+                                            "unique_dom_canary_executed": confirmed,
+                                            "isolated_context": True,
+                                            "cookies_or_storage_accessed": False,
+                                        },
+                                        "artifacts": [{
+                                            "label": "Isolated browser DOM execution proof",
+                                            "type": "sanitized_dom_execution_summary",
+                                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                                            "sha256": hashlib.sha256(
+                                                "|".join(row["token_sha256"] for row in passes).encode()
+                                            ).hexdigest(),
+                                            "content": (
+                                                f"Endpoint: {base}; parameter: {param}; expected origin: {expected_origin}; "
+                                                f"passes: {passes}; raw canary tokens withheld; no cookies/storage accessed."
+                                            ),
+                                        }],
+                                    } if confirmed else None),
+                                }
+                        except Exception as exc:
+                            xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
+                                          "proof_status": "NOT_PROVEN"}
+                    page_xss_result = xss_result
+                    assets = page_assets
                     for form in dom.get("forms", []):
                         item = _candidate(form.get("action", ""), "browser_form",
                                           form.get("method", "GET"), assets)
@@ -234,6 +528,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     rendered += 1
                     page_results.append({
                         "url": seed, "status": status_code, "endpoints_added": count,
+                        "xss_canary": page_xss_result,
                         "network_requests_allowed": allowed_requests,
                         "xhr_fetch_requests": len(requests),
                         "console_error_count": len(console_errors),
@@ -260,5 +555,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
         "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
         "pages_rendered": rendered, "endpoints_discovered": discovered,
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
-        "pages": page_results, "forms_submitted": 0, "write_requests_allowed": 0,
+        "pages": page_results,
+        "proof_adapters": ["isolated_browser_dom_canary"],
+        "xss_proof_packages": sum(
+            1 for row in page_results
+            if isinstance(row.get("xss_canary"), dict)
+            and isinstance(row["xss_canary"].get("evidence_package"), dict)
+        ),
+        "forms_submitted": 0, "write_requests_allowed": 0,
     }

@@ -9,6 +9,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 import os
+from .class_proof_contracts import contract_catalog
 
 
 @dataclass(frozen=True)
@@ -103,6 +104,15 @@ def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
         return False, "FIXTURE_OR_PROTOCOL_IMPLEMENTATION_REQUIRED"
     if mode == "signal_only":
         return True, "SIGNAL_ONLY_NOT_REPORT_PROOF"
+    if mode == "bounded_live_proof":
+        enabled = os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"
+        try:
+            from importlib.util import find_spec
+            available = find_spec("playwright") is not None
+        except (ImportError, ValueError):
+            available = False
+        ready = enabled and available
+        return ready, "LIVE_PROOF_ADAPTER_READY" if ready else "BROWSER_DISABLED_OR_PLAYWRIGHT_MISSING"
     if mode == "owned_fixture":
         configured = bool(
             os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
@@ -127,6 +137,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
 def coverage_catalog() -> dict[str, dict[str, Any]]:
     """Return machine-readable implementation and runtime readiness separately."""
     catalog = {}
+    typed_contracts = contract_catalog()
     for name, spec in CLASS_SPECS.items():
         ready, runtime_status = _adapter_runtime_status(spec.adapter, spec.mode)
         catalog[name] = {
@@ -134,6 +145,7 @@ def coverage_catalog() -> dict[str, dict[str, Any]]:
             "mode": spec.mode,
             "status": (
                 "AUTOMATED_SIGNAL_ONLY" if spec.mode == "signal_only"
+                else "AUTOMATED_BOUNDED_PROOF" if spec.mode == "bounded_live_proof"
                 else "AUTOMATED_BOUNDED_CHECK" if spec.mode == "bounded_live_signal"
                 else "AUTOMATED_OWNED_FIXTURE" if spec.adapter
                 else "NOT_YET_AUTOMATED_FIXTURE_REQUIRED"
@@ -141,6 +153,7 @@ def coverage_catalog() -> dict[str, dict[str, Any]]:
             "runtime_ready": ready,
             "runtime_status": runtime_status,
             "required_evidence": list(spec.evidence),
+            "typed_proof_contract_fields": typed_contracts.get(name, []),
             "prohibited_evidence_methods": list(spec.forbidden),
         }
     return catalog

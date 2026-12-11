@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import ssl
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
@@ -101,6 +102,8 @@ def _request_once(url: str, token: str | None) -> dict:
             safe_headers[key] = str(value)[:300]
     return {
         "status": status,
+        "method": "GET",
+        "authorization_header_present": bool(token),
         "headers": safe_headers,
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "marker_present": False,
@@ -210,8 +213,48 @@ def run_auth_plan(path: str) -> int:
     package = {"packages": [{
         "title": "Unauthenticated access to researcher-owned synthetic API resource",
         "program": program["handle"], "target": target,
+        "scope_reference": plan["scope_reference"],
+        "program_policy_url": f"https://hackerone.com/{program['handle']}",
+        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
         "root_cause": "unauthenticated-api-resource-access",
-        "validator": "api_exposure", "impact_type": "sensitive_data_exposure",
+        "root_cause_explanation": "The endpoint returned a private synthetic resource marker to a request with no Authorization header while the owner-authenticated control returned the same marker.",
+        "technical_details": "The validator performed two anonymous GET requests and two owner-authenticated control GET requests to the exact same researcher-owned synthetic resource. It retained response status, byte count and SHA-256 only; response bodies and credentials were not retained.",
+        "preconditions": [
+            "A private synthetic resource created and controlled by the researcher.",
+            "The owner token is configured as a deployment secret and is never included in the report.",
+            "The exact resource URL is currently eligible in structured HackerOne scope and program policy explicitly permits automated testing.",
+        ],
+        "impact_boundaries": [
+            "Only the researcher's synthetic resource was tested.",
+            "No third-party account, user record, or real secret was accessed.",
+            "This proves only the observed unauthenticated boundary failure on the supplied resource.",
+        ],
+        "remediation": "Enforce authentication and object-level authorization on every resource read. Deny by default, bind resource ownership to the authenticated principal, and ensure caches cannot serve private responses to anonymous callers. Add server-side authorization checks rather than relying on client-side route hiding.",
+        "request_examples": [
+            'Anonymous request: curl -i "$TARGET_URL" (no Authorization header).',
+            'Owner control: curl -i -H "Authorization: Bearer $H350_OWNER_TOKEN" "$TARGET_URL".',
+        ],
+        "regression_tests": [
+            "Anonymous GET to the private synthetic resource returns 401 or 403 and never contains the marker.",
+            "Owner account can retrieve the resource.",
+            "A distinct researcher-controlled account is denied unless explicitly granted access.",
+            "Repeat authorization checks at the API/service layer and verify private responses are not shared-cached.",
+        ],
+        "artifacts": [{
+            "label": "Anonymous versus owner response comparison",
+            "type": "sanitized_http_summary",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "sha256": latest["anonymous"]["body_sha256"],
+            "content": (
+                f"Anonymous request: method=GET, authorization_header_present={latest['anonymous']['authorization_header_present']}, "
+                f"HTTP {latest['anonymous']['status']}, marker_present={latest['anonymous']['marker_present']}, "
+                f"body_bytes={latest['anonymous']['body_bytes']}, sha256={latest['anonymous']['body_sha256']}, headers={latest['anonymous']['headers']}; "
+                f"Owner control: method=GET, authorization_header_present={latest['owner']['authorization_header_present']}, "
+                f"HTTP {latest['owner']['status']}, marker_present={latest['owner']['marker_present']}, "
+                f"body_bytes={latest['owner']['body_bytes']}, sha256={latest['owner']['body_sha256']}, headers={latest['owner']['headers']}; "
+                "Authorization values and response bodies were not retained."
+            ),
+        }],
         "evidence": {
             "scope_confirmed": True, "policy_allows_test": True,
             "reproducible": confirmed, "actual_security_failure": confirmed,
@@ -230,15 +273,32 @@ def run_auth_plan(path: str) -> int:
                 "researcher-owned synthetic resource." if confirmed else
                 "The repeated anonymous comparison did not demonstrate unauthenticated access."
             ),
-            "reproduction_steps": (
-                "Create a private synthetic resource; verify its unique marker as owner; "
-                "request the exact resource twice without Authorization; compare status and marker presence."
+            "expected_behavior": "Anonymous requests must be denied; only the resource owner or an explicitly authorized principal may read the private resource.",
+            "observed_behavior": (
+                f"Anonymous GET returned HTTP {latest['anonymous']['status']} and the synthetic marker; "
+                f"the owner control returned HTTP {latest['owner']['status']} and the same marker."
+                if confirmed else "The anonymous comparison did not reproduce the marker exposure."
             ),
+            "request_count": 4, "repetition_count": 2,
+            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+            "reproduction_steps": [
+                "Create a private synthetic resource under the researcher's own account and store a unique non-sensitive marker in it.",
+                "Confirm the owner-authenticated GET returns the marker.",
+                "Request the exact same resource twice without an Authorization header.",
+                "Compare anonymous and owner status codes, marker presence, byte counts and response SHA-256 values.",
+                "Confirm no response body or credential is copied into the report.",
+            ],
         },
         "class_proof": {
             "unauthenticated_resource_access": confirmed,
             "owner_resource_marker_verified": latest["owner"]["marker_present"],
             "synthetic_resource": True,
+            "anonymous_statuses": [pair["anonymous"]["status"] for pair in result["pairs"]],
+            "owner_statuses": [pair["owner"]["status"] for pair in result["pairs"]],
+            "anonymous_marker_observed": all(pair["anonymous"]["marker_present"] for pair in result["pairs"]),
+            "owner_marker_observed": all(pair["owner"]["marker_present"] for pair in result["pairs"]),
+            "no_auth_header_sent": True,
+            "third_party_data_accessed": False,
         },
     }], "dependencies": []}
     from .evidence_pipeline import process_evidence_package
@@ -293,9 +353,44 @@ def run_validation_plan_data(plan: dict) -> int:
             "title": "Cross-account access to a researcher-controlled synthetic resource",
             "program": program["handle"],
             "target": target,
+            "scope_reference": plan["scope_reference"],
+            "program_policy_url": f"https://hackerone.com/{program['handle']}",
+            "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
             "root_cause": "cross-account-object-authorization",
-            "validator": "authorization",
-            "impact_type": "sensitive_data_exposure",
+            "root_cause_explanation": "The same private object identifier returned Account B's unique synthetic marker when requested using a distinct researcher-owned Account A token. The owner account is the control and confirms the marker belongs to Account B.",
+            "technical_details": "Two repeated differential rounds were executed. Each round made one GET with Account A and one GET with Account B against the same exact resource. Only status, marker-presence boolean, response byte count and SHA-256 were retained; response bodies and bearer tokens were discarded.",
+            "preconditions": [
+                "Two distinct researcher-owned accounts with separate tokens.",
+                "A synthetic object owned by Account B containing a unique non-sensitive marker.",
+                "The concrete resource URL and scope reference are currently eligible and automated testing is explicitly permitted.",
+            ],
+            "impact_boundaries": [
+                "Only the researcher-owned synthetic object was used.",
+                "No third-party identifiers were enumerated and no real-user object was accessed.",
+                "The result demonstrates an authorization boundary failure for the tested object only.",
+            ],
+            "remediation": "Enforce object-level authorization on the server for every read and mutation. Derive the principal from the validated session, verify ownership or explicit sharing before resolving the object, and deny by default. Do not rely on opaque identifiers or frontend checks as authorization controls.",
+            "request_examples": [
+                'Account A: curl -i -H "Authorization: Bearer $H350_ACCOUNT_A_TOKEN" "$TARGET_URL".',
+                'Owner Account B control: curl -i -H "Authorization: Bearer $H350_ACCOUNT_B_TOKEN" "$TARGET_URL".',
+            ],
+            "regression_tests": [
+                "Account B can retrieve its own synthetic object.",
+                "Account A receives 403 or a non-disclosing 404 for Account B's object unless explicit sharing is granted.",
+                "Repeat the check for every API method and nested resource path.",
+                "Verify authorization occurs before cache lookup or ensure cache keys are principal-aware.",
+            ],
+            "artifacts": [{
+                "label": "Two-account differential response evidence",
+                "type": "sanitized_http_summary",
+                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "sha256": result["account_a"]["body_sha256"],
+                "content": chr(10).join(
+                    f"Round {index}: Account A GET auth_header={pair['account_a']['authorization_header_present']}, HTTP {pair['account_a']['status']}, marker={pair['account_a']['marker_present']}, bytes={pair['account_a']['body_bytes']}, sha256={pair['account_a']['body_sha256']}, headers={pair['account_a']['headers']}; "
+                    f"Account B GET auth_header={pair['account_b']['authorization_header_present']}, HTTP {pair['account_b']['status']}, marker={pair['account_b']['marker_present']}, bytes={pair['account_b']['body_bytes']}, sha256={pair['account_b']['body_sha256']}, headers={pair['account_b']['headers']}"
+                    for index, pair in enumerate(result["repeated_pairs"], 1)
+                ) + chr(10) + "Authorization headers and response bodies were not retained."
+            }],
             "evidence": {
                 "scope_confirmed": True,
                 "policy_allows_test": True,
@@ -304,6 +399,7 @@ def run_validation_plan_data(plan: dict) -> int:
                 "demonstrated_impact": confirmed,
                 "researcher_controlled_data": True,
                 "alternative_explanations_checked": result["reproducible"],
+                "non_destructive": True,
                 "evidence_artifact": (
                     f"4 controlled GET requests; marker={plan['expected_synthetic_marker']}; "
                     f"account-A-sha256={result['account_a']['body_sha256']}; "
@@ -319,17 +415,32 @@ def run_validation_plan_data(plan: dict) -> int:
                     if confirmed else
                     "The repeated controlled comparison did not demonstrate cross-account access."
                 ),
-                "reproduction_steps": (
-                    "1. Create a synthetic resource under researcher-controlled Account B. "
-                    "2. Confirm the unique marker using Account B. "
-                    "3. Request the same exact resource twice using distinct researcher-controlled Account A. "
-                    "4. Compare status and marker presence across both repeated pairs."
+                "expected_behavior": "Account A must be denied access to Account B's private object unless an explicit sharing/authorization rule grants access.",
+                "observed_behavior": (
+                    f"Account A returned HTTP {result['account_a']['status']} and marker_present={result['account_a']['marker_present']}; "
+                    f"Account B owner control returned HTTP {result['account_b']['status']} and marker_present={result['account_b']['marker_present']}."
+                    if confirmed else "The repeated controlled comparison did not demonstrate cross-account access."
                 ),
+                "request_count": 4, "repetition_count": 2,
+                "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+                "reproduction_steps": [
+                    "Create a private synthetic object under researcher-controlled Account B and store a unique non-sensitive marker.",
+                    "Confirm Account B can retrieve the object and marker.",
+                    "Using a distinct researcher-controlled Account A session, request the exact same object identifier twice.",
+                    "Repeat the owner control and compare status, marker presence, byte count and response hashes.",
+                    "Verify no third-party data, real-user object, response body or credential was accessed or retained.",
+                ],
             },
             "class_proof": {
                 "cross_account_boundary_failure": confirmed,
                 "owner_resource_marker_verified": result["account_b"]["marker_present"],
                 "synthetic_resource": True,
+                "distinct_researcher_owned_accounts": True,
+                "account_a_statuses": [pair["account_a"]["status"] for pair in result["repeated_pairs"]],
+                "account_b_owner_statuses": [pair["account_b"]["status"] for pair in result["repeated_pairs"]],
+                "account_a_marker_observed": all(pair["account_a"]["marker_present"] for pair in result["repeated_pairs"]),
+                "account_b_owner_marker_observed": all(pair["account_b"]["marker_present"] for pair in result["repeated_pairs"]),
+                "third_party_data_accessed": False,
             },
         }],
         "dependencies": [],

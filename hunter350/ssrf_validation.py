@@ -1,9 +1,10 @@
 """One-shot SSRF validation through a researcher-owned public callback service."""
 from __future__ import annotations
-import ipaddress, json, secrets, socket, ssl, tempfile, time
+import hashlib, ipaddress, json, secrets, socket, ssl, tempfile, time
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse, urlunsplit, urlunsplit
+from urllib.parse import quote, urlparse, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .validation import ValidationError, _asset_allows_automation
 from .policy import automation_policy_status
@@ -137,6 +138,12 @@ def run_ssrf_plan(path: str) -> int:
     safe_target = urlunsplit((parsed_target.scheme, parsed_target.netloc, parsed_target.path, "", ""))
     chain_label = " via in-scope open redirect" if redirector_template else ""
     redirector_host = urlparse(delivery_url).hostname if redirector_template else None
+    redirector_parsed = urlparse(delivery_url) if redirector_template else None
+    redirector_safe_target = (
+        urlunsplit((redirector_parsed.scheme, redirector_parsed.netloc,
+                    redirector_parsed.path or "/", "", ""))
+        if redirector_parsed else ""
+    )
     title = "SSRF" + chain_label + " to researcher-owned callback endpoint"
     impact = (
         "The in-scope server followed an in-scope open-redirect hop and made an outbound request "
@@ -148,7 +155,45 @@ def run_ssrf_plan(path: str) -> int:
     )
     package = {"packages": [{
         "title": title, "program": program["handle"], "target": safe_target,
-        "root_cause": "server-side-request-forgery", "validator": "ssrf", "impact_type": "ssrf",
+        "scope_reference": plan["scope_reference"],
+        "program_policy_url": f"https://hackerone.com/{program['handle']}",
+        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+        "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
+        "root_cause_explanation": (
+            "A server-side URL fetch accepted a researcher-controlled destination. "
+            "The callback token is unique to this run and verified against the researcher's callback event log."
+        ),
+        "technical_details": (
+            "The validator used one in-scope target request and a researcher-owned public HTTPS callback. "
+            "Redirects were not followed by Hunter350; where configured, the in-scope redirector was supplied "
+            "as the server-side fetch destination and the callback verifier matched the exact per-run token."
+        ),
+        "request_examples": [
+            "GET $IN_SCOPE_FETCHER?url=[URL-ENCODED RESEARCHER-OWNED PUBLIC HTTPS CALLBACK WITH SINGLE-USE TOKEN].",
+            "For the chain variant, the fetcher receives an independently in-scope redirector URL that redirects only to the same researcher-owned callback.",
+        ],
+        "severity_rationale": (
+            "The evidence proves an outbound request to a researcher-owned public callback only. "
+            "No private-network, metadata, local-file or third-party access was attempted; severity must reflect "
+            "the demonstrated capability and the program rubric, not a presumed internal-network impact."
+        ),
+        "preconditions": [
+            "A currently eligible in-scope URL-fetch endpoint and explicitly permitted automated testing.",
+            "A researcher-owned public HTTPS callback/verifier service on one origin.",
+            "For the chained case, a separately in-scope redirector with a current scope reference.",
+        ],
+        "impact_boundaries": [
+            "Only outbound interaction with the researcher's callback is demonstrated.",
+            "No private-network, loopback, cloud metadata, or third-party destination was requested.",
+            "No internal response data or server-side file contents were retrieved.",
+        ],
+        "remediation": "Apply strict destination allowlisting after canonical URL parsing; reject redirects or revalidate every redirect hop against the allowlist; block private, loopback, link-local and reserved address ranges after DNS resolution; pin and re-check DNS results to mitigate rebinding; enforce egress controls.",
+        "regression_tests": [
+            "Reject unapproved schemes, hosts, ports, credentials, and IP ranges.",
+            "Revalidate every redirect destination and every DNS resolution before connecting.",
+            "Verify DNS rebinding and mixed public/private A/AAAA answers are blocked.",
+            "Verify allowed integrations still work through an explicit destination allowlist.",
+        ],
         "evidence": {
             "scope_confirmed": True, "policy_allows_test": True,
             "reproducible": verified, "actual_security_failure": verified,
@@ -161,21 +206,56 @@ def run_ssrf_plan(path: str) -> int:
                 f"redirector-host={redirector_host or 'none'}"
             ),
             "impact_statement": impact,
-            "reproduction_steps": (
-                "Repeat the one-shot test with a fresh token. The in-scope server must fetch the "
-                "in-scope redirector, follow its redirect to the researcher-owned callback, and "
-                "produce the exact token in the callback event log."
-                if redirector_template else
-                "Repeat the one-shot test with a fresh token and verify the exact token in the "
-                "researcher-owned callback event log."
-            ),
+            "reproduction_steps": [
+                "Confirm the exact target and (if used) redirector are currently eligible in structured scope.",
+                "Generate a fresh, single-use callback token and substitute it into the researcher-owned HTTPS callback and verifier URLs.",
+                "Issue the single bounded request to the in-scope fetcher; do not follow the target response redirect in the validator.",
+                "Query the researcher-owned verifier and compare the callback token using constant-time equality.",
+                "Repeat with a new token to independently reproduce the interaction; do not probe internal or third-party destinations.",
+            ],
+            "expected_behavior": "The application rejects destinations outside its explicitly approved integration allowlist and does not follow an untrusted redirect.",
+            "observed_behavior": impact,
+            "request_count": 1,
+            "repetition_count": 1,
+            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
         },
-        "class_proof": {
+        "class_proof": ({
+            "redirect_dependency_proven": bool(verified and redirector_template),
+            "unique_callback_observed": verified,
+            "combined_impact_reproduced": bool(verified and redirector_template),
+            "callback_event_count": int(events_seen),
+            "callback_token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "redirector_scope_reference": str(plan.get("redirector_scope_reference") or ""),
+            "redirector_dependency_verified": bool(verified and redirector_template),
+            "researcher_callback_owned": True,
+            "local_file_read": False, "internal_network_access": False,
+            "third_party_data_accessed": False,
+        } if redirector_template else {
             "callback_verified": verified, "researcher_callback_endpoint": True,
-            "unique_correlation_token": verified,
-            "open_redirect_chain_used": bool(redirector_template),
-            "redirect_chain_verified": bool(verified and redirector_template),
-        },
+            "unique_correlation_token": verified, "unique_callback_observed": verified,
+            "callback_token_match": verified, "scope_rechecked": True,
+            "callback_event_count": int(events_seen),
+            "callback_token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "callback_host": callback_origin[1],
+            "target_request_count": 1,
+            "researcher_callback_owned": True,
+            "local_file_read": False, "internal_network_access": False,
+            "third_party_data_accessed": False,
+        }),
+        "artifacts": [{
+            "label": "SSRF callback verification",
+            "type": "sanitized_validation_summary",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "sha256": hashlib.sha256(
+                f"{target_status}:{events_seen}:{callback_origin[1]}:{bool(redirector_template)}".encode()
+            ).hexdigest(),
+            "content": (
+                f"Target HTTP status: {target_status}; matching callback events: {events_seen}; "
+                f"callback host: {callback_origin[1]}; redirector used: {bool(redirector_template)}; "
+                f"redirector host: {redirector_host or 'not used'}; callback token: [WITHHELD]; "
+                "request body and callback secrets were not retained."
+            ),
+        }],
     }], "dependencies": []}
     from .evidence_pipeline import process_evidence_package
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
