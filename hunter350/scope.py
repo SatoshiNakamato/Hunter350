@@ -20,11 +20,9 @@ class ScopedAsset:
 def _host(value: str) -> str:
     parsed = urlparse(value if "://" in value else "https://" + value)
     if parsed.username or parsed.password or not parsed.hostname:
-        raise ScopeError("Scope identifier is not a valid host or URL.")
-    if parsed.scheme not in ("https", "http"):
-        raise ScopeError("Only HTTP(S) URL assets can be observed.")
-    if parsed.port not in (None, 80, 443):
-        raise ScopeError("Non-standard ports are not scanned.")
+        raise ScopeError("Invalid scope hostname or URL.")
+    if parsed.scheme not in ("https", "http") or parsed.port not in (None, 80, 443):
+        raise ScopeError("Unsupported scope scheme or port.")
     return parsed.hostname.lower().rstrip(".")
 
 def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
@@ -44,10 +42,13 @@ def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     else:
         if "*" in ident:
             return None
-        _host(ident)
+        parsed = urlparse(ident if "://" in ident else "https://" + ident)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+            return None
+        if parsed.port not in (None, 443):
+            return None
     return ScopedAsset(
-        identifier=ident,
-        asset_type=kind,
+        identifier=ident, asset_type=kind,
         eligible_for_submission=attrs.get("eligible_for_submission") is True,
         eligible_for_bounty=attrs.get("eligible_for_bounty") is True,
         instruction=str(attrs.get("instruction") or ""),
@@ -58,13 +59,10 @@ def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
 
 def target_url(asset: ScopedAsset) -> str:
     if asset.asset_type == "URL":
-        parsed = urlparse(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
-        if parsed.scheme != "https":
-            raise ScopeError("Only HTTPS URL scope entries are scanned.")
         return asset.identifier if "://" in asset.identifier else "https://" + asset.identifier
     if asset.asset_type == "DOMAIN":
         return "https://" + _host(asset.identifier) + "/"
-    return "https://" + asset.identifier[2:] + "/"
+    raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
 
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
@@ -75,8 +73,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
-        scope_url = target_url(asset)
-        base = urlparse(scope_url)
+        base = urlparse(target_url(asset))
         if candidate != (base.hostname or "").lower():
             return False
         if asset.asset_type == "DOMAIN":
@@ -87,8 +84,10 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         return False
 
 def observation_targets(asset: ScopedAsset) -> list[str]:
-    """One HTTPS request to the exact declared URL/root only; no subdomain expansion."""
+    """At most one HTTPS request to the exact declared URL or domain root."""
     if not asset.eligible_for_submission or not asset.eligible_for_bounty:
+        return []
+    if asset.asset_type == "WILDCARD":
         return []
     url = target_url(asset)
     if not url_is_in_scope(url, asset):
