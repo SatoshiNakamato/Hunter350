@@ -266,6 +266,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
+            if isinstance(observation.get("evidence_package"), dict):
+                # Report-grade packages are stored in the finding ledger, not
+                # duplicated as unproven retained leads.
+                continue
             check = str(observation.get("check") or "").strip().upper()
             # Generic response-header posture (missing CSP/HSTS/frame headers,
             # banners, cookie flags) is not a vulnerability lead and must not
