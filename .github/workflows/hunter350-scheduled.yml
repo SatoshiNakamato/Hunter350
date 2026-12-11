@@ -34,6 +34,7 @@ jobs:
       HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
       HACKERONE_MAX_PAGES: "5"
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      HUNTER350_VALIDATION_BATCH_JSON: ${{ secrets.HUNTER350_VALIDATION_BATCH_JSON }}
       GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
       HUNTER350_PROGRAM_COOLDOWN_HOURS: ${{ vars.HUNTER350_PROGRAM_COOLDOWN_HOURS || '24' }}
       SMTP_HOST: ${{ secrets.SMTP_HOST }}
@@ -72,6 +73,9 @@ jobs:
       - name: Run autonomous random program selection and policy triage
         if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }}
         run: python -m hunter350 --hunt
+      - name: Run configured live validation plans
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }} && env.HUNTER350_VALIDATION_BATCH_JSON != ''
+        run: python -m hunter350 --validate-batch-env
       - name: Save cross-run research memory
         if: ${{ always() }}
         uses: actions/cache/save@v4
