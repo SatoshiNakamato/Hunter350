@@ -302,6 +302,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                 xss_result = {
                                     "status": "REFLECTED_XSS_CANARY_EXECUTED" if confirmed else "NO_EXECUTION_PROOF",
                                     "proof_status": "EVIDENCE_CAPTURED" if confirmed else "NOT_PROVEN",
+                                    "endpoint": base,
                                     "parameter": param,
                                     "repetitions": len(passes),
                                     "passes": passes,
