@@ -1,64 +1,61 @@
 # Hunter350 autonomous research operating model
 
-## Operating model
+## End-to-end workflow
 
-- Use your one existing HackerOne researcher account and its API token for program discovery.
-- Gemini proposes repository improvements; GitHub Actions runs tests and scheduled discovery/policy triage.
-- Hunter350 discovers public open-submission bounty programs and randomly selects one every six hours.
-- The selected program's published policy is triaged and emailed for review.
-- Program selection is not authorization. Before any target-side testing, current policy, safe-harbor terms, structured asset scope, asset-specific instructions, exclusions, and researcher eligibility must be confirmed.
-- Hunter350 qualifies evidence, checks impact, compares duplicates, builds only proven chains, and emails qualifying PoCs.
-- You manually review and submit any report. No automatic HackerOne submission or automatic code merge.
+1. Discover public, open-submission HackerOne bounty programs.
+2. Randomly select among programs whose research cooldown has expired.
+3. Require explicit automated-testing permission in the current program policy.
+4. Fetch current structured scope and select only assets eligible for both submission and bounty.
+5. Perform bounded, non-mutating reconnaissance and build a same-origin API/SPA inventory.
+6. Send sanitized endpoint metadata to Gemini for hypothesis ranking. Gemini cannot authorize targets or trigger requests.
+7. Convert allowlisted Gemini hypotheses into a bounded controlled-validation work queue. Each item is a task for researcher-controlled accounts, synthetic resources, approved callbacks, or sandbox fixtures; the queue itself makes no endpoint requests.
+8. Ingest separately obtained evidence, run class-proof and impact gates, compare possible duplicates, and chain only reproduced dependencies with demonstrated combined impact.
+9. Email qualifying PoCs for manual review. You decide whether to submit to HackerOne.
 
-## No second account requirement
+## Authorization and safety gates
 
-You do not need a second HackerOne account, a second KYC identity, or another bank account. Do not create another HackerOne identity.
+Program selection is not authorization. Target-side reconnaissance runs only when the current published program policy explicitly permits automated testing and current structured scope says the asset is eligible for both submission and bounty. Missing, ambiguous, prohibited, or prior-approval-required policy blocks target requests. Asset-specific restrictions are also enforced.
 
-The scheduled workflow no longer requires a manually maintained program allowlist. It discovers eligible public bounty programs and randomly selects one for policy triage.
+The current reconnaissance engine is bounded: one HTTPS posture observation and a non-mutating CORS OPTIONS check per selected asset, plus limited same-origin HTML/JavaScript/OpenAPI document retrieval. Discovered API routes are inventory only; they are not automatically requested or fuzzed. No credentials, brute force, state-changing actions, destructive requests, or access to other users' data.
 
-## Current automation boundary
+Class-specific proof is evidence-driven:
+- Authorization: researcher-owned accounts and synthetic resources only. Cross-account proof requires two distinct researcher-owned test accounts.
+- SSRF: a researcher-controlled callback endpoint and unique correlation token only; no internal-network, loopback, metadata-service, or third-party data access.
+- Injection: controlled fixtures and benign canaries; no command execution, destructive payloads, or data extraction.
+- XSS: inert researcher-controlled canaries in a controlled browser context; reflection alone is not execution.
+- Business logic: sandbox/test workflows and synthetic value only.
+- Authentication/session: researcher-owned accounts and sessions only.
 
-The current scheduled coordinator makes **zero target-application requests**. It does not yet autonomously discover or validate vulnerabilities. Random selection and public policy triage are now automated; active vulnerability research is a separate development stage.
+Some validation types require a human-operated test fixture, browser, callback service, or separately supplied evidence. Hunter350 does not claim to autonomously prove every vulnerability class. Gemini recommendations are hypotheses, never proof.
 
-A separate legacy two-target-account authorization validator remains explicitly manual/optional. It is not called by the scheduled workflow and is not required for Hunter350 to run.
+## Research memory and cooldown
+
+Cross-run memory stores minimal program and finding fingerprints, run summaries, and duplicate-review counts. It must not store credentials, response bodies, personal data, or private PoCs. The default program cooldown is 24 hours and can be adjusted with the repository variable `HUNTER350_PROGRAM_COOLDOWN_HOURS` (1–168). If every discovered program is inside cooldown, the run stops without contacting a target.
 
 ## Required repository variable
 
-- HUNTER350_AUTOMATION_APPROVED=true: enables scheduled program discovery and random selection only. It does not authorize target testing.
+- `HUNTER350_AUTOMATION_APPROVED=true`: enables scheduled program discovery and the policy-gated reconnaissance workflow. It does not override program policy, asset scope, or prior-approval requirements.
+- `HUNTER350_PROGRAM_COOLDOWN_HOURS`: optional; defaults to 24.
 
-Existing secrets remain:
-- HACKERONE_USERNAME
-- HACKERONE_API_TOKEN
-- SMTP_HOST
-- SMTP_PORT
-- SMTP_USER
-- SMTP_APP_PASSWORD
-- GEMINI_API_KEY
+Existing secrets:
+- `HACKERONE_USERNAME`
+- `HACKERONE_API_TOKEN`
+- `SMTP_HOST`
+- `SMTP_PORT`
+- `SMTP_USER`
+- `SMTP_APP_PASSWORD`
+- `GEMINI_API_KEY`
 
-No HUNTER350_PROGRAM_ALLOWLIST, second HackerOne account, or target-account token is required for this stage.
+No second HackerOne account, second KYC identity, or second API key is required for program discovery and triage. Two researcher-owned test accounts are needed only if you want to establish cross-account authorization impact.
 
-## Evidence and vulnerability classes
-
-Evidence qualification supports authorization, SSRF, injection, XSS, business logic, and authentication/session findings. These are not all autonomous active scanners. Each finding needs reproducible, concrete evidence of a real security failure and impact, using only researcher-controlled data and permitted test environments.
-
-For single-account work, prioritize:
-- Session and authentication checks involving your own account and sessions.
-- Authorization checks on resources you created or control, without attempting access to another user's data.
-- Input validation using benign, non-destructive test values.
-- XSS checks using harmless researcher-controlled canaries in a permitted test context.
-- Business-logic checks only in sandbox/test flows with synthetic value.
-- SSRF checks only where the program expressly permits a researcher-controlled callback test.
-
-A single-account observation cannot prove cross-account IDOR/BOLA. Such a claim must remain unconfirmed unless an authorized comparison is available.
-
-## Manual evidence ingestion
+## Evidence package
 
 Use a reviewed, sanitized evidence package with:
 
     python -m hunter350 --evidence-package /private/path/evidence-package.json
 
-The evidence pipeline rejects incomplete class proof, checks impact gates, marks possible duplicates for human review, and builds chains only from reproduced dependencies with combined-impact evidence.
+The pipeline rejects incomplete class proof, checks the impact gate, marks possible duplicates for human review rather than automatically discarding them, and builds chains only from independently validated findings with reproduced dependencies and demonstrated combined impact. Email output redacts common credentials and strips URL query values. Do not include real-user data or secrets in evidence packages.
 
 ## Manual-only submission
 
-Hunter350 never submits HackerOne reports. Email is for your review. Reconfirm current policy and scope, reproduce the PoC, compare possible duplicates, and submit manually only if the evidence supports it.
+Hunter350 has no automatic HackerOne submission action. Every PoC email is for your review. Reconfirm current policy and scope, reproduce the PoC, compare possible duplicates, and submit manually only if the evidence supports it.
