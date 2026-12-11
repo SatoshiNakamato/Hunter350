@@ -80,7 +80,7 @@ def _environment_rows(scan_result: dict) -> list[dict]:
 def _prompt(endpoints: list[dict], environment: list[dict] | None = None) -> str:
     schema = {"recommendations": [{
         "endpoint": "exact inventory URL", "priority": "P1|P2|IGNORE",
-        "class": "authorization|authentication|ssrf|injection|xss|business_logic|file_handling|api_exposure|unknown",
+        "class": "any exact key in the Hunter350 class registry; unknown if uncertain",
         "confidence": "low|medium|high", "severity": "low|medium|high|critical|unrated (hypothesis only)", "rationale": "metadata-based reasoning",
         "root_cause_hypothesis": "unverified technical hypothesis",
         "impact_hypothesis": "potential impact and prerequisites, not an observed fact",
