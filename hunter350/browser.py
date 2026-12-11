@@ -298,6 +298,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                         "program_policy_url": f"https://hackerone.com/{str(program.get('handle') or '')}",
                                         "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
                                         "validator": "xss",
+                                        "proof_adapter": "isolated_browser_dom_canary.v1",
                                         "impact_type": "unknown",
                                         "root_cause": "unescaped-reflected-input-in-html-context",
                                         "root_cause_explanation": (
