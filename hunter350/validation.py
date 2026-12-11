@@ -31,8 +31,13 @@ class ValidationError(ValueError):
 
 
 def _asset_allows_automation(instruction: str) -> bool:
-    status = automation_policy_status(str(instruction or ""))
-    return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
+    text = str(instruction or "").strip()
+    if not text:
+        return True
+    # Asset-specific text may narrow program permission. A scanner rate limit,
+    # unclear wording, prohibition, or prior-approval condition never authorizes
+    # active validation on that asset.
+    return automation_policy_status(text) == "AUTOMATION_ALLOWED"
 
 
 class _NoRedirect(HTTPRedirectHandler):
