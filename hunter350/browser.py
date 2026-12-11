@@ -256,6 +256,21 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
                                 for _attempt in range(2):
+                                    # Refresh the program's structured scope before each active canary request.
+                                    latest_raw = fetch_structured_scopes(str(program.get("handle") or ""))
+                                    latest_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
+                                                     for raw in latest_raw]
+                                    latest_assets = [
+                                        current for current in latest_assets
+                                        if current and current.eligible_for_bounty and current.eligible_for_submission
+                                        and current.scope_reference == observation.get("scope_reference")
+                                        and asset_automation_policy_status(
+                                            current.instruction, str(program.get("policy") or "")
+                                        ) == "AUTOMATION_ALLOWED"
+                                    ]
+                                    if not latest_assets:
+                                        break
+                                    assets = latest_assets
                                     token = "h350" + secrets.token_hex(12)
                                     payload = (
                                         '<svg xmlns="http://www.w3.org/2000/svg" '
@@ -266,7 +281,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                         parsed_base.scheme, parsed_base.netloc, parsed_base.path,
                                         urlencode({param: payload}), "",
                                     ))
-                                    if not any(url_is_in_scope(test_url, current) for current in current_assets):
+                                    if not any(url_is_in_scope(test_url, current) for current in latest_assets):
                                         break
                                     response = page.goto(
                                         test_url, wait_until="domcontentloaded",
