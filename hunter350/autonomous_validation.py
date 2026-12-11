@@ -529,7 +529,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "class_coverage": coverage_catalog(),
         "limitations": {
             "injection": "Current live SQL syntax observation is a lead only; report-grade injection proof is not implemented.",
-            "dom_xss": "No DOM execution proof adapter is enabled; isolated browser fixture required.",
+            "dom_xss": "Reflected XSS execution is checked by a separate isolated browser canary; DOM-XSS source-to-sink proof still requires an owned browser fixture.",
             "xxe": "No entity-resolution payload is sent to live targets; isolated callback fixture required.",
             "path_traversal": "No filesystem traversal payload is sent to live targets; synthetic-file fixture required.",
             "csrf": "No state-changing cross-origin request is sent to live targets; isolated browser fixture required.",
@@ -541,6 +541,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "template_injection": "An inert arithmetic expression canary is a signal only; no command or sensitive object access is attempted.",
             "business_logic": "Requires a researcher-owned sandbox and synthetic value; real transactions are never triggered.",
             "file_handling": "Requires a researcher-created harmless file and an explicitly approved test workflow.",
-            "chaining": "Only independently proven findings can enter the evidence pipeline; AI chain plans are not executed as proof.",
+            "chaining": "A bounded SSRF-to-in-scope-open-redirect-to-owned-callback adapter can prove that specific edge. Other chain combinations remain hypotheses/component revalidation until an explicit dependency and combined-impact artifact is captured."
         },
     }
