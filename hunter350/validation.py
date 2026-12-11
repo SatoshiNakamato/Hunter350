@@ -399,6 +399,7 @@ def run_validation_plan_data(plan: dict) -> int:
                 "demonstrated_impact": confirmed,
                 "researcher_controlled_data": True,
                 "alternative_explanations_checked": result["reproducible"],
+                "non_destructive": True,
                 "evidence_artifact": (
                     f"4 controlled GET requests; marker={plan['expected_synthetic_marker']}; "
                     f"account-A-sha256={result['account_a']['body_sha256']}; "
