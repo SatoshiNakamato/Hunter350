@@ -125,7 +125,12 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str) -> dic
 
 
 def run_validation_plan(path: str) -> int:
-    plan = load_plan(path)
+    return run_validation_plan_data(load_plan(path))
+
+
+def run_validation_plan_data(plan: dict) -> int:
+    if not isinstance(plan, dict):
+        raise ValidationError("Validation plan must be a JSON object.")
     programs = discover_programs(max_pages=10, page_size=100)
     program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
     if not program:
