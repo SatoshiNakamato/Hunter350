@@ -43,6 +43,9 @@ def build_status_snapshot(path: str | None = None) -> dict:
             "status": str(row.get("status") or ""),
             "program": str(details.get("selected_program") or ""),
             "target_requests": int(details.get("target_requests", 0) or 0),
+            "adaptive_validation_checks": int(details.get("adaptive_validation_checks_run", 0) or 0),
+            "browser_xss_proof_packages": int(details.get("browser_xss_proof_packages", 0) or 0),
+            "report_packages_validated": int((details.get("evidence_report_gate") or {}).get("validated", 0) or 0),
             "hackerone_submissions": 0,
         })
     coverage = coverage_catalog()
@@ -68,6 +71,14 @@ def build_status_snapshot(path: str | None = None) -> dict:
         "open_leads": len(open_leads),
         "lead_classes": dict(lead_classes.most_common(25)),
         "runs": len(runs),
+        "adaptive_validation_checks_total": sum(
+            int((row.get("details") or {}).get("adaptive_validation_checks_run", 0) or 0)
+            for row in runs if isinstance(row, dict)
+        ),
+        "report_packages_validated_total": sum(
+            int(((row.get("details") or {}).get("evidence_report_gate") or {}).get("validated", 0) or 0)
+            for row in runs if isinstance(row, dict)
+        ),
         "recent_runs": recent,
         "report_submission_enabled": False,
         "note": "Lead counts are observations/hypotheses, not confirmed vulnerabilities. Reports require a separately validated evidence package and manual review.",
