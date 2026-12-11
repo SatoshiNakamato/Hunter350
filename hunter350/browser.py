@@ -135,7 +135,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     if not pages:
         return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
                 "pages_rendered": 0, "endpoints_discovered": 0}
-    resolver_rules = ",".join(f"MAP {host} {"[" + ip + "]" if ":" in ip else ip}" for host, ip in sorted(pinned_hosts.items()))
+    resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
+                              for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
