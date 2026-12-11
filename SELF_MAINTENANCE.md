@@ -10,9 +10,9 @@ Hunter350 can propose small repository improvements with Gemini and open a pull 
 3. Add one repository secret named `GEMINI_API_KEY`. Never put the key in a file, workflow YAML, issue, or chat.
 4. Open Actions → Hunter350 Gemini self-maintenance and run the workflow once.
 
-The configured model is `gemini-3.8-flash`. The Gemini Developer API currently lists free input/output usage for supported models subject to free-tier limits. Availability, quotas, and model access can change. If the free quota is exhausted, the run stops without creating a PR; it does not automatically switch to paid billing.
+The configured model is `gemini-3.8-flash`. The Gemini Developer API currently lists free input/output usage for supported models subject to free-tier limits. Availability, quotas, and model access can change. Keep the Google AI Studio project on the free tier and do not link/enable paid billing for this project. If the free-tier quota is exhausted, the API call should fail and the workflow will stop without creating a PR. If you attach a billing account or upgrade the project, usage may become chargeable.
 
-Google's free-tier terms say submitted content may be used to improve its products. This workflow sends only public repository source context, not HackerOne API tokens, SMTP credentials, private validation plans, private evidence, or target-account data. Do not add secrets or private research artifacts to tracked source files.
+Google's free-tier terms say submitted content may be used to improve its products. This workflow sends only selected public Python source files, not the README, HackerOne API tokens, SMTP credentials, private validation plans, private evidence, contact details, or target-account data. Do not add secrets or private research artifacts to tracked source files.
 
 ## What the agent may do
 
