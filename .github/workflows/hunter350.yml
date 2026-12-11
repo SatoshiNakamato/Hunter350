@@ -25,7 +25,24 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  tests:
+    if: ${{ github.event_name == 'pull_request' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Compile and run unit tests
+        run: |
+          python -m compileall -q hunter350 tests
+          python -m unittest discover -s tests -v
+
   hunter350:
+    if: ${{ github.event_name == 'schedule' || github.event_name == 'workflow_dispatch' }}
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
@@ -38,8 +55,6 @@ jobs:
       SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
       ALERT_TO: ${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
       HUNTER350_RESEARCH_STATE: ".hunter350-state/research.json"
-      HUNTER350_MAX_PROGRAMS_PER_RUN: "1"
-      HUNTER350_MAX_ASSETS_PER_PROGRAM: "5"
       HUNTER350_AUTOMATION_APPROVED: ${{ vars.HUNTER350_AUTOMATION_APPROVED }}
       HUNTER350_PRIOR_APPROVAL_CONFIRMED: ${{ vars.HUNTER350_PRIOR_APPROVAL_CONFIRMED }}
       HUNTER350_PROGRAM_ALLOWLIST: ${{ vars.HUNTER350_PROGRAM_ALLOWLIST }}
@@ -63,7 +78,7 @@ jobs:
           key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             hunter350-research-
-      - name: Run unit tests
+      - name: Compile and run unit tests
         run: |
           python -m compileall -q hunter350 tests
           python -m unittest discover -s tests -v
@@ -83,5 +98,5 @@ jobs:
           path: .hunter350-state
           key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Email operational failure notice
-        if: ${{ failure() && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
+        if: ${{ failure() }}
         run: python -m hunter350 --ops-alert
