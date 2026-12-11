@@ -201,12 +201,26 @@ class ResearchMemory:
         if row:
             row["last_seen"] = now
             row["seen_count"] = int(row.get("seen_count", 1)) + 1
+            parsed_target = urlsplit(target)
+            if (parsed_target.scheme == "https" and parsed_target.hostname
+                    and not parsed_target.username and not parsed_target.password
+                    and parsed_target.port in (None, 443)):
+                row["target_url"] = parsed_target._replace(query="", fragment="").geturl()[:1000]
+            row["scope_reference"] = str(lead.get("scope_reference") or row.get("scope_reference") or "")[:160]
+            row["parameter"] = str(lead.get("parameter") or row.get("parameter") or "")[:80]
             row["latest_status"] = str(lead.get("status") or "OBSERVED")[:80]
             row["proof_status"] = str(lead.get("proof_status") or "NOT_PROVEN")[:40]
             disposition = "LEAD_UPDATED"
         else:
+            parsed_target = urlsplit(target)
+            safe_target = ""
+            if (parsed_target.scheme == "https" and parsed_target.hostname
+                    and not parsed_target.username and not parsed_target.password
+                    and parsed_target.port in (None, 443)):
+                safe_target = parsed_target._replace(query="", fragment="").geturl()[:1000]
             row = {
                 "fingerprint": key, "program": program[:120], "target_key": target_key,
+                "target_url": safe_target,
                 "scope_reference": str(lead.get("scope_reference") or "")[:160],
                 "class": kind[:80], "check": str(lead.get("check") or kind)[:80],
                 "parameter": str(lead.get("parameter") or "")[:80],
