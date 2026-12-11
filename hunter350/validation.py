@@ -220,3 +220,4 @@ def run_validation_plan_data(plan: dict) -> int:
         handle.flush()
         process_evidence_package(handle.name)
     print(f"Validation finished: {result['status']}; evidence pipeline processed; no HackerOne submission.")
+    return 0
