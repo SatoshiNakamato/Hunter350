@@ -98,6 +98,14 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                     or parsed.query or parsed.fragment or url in seen):
                 continue
+            # OpenAPI can identify write-only routes. Never send generic GET
+            # canaries to endpoints whose declared methods exclude read methods.
+            methods = endpoint.get("declared_methods")
+            if isinstance(methods, list) and methods:
+                normalized_methods = {str(method).upper() for method in methods}
+                graphql_read_only = "graphql" in parsed.path.lower() or parsed.path.lower().endswith("/gql")
+                if not normalized_methods.intersection({"GET", "HEAD"}) and not graphql_read_only:
+                    continue
             asset = next((a for a in assets if a.scope_reference == scope_ref
                           and url_is_in_scope(url, a)), None)
             if not asset:
