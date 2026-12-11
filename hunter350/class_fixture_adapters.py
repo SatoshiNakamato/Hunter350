@@ -109,6 +109,15 @@ def run_class_fixture_suite(*, program_authorized: bool = False,
             if kind not in CLASS_SPECS:
                 continue
             raw = _request_fixture(base, kind)
+            if raw.get("status") in {"FIXTURE_UNAVAILABLE", "FIXTURE_RESPONSE_TOO_LARGE",
+                                     "FIXTURE_INVALID_RESPONSE", "FIXTURE_CORRELATION_MISMATCH"}:
+                return {
+                    "status": raw["status"],
+                    "fixture_only": True,
+                    "reportable_findings": 0,
+                    "classes_tested": len(results),
+                    "results": results,
+                }
             evidence = raw.get("evidence") if isinstance(raw.get("evidence"), dict) else {}
             # Fixture-only proof has separate labels and cannot be reused as live
             # program evidence. It must still satisfy each class evidence contract.
