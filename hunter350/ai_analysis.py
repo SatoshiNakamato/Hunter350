@@ -77,7 +77,7 @@ def _environment_rows(scan_result: dict) -> list[dict]:
     return rows[:20]
 
 
-def _prompt(endpoints: list[dict], environment: list[dict] | None = None) -> str:
+def _prompt(endpoints: list[dict], environment: list[dict] | None = None, feedback: list[dict] | None = None) -> str:
     schema = {"recommendations": [{
         "endpoint": "exact inventory URL", "priority": "P1|P2|IGNORE",
         "class": "any exact key in the Hunter350 class registry; unknown if uncertain",
@@ -104,6 +104,8 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None) -> str
         + json.dumps(endpoints, separators=(",", ":"))
         + "\nSanitized browser and terminal metadata (observations, not proof):\n"
         + json.dumps(environment or [], separators=(",", ":"))
+        + "\nPrior validation feedback (sanitized observations, not proof; use it to revise priorities and identify missing evidence):\n"
+        + json.dumps((feedback or [])[:60], separators=(",", ":"))
     )
 
 
@@ -210,7 +212,10 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     if mode in {"auto", "groq"} and groq_key:
         candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()))
     if not candidates: return {"status": "SKIPPED_NO_API_KEY", "recommendations": [], "providers_attempted": []}
-    prompt, errors, attempts_by_provider = _prompt(endpoints, _environment_rows(scan_result)), [], {}
+    prompt, errors, attempts_by_provider = _prompt(
+        endpoints, _environment_rows(scan_result),
+        scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [],
+    ), [], {}
     for name, key, model_name in candidates:
         try:
             raw, attempts = _call_provider_with_retry(name, prompt, key, model_name)
