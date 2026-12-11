@@ -61,7 +61,7 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
     if not isinstance(class_proof, dict):
         class_proof = {}
     required = {
-        "authorization": ("account_a_denied_or_expected", "account_b_marker_verified", "synthetic_resource"),
+        "authorization": ("cross_account_boundary_failure", "owner_resource_marker_verified", "synthetic_resource"),
         "ssrf": ("callback_verified", "researcher_callback_endpoint", "unique_correlation_token"),
         "injection": ("baseline_recorded", "canary_result_reproduced", "controlled_fixture"),
         "xss": ("browser_execution_verified", "researcher_canary", "expected_origin_verified"),
