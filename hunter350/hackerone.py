@@ -93,8 +93,6 @@ def _program(item: dict) -> dict | None:
         return None
     if submission != "open":
         return None
-    if attrs.get("open_scope") is not True:
-        return None
     if attrs.get("offers_bounties") is not True:
         return None
     minimum = _minimum_bounty(attrs, rel)
@@ -141,7 +139,7 @@ def format_digest(programs: list[dict]) -> str:
     lines = [
         "HUNTER-350 — HACKERONE PROGRAM DISCOVERY",
         "",
-        f"Open public bounty programs found: {len(programs)}",
+        f"Public open-submission bounty programs found: {len(programs)}",
         "Program list is alphabetical; automated program selection is random and independent of bounty size.",
         "A missing minimum means NOT DISCLOSED, not zero.",
         "",
