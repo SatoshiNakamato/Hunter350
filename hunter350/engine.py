@@ -176,7 +176,8 @@ def format_scan_digest(result: dict) -> str:
         f"Status: {result.get('status')}",
         f"Scoped URLs observed: {len(result.get('scanned', []))}", "",
         "IMPORTANT: These are low-confidence configuration observations, NOT confirmed vulnerabilities.",
-        "No exploit payloads, authentication attempts, crawling, brute force, redirects, or response-body collection were performed.",
+        "No broad crawling, exploit payloads, authentication attempts, brute force, redirect following, or state-changing requests were performed.",
+        "Bounded same-origin HTML/JavaScript/OpenAPI documents are parsed in memory only; response bodies are not retained or emailed.",
         "No HackerOne report was submitted.", "",
     ]
     for item in result.get("observations", []):
