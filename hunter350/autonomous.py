@@ -51,9 +51,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
 
     delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
     try:
+        memory.record_checkpoint(handle, "PROGRAM_STARTED", {
+            "sequence_number": sequence_number,
+            "discovered_programs": discovered_count,
+        })
         scan_result = scan_program(
             selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 20), delay=delay,
         )
+        memory.record_checkpoint(handle, "SURFACE_DISCOVERED", {
+            "scanned_assets": len(scan_result.get("scanned", [])),
+            "observations": len(scan_result.get("observations", [])),
+        })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
         if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             try:
@@ -208,6 +216,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     evidence_summary = summarize_evidence_states(combined_live_results)
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
                            len(scan_result.get("scanned", [])))
+    memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
+        "chain_plans": len(chain_plans),
+        "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+        "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
+    })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
         "sequence_number": sequence_number, "selected_program": handle,
