@@ -193,7 +193,7 @@ class ResearchMemory:
         if not program or not target or not kind:
             raise MemoryError("Lead program, target, and class are required.")
         target_key = _target_key(target)
-        material = "\\n".join((program.lower(), target_key, kind,
+        material = "\n".join((program.lower(), target_key, kind,
                                  str(lead.get("parameter") or "").lower()))
         key = hashlib.sha256(material.encode("utf-8")).hexdigest()
         now = _now()
