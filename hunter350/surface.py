@@ -307,6 +307,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                 endpoints[safe] = {
                     "url": safe, "source": "openapi", "query_parameter_names": sorted(parameter_names)[:20],
                     "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
+                    "path_parameter_names": sorted(path_parameter_names)[:20],
                     "request_content_types": sorted(request_content_types),
                     "file_upload": file_upload,
                 }
