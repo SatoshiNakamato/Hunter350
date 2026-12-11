@@ -69,6 +69,9 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         parsed = urlparse(url)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
             return False
+        # A matching hostname/path on another port is a different network service.
+        if parsed.port not in (None, 443):
+            return False
         candidate = parsed.hostname.lower().rstrip(".")
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
