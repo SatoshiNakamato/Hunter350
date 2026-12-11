@@ -1,8 +1,8 @@
-"""Low-rate, non-destructive observations on explicitly allowlisted hosts."""
+"""Low-impact, scope-bound HTTP posture reconnaissance (not exploit testing)."""
 from __future__ import annotations
-
 import json
 import os
+import re
 import socket
 import ssl
 import time
@@ -10,53 +10,179 @@ from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .findings import STOP_EVENT
-
-SENSITIVE_HEADERS = {"set-cookie", "authorization", "proxy-authorization"}
-
+from .alerts import send_scan_digest
+from .hackerone import fetch_structured_scopes
+from .scope import observation_targets, scope_asset_from_api
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
-        # Never follow a redirect to a hostname outside the explicit allowlist.
         return None
 
+def _automation_prohibited(policy: str) -> bool:
+    text = re.sub(r"\s+", " ", policy or "").lower()
+    patterns = (
+        r"no automated (?:scanning|testing|tools)",
+        r"automated (?:scanning|testing|tools).{0,80}(?:prohibited|prohibited|not allowed|not permitted|forbidden)",
+        r"(?:prohibited|not allowed|not permitted|forbidden).{0,80}automated (?:scanning|testing|tools)",
+        r"do not use automated (?:scanners|tools)",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
 
-def _safe_headers(headers) -> dict:
-    return {k: ("[REDACTED]" if k.lower() in SENSITIVE_HEADERS else v) for k, v in headers.items()}
+def _cookie_observations(headers) -> list[str]:
+    results = []
+    for raw in headers.get_all("Set-Cookie", []) or []:
+        parts = [p.strip() for p in raw.split(";")]
+        name = parts[0].split("=", 1)[0][:80] if parts else "unknown"
+        flags = {p.split("=", 1)[0].strip().lower() for p in parts[1:]}
+        missing = [flag for flag in ("secure", "httponly", "samesite") if flag not in flags]
+        if missing:
+            results.append(f"Cookie '{name}' missing attributes: {', '.join(missing)}")
+    return results
 
-
-def observe(host: str, timeout: int = 12) -> dict:
-    url = f"https://{host}/"
-    request = Request(url, headers={"User-Agent": "Hunter-350/0.1 security research", "Accept": "text/html,application/json"})
+def observe_url(url: str, timeout: int = 10) -> dict:
+    """One unauthenticated HTTPS GET, no redirect following, no response body collection."""
+    request = Request(url, method="GET", headers={
+        "User-Agent": "Hunter-350/1.1 (low-impact authorized-scope posture check; contact: researcher)",
+        "Accept": "text/html,application/json;q=0.8,*/*;q=0.1",
+        "Range": "bytes=0-0",
+    })
     started = time.monotonic()
     opener = build_opener(_NoRedirect)
+    status, headers = None, {}
     try:
         with opener.open(request, timeout=timeout) as response:
             status = response.status
-            headers = _safe_headers(response.headers)
+            headers = response.headers
     except HTTPError as exc:
         status = exc.code
-        headers = _safe_headers(exc.headers)
+        headers = exc.headers
     except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
-        return {"target": host, "error": type(exc).__name__, "observed_at": datetime.now(timezone.utc).isoformat()}
+        return {"url": url, "error": type(exc).__name__, "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
+
+    observations = []
+    for header, description in (
+        ("strict-transport-security", "HSTS header not observed"),
+        ("content-security-policy", "Content-Security-Policy header not observed"),
+        ("x-content-type-options", "X-Content-Type-Options header not observed"),
+        ("referrer-policy", "Referrer-Policy header not observed"),
+    ):
+        if not headers.get(header):
+            observations.append({"type": "header_posture", "detail": description, "confidence": "low"})
+    server = headers.get("Server")
+    if server and re.search(r"/\d|\\b(?:apache|nginx|iis)[ /][0-9]", server, re.I):
+        observations.append({"type": "banner_disclosure", "detail": "Server response exposes a product/version banner.", "evidence": server[:160], "confidence": "low"})
+    powered = headers.get("X-Powered-By")
+    if powered:
+        observations.append({"type": "banner_disclosure", "detail": "X-Powered-By response header is present.", "evidence": powered[:160], "confidence": "low"})
+    observations.extend({"type": "cookie_posture", "detail": item, "confidence": "low"} for item in _cookie_observations(headers))
+    safe_headers = {}
+    for key, value in headers.items():
+        if key.lower() in {"set-cookie", "authorization", "proxy-authorization"}:
+            safe_headers[key] = "[REDACTED]"
+        else:
+            safe_headers[key] = str(value)[:500]
     return {
-        "target": host, "url": url, "status": status, "headers": headers,
-        "body_bytes_collected": 0,
+        "url": url, "status": status, "headers": safe_headers,
+        "observations": observations, "response_body_collected": False,
+        "redirects_followed": False,
         "elapsed_seconds": round(time.monotonic() - started, 3),
         "observed_at": datetime.now(timezone.utc).isoformat(),
     }
 
+def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dict:
+    """Scan only currently eligible structured URL/DOMAIN assets for one chosen program."""
+    handle = str(program.get("handle") or "")
+    policy = str(program.get("policy") or "")
+    if _automation_prohibited(policy):
+        return {"program": program, "status": "BLOCKED_POLICY_AUTOMATION_PROHIBITED", "scanned": [], "skipped": [], "observations": []}
+    raw_assets = fetch_structured_scopes(handle)
+    assets = []
+    skipped = []
+    for raw in raw_assets:
+        asset = scope_asset_from_api(raw, handle)
+        if asset is None:
+            skipped.append("Unsupported or malformed scope asset")
+            continue
+        if not asset.eligible_for_submission or not asset.eligible_for_bounty:
+            skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
+            continue
+        try:
+            urls = observation_targets(asset)
+        except ValueError as exc:
+            skipped.append(f"{asset.identifier}: {exc}")
+            continue
+        for url in urls:
+            assets.append((asset, url))
+    # Stable per-program ordering; bounded work each run.
+    assets = assets[:max(1, min(int(max_assets), 20))]
+    results = []
+    for index, (asset, url) in enumerate(assets):
+        result = observe_url(url)
+        result.update({
+            "program": handle,
+            "program_url": program.get("url"),
+            "scope_url": program.get("url"),
+            "scope_reference": asset.scope_reference,
+            "asset_type": asset.asset_type,
+            "max_severity": asset.max_severity,
+            "scope_instruction": asset.instruction[:1000],
+        })
+        results.append(result)
+        if index + 1 < len(assets):
+            time.sleep(max(1.0, min(float(delay), 10.0)))
+    return {
+        "program": program, "status": "COMPLETED",
+        "scanned": [url for _, url in assets],
+        "skipped": skipped, "observations": results,
+    }
 
-def run_cycle(hosts: list[str], timeout: int, delay: float, evidence_path: str) -> bool:
-    """Return True when stopped by a finding; no further hosts are touched."""
-    os.makedirs(os.path.dirname(evidence_path), exist_ok=True)
-    for host in hosts:
-        if STOP_EVENT.is_set():
-            return True
-        item = observe(host, timeout)
-        with open(evidence_path, "a", encoding="utf-8") as handle:
-            handle.write(json.dumps(item, sort_keys=True) + "\n")
-        if STOP_EVENT.is_set():
-            return True
-        time.sleep(delay)
-    return STOP_EVENT.is_set()
+def format_scan_digest(result: dict) -> str:
+    program = result.get("program") or {}
+    lines = [
+        "HUNTER-350 — AUTHORIZED SCOPE RECONNAISSANCE",
+        "",
+        f"Program: {program.get('name', 'Unknown')} ({program.get('url', '')})",
+        f"Status: {result.get('status')}",
+        f"Scoped URLs observed: {len(result.get('scanned', []))}",
+        "",
+        "IMPORTANT: These are low-confidence configuration observations, NOT confirmed vulnerabilities.",
+        "No exploit payloads, authentication attempts, crawling, brute force, redirects, or response-body collection were performed.",
+        "No HackerOne report was submitted.",
+        "",
+    ]
+    for item in result.get("observations", []):
+        lines += [f"## {item.get('url')} — HTTP {item.get('status', item.get('error', 'unknown'))}",
+                  f"Observed at: {item.get('observed_at')}",
+                  f"Response time: {item.get('elapsed_seconds', 'n/a')} seconds"]
+        if item.get("observations"):
+            lines += [f"- {obs['type']}: {obs['detail']} (confidence: {obs['confidence']})" for obs in item["observations"]]
+        else:
+            lines.append("- No posture observations generated.")
+        lines.append(f"Scope reference: {item.get('scope_reference', 'n/a')}")
+        lines.append("")
+    if result.get("skipped"):
+        lines += ["## Skipped scope entries"] + [f"- {item}" for item in result["skipped"][:30]] + [""]
+    if result.get("status") == "BLOCKED_POLICY_AUTOMATION_PROHIBITED":
+        lines += ["The program policy appears to prohibit automated scanning. No targets were contacted."]
+    lines += [
+        "## What this means",
+        "Missing headers or version banners are usually hardening observations, not automatically bounty-eligible bugs. They do not establish high severity or a vulnerability chain.",
+        "A reportable chain requires separately verified weaknesses and a safe, demonstrated end-to-end impact using researcher-controlled accounts/resources.",
+        "Review the current policy and scope before any deeper manual validation.",
+    ]
+    return "\n".join(lines)
+
+def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
+    """Choose a program without bounty ranking and email one bounded recon digest."""
+    import random
+    from .hackerone import discover_programs
+    programs = discover_programs(max_pages=int(os.getenv("HACKERONE_MAX_PAGES", "5")), page_size=100)
+    if not programs:
+        raise RuntimeError("No public, open-submission bounty programs matched discovery filters.")
+    rng = random.SystemRandom()
+    selected = rng.choice(programs)
+    result = scan_program(selected, max_assets=max_assets)
+    digest = format_scan_digest(result)
+    send_scan_digest(digest)
+    print(f"Recon complete for {selected['handle']}: {len(result.get('scanned', []))} URLs; email sent.")
+    return 0
