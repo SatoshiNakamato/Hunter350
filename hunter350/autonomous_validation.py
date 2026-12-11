@@ -416,6 +416,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "title": "Reflected cross-site scripting (isolated DOM execution)",
                         "program": str(program.get("handle") or ""),
                         "target": url,
+                        "parameter_name": param,
                         "validator": "xss",
                         "impact_type": "reflected_xss",
                         "root_cause": "Untrusted query parameter is reflected into an executable HTML context without context-appropriate output encoding.",
