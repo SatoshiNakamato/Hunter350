@@ -5,7 +5,10 @@ class ReconEngineTests(unittest.TestCase):
     def test_detects_policy_ban_on_automated_scanning(self):
         self.assertTrue(_automation_prohibited("Automated scanning is not permitted."))
         self.assertTrue(_automation_prohibited("Do not use automated scanners."))
-        self.assertFalse(_automation_prohibited("Manual testing is permitted."))
+        self.assertTrue(_automation_prohibited("Manual testing is permitted."))
+        self.assertTrue(_automation_prohibited("Testing within scope is permitted."))
+        self.assertFalse(_automation_prohibited(""))
+        self.assertFalse(_automation_prohibited("Scanners must be configured to not send more than 5 requests per second."))
 
     def test_cookie_posture_does_not_return_cookie_value(self):
         class Headers:
