@@ -58,6 +58,28 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             self.assertEqual(result["status"], "BLOCKED_POLICY")
             probe.assert_not_called()
 
+    def test_literal_openapi_path_template_is_not_requested(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/users/{user_id}",
+                "query_parameter_names": [],
+                "class_hints": ["authorization"],
+                "declared_methods": ["GET"],
+            }]},
+        }]}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors") as probe,
+            patch("hunter350.autonomous_validation._request") as request,
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        template = next(x for x in result["results"] if x["check"] == "OPENAPI_PATH_TEMPLATE")
+        self.assertEqual(template["status"], "SKIPPED_NO_OWNED_FIXTURE")
+        probe.assert_not_called()
+        request.assert_not_called()
+
     def test_write_only_openapi_endpoint_is_never_sent_generic_get_canaries(self):
         scan = {"observations": [{
             "scope_reference": "asset-1",
