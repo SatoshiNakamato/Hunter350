@@ -109,7 +109,7 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
         "account_takeover": 100, "remote_code_execution": 100,
         "privilege_escalation": 95, "sensitive_data_exposure": 90,
         "payment_or_transaction_manipulation": 90, "authentication_bypass": 90,
-        "authorization_bypass": 85, "ssrf": 75, "stored_xss": 70,
+        "authorization_bypass": 85, "ssrf": 75, "stored_xss": 70, "reflected_xss": 70,
         "business_logic_abuse": 70, "information_disclosure": 25, "unknown": 0,
     }
     if impact not in priorities:
