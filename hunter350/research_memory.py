@@ -97,11 +97,40 @@ class ResearchMemory:
         item = self.state["programs"].get(handle)
         if not item:
             return True
+        retry_at = item.get("retry_at")
+        if retry_at:
+            try:
+                return datetime.now(timezone.utc) >= datetime.fromisoformat(retry_at)
+            except (TypeError, ValueError):
+                # Invalid retry metadata must not permanently block a program.
+                return True
         try:
             last = datetime.fromisoformat(item["last_checked"])
             return (datetime.now(timezone.utc) - last).total_seconds() >= max(1, interval_hours) * 3600
         except (KeyError, TypeError, ValueError):
             return True
+
+    def record_failure(self, program: dict, error_type: str, *, base_delay_minutes: int = 5,
+                       max_delay_minutes: int = 360) -> dict:
+        """Schedule a transient research retry without applying the normal program cooldown."""
+        handle = str(program.get("handle") or "")
+        if not handle:
+            raise MemoryError("Program handle is required.")
+        previous = self.state["programs"].get(handle, {})
+        attempts = max(0, int(previous.get("failure_attempts", 0))) + 1
+        delay = min(max_delay_minutes, base_delay_minutes * (2 ** min(attempts - 1, 10)))
+        retry_at = (datetime.now(timezone.utc).timestamp() + delay * 60)
+        retry_iso = datetime.fromtimestamp(retry_at, timezone.utc).isoformat()
+        self.state["programs"][handle] = {
+            "name": str(program.get("name") or handle)[:160],
+            "url": str(program.get("url") or "")[:500],
+            "last_checked": _now(),
+            "last_status": f"RESEARCH_ERROR_{str(error_type)[:60]}",
+            "scope_count": max(0, int(previous.get("scope_count", 0))),
+            "failure_attempts": attempts,
+            "retry_at": retry_iso,
+        }
+        return {"failure_attempts": attempts, "retry_after_minutes": delay, "retry_at": retry_iso}
 
     def record_program(self, program: dict, status: str, scope_count: int = 0):
         handle = str(program.get("handle") or "")

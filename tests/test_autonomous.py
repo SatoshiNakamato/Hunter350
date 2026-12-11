@@ -104,6 +104,20 @@ class AutonomousTests(unittest.TestCase):
         self.assertEqual(details["validation_tasks"][0]["remediation"], recommendation["remediation"])
         self.assertEqual(details["validation_tasks"][0]["proof_status"], "NOT_PROVEN")
 
+    def test_transient_scan_error_is_not_marked_as_completed_or_24h_cooldown(self):
+        with (
+            patch.dict(os.environ, self.env, clear=True),
+            patch("hunter350.autonomous.discover_programs", return_value=[self.second]),
+            patch("hunter350.autonomous.scan_program", side_effect=TimeoutError("temporary")),
+        ):
+            self.assertEqual(run_autonomous_hunt(), 0)
+        state = json.loads(Path(self.state).read_text())
+        program = state["programs"]["bravo"]
+        self.assertEqual(program["last_status"], "RESEARCH_ERROR_TimeoutError")
+        self.assertEqual(program["failure_attempts"], 1)
+        self.assertIn("retry_at", program)
+        self.assertEqual(state["runs"][-1]["status"], "PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED")
+
     def test_program_cooldown_prevents_repeated_selection_without_email(self):
         scan_result = {"status": "COMPLETED", "scanned": [], "observations": []}
         with (
