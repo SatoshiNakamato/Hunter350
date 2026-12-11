@@ -271,7 +271,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # OpenAPI path templates are inventory, not literal request paths. They
         # can be exercised only through a configured researcher-owned synthetic
         # resource fixture that substitutes a real test identifier.
-        if re.search(r"\\{[^{}]+\\}", urlsplit(url).path):
+        if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
             if (not auth_fixture_attempted and requests + 4 <= MAX_REQUESTS
                     and any(h in {"authorization", "authentication", "api_exposure"}
