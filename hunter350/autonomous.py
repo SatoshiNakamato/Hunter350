@@ -60,13 +60,19 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             except Exception as exc:
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                   "pages_rendered": 0, "endpoints_discovered": 0}
-        ai_result = analyze_surface(scan_result)
-        validation_queue = build_validation_queue(selected, scan_result, ai_result)
-        tasks = (validation_queue or {}).get("tasks", [])
-        # Revisit retained leads from prior cycles using their sanitized endpoint
-        # references. The validator refreshes structured scope and policy before probes.
+        # Feed retained leads back into reasoning so previous discoveries influence
+        # new hypotheses, rather than being stored and forgotten.
         prior_leads = memory.open_leads(handle)
         followup_inventory = followup_scan_result(prior_leads)
+        research_inventory = {
+            **scan_result,
+            "observations": list(scan_result.get("observations", []))
+                + list(followup_inventory.get("observations", [])),
+        }
+        ai_result = analyze_surface(research_inventory)
+        validation_queue = build_validation_queue(selected, research_inventory, ai_result)
+        tasks = (validation_queue or {}).get("tasks", [])
+        # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
         if followup_inventory.get("observations"):
             followup_validation = run_autonomous_live_checks(
