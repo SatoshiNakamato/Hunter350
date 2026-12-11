@@ -95,7 +95,8 @@ class AutonomousTests(unittest.TestCase):
         with (
             patch.dict(os.environ, self.env, clear=True),
             patch("hunter350.autonomous.discover_programs", return_value=[self.program]),
-            patch("hunter350.autonomous.scan_program") as scan,
+            patch("hunter350.autonomous.scan_program", return_value={"status": "COMPLETED", "scanned": [], "observations": []}) as scan,
+            patch("hunter350.autonomous.analyze_surface", return_value={"status": "SKIPPED", "recommendations": []}),
             patch("hunter350.autonomous.send_program_digest"),
         ):
             self.assertEqual(run_autonomous_hunt(), 0)
