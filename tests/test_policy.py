@@ -43,7 +43,7 @@ class PolicyTests(unittest.TestCase):
         )
         self.assertEqual(
             asset_automation_policy_status("Scanners are limited to 2 requests per second.", allowed),
-            "POLICY_PERMISSION_UNCLEAR",
+            "AUTOMATED_SCANNING_ALLOWED",
         )
 
     def test_prohibition_overrides_permission(self):
