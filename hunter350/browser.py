@@ -37,10 +37,12 @@ def _clean_url(raw: str, base: str, assets: list) -> str | None:
     candidate = urljoin(base, raw)
     parsed = urlsplit(candidate)
     if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-            or parsed.port not in (None, 443) or not _public_host(parsed.hostname)):
+            or parsed.port not in (None, 443)):
         return None
     clean = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
-    return clean if any(url_is_in_scope(clean, asset) for asset in assets) else None
+    if not any(url_is_in_scope(clean, asset) for asset in assets):
+        return None
+    return clean if _public_host(parsed.hostname) else None
 
 
 def _parameter_names(url: str) -> list[str]:
@@ -133,7 +135,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     if not pages:
         return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
                 "pages_rendered": 0, "endpoints_discovered": 0}
-    resolver_rules = ",".join(f"MAP {host} {ip}" for host, ip in sorted(pinned_hosts.items()))
+    resolver_rules = ",".join(f"MAP {host} {"[" + ip + "]" if ":" in ip else ip}" for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
