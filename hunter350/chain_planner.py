@@ -65,8 +65,8 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         for group in combinations(candidates, depth):
             if len({item["program"] for item in group}) != 1:
                 continue
-            if len({item["class"] for item in group}) != depth:
-                continue
+            # Repeated vulnerability classes are valid chain components too:
+            # two independent authorization flaws can compose into one path.
             classes = [item["class"] for item in group]
             severities = [item["severity"] for item in group]
             plans.append({
