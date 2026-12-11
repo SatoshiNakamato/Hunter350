@@ -130,7 +130,12 @@ def render_report(case):
     by_id = {f["id"]: f for f in findings}
     for f in findings:
         lines += [f"## {f['id']} — {f['title']}", "",
-            f"- **Category:** {f['category']}", f"- **Severity claimed:** {f['severity']}",
+            f"- **Bug type:** {f['category']}", f"- **Severity assessment:** {f['severity']}",
+            f"- **Severity confidence:** {f.get('severity_confidence', 'Not separately rated')}",
+            f"- **Severity basis:** {f.get('severity_basis', 'Researcher assessment; compare with the program rubric')}",
+            f"- **CWE:** {f.get('cwe', 'Not mapped')}",
+            f"- **CVSS:** {f.get('cvss', 'Not calculated')}",
+            f"- **Affected component:** {f.get('affected_component', 'See affected URL and technical details')}",
             f"- **Affected URL:** [{f['target_url']}]({f['target_url']})",
             f"- **Program scope/policy:** [{f['scope_url']}]({f['scope_url']})",
             f"- **Observed:** {f['observed_at']}", "",
@@ -171,8 +176,8 @@ def render_report(case):
         "- Re-open the current program policy and verify every asset is in scope.",
         "- Confirm testing used researcher-controlled accounts/resources and synthetic data.",
         "- Verify every PoC step and evidence item; remove sensitive information.",
-        "- Compare demonstrated impact with the program severity rubric.",
-        "- Check public disclosures and your own report history; private duplicates cannot be ruled out.",
+        "- Compare demonstrated impact with the program severity rubric; severity is an evidence-based assessment, not a guaranteed HackerOne rating.",
+        "- Duplicate status does not suppress an otherwise validated finding in Hunter350; HackerOne may still independently decide report eligibility.",
         "- Submit manually only after your review.", "",
         "**Hunter-350 has no report-submission action and will not submit to HackerOne.**"]
     return "\n".join(lines)
