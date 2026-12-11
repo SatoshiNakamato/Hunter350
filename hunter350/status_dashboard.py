@@ -47,9 +47,21 @@ def build_status_snapshot(path: str | None = None) -> dict:
         })
     coverage = coverage_catalog()
     coverage_statuses = Counter(str(row.get("status") or "UNKNOWN") for row in coverage.values())
+    runtime_ready_classes = sum(row.get("runtime_ready") is True for row in coverage.values())
+    typed_contract_classes = sum(bool(row.get("typed_proof_contract_fields")) for row in coverage.values())
+    fixture_required_classes = sum(
+        str(row.get("runtime_status") or "").startswith("FIXTURE")
+        or str(row.get("runtime_status") or "").endswith("MISSING")
+        for row in coverage.values()
+    )
     return {
         "status": "READY",
-        "validator_coverage": {"classes": len(coverage), "by_status": dict(coverage_statuses)},
+        "validator_coverage": {
+            "classes": len(coverage), "by_status": dict(coverage_statuses),
+            "runtime_ready_classes": runtime_ready_classes,
+            "typed_proof_contract_classes": typed_contract_classes,
+            "fixture_or_configuration_required_classes": fixture_required_classes,
+        },
         "state_path": str(state_path),
         "programs": len(programs),
         "program_statuses": dict(program_statuses.most_common(20)),
