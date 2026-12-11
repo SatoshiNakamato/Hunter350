@@ -55,6 +55,8 @@ def load_plan(path: str) -> dict:
             raise ValidationError(f"Invalid environment variable name: {key}")
     if plan["account_a_token_env"] == plan["account_b_token_env"]:
         raise ValidationError("Account A and B must use separate token environment variables.")
+    if plan.get("accounts_are_distinct_researcher_owned") is not True:
+        raise ValidationError("Plan must explicitly confirm two distinct researcher-owned test accounts.")
     if "{{resource_id_b}}" not in plan["target_url"]:
         raise ValidationError("target_url must contain the literal {{resource_id_b}} placeholder.")
     return plan
@@ -104,23 +106,27 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str) -> dic
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
-    result_a = _request_once(url, token_a)
-    result_b = _request_once(url, token_b)
-    result_a["marker_present"] = marker in result_a.pop("_body")
-    result_b["marker_present"] = marker in result_b.pop("_body")
-    confirmed = (
-        200 <= result_b["status"] < 300
-        and result_b["marker_present"]
-        and 200 <= result_a["status"] < 300
-        and result_a["marker_present"]
+    pairs = []
+    for _ in range(2):
+        result_a = _request_once(url, token_a)
+        result_b = _request_once(url, token_b)
+        result_a["marker_present"] = marker in result_a.pop("_body")
+        result_b["marker_present"] = marker in result_b.pop("_body")
+        pairs.append((result_a, result_b))
+    confirmed = all(
+        200 <= a["status"] < 300 and a["marker_present"]
+        and 200 <= b["status"] < 300 and b["marker_present"]
+        for a, b in pairs
     )
     return {
         "status": "CONFIRMED_CROSS_ACCOUNT_READ" if confirmed else "NOT_CONFIRMED",
-        "account_a": result_a,
-        "account_b": result_b,
+        "account_a": pairs[-1][0],
+        "account_b": pairs[-1][1],
+        "repeated_pairs": [{"account_a": a, "account_b": b} for a, b in pairs],
         "marker": marker,
         "method": "GET",
-        "request_count": 2,
+        "request_count": 4,
+        "reproducible": confirmed,
         "response_bodies_retained": False,
     }
 
