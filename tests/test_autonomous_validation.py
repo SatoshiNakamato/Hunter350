@@ -39,14 +39,15 @@ class AutonomousLiveValidationTests(unittest.TestCase):
                 "status": 204, "allow_origin": "https://hunter350.invalid",
                 "allow_credentials": True, "observation": "CORS reflection signal",
             }) as probe,
+            patch("hunter350.autonomous_validation._request", return_value={"status": 200, "headers": {}, "body": ""}),
             patch("hunter350.autonomous_validation.time.sleep"),
         ):
             result = run_autonomous_live_checks(self.program, self.scan, max_checks=2)
         self.assertEqual(result["status"], "COMPLETED")
-        self.assertEqual(result["checks_run"], 2)
+        self.assertEqual(result["checks_run"], 4)
         self.assertEqual(probe.call_count, 2)
         self.assertGreaterEqual(scopes.call_count, 2)
-        self.assertEqual(result["results"][0]["check"], "CORS_PREFLIGHT")
+        self.assertEqual(result["results"][0]["check"], "PASSIVE_HTTP_SECURITY_POSTURE")
         self.assertEqual(result["results"][0]["proof_status"], "NOT_PROVEN")
         self.assertIn("reflected_input_canary", result["adapters"])
 
@@ -164,6 +165,8 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             }]},
         }]}
         def fake_request(url, **kwargs):
+            if kwargs.get("method") == "HEAD":
+                return {"status": 200, "headers": {}, "body": ""}
             from urllib.parse import urlsplit, parse_qs
             query = parse_qs(urlsplit(url).query)
             value = next(iter(query.values()))[0]
