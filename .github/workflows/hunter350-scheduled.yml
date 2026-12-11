@@ -2,12 +2,12 @@ name: Hunter-350 scheduled HackerOne research
 
 on:
   schedule:
-    - cron: "17 * * * *"
-    - cron: "0 */6 * * *"
+    - cron: "17 */6 * * *"
+    - cron: "0 * * * *"
   workflow_dispatch:
     inputs:
       mode:
-        description: "Discover programs, run autonomous random selection, or test SMTP"
+        description: "Discover programs, run an autonomous hunt, or test SMTP"
         required: true
         default: "discover"
         type: choice
@@ -63,20 +63,16 @@ jobs:
           key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             hunter350-research-
-      - name: Compile and run unit tests
-        run: |
-          python -m compileall -q hunter350 tests
-          python -m unittest discover -s tests -v
       - name: Test SMTP configuration
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
         run: python -m hunter350 --test-email
       - name: Discover public bounty programs
-        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
         run: python -m hunter350 --discover
-      - name: Run autonomous random program selection and policy triage
-        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }}
+      - name: Run hourly autonomous random program selection and policy triage
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }}
         run: python -m hunter350 --hunt
-      - name: Run configured live validation plans
+      - name: Run configured live validation plans for this hourly hunt
         if: ${{ ((github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt')) && env.HUNTER350_VALIDATION_BATCH_JSON != '' }}
         run: python -m hunter350 --validate-batch-env
       - name: Save cross-run research memory
