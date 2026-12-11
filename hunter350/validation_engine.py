@@ -173,7 +173,7 @@ def build_validation_queue(program: dict, scan_result: dict,
             })
             if len(tasks) >= max(1, min(int(max_tasks), 500)):
                 break
-        if len(tasks) >= max(1, min(int(max_tasks), 20)):
+        if len(tasks) >= max(1, min(int(max_tasks), 500)):
             break
     return {
         "status": "READY" if tasks else "EMPTY",
