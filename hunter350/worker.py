@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from .autonomous import run_autonomous_hunt
 from .fixture_service import start_fixture_service, stop_fixture_service
+from .class_fixture_adapters import run_class_fixture_suite
 
 
 def _interval_seconds() -> int:
@@ -26,6 +27,7 @@ def run_worker(
     max_cycles: int | None = None,
     sleep_fn: Callable[[float], None] = time.sleep,
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
+    fixture_self_test_fn: Callable[..., dict] = run_class_fixture_suite,
 ) -> int:
     """Run the loopback fixture contract service, then sequential research cycles."""
     interval = _interval_seconds() if interval_seconds is None else max(60, min(int(interval_seconds), 86400))
@@ -46,6 +48,22 @@ def run_worker(
     fixture_url = start_fixture_service()
     os.environ["H350_CLASS_FIXTURE_URL"] = fixture_url
     print("Local class-fixture contract service ready at 127.0.0.1:8765; synthetic-only mode.", flush=True)
+    try:
+        fixture_check = fixture_self_test_fn(program_authorized=True, scope_rechecked=True)
+        tested = int(fixture_check.get("classes_tested", 0))
+        passed = int(fixture_check.get("classes_contracts_passed", 0))
+        reportable = int(fixture_check.get("reportable_findings", 0))
+        mode = fixture_check.get("mode", "unknown")
+        print(
+            f"Startup fixture self-test: status={fixture_check.get('status')} "
+            f"mode={mode} contracts={passed}/{tested} reportable={reportable}. "
+            "Synthetic contract testing only; not live vulnerability proof.",
+            flush=True,
+        )
+        if fixture_check.get("status") != "COMPLETED" or passed != tested or reportable != 0:
+            print("Startup fixture self-test incomplete; live research remains subject to normal policy and evidence gates.", flush=True)
+    except Exception as exc:
+        print(f"Startup fixture self-test failed: {type(exc).__name__}; live research remains policy-gated.", flush=True)
     cycles = 0
     try:
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
