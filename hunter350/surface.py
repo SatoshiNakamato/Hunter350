@@ -18,6 +18,7 @@ from .scope import ScopedAsset, url_is_in_scope
 
 MAX_DOCUMENT_BYTES = 256 * 1024
 MAX_SCRIPT_FETCHES = 3
+MAX_OPENAPI_FETCHES = 1
 MAX_ENDPOINTS = 50
 API_PATH = re.compile(
     r"/(?:api|rest|graphql|gql|v[0-9]+|auth|oauth|sso|session|token|"
@@ -87,7 +88,7 @@ def _fetch_text(url: str, timeout: float) -> tuple[int | None, str, str]:
         return None, "", ""
     if len(body) > MAX_DOCUMENT_BYTES:
         body = body[:MAX_DOCUMENT_BYTES]
-    if not any(kind in content_type for kind in ("html", "javascript", "ecmascript", "text/plain")):
+    if not any(kind in content_type for kind in ("html", "javascript", "ecmascript", "text/plain", "json")):
         return status, "", content_type
     return status, body.decode("utf-8", errors="replace"), content_type
 
@@ -129,7 +130,13 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
 
     endpoints: dict[str, dict] = {}
     scripts: list[str] = []
+    openapi_urls: list[str] = []
     for raw, source in parser.references:
+        safe = _safe_candidate(raw, seed_url, asset)
+        if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+            if safe not in openapi_urls:
+                openapi_urls.append(safe)
+            continue
         item = _record(raw, seed_url, source, asset)
         if item:
             endpoints[item["url"]] = item
@@ -150,6 +157,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         if not js_text:
             continue
         for raw in JS_ROUTE.findall(js_text):
+            safe = _safe_candidate(raw, script_url, asset)
+            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+                if safe not in openapi_urls:
+                    openapi_urls.append(safe)
+                continue
             item = _record(raw, script_url, "javascript", asset)
             if item:
                 endpoints[item["url"]] = item
@@ -157,6 +169,41 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                     break
         if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
             break
+
+    openapi_documents = []
+    for spec_url in openapi_urls[:MAX_OPENAPI_FETCHES]:
+        if requests_made:
+            time.sleep(max(1.0, min(float(delay), 10.0)))
+        spec_status, spec_text, spec_type = _fetch_text(spec_url, timeout)
+        requests_made += 1
+        try:
+            spec = json.loads(spec_text) if spec_text else {}
+        except json.JSONDecodeError:
+            spec = {}
+        paths = spec.get("paths", {}) if isinstance(spec, dict) else {}
+        discovered = 0
+        if isinstance(paths, dict):
+            for path, operations in paths.items():
+                if not isinstance(path, str) or not path.startswith("/"):
+                    continue
+                safe = _safe_candidate(path, spec_url, asset)
+                if not safe:
+                    continue
+                methods = sorted(
+                    method.upper() for method in operations
+                    if method.lower() in {"get", "head", "options", "post", "put", "patch", "delete"}
+                ) if isinstance(operations, dict) else []
+                endpoints[safe] = {
+                    "url": safe, "source": "openapi", "query_parameter_names": [],
+                    "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
+                }
+                discovered += 1
+                if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
+                    break
+        openapi_documents.append({
+            "url": spec_url, "status": spec_status, "content_type": spec_type[:100],
+            "paths_discovered": discovered,
+        })
 
     rows = sorted(endpoints.values(), key=lambda row: (row["url"], row["source"]))
     rows = rows[:max(1, min(int(max_endpoints), MAX_ENDPOINTS))]
@@ -168,6 +215,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "http_status": status,
         "requests": requests_made,
         "scripts": fetched_scripts,
+        "openapi_documents": openapi_documents,
         "endpoints": rows,
         "endpoint_requests_made": 0,
         "response_bodies_retained": False,
