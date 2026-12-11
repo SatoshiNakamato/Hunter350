@@ -34,7 +34,8 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                         "line": int(signal.get("line") or 0),
                         "key_name": str(signal.get("key_name") or "")[:80],
                         "value_sha256": str(signal.get("value_sha256") or "")[:64],
-                        "status": str(signal.get("status") or "")[:80],\n                        "snippet": str(signal.get("snippet") or "")[:240],
+                        "status": str(signal.get("status") or "")[:80],
+                        "snippet": str(signal.get("snippet") or "")[:240],
                     }
                     for signal in (manifest.get("code_signals") or [])[:20]
                     if isinstance(signal, dict)
