@@ -48,20 +48,33 @@ def automation_policy_status(policy: str) -> str:
 
 
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
-    """Apply explicit asset restrictions while inheriting the program permission otherwise.
-
-    Asset notes often describe unrelated limits (for example, callback ownership)
-    rather than restating the whole automation policy. Explicit bans, approval
-    requirements, and scanner-only limits still narrow the program permission.
-    """
-    text = str(instruction or "").strip()
+    """Apply asset restrictions without ever broadening the program permission."""
     program_status = automation_policy_status(program_policy)
+    text = str(instruction or "").strip()
     if not text:
         return program_status
     asset_status = automation_policy_status(text)
+
+    # Program-level prohibition, approval requirement, or ambiguity cannot be
+    # overridden by an asset note that sounds more permissive.
+    if program_status in {
+        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
+        "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
+    }:
+        return program_status
+
+    # Scanner-only program permission remains recon-only even if an asset note
+    # contains a broader automated-testing phrase.
+    if program_status == "AUTOMATED_SCANNING_ALLOWED":
+        if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
+            return asset_status
+        return "AUTOMATED_SCANNING_ALLOWED"
+
+    # Only an explicitly automation-permitted program can authorize active
+    # checks. Asset instructions may narrow it to scanner-only or prohibit it.
     if asset_status in {
         "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-        "AUTOMATED_SCANNING_ALLOWED", "AUTOMATION_ALLOWED",
+        "AUTOMATED_SCANNING_ALLOWED",
     }:
         return asset_status
-    return program_status
+    return "AUTOMATION_ALLOWED"
