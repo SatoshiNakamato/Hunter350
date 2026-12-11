@@ -10,6 +10,26 @@ from typing import Any
 # Required typed observations are deliberately class-specific. These records must
 # be emitted by an owned fixture adapter or supplied from a reproducible capture.
 CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
+    "ssrf": {
+        "callback_event_count": (int,), "callback_token_sha256": (str,),
+        "callback_host": (str,), "target_request_count": (int,),
+        "researcher_callback_owned": (bool,),
+    },
+    "ssrf_open_redirect_chain": {
+        "callback_event_count": (int,), "callback_token_sha256": (str,),
+        "redirector_scope_reference": (str,), "redirector_dependency_verified": (bool,),
+        "combined_impact_reproduced": (bool,), "researcher_callback_owned": (bool,),
+    },
+    "injection": {
+        "fixture_id": (str,), "baseline_sha256": (str,),
+        "canary_sha256": (str,), "controlled_fixture_differential": (bool,),
+        "synthetic_records_only": (bool,), "data_extracted": (bool,),
+    },
+    "template_injection": {
+        "fixture_id": (str,), "expression_sha256": (str,),
+        "arithmetic_result_reproduced": (bool,), "isolated_fixture": (bool,),
+        "sensitive_context_accessed": (bool,),
+    },
     "sql_injection": {
         "fixture_id": (str,), "baseline_sha256": (str,), "true_case_sha256": (str,),
         "false_case_sha256": (str,), "deterministic_differential": (bool,),
@@ -148,7 +168,7 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
         "real_user_action_triggered", "live_account_access_attempted",
         "real_account_state_changed", "third_party_message_sent",
         "live_runtime_mutated", "gadget_execution", "real_privilege_changed",
-        "real_secret_collected",
+        "real_secret_collected", "sensitive_context_accessed",
     ):
         if proof.get(field) is True:
             safety_false.append(field)
