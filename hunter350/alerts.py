@@ -15,7 +15,7 @@ def _smtp_settings():
 def _send(msg: EmailMessage) -> None:
     host, port, user, password = _smtp_settings()
     msg["From"] = user
-    msg["To"] = os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com")
+    msg["To"] = "Ineed2pnaga@gmail.com"
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.starttls()
         server.login(user, password)
