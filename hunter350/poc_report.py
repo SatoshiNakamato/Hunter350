@@ -99,9 +99,16 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         lines.extend(f"{index}. {step}" for index, step in enumerate(steps, 1))
     else:
         lines.append("1. Reproduction steps were not supplied. Do not submit until exact steps are documented.")
+    request_examples = _items(package.get("request_examples"), 12)
+    lines += ["", "## 6. Sanitized request templates"]
+    if request_examples:
+        for example in request_examples:
+            lines += ["REQUEST TEMPLATE START", example, "REQUEST TEMPLATE END", ""]
+    else:
+        lines.append("No request template was supplied; use the exact endpoint and reproduction steps above.")
     lines += [
         "",
-        "## 6. Expected versus observed behavior",
+        "## 7. Expected versus observed behavior",
         "**Expected secure behavior:**",
         safe_text(proof.get("expected_behavior") or package.get("expected_behavior")
                   or "Not supplied; describe the intended authorization/validation boundary.", 2000),
@@ -110,7 +117,7 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         safe_text(proof.get("observed_behavior") or proof.get("impact_statement")
                   or "Not supplied.", 3000),
         "",
-        "## 7. Demonstrated security impact",
+        "## 8. Demonstrated security impact",
         safe_text(proof.get("impact_statement"), 3000),
         "",
         "**Impact boundaries / what was not tested:**",
@@ -120,7 +127,7 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         lines.extend(f"- {item}" for item in limits)
     else:
         lines.append("- Only the demonstrated researcher-controlled test case is claimed; broader impact is not inferred.")
-    lines += ["", "## 8. Captured technical evidence"]
+    lines += ["", "## 9. Captured technical evidence"]
     artifacts = package.get("artifacts") if isinstance(package.get("artifacts"), list) else []
     if artifacts:
         for index, artifact in enumerate(artifacts[:12], 1):
@@ -143,7 +150,7 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
             f"- Repetition count: {safe_text(proof.get('repetition_count') or 'Not recorded', 40)}",
             f"- Response bodies retained by Hunter350: {safe_text(proof.get('response_bodies_retained', False), 40)}",
         ]
-    lines += ["", "## 9. Root cause and remediation"]
+    lines += ["", "## 10. Root cause and remediation"]
     lines += [
         "**Root cause:**",
         safe_text(package.get("root_cause_explanation") or package.get("root_cause") or "Not established.", 2500),
@@ -157,19 +164,19 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         lines += ["", "**Illustrative patch (review against the actual framework/version):**",
                   "PATCH START", safe_text(patch, 6000), "PATCH END"]
     regressions = _items(package.get("regression_tests"), 15)
-    lines += ["", "## 10. Regression coverage"]
+    lines += ["", "## 11. Regression coverage"]
     if regressions:
         lines.extend(f"- {item}" for item in regressions)
     else:
         lines.append("- Add a regression test for the demonstrated boundary failure; no project-specific test was supplied.")
     lines += [
         "",
-        "## 11. Severity assessment",
+        "## 12. Severity assessment",
         f"**Program severity label supplied:** {safe_text(package.get('severity') or 'Not assigned', 80)}",
         f"**CVSS supplied:** {safe_text(package.get('cvss') or 'Not calculated', 80)}",
         f"**Severity rationale:** {safe_text(package.get('severity_rationale') or 'Not supplied; compare demonstrated impact with the current program rubric.', 2500)}",
         "",
-        "## 12. Limitations and researcher review",
+        "## 13. Limitations and researcher review",
         "- Reconfirm the current program policy, safe-harbor terms, asset eligibility, and submission rules immediately before reporting.",
         "- Verify every reproduction step and inspect the original evidence in the private working environment.",
         "- Redacted URLs retain parameter names but never query values; credentials and session data must not be included.",
