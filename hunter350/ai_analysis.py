@@ -7,7 +7,8 @@ from __future__ import annotations
 import json, os, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen\nfrom .class_validators import CLASS_SPECS
+from urllib.request import Request, urlopen
+from .class_validators import CLASS_SPECS
 
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
@@ -99,9 +100,13 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None) -> str
         "Never access third-party data, exfiltrate secrets, alter real user data, or disrupt service. "
         "Give concrete remediation; provide a code patch only when the framework is established, "
         "otherwise explain what source context is needed. Include regression tests. AI output is not "
-        "proof or permission; no requests will be made from your output.\nInventory JSON:\n"
+        "proof or permission; no requests will be made from your output.
+Inventory JSON:
+"
         + json.dumps(endpoints, separators=(",", ":"))
-        + "\nSanitized browser and terminal metadata (observations, not proof):\n"
+        + "
+Sanitized browser and terminal metadata (observations, not proof):
+"
         + json.dumps(environment or [], separators=(",", ":"))
     )
 
