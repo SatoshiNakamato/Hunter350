@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_PLANS = 5
-SUPPORTED = {"authorization", "api_exposure"}
+SUPPORTED = {"authorization", "api_exposure", "ssrf"}
 
 
 class BatchConfigurationError(ValueError):
@@ -35,7 +35,7 @@ def load_batch(raw: str) -> dict[str, Any]:
     for index, entry in enumerate(plans, 1):
         if not isinstance(entry, dict) or entry.get("type") not in SUPPORTED:
             raise BatchConfigurationError(
-                f"Plan {index}: only authorization and api_exposure validators are currently executable."
+                f"Plan {index}: only authorization, api_exposure, and ssrf validators are currently executable."
             )
         plan = entry.get("plan")
         if not isinstance(plan, dict):
@@ -46,7 +46,7 @@ def load_batch(raw: str) -> dict[str, Any]:
 
 def run_validation_batch(raw: str) -> dict[str, Any]:
     """Run up to five preconfigured plans; each validator rechecks policy and scope."""
-    from .validation import run_auth_plan, run_validation_plan
+    from .validation import run_auth_plan, run_validation_plan\n    from .ssrf_validation import run_ssrf_plan
 
     batch = load_batch(raw)
     results = []
