@@ -149,6 +149,9 @@ def run_ssrf_plan(path: str) -> int:
     )
     package = {"packages": [{
         "title": title, "program": program["handle"], "target": safe_target,
+        "scope_reference": plan["scope_reference"],
+        "program_policy_url": f"https://hackerone.com/{program['handle']}",
+        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
         "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
         "root_cause_explanation": (
             "A server-side URL fetch accepted a researcher-controlled destination. "
