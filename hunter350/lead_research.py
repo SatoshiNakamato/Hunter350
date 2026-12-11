@@ -70,6 +70,10 @@ def lead_chain_tasks(program_handle: str, leads: list[dict]) -> list[dict]:
             "endpoint": endpoint,
             "scope_reference": scope_ref,
             "class": kind,
+            "parameter": str(lead.get("parameter") or "")[:80],
+            "query_parameter_names": (
+                [str(lead.get("parameter"))[:80]] if lead.get("parameter") else []
+            ),
             "severity": "unrated",
             "source": "persistent_lead_ledger",
             "status": "LEAD_ONLY",
