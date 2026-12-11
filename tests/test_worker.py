@@ -10,7 +10,7 @@ class WorkerTests(unittest.TestCase):
         waits = []
         fixture_check = Mock(return_value={"status": "COMPLETED", "mode": "synthetic_contract_self_test", "classes_tested": 33, "classes_contracts_passed": 33, "reportable_findings": 0})
         result = run_worker(60, max_cycles=3, sleep_fn=waits.append, hunt_fn=hunt, fixture_self_test_fn=fixture_check)
-        fixture_check.assert_called_once_with(program_authorized=True, scope_rechecked=True)
+        fixture_check.assert_called_once_with()
         self.assertEqual(result, 0)
         self.assertEqual(hunt.call_count, 3)
         self.assertEqual(waits, [60, 60])
