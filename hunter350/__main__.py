@@ -6,7 +6,7 @@ from .alerts import send_detailed_report, send_program_digest, send_test_email
 from .hackerone import discover_programs, format_digest
 from .reporting import build_report
 from .engine import run_scan
-from .validation import run_validation_plan
+from .validation import run_validation_plan, run_auth_plan
 from .autonomous import run_autonomous_hunt
 from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
@@ -33,6 +33,8 @@ def main() -> None:
                       help="Discover and email open public HackerOne programs")
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
+    mode.add_argument("--validate-auth-plan", metavar="JSON_PATH",
+                      help="Run a bounded anonymous-vs-owner check for one researcher-owned synthetic API resource")
     mode.add_argument("--validate-plan", metavar="JSON_PATH",
                       help="Run a controlled two-account synthetic-resource authorization check and email evidence")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
@@ -61,6 +63,11 @@ def main() -> None:
             send_detailed_report(build_report(args.report))
         except Exception as exc:
             raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
+    elif args.validate_auth_plan:
+        try:
+            raise SystemExit(run_auth_plan(args.validate_auth_plan))
+        except Exception as exc:
+            raise SystemExit(f"Authentication validation blocked: {type(exc).__name__}: {exc}")
     elif args.validate_plan:
         try:
             raise SystemExit(run_validation_plan(args.validate_plan))
