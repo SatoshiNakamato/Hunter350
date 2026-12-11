@@ -143,10 +143,18 @@ Repository context follows:
     return parsed
 
 
-def _run(command: list[str]) -> str:
+def _run(command: list[str], include_github_auth: bool = False) -> str:
+    child_env = os.environ.copy()
+    # Generated code and tests must never inherit model/GitHub credentials.
+    child_env.pop("GEMINI_API_KEY", None)
+    child_env.pop("GH_TOKEN", None)
+    child_env.pop("GITHUB_TOKEN", None)
+    if include_github_auth:
+        if os.getenv("GH_TOKEN"):
+            child_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
     result = subprocess.run(
         command, cwd=ROOT, text=True, capture_output=True, check=False,
-        env=os.environ.copy(),
+        env=child_env,
     )
     if result.returncode:
         # Avoid printing environment or credentials; only bounded command output.
@@ -165,7 +173,7 @@ def main() -> int:
     if not token or not repository or not run_id:
         raise MaintenanceError("Missing GitHub Actions token/repository/run context.")
     proposal = _ask_gemini(api_key, _context())
-    summary = str(proposal.get("summary") or "Automated maintenance proposal")[:240]
+    summary = re.sub(r"[\\r\\n\\x00-\\x1f]+", " ", str(proposal.get("summary") or "Automated maintenance proposal"))[:240]
     changes = proposal["changes"]
     if not changes:
         print("No safe, worthwhile changes proposed. Repository left unchanged.")
@@ -174,11 +182,16 @@ def main() -> int:
         raise MaintenanceError("Proposal exceeds the six-file change limit.")
 
     changed = []
+    seen_paths = set()
     for item in changes:
         if not isinstance(item, dict):
             raise MaintenanceError("Invalid change item.")
         action = item.get("action")
-        target = allowed_change(item.get("path"), action)
+        path_text = item.get("path")
+        if path_text in seen_paths:
+            raise MaintenanceError("A file may appear only once in a model proposal.")
+        seen_paths.add(path_text)
+        target = allowed_change(path_text, action)
         content = item.get("content")
         if not isinstance(content, str) or not content.strip() or len(content) > MAX_FILE_CHARS:
             raise MaintenanceError("File content is empty or exceeds the size limit.")
@@ -200,8 +213,8 @@ def main() -> int:
     _run(["git", "checkout", "-b", branch])
     _run(["git", "add", "--", *changed])
     _run(["git", "commit", "-m", "Hunter350: automated maintenance proposal"])
-    _run(["gh", "auth", "setup-git"])
-    _run(["git", "push", "--set-upstream", "origin", branch])
+    _run(["gh", "auth", "setup-git"], include_github_auth=True)
+    _run(["git", "push", "--set-upstream", "origin", branch], include_github_auth=True)
     body = (
         "## Automated maintenance proposal\n\n"
         + summary + "\n\n"
@@ -214,7 +227,7 @@ def main() -> int:
         "gh", "pr", "create", "--repo", repository, "--base", "main",
         "--head", branch, "--title", "Hunter350 automated maintenance proposal",
         "--body", body,
-    ])
+    ], include_github_auth=True)
     print(output)
     return 0
 
