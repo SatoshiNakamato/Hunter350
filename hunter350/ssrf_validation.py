@@ -212,7 +212,8 @@ def run_ssrf_plan(path: str) -> int:
             "researcher_callback_owned": True,
         } if redirector_template else {
             "callback_verified": verified, "researcher_callback_endpoint": True,
-            "unique_correlation_token": verified,
+            "unique_correlation_token": verified, "unique_callback_observed": verified,
+            "callback_token_match": verified, "scope_rechecked": True,
             "callback_event_count": int(events_seen),
             "callback_token_sha256": hashlib.sha256(token.encode()).hexdigest(),
             "callback_host": callback_origin[1],
