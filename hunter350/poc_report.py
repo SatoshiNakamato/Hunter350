@@ -145,11 +145,11 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         "**Observed behavior:**",
         safe_text(proof.get("observed_behavior") or proof.get("impact_statement")
                   or "Not supplied.", 3000),
-        "",
-        "**Impact boundaries / what was not tested:**",
     ]
     lines += ["", "## 8. Demonstrated security impact",
-              safe_text(proof.get("impact_statement"), 3000)]
+              safe_text(proof.get("impact_statement"), 3000),
+              "",
+              "**Impact boundaries / what was not tested:**"]
     limits = _items(package.get("impact_boundaries") or proof.get("limitations"), 15)
     if limits:
         lines.extend(f"- {item}" for item in limits)
