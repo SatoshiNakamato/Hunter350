@@ -14,6 +14,7 @@ from .autonomous_validation import run_autonomous_live_checks
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
+from .research_intelligence import prioritize_tasks, summarize_evidence_states
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -33,7 +34,7 @@ def _bounded_float(name: str, default: float, low: float, high: float) -> float:
 
 
 def _research_program(memory: ResearchMemory, selected: dict, sequence_number: int,
-                      discovered_count: int, due_count: int) -> str:
+                      discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
     handle = str(selected.get("handle") or "")
     status = automation_policy_status(str(selected.get("policy") or ""))
@@ -72,7 +73,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         ai_result = analyze_surface(research_inventory)
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
-        tasks = (validation_queue or {}).get("tasks", [])
+        tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads)
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
         if followup_inventory.get("observations"):
@@ -166,13 +167,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         max_endpoints=_bounded_int("HUNTER350_MAX_CHAIN_ENDPOINTS", 4, 1, 8),
         delay=delay,
     )
+    evidence_summary = summarize_evidence_states(combined_live_results)
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
                            len(scan_result.get("scanned", [])))
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
         "sequence_number": sequence_number, "selected_program": handle,
         "policy_status": status, "scan_status": final_status,
-        "target_requests": recon_requests + browser_requests + live_requests,
+        "target_requests": recon_requests + browser_requests + live_requests + int(followup_validation.get("checks_run", 0) or 0) + sum(int(row.get("checks_run", 0) or 0) for row in chain_execution.get("results", []) if isinstance(row, dict)),
+        "research_intelligence": {"prioritized_task_count": len(tasks), "top_tasks": tasks[:15], "evidence_summary": evidence_summary},
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
         "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
         "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
@@ -199,6 +202,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "followup_validation_checks_run": followup_validation.get("checks_run", 0),
         "followup_validation_results": followup_validation.get("results", [])[:30],
         "live_validation_results": live_validation.get("results", [])[:50],
+        "evidence_state_summary": evidence_summary,
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
         "retained_leads": len(memory.open_leads(handle)),
