@@ -41,6 +41,22 @@ class ResearchMemoryTests(unittest.TestCase):
             self.assertFalse(status["parent_exists"])
             self.assertTrue(status["ready"])
 
+    def test_transient_failure_uses_backoff_not_normal_cooldown(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "state.json")
+            memory = ResearchMemory(path)
+            program = {"handle": "retry-me", "name": "Retry Me", "url": "https://hackerone.com/retry-me"}
+            first = memory.record_failure(program, "HackerOneError")
+            self.assertEqual(first["failure_attempts"], 1)
+            self.assertEqual(first["retry_after_minutes"], 5)
+            self.assertFalse(memory.program_due("retry-me", 24))
+            second = memory.record_failure(program, "TimeoutError")
+            self.assertEqual(second["failure_attempts"], 2)
+            self.assertEqual(second["retry_after_minutes"], 10)
+            memory.state["programs"]["retry-me"]["retry_at"] = "2000-01-01T00:00:00+00:00"
+            memory.save()
+            self.assertTrue(ResearchMemory(path).program_due("retry-me", 24))
+
     def test_corrupt_state_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"state.json"; p.write_text("{bad")
