@@ -161,7 +161,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         if adaptive_xss_urls and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             adaptive_browser_observations = []
-            for observation in scan_result.get("observations", []):
+            for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
                 filtered = [
                     endpoint for endpoint in manifest.get("endpoints", [])
@@ -228,7 +228,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         if adaptive_urls:
             adaptive_observations = []
-            for observation in scan_result.get("observations", []):
+            for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
                 filtered = [
                     endpoint for endpoint in manifest.get("endpoints", [])
