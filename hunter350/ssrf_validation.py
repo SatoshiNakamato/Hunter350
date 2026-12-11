@@ -4,7 +4,7 @@ import hashlib, ipaddress, json, secrets, socket, ssl, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlparse, urlunsplit, urlunsplit
+from urllib.parse import quote, urlparse, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .validation import ValidationError, _asset_allows_automation
 from .policy import automation_policy_status
