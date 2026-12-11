@@ -106,10 +106,16 @@ def process_evidence_package(path: str) -> int:
                 f"Impact class: {result.impact_type}",
                 f"Internal impact priority: {result.priority}/100 (not a CVSS or bounty prediction)",
                 f"Duplicate review: {dup['disposition']} ({dup['fingerprint']})",
+                f"Root cause: {_safe_text(item.get('root_cause_explanation') or item.get('root_cause'), 1800)}",
                 f"Impact: {_safe_text(proof.get('impact_statement'))}",
                 f"Evidence artifact: {_safe_text(proof.get('evidence_artifact'))}",
                 "Reproduction steps:",
                 _safe_text(proof.get("reproduction_steps")),
+                "Remediation:",
+                _safe_text(item.get("remediation") or item.get("recommended_fix") or "Not supplied; researcher review required.", 1800),
+                "Regression tests:",
+                *([f"- {_safe_text(step, 500)}" for step in item.get("regression_tests", [])[:8]]
+                  if isinstance(item.get("regression_tests"), list) else ["- Not supplied; add a regression test before considering the issue fixed."]),
                 "",
             ]
         if chains:
