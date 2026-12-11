@@ -102,6 +102,8 @@ def _request_once(url: str, token: str | None) -> dict:
             safe_headers[key] = str(value)[:300]
     return {
         "status": status,
+        "method": "GET",
+        "authorization_header_present": bool(token),
         "headers": safe_headers,
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "marker_present": False,
@@ -211,6 +213,9 @@ def run_auth_plan(path: str) -> int:
     package = {"packages": [{
         "title": "Unauthenticated access to researcher-owned synthetic API resource",
         "program": program["handle"], "target": target,
+        "scope_reference": plan["scope_reference"],
+        "program_policy_url": f"https://hackerone.com/{program['handle']}",
+        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
         "root_cause": "unauthenticated-api-resource-access",
         "root_cause_explanation": "The endpoint returned a private synthetic resource marker to a request with no Authorization header while the owner-authenticated control returned the same marker.",
         "technical_details": "The validator performed two anonymous GET requests and two owner-authenticated control GET requests to the exact same researcher-owned synthetic resource. It retained response status, byte count and SHA-256 only; response bodies and credentials were not retained.",
@@ -237,10 +242,12 @@ def run_auth_plan(path: str) -> int:
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sha256": latest["anonymous"]["body_sha256"],
             "content": (
-                f"Anonymous: HTTP {latest['anonymous']['status']}, marker_present={latest['anonymous']['marker_present']}, "
-                f"body_bytes={latest['anonymous']['body_bytes']}, sha256={latest['anonymous']['body_sha256']}; "
-                f"Owner control: HTTP {latest['owner']['status']}, marker_present={latest['owner']['marker_present']}, "
-                f"body_bytes={latest['owner']['body_bytes']}, sha256={latest['owner']['body_sha256']}; "
+                f"Anonymous request: method=GET, authorization_header_present={latest['anonymous']['authorization_header_present']}, "
+                f"HTTP {latest['anonymous']['status']}, marker_present={latest['anonymous']['marker_present']}, "
+                f"body_bytes={latest['anonymous']['body_bytes']}, sha256={latest['anonymous']['body_sha256']}, headers={latest['anonymous']['headers']}; "
+                f"Owner control: method=GET, authorization_header_present={latest['owner']['authorization_header_present']}, "
+                f"HTTP {latest['owner']['status']}, marker_present={latest['owner']['marker_present']}, "
+                f"body_bytes={latest['owner']['body_bytes']}, sha256={latest['owner']['body_sha256']}, headers={latest['owner']['headers']}; "
                 "Authorization values and response bodies were not retained."
             ),
         }],
@@ -342,6 +349,9 @@ def run_validation_plan_data(plan: dict) -> int:
             "title": "Cross-account access to a researcher-controlled synthetic resource",
             "program": program["handle"],
             "target": target,
+            "scope_reference": plan["scope_reference"],
+            "program_policy_url": f"https://hackerone.com/{program['handle']}",
+            "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
             "root_cause": "cross-account-object-authorization",
             "root_cause_explanation": "The same private object identifier returned Account B's unique synthetic marker when requested using a distinct researcher-owned Account A token. The owner account is the control and confirms the marker belongs to Account B.",
             "technical_details": "Two repeated differential rounds were executed. Each round made one GET with Account A and one GET with Account B against the same exact resource. Only status, marker-presence boolean, response byte count and SHA-256 were retained; response bodies and bearer tokens were discarded.",
@@ -368,8 +378,8 @@ def run_validation_plan_data(plan: dict) -> int:
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "sha256": result["account_a"]["body_sha256"],
                 "content": "\\n".join(
-                    f"Round {index}: Account A HTTP {pair['account_a']['status']}, marker={pair['account_a']['marker_present']}, bytes={pair['account_a']['body_bytes']}, sha256={pair['account_a']['body_sha256']}; "
-                    f"Account B HTTP {pair['account_b']['status']}, marker={pair['account_b']['marker_present']}, bytes={pair['account_b']['body_bytes']}, sha256={pair['account_b']['body_sha256']}"
+                    f"Round {index}: Account A GET auth_header={pair['account_a']['authorization_header_present']}, HTTP {pair['account_a']['status']}, marker={pair['account_a']['marker_present']}, bytes={pair['account_a']['body_bytes']}, sha256={pair['account_a']['body_sha256']}, headers={pair['account_a']['headers']}; "
+                    f"Account B GET auth_header={pair['account_b']['authorization_header_present']}, HTTP {pair['account_b']['status']}, marker={pair['account_b']['marker_present']}, bytes={pair['account_b']['body_bytes']}, sha256={pair['account_b']['body_sha256']}, headers={pair['account_b']['headers']}"
                     for index, pair in enumerate(result["repeated_pairs"], 1)
                 ) + "\\nAuthorization headers and response bodies were not retained."
             }],
