@@ -59,6 +59,9 @@ class ResearchMemory:
         state.setdefault("leads", {})
         if not isinstance(state["leads"], dict):
             raise MemoryError("Research lead ledger is invalid; refusing to overwrite it.")
+        state.setdefault("checkpoints", {})
+        if not isinstance(state["checkpoints"], dict):
+            raise MemoryError("Research checkpoint ledger is invalid; refusing to overwrite it.")
         return state
 
     def storage_status(self) -> dict:
@@ -152,6 +155,34 @@ class ResearchMemory:
                              key=lambda kv: kv[1].get("last_checked", ""), reverse=True)
             self.state["programs"] = dict(ordered[:MAX_PROGRAMS])
 
+    def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
+        """Persist a phase boundary immediately so a worker restart retains progress."""
+        handle = str(program or "").strip()
+        if not handle:
+            raise MemoryError("Checkpoint program handle is required.")
+        safe = {}
+        for key, value in (details or {}).items():
+            name = str(key)[:80]
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                safe[name] = value if not isinstance(value, str) else value[:300]
+        self.state["checkpoints"][handle] = {
+            "phase": str(phase or "UNKNOWN")[:80],
+            "at": _now(),
+            "details": safe,
+        }
+        if len(self.state["checkpoints"]) > MAX_PROGRAMS:
+            self.state["checkpoints"] = dict(list(self.state["checkpoints"].items())[-MAX_PROGRAMS:])
+        self.save()
+
+    def checkpoint_for(self, program: str) -> dict:
+        row = self.state.get("checkpoints", {}).get(str(program or ""), {})
+        return dict(row) if isinstance(row, dict) else {}
+
+    def rank_programs(self, programs: list[dict]) -> list[dict]:
+        """Fair scheduling independent of bounty size; resume oldest/new programs first."""
+        from .adaptive_research import rank_due_programs
+        return rank_due_programs(programs, self.state)
+
     def record_finding(self, finding: dict) -> dict:
         key = fingerprint_finding(finding)
         existing = self.state["findings"].get(key)
@@ -236,6 +267,7 @@ class ResearchMemory:
             ordered = sorted(self.state["leads"].items(),
                              key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
             self.state["leads"] = dict(ordered[:MAX_LEADS])
+        self.save()
         return {"disposition": disposition, "fingerprint": key,
                 "seen_count": row["seen_count"]}
 
