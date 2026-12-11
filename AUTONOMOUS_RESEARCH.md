@@ -1,66 +1,63 @@
-# Hunter350 autonomous research setup
+# Hunter350 single-researcher research setup
 
 ## Operating model
 
-- Gemini proposes repository improvements and opens pull requests.
-- GitHub Actions runs tests, hourly program discovery, and the six-hour research schedule.
-- Hunter350 rechecks current program eligibility, published policy, and structured scope before its controlled authorization validator makes requests.
-- The researcher reviews the evidence email and submits any report manually. Hunter350 never submits reports or merges code.
+- Use your one existing HackerOne researcher account and its API token for program discovery.
+- Gemini proposes repository improvements; GitHub Actions runs tests and scheduled program/policy monitoring.
+- Hunter350 checks public program eligibility, current published policy, and your exact program allowlist.
+- You collect evidence only through activities expressly permitted by the program, using your own account, resources, synthetic data, and sandbox/test workflows.
+- Hunter350 qualifies evidence, checks impact, compares duplicates, builds only proven chains, and emails qualifying PoCs.
+- You manually review and submit any report. No automatic HackerOne submission or automatic code merge.
 
-## Required one-time configuration for active scheduled validation
+## No second account requirement
 
-The scheduled workflow deliberately contacts no target until all of the following are configured:
+You do not need a second HackerOne account, a second KYC identity, or another bank account. Do not create another HackerOne identity.
 
-### Repository variables
+The scheduled research workflow is now **single-researcher evidence mode**. It performs program discovery and policy monitoring only. It makes zero target-application requests and does not require two target-account tokens.
 
-- `HUNTER350_AUTOMATION_APPROVED=true`: set only after you personally review the current program policy and decide automated testing is permitted.
-- `HUNTER350_PROGRAM_ALLOWLIST=program-handle`: exact HackerOne program handle for the one program covered by the private plan. Do not use wildcards or a comma-separated broad list for the initial setup.
-- `HUNTER350_PRIOR_APPROVAL_CONFIRMED=true`: set only if the program explicitly requires prior approval and you have received it. Leave unset otherwise.
+A separate legacy two-account authorization validator remains an explicitly manual/optional capability for a future situation where a program permits two researcher-controlled test accounts on the target application. It is not called by the scheduled workflow and is not required for Hunter350 to run.
 
-### Repository secrets
+## Required repository variables
 
-- `HUNTER350_VALIDATION_PLAN_JSON`: private JSON plan described below.
-- `HUNTER350_ACCOUNT_A_TOKEN`: token for a researcher-controlled test account A.
-- `HUNTER350_ACCOUNT_B_TOKEN`: token for a separate researcher-controlled test account B.
+- `HUNTER350_AUTOMATION_APPROVED=true`: set only after reviewing the current program policy. This enables program monitoring, not active target testing.
+- `HUNTER350_PROGRAM_ALLOWLIST=exact-program-handle`: exact public HackerOne program handle(s), separated by commas only if you have reviewed each program.
 
-These are credentials for two test accounts on the target application, not two HackerOne accounts. Never put tokens in the plan JSON, repository files, issues, or email evidence.
+No `HUNTER350_ACCOUNT_A_TOKEN`, `HUNTER350_ACCOUNT_B_TOKEN`, or private two-account validation plan is required for scheduled operation.
 
-### Private validation plan example
+## Scheduled operation
 
-Replace every example value with a real, researcher-controlled test resource and the current structured-scope reference. Store the JSON as the `HUNTER350_VALIDATION_PLAN_JSON` Actions secret.
+- Hourly: discover eligible public bounty programs.
+- Every six hours: recheck allowlisted program eligibility and published policy; record which programs are ready for researcher-collected evidence.
+- Weekly: Gemini may propose code changes through a pull request; tests run before human review.
+- Research memory is stored using GitHub Actions cache. Cache eviction is possible, so it is continuity support rather than permanent archival storage.
+- Failure notifications are emailed when SMTP is configured.
 
-```json
-{
-  "program_handle": "your-approved-program",
-  "scope_url": "https://hackerone.com/your-approved-program",
-  "scope_reference": "CURRENT_STRUCTURED_SCOPE_REFERENCE",
-  "target_url": "https://api.example.com/v1/objects/{{resource_id_b}}",
-  "resource_id_b": "researcher-created-synthetic-resource-id",
-  "expected_synthetic_marker": "H350-UNIQUE-SYNTHETIC-MARKER-2026",
-  "account_a_token_env": "HUNTER350_ACCOUNT_A_TOKEN",
-  "account_b_token_env": "HUNTER350_ACCOUNT_B_TOKEN",
-  "accounts_are_distinct_researcher_owned": true
-}
+The scheduled research coordinator makes **zero target requests**. It does not claim to autonomously discover vulnerabilities by itself. Active vulnerability testing must be implemented per class and only where program policy explicitly permits it.
+
+## Evidence and vulnerability classes
+
+Evidence qualification supports authorization, SSRF, injection, XSS, business logic, and authentication/session findings. These are not all autonomous active scanners. Each finding needs reproducible, concrete evidence of a real security failure and impact, using only researcher-controlled data and permitted test environments.
+
+For single-account work, prioritize:
+- Session and authentication checks involving your own account and sessions.
+- Authorization checks on resources you created or control, without attempting access to another user's data.
+- Input validation using benign, non-destructive test values.
+- XSS checks using harmless researcher-controlled canaries in a permitted test context.
+- Business-logic checks only in sandbox/test flows with synthetic value.
+- SSRF checks only where the program expressly permits a researcher-controlled callback test.
+
+A single-account observation cannot prove cross-account IDOR/BOLA. Such a claim must remain unconfirmed unless an authorized comparison is available. Do not infer unauthorized access from a successful request to your own resource.
+
+## Manual evidence ingestion
+
+Use a reviewed, sanitized evidence package with:
+
+```bash
+python -m hunter350 --evidence-package /private/path/evidence-package.json
 ```
 
-Account B owns the synthetic resource. Account A is the separate researcher-controlled account used to test whether the resource is improperly accessible across accounts. The validator performs two identical account-A/account-B comparison pairs (four GET requests total), requires the marker to be visible to both accounts in both pairs, disables redirects, caps each response at 64 KiB, and does not retain response bodies. A positive result is emailed for manual review only.
+The evidence pipeline rejects incomplete class proof, checks impact gates, marks possible duplicates for human review, and builds chains only from reproduced dependencies with combined-impact evidence.
 
-The plan must reference a current eligible URL/DOMAIN structured-scope entry. Wildcards are not expanded. The validator stops if the program is not currently public, open for submissions, bounty-eligible, the scope reference changed, or the target URL is outside the exact structured scope.
+## Manual-only submission
 
-## Schedule and persistence
-
-- Public program discovery: hourly.
-- Controlled validation: every six hours, only after the explicit variables and private plan are configured.
-- Research memory: saved in GitHub Actions cache between scheduled runs. Cache eviction can occur; this is persistence for duplicate/research continuity, not a permanent database.
-- Failure notifications: an email is attempted after a failed scheduled/manual workflow if SMTP remains configured.
-- Manual workflow dispatch: Actions → Hunter-350 HackerOne discovery and autonomous research → Run workflow → choose `hunt`.
-
-## Current validator coverage
-
-The active scheduled network validator is cross-account authorization testing using two researcher-owned accounts and one synthetic resource. The validator registry also supports evidence qualification for SSRF, injection, XSS, business-logic, and authentication findings. Those other classes currently require evidence collected through a program-authorized test workflow; the registry does not automatically send generic payloads for them. A class is not treated as confirmed merely because a signal or checklist exists.
-
-The evidence pipeline ranks demonstrated impact, compares stable root-cause fingerprints, and builds chains only when every dependency has reproduced evidence and combined impact. Repeated fingerprints are marked for duplicate review, not automatically discarded. Distinct root causes on the same endpoint remain separate.
-
-## No automatic submission
-
-No code path submits to HackerOne. Validated evidence is emailed to the configured researcher address for review and manual submission. No AI-generated pull request is auto-merged.
+Hunter350 never submits HackerOne reports. Email is for your review. Reconfirm current policy and scope, reproduce the PoC, compare possible duplicates, and submit manually only if the evidence supports it.
