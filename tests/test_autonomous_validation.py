@@ -51,6 +51,35 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertEqual(result["results"][0]["proof_status"], "NOT_PROVEN")
         self.assertIn("reflected_input_canary", result["adapters"])
 
+    def test_passive_head_validator_records_cache_framing_and_file_metadata_only(self):
+        scan = {"observations": [{"scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/download", "query_parameter_names": [],
+                "declared_methods": ["GET", "HEAD"],
+            }]}}]}
+        def fake_request(url, **kwargs):
+            if kwargs.get("method") == "HEAD":
+                return {"status": 200, "headers": {
+                    "Cache-Control": "public, max-age=60",
+                    "Vary": "Accept-Encoding", "Age": "12", "X-Cache": "HIT",
+                    "Content-Disposition": "attachment; filename=test.txt",
+                }, "body": ""}
+            return {"status": 200, "headers": {}, "body": ""}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        row = next(x for x in result["results"] if x["check"] == "PASSIVE_HTTP_SECURITY_POSTURE")
+        self.assertIn("SHARED_CACHE_DIRECTIVE_OBSERVED", row["signals"])
+        self.assertIn("FRAMING_POLICY_NOT_OBSERVED", row["signals"])
+        self.assertIn("FILE_RESPONSE_METADATA_OBSERVED", row["signals"])
+        self.assertEqual(row["proof_status"], "NOT_PROVEN")
+        self.assertFalse(row["response_body_collected"])
+
     def test_policy_unclear_or_scanner_only_never_runs_active_check(self):
         for policy in ("Testing within scope is permitted.",
                        "Scanners must be configured to not send more than 5 requests per second."):
