@@ -127,7 +127,9 @@ def process_evidence_package(path: str) -> int:
             "Reconfirm current policy/scope, inspect raw evidence in your private working environment, compare possible duplicates, and submit manually if appropriate.",
             "Email content is redacted and excludes URL query values. Do not put credentials or real-user data in evidence packages.",
         ]
-        send_detailed_report("\n".join(lines))
+        program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
+        subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
+        send_detailed_report("\n".join(lines), subject=subject)
     print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
     return 0
 
@@ -200,6 +202,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             program_url = f"https://hackerone.com/{str(program_handle or '').strip()}"
             lines.extend([render_poc_report(package, result, duplicate, program_url=program_url), "", "---", ""])
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
-        send_detailed_report("\n".join(lines))
+        subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
+        send_detailed_report("\n".join(lines), subject=subject)
     return {"validated": len(validated), "pending": pending,
             "email_sent": bool(validated), "hackerone_submissions": 0}
