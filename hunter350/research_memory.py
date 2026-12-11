@@ -1,0 +1,120 @@
+"""Persistent, privacy-minimal research memory for cross-run deduplication.
+
+State is local to the runner unless the workflow restores/saves its cache.
+Do not store credentials, response bodies, personal data, or private PoCs here.
+"""
+from __future__ import annotations
+import hashlib, json, os, tempfile
+from datetime import datetime, timezone
+from pathlib import Path
+
+DEFAULT_PATH = ".hunter350-state/research.json"
+MAX_PROGRAMS = 2000
+MAX_FINDINGS = 5000
+
+class MemoryError(RuntimeError):
+    pass
+
+def _now():
+    return datetime.now(timezone.utc).isoformat()
+
+def fingerprint_finding(item: dict) -> str:
+    # Include root cause/type, not just target URL: distinct bugs on one endpoint
+    # must not be collapsed into one duplicate.
+    parts = [
+        str(item.get("program") or "").strip().lower(),
+        str(item.get("target") or "").split("?", 1)[0].rstrip("/").lower(),
+        str(item.get("root_cause") or item.get("vulnerability_type") or "").strip().lower(),
+        str(item.get("impact_type") or "").strip().lower(),
+    ]
+    return hashlib.sha256("\n".join(parts).encode()).hexdigest()
+
+class ResearchMemory:
+    def __init__(self, path: str | None = None):
+        self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
+        self.state = self._load()
+
+    def _load(self):
+        if not self.path.exists():
+            return {"schema_version": 1, "programs": {}, "findings": {}, "runs": []}
+        try:
+            state = json.loads(self.path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError) as exc:
+            raise MemoryError("Research memory is unreadable; refusing to overwrite it.") from exc
+        if (not isinstance(state, dict) or state.get("schema_version") != 1
+                or not isinstance(state.get("programs"), dict)
+                or not isinstance(state.get("findings"), dict)
+                or not isinstance(state.get("runs"), list)):
+            raise MemoryError("Research memory schema is invalid; refusing to overwrite it.")
+        return state
+
+    def save(self):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix="research-", suffix=".tmp", dir=str(self.path.parent))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.state, f, sort_keys=True, indent=2)
+            os.replace(tmp, self.path)
+        finally:
+            if os.path.exists(tmp):
+                os.unlink(tmp)
+
+    def program_due(self, handle: str, interval_hours: int = 24) -> bool:
+        item = self.state["programs"].get(handle)
+        if not item:
+            return True
+        try:
+            last = datetime.fromisoformat(item["last_checked"])
+            return (datetime.now(timezone.utc) - last).total_seconds() >= max(1, interval_hours) * 3600
+        except (KeyError, TypeError, ValueError):
+            return True
+
+    def record_program(self, program: dict, status: str, scope_count: int = 0):
+        handle = str(program.get("handle") or "")
+        if not handle:
+            raise MemoryError("Program handle is required.")
+        self.state["programs"][handle] = {
+            "name": str(program.get("name") or handle)[:160],
+            "url": str(program.get("url") or "")[:500],
+            "last_checked": _now(),
+            "last_status": str(status)[:80],
+            "scope_count": max(0, int(scope_count)),
+        }
+        if len(self.state["programs"]) > MAX_PROGRAMS:
+            ordered = sorted(self.state["programs"].items(),
+                             key=lambda kv: kv[1].get("last_checked", ""), reverse=True)
+            self.state["programs"] = dict(ordered[:MAX_PROGRAMS])
+
+    def record_finding(self, finding: dict) -> dict:
+        key = fingerprint_finding(finding)
+        existing = self.state["findings"].get(key)
+        now = _now()
+        if existing:
+            existing["last_seen"] = now
+            existing["seen_count"] = int(existing.get("seen_count", 1)) + 1
+            # A repeat fingerprint is a duplicate candidate, not automatic rejection:
+            # preserve changed impact/evidence and require researcher comparison.
+            result = {"disposition": "POSSIBLE_DUPLICATE_REVIEW", "fingerprint": key,
+                      "seen_count": existing["seen_count"], "previous": existing}
+        else:
+            record = {
+                "fingerprint": key, "program": str(finding.get("program") or "")[:120],
+                "target": str(finding.get("target") or "").split("?", 1)[0][:500],
+                "root_cause": str(finding.get("root_cause") or finding.get("vulnerability_type") or "")[:160],
+                "impact_type": str(finding.get("impact_type") or "unknown")[:80],
+                "first_seen": now, "last_seen": now, "seen_count": 1,
+                "status": str(finding.get("status") or "LEAD")[:80],
+            }
+            self.state["findings"][key] = record
+            result = {"disposition": "NEW_FINGERPRINT", "fingerprint": key, "seen_count": 1}
+        if len(self.state["findings"]) > MAX_FINDINGS:
+            ordered = sorted(self.state["findings"].items(),
+                             key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
+            self.state["findings"] = dict(ordered[:MAX_FINDINGS])
+        return result
+
+    def record_run(self, status: str, details: dict | None = None):
+        self.state["runs"].append({"at": _now(), "status": str(status)[:80],
+                                   "details": details or {}})
+        self.state["runs"] = self.state["runs"][-200:]
+        self.save()
