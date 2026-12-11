@@ -8,9 +8,10 @@ from .hackerone import discover_programs
 from .research_memory import ResearchMemory
 from .policy import automation_policy_status
 from .engine import scan_program, format_scan_digest
+from .ai_analysis import analyze_surface
 
 
-def _selection_digest(program: dict, status: str, scan_result: dict | None = None) -> str:
+def _selection_digest(program: dict, status: str, scan_result: dict | None = None, ai_result: dict | None = None) -> str:
     policy = str(program.get("policy") or "").strip()
     lines = [
         "HUNTER-350 — AUTONOMOUS PROGRAM RESEARCH",
@@ -33,7 +34,23 @@ def _selection_digest(program: dict, status: str, scan_result: dict | None = Non
             "Random selection does not create authorization.",
             "",
         ])
+    if ai_result is not None:
+        lines.extend(["", "GEMINI SURFACE TRIAGE — HYPOTHESES ONLY",
+                      f"Gemini status: {ai_result.get('status', 'UNKNOWN')}"])
+        recommendations = ai_result.get("recommendations", [])
+        if recommendations:
+            for item in recommendations:
+                lines.extend([
+                    f"- {item['priority']} {item['class']} ({item['confidence']}): {item['endpoint']}",
+                    f"  Rationale: {item['rationale']}",
+                    f"  Manual validation plan: {item['manual_validation_plan']}",
+                    "  Status: HYPOTHESIS_ONLY — no test was run and no vulnerability is confirmed.",
+                ])
+        else:
+            lines.append("- No Gemini recommendations were produced.")
+        lines.append("Gemini output cannot authorize targets or trigger network requests.")
     lines.extend([
+        "",
         "No vulnerability is claimed unless independently reproduced with concrete impact.",
         "No HackerOne report was submitted. This email is for researcher review only.",
     ])
@@ -59,6 +76,7 @@ def run_autonomous_hunt() -> int:
     selected = secrets.choice(programs)
     status = automation_policy_status(str(selected.get("policy") or ""))
     scan_result = None
+    ai_result = None
     target_requests = 0
     if status == "AUTOMATION_ALLOWED":
         scan_result = scan_program(
@@ -67,6 +85,7 @@ def run_autonomous_hunt() -> int:
             delay=max(2.0, min(10.0, float(os.getenv("HUNTER350_REQUEST_DELAY", "3")))),
         )
         target_requests = len(scan_result.get("scanned", [])) * 2
+        ai_result = analyze_surface(scan_result)
         final_status = scan_result.get("status", "SCAN_COMPLETED")
     else:
         final_status = status
@@ -81,7 +100,7 @@ def run_autonomous_hunt() -> int:
         "target_requests": target_requests,
         "second_hackerone_account_required": False,
     })
-    send_program_digest(_selection_digest(selected, status, scan_result))
+    send_program_digest(_selection_digest(selected, status, scan_result, ai_result))
     print(
         f"Selected @{selected.get('handle')} from {len(programs)} programs; "
         f"policy={status}; scan={final_status}; target requests={target_requests}; no report submitted."
