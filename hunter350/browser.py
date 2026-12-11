@@ -362,6 +362,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                         ),
                                         "request_examples": [
                                             f"GET {base}?{param}=[URL-ENCODED INERT SVG DOM-MARKER CANARY]; use a fresh unique marker for each isolated-browser repetition.",
+                                            '<svg xmlns="http://www.w3.org/2000/svg" onload="document.documentElement.setAttribute(\'data-h350-xss\',\'UNIQUE_MARKER\')"></svg>',
                                             "Expected canary action: set only document.documentElement[data-h350-xss]; no cookie, storage, network, dialog, or form access.",
                                         ],
                                         "severity_rationale": (
