@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.scope import ScopedAsset
-from hunter350.surface import _record, discover_surface
+from hunter350.surface import _javascript_signals, _record, discover_surface
 
 
 class SurfaceMappingTests(unittest.TestCase):
@@ -45,7 +45,7 @@ class SurfaceMappingTests(unittest.TestCase):
                 '<script src="https://cdn.third-party.test/vendor.js"></script>'
                 '<a href="/api/users?account=mine">users</a>'
                 '<form action="/api/profile"></form></html>')
-        js = 'const a="/api/orders"; const b="https://api.other.test/api/admin";'
+        js = 'const a="/api/orders"; const b="https://api.other.test/api/admin"; element.innerHTML = location.hash;'
         with patch("hunter350.surface._fetch_text", side_effect=[
             (200, html, "text/html"), (200, js, "application/javascript")
         ]) as fetch, patch("hunter350.surface.time.sleep"):
@@ -53,6 +53,7 @@ class SurfaceMappingTests(unittest.TestCase):
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(fetch.call_args_list[1].args[0], "https://app.example.test/assets/app.js")
         self.assertEqual(result["endpoint_requests_made"], 0)
+        self.assertGreaterEqual(result["code_signal_count"], 1)
         urls = [row["url"] for row in result["endpoints"]]
         self.assertIn("https://app.example.test/api/users", urls)
         self.assertIn("https://app.example.test/api/profile", urls)
@@ -64,7 +65,7 @@ class SurfaceMappingTests(unittest.TestCase):
         spec = json.dumps({
             "openapi": "3.0.0",
             "paths": {
-                "/api/users": {"get": {}, "post": {}},
+                "/api/users": {"get": {"parameters": [{"name": "account_id", "in": "query"}]}, "post": {}},
                 "/api/orders/{order_id}": {"get": {}},
                 "https://outside.test/api/admin": {"get": {}},
             },
@@ -79,6 +80,23 @@ class SurfaceMappingTests(unittest.TestCase):
         self.assertEqual(result["openapi_documents"][0]["paths_discovered"], 2)
         users = next(row for row in result["endpoints"] if row["url"].endswith("/api/users"))
         self.assertEqual(users["declared_methods"], ["GET", "POST"])
+        self.assertEqual(users["query_parameter_names"], ["account_id"])
+
+    def test_javascript_static_signals_redact_secret_values(self):
+        source = '''
+        const api_key = "super-secret-value-that-must-not-escape";
+        element.innerHTML = location.hash;
+        eval(userInput);
+        window.postMessage(payload, "*");
+        '''
+        signals = _javascript_signals(source, "https://app.example.test/assets/app.js")
+        kinds = {item["type"] for item in signals}
+        self.assertIn("possible_client_secret", kinds)
+        self.assertIn("dom_html_sink", kinds)
+        self.assertIn("dynamic_code_execution", kinds)
+        self.assertIn("wildcard_postmessage", kinds)
+        self.assertNotIn("super-secret-value-that-must-not-escape", repr(signals))
+        self.assertTrue(all(item["status"].startswith("STATIC_SIGNAL_ONLY") for item in signals))
 
     def test_no_network_when_seed_is_out_of_scope(self):
         with patch("hunter350.surface._fetch_text") as fetch:

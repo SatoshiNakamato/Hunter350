@@ -1,13 +1,13 @@
 """Scope-bound validation work queue.
 
-This module converts AI/recon leads into deterministic researcher tasks. It never
-sends target traffic and never treats AI output as evidence or permission.
+This module converts AI/recon leads into automatic adapter-dispatch metadata.
+It never treats AI output as evidence or permission.
 """
 from __future__ import annotations
 from .policy import automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
-CLASS_GUIDANCE = {
+CLASS_REQUIREMENTS = {
     "authorization": "Use two distinct researcher-owned accounts and a synthetic resource. Compare owner access with the second account; never use another person's record.",
     "authentication": "Use only researcher-owned accounts and sessions. Verify a session boundary with a harmless authenticated/unauthenticated comparison.",
     "ssrf": "Use only a researcher-controlled callback domain and unique correlation token. Do not probe loopback, private networks, cloud metadata, or third-party services.",
@@ -16,6 +16,17 @@ CLASS_GUIDANCE = {
     "business_logic": "Use a program-approved sandbox, researcher-owned test accounts, and synthetic value only. Do not move real funds or trigger irreversible actions.",
     "file_handling": "Use a harmless researcher-created file in an approved test workflow. Do not read server files, cloud metadata, or files belonging to others.",
     "api_exposure": "Use only researcher-owned test data and documented, in-scope read-only routes. Do not enumerate identifiers or access other users' data.",
+}
+
+AUTOMATED_ADAPTERS = {
+    "authorization": "owned_synthetic_authorization",
+    "authentication": "owned_synthetic_authorization",
+    "ssrf": "owned_callback_ssrf",
+    "injection": "sql_syntax_error_canary",
+    "xss": "reflected_input_canary",
+    "business_logic": None,
+    "file_handling": None,
+    "api_exposure": "owned_synthetic_authorization",
 }
 
 
@@ -33,7 +44,7 @@ def _known_endpoints(scan_result: dict) -> dict[str, dict]:
 
 def build_validation_queue(program: dict, scan_result: dict,
                            ai_result: dict | None = None, *, max_tasks: int = 20) -> dict:
-    """Build a bounded manual validation queue from observed, currently permitted URLs."""
+    """Build automatic adapter-dispatch metadata from observed, currently permitted URLs."""
     policy_status = automation_policy_status(str(program.get("policy") or ""))
     if policy_status != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "policy_status": policy_status, "tasks": []}
@@ -46,7 +57,7 @@ def build_validation_queue(program: dict, scan_result: dict,
             continue
         endpoint = str(recommendation.get("endpoint") or "")
         kind = str(recommendation.get("class") or "").lower()
-        if endpoint not in known or kind not in CLASS_GUIDANCE:
+        if endpoint not in known or kind not in CLASS_REQUIREMENTS:
             continue
         key = (endpoint, kind)
         if key in seen:
@@ -72,8 +83,9 @@ def build_validation_queue(program: dict, scan_result: dict,
             "remediation": str(recommendation.get("remediation") or "")[:1800],
             "patch_example": str(recommendation.get("patch_example") or "")[:2500],
             "regression_tests": [str(x)[:500] for x in recommendation.get("regression_tests", [])[:8]],
-            "validation_plan": CLASS_GUIDANCE[kind],
-            "status": "MANUAL_CONTROLLED_VALIDATION_REQUIRED",
+            "safe_test_requirements": CLASS_REQUIREMENTS[kind],
+            "adapter": AUTOMATED_ADAPTERS[kind],
+            "status": "AUTOMATED_ADAPTER_AVAILABLE" if AUTOMATED_ADAPTERS[kind] else "OWNED_SANDBOX_FIXTURE_REQUIRED",
             "evidence_status": "NO_PROOF",
             "proof_status": "NOT_PROVEN",
         })
@@ -82,7 +94,7 @@ def build_validation_queue(program: dict, scan_result: dict,
     return {
         "status": "READY" if tasks else "EMPTY",
         "tasks": tasks,
-        "note": "AI analysis is hypothesis only. No candidate endpoint was requested and no vulnerability is confirmed.",
+        "note": "AI recommendations are hypotheses. Supported checks are dispatched automatically by autonomous_validation; unsupported classes remain unproven and are not converted into manual plans.",
     }
 
 

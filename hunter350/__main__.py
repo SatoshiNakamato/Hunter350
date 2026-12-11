@@ -1,4 +1,4 @@
-"""Hunter-350 discovery, scope recon, controlled validation, and manual-only reporting."""
+"""Hunter-350 autonomous bounty research and manual-only report delivery."""
 from __future__ import annotations
 import argparse
 import os
@@ -6,12 +6,9 @@ from .alerts import send_detailed_report, send_test_email
 from .hackerone import discover_programs
 from .reporting import build_report
 from .engine import run_scan
-from .validation import run_validation_plan, run_auth_plan
 from .autonomous import run_autonomous_hunt
 from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
-from .validation_coordinator import run_validation_batch_from_env
-from .ssrf_validation import run_ssrf_plan
 from .worker import run_worker
 
 def run_discovery() -> int:
@@ -30,25 +27,17 @@ def run_discovery() -> int:
         return 1
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hunter-350 HackerOne discovery, validation, and manual-only reporting")
+    parser = argparse.ArgumentParser(description="Hunter-350 autonomous HackerOne research and manual-only reporting")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
                       help="Discover and list open public HackerOne programs in logs only")
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
-    mode.add_argument("--validate-ssrf-plan", metavar="JSON_PATH",
-                      help="Run one scoped SSRF check using a researcher-owned public callback service")
-    mode.add_argument("--validate-auth-plan", metavar="JSON_PATH",
-                      help="Run a bounded anonymous-vs-owner check for one researcher-owned synthetic API resource")
-    mode.add_argument("--validate-plan", metavar="JSON_PATH",
-                      help="Run a controlled two-account synthetic-resource authorization check and email evidence")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     mode.add_argument("--hunt", action="store_true",
                       help="Run one sequential, scope-bound Hunter350 research pass")
     mode.add_argument("--worker", action="store_true",
-                      help="Run continuous hourly research cycles until the container stops")
-    mode.add_argument("--validate-batch-env", action="store_true",
-                      help="Run configured live validation plans from HUNTER350_VALIDATION_BATCH_JSON")
+                      help="Run continuous sequential autonomous research cycles until the container stops")
     mode.add_argument("--evidence-package", metavar="JSON_PATH",
                       help="Validate evidence packages, deduplicate, chain proven issues, and email validated PoCs")
     mode.add_argument("--ops-alert", action="store_true",
@@ -63,11 +52,6 @@ def main() -> None:
         raise SystemExit(run_autonomous_hunt())
     elif args.worker:
         raise SystemExit(run_worker())
-    elif args.validate_batch_env:
-        try:
-            raise SystemExit(run_validation_batch_from_env())
-        except Exception as exc:
-            raise SystemExit(f"Validation batch blocked: {type(exc).__name__}: {exc}")
     elif args.evidence_package:
         raise SystemExit(process_evidence_package(args.evidence_package))
     elif args.ops_alert:
@@ -79,21 +63,6 @@ def main() -> None:
             send_detailed_report(build_report(args.report))
         except Exception as exc:
             raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
-    elif args.validate_ssrf_plan:
-        try:
-            raise SystemExit(run_ssrf_plan(args.validate_ssrf_plan))
-        except Exception as exc:
-            raise SystemExit(f"SSRF validation blocked: {type(exc).__name__}: {exc}")
-    elif args.validate_auth_plan:
-        try:
-            raise SystemExit(run_auth_plan(args.validate_auth_plan))
-        except Exception as exc:
-            raise SystemExit(f"Authentication validation blocked: {type(exc).__name__}: {exc}")
-    elif args.validate_plan:
-        try:
-            raise SystemExit(run_validation_plan(args.validate_plan))
-        except Exception as exc:
-            raise SystemExit(f"Validation blocked: {type(exc).__name__}: {exc}")
     elif args.scan:
         try:
             raise SystemExit(run_scan(max_assets=max(1, min(args.scan_assets, 20))))

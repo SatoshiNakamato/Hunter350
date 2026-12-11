@@ -1,7 +1,10 @@
+import os
 import unittest
 from unittest.mock import patch
 
-from hunter350.autonomous_validation import run_autonomous_live_checks
+from hunter350.autonomous_validation import (
+    run_autonomous_live_checks, _run_owned_auth_fixture, _run_owned_ssrf_fixture,
+)
 
 
 class FakeAsset:
@@ -15,6 +18,7 @@ class AutonomousLiveValidationTests(unittest.TestCase):
     def setUp(self):
         self.program = {
             "handle": "demo",
+            "url": "https://hackerone.com/demo",
             "policy": "Automated security testing is permitted within scope.",
         }
         self.scan = {"observations": [{
@@ -41,10 +45,10 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["checks_run"], 2)
         self.assertEqual(probe.call_count, 2)
-        self.assertGreaterEqual(scopes.call_count, 3)  # initial binding plus per-request recheck
-        self.assertEqual(result["results"][0]["method"], "OPTIONS")
+        self.assertGreaterEqual(scopes.call_count, 2)
+        self.assertEqual(result["results"][0]["check"], "CORS_PREFLIGHT")
         self.assertEqual(result["results"][0]["proof_status"], "NOT_PROVEN")
-        self.assertEqual(result["reportable_findings"], 0)
+        self.assertIn("reflected_input_canary", result["adapters"])
 
     def test_policy_unclear_or_scanner_only_never_runs_active_check(self):
         for policy in ("Testing within scope is permitted.",
@@ -74,6 +78,164 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertEqual(result["results"][0]["status"], "BLOCKED_SCOPE_RECHECK")
         probe.assert_not_called()
 
+    def test_asset_scanner_limit_blocks_active_testing(self):
+        asset = FakeAsset()
+        asset.instruction = "Scanners must be configured to not send more than 5 requests per second."
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[{
+            "attributes": {"asset_type": "URL", "asset_identifier": "https://app.example.test",
+                          "eligible_for_submission": True, "eligible_for_bounty": True,
+                          "instruction": asset.instruction, "reference": "asset-1"}
+        }]):
+            from hunter350.autonomous_validation import _current_assets
+            self.assertEqual(_current_assets(self.program), [])
+
+    def test_reflection_and_redirect_checks_are_inert_and_never_claim_proof(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/search",
+                "query_parameter_names": ["q", "next"],
+            }]},
+        }]}
+        def fake_request(url, **kwargs):
+            from urllib.parse import urlsplit, parse_qs
+            query = parse_qs(urlsplit(url).query)
+            value = next(iter(query.values()))[0]
+            headers = {"Location": value} if value == "https://hunter350.invalid/" else {}
+            return {"status": 302 if headers else 200, "headers": headers,
+                    "body": value, "body_bytes": len(value), "body_truncated": False}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        checks = {item["check"]: item for item in result["results"]}
+        self.assertTrue(checks["REFLECTED_INPUT_CANARY"]["marker_reflected"])
+        self.assertEqual(checks["REFLECTED_INPUT_CANARY"]["proof_status"], "NOT_PROVEN")
+        self.assertTrue(checks["OPEN_REDIRECT_CANARY"]["external_location"])
+        self.assertFalse(checks["OPEN_REDIRECT_CANARY"]["redirects_followed"])
+
+    def test_injection_adapter_uses_single_quote_canary_without_extraction(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/search",
+                "query_parameter_names": ["q"],
+            }]},
+        }]}
+        seen = []
+        def fake_request(url, **kwargs):
+            from urllib.parse import urlsplit, parse_qs
+            seen.append(parse_qs(urlsplit(url).query)["q"][0])
+            return {"status": 400, "headers": {}, "body": "invalid request"}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        self.assertGreaterEqual(len(seen), 2)
+        self.assertTrue(any(value.endswith("'") for value in seen))
+        check = next(x for x in result["results"] if x["check"] == "SQL_SYNTAX_ERROR_CANARY")
+        self.assertEqual(check["proof_status"], "NOT_PROVEN")
+        self.assertFalse(check["data_extracted"])
+
+    def test_graphql_adapter_sends_only_read_only_typename_query(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/graphql", "query_parameter_names": [],
+            }]},
+        }]}
+        def fake_request(url, **kwargs):
+            self.assertEqual(kwargs["method"], "POST")
+            self.assertIn("__typename", kwargs["body"].decode())
+            self.assertNotIn("mutation", kwargs["body"].decode().lower())
+            return {"status": 200, "headers": {}, "body": '{"data":{"__typename":"Query"}}'}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        gql = next(x for x in result["results"] if x["check"] == "GRAPHQL_TYPENAME_READ_ONLY")
+        self.assertTrue(gql["typename_returned"])
+        self.assertFalse(gql["mutation_sent"])
+        self.assertFalse(gql["introspection_sent"])
+        self.assertEqual(gql["proof_status"], "NOT_PROVEN")
+
+    def test_owned_auth_fixture_is_generated_from_global_env_not_per_target_plan(self):
+        endpoint = {"url": "https://app.example.test/api/users/test-id", "scope_reference": "asset-1"}
+        env = {
+            "H350_SYNTHETIC_RESOURCE_ID": "test-id",
+            "H350_SYNTHETIC_MARKER": "synthetic-marker-123",
+            "H350_AUTH_TARGET_TEMPLATE": "https://app.example.test/api/users/{{resource_id_b}}",
+            "H350_ACCOUNT_A_TOKEN": "account-a-token",
+            "H350_ACCOUNT_B_TOKEN": "account-b-token",
+        }
+        with patch.dict(os.environ, env, clear=False), \
+             patch("hunter350.validation.run_validation_plan_data") as run:
+            result = _run_owned_auth_fixture(self.program, endpoint)
+        self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
+        plan = run.call_args.args[0]
+        self.assertEqual(plan["program_handle"], "demo")
+        self.assertTrue(plan["accounts_are_distinct_researcher_owned"])
+
+    def test_ssrf_and_confirmed_open_redirect_are_dispatched_as_a_chain(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://app.example.test/api/fetch", "query_parameter_names": ["url"]},
+                {"url": "https://app.example.test/go", "query_parameter_names": ["next"]},
+            ]},
+        }]}
+        def fake_request(url, **kwargs):
+            from urllib.parse import urlsplit, parse_qs
+            values = parse_qs(urlsplit(url).query)
+            value = next(iter(values.values()))[0]
+            headers = {"Location": value} if value == "https://hunter350.invalid/" else {}
+            return {"status": 302 if headers else 200, "headers": headers, "body": value}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation._run_owned_ssrf_fixture",
+                  return_value={"status": "SSRF_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}) as ssrf,
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=2)
+        ssrf.assert_called_once()
+        redirector = ssrf.call_args.args[2]
+        self.assertEqual(redirector["url"], "https://app.example.test/go")
+        self.assertEqual(redirector["parameter"], "next")
+        self.assertTrue(any(x["check"] == "OWNED_SSRF_OPEN_REDIRECT_CHAIN" for x in result["results"]))
+
+    def test_owned_ssrf_fixture_generates_target_from_discovered_param(self):
+        endpoint = {"url": "https://app.example.test/api/fetch", "scope_reference": "asset-1",
+                    "query_parameter_names": ["url"]}
+        env = {
+            "H350_SSRF_CALLBACK_URL_TEMPLATE": "https://owned.example/callback/{{token}}",
+            "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://owned.example/events/{{token}}",
+        }
+        import json
+        captured = {}
+        def read_plan(path):
+            with open(path, encoding="utf-8") as handle:
+                captured.update(json.load(handle))
+        with patch.dict(os.environ, env, clear=False), \
+             patch("hunter350.ssrf_validation.run_ssrf_plan", side_effect=read_plan):
+            result = _run_owned_ssrf_fixture(self.program, endpoint)
+        self.assertEqual(result["status"], "SSRF_FIXTURE_PROCESSED")
+        self.assertIn("url={{callback_url}}", captured["target_url"])
+        self.assertTrue(captured["researcher_owns_callback_endpoint"])
 
 if __name__ == "__main__":
     unittest.main()

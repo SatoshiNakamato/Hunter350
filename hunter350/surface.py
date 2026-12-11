@@ -6,6 +6,7 @@ No redirects, credentials, form submissions, mutations, or response-body persist
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -115,6 +116,46 @@ def _record(raw: str, base: str, source: str, asset: ScopedAsset) -> dict | None
     }
 
 
+def _redacted_js_line(line: str) -> str:
+    # Preserve code structure for analysis while removing quoted values that may
+    # contain credentials, customer data, or proprietary literals.
+    return re.sub(r"""(['"]).*?\1""", '"[STRING_REDACTED]"', line)[:240]
+
+
+def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) -> list[dict]:
+    """Extract privacy-minimal static indicators; never retain source or secret values."""
+    patterns = (
+        ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.I)),
+        ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.I)),
+        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.I)),
+    )
+    results = []
+    for line_number, line in enumerate(source.splitlines(), 1):
+        for kind, pattern in patterns:
+            if pattern.search(line):
+                results.append({
+                    "type": kind, "script_url": script_url[:500],
+                    "line": line_number, "status": "STATIC_SIGNAL_ONLY",
+                    "line_sha256": hashlib.sha256(line.encode("utf-8", errors="replace")).hexdigest(),
+                })
+                if len(results) >= max_signals:
+                    return results
+        for match in re.finditer(
+            r"(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['\"]([^'\"]{12,})['\"]",
+            line,
+        ):
+            value = match.group(2)
+            results.append({
+                "type": "possible_client_secret", "key_name": match.group(1)[:80],
+                "script_url": script_url[:500], "line": line_number,
+                "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
+                "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
+            })
+            if len(results) >= max_signals:
+                return results
+    return results
+
+
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                      max_endpoints: int = 50, delay: float = 2.0,
                      timeout: float = 8.0) -> dict:
@@ -148,6 +189,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                 scripts.append(item)
 
     fetched_scripts = []
+    code_signals = []
     for script_url in scripts[:max(0, min(int(max_scripts), MAX_SCRIPT_FETCHES))]:
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
@@ -157,6 +199,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                                 "content_type": js_type[:100]})
         if not js_text:
             continue
+        code_signals.extend(_javascript_signals(js_text, script_url, max_signals=20))
         for raw in JS_ROUTE.findall(js_text):
             safe = _safe_candidate(raw, script_url, asset)
             if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
@@ -194,8 +237,16 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                     method.upper() for method in operations
                     if method.lower() in {"get", "head", "options", "post", "put", "patch", "delete"}
                 ) if isinstance(operations, dict) else []
+                parameter_names = set()
+                if isinstance(operations, dict):
+                    for operation in operations.values():
+                        params = operation.get("parameters", []) if isinstance(operation, dict) else []
+                        if isinstance(params, list):
+                            for parameter in params:
+                                if isinstance(parameter, dict) and parameter.get("in") == "query" and parameter.get("name"):
+                                    parameter_names.add(str(parameter["name"])[:80])
                 endpoints[safe] = {
-                    "url": safe, "source": "openapi", "query_parameter_names": [],
+                    "url": safe, "source": "openapi", "query_parameter_names": sorted(parameter_names)[:20],
                     "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
                 }
                 discovered += 1
@@ -218,6 +269,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "scripts": fetched_scripts,
         "openapi_documents": openapi_documents,
         "endpoints": rows,
+        "code_signals": code_signals[:100],
+        "code_signal_count": len(code_signals),
         "endpoint_requests_made": 0,
         "response_bodies_retained": False,
         "redirects_followed": False,

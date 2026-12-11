@@ -39,13 +39,16 @@ class SSRFPlanTests(unittest.TestCase):
     def test_redirects_are_not_followed(self):
         self.assertIsNone(_NoRedirect().redirect_request(None, None, 302, "Found", {}, "https://elsewhere.example"))
 
-    def run_with_mocked_network(self, verifier_bodies):
+    def run_with_mocked_network(self, verifier_bodies, *, redirector=False):
         captured = {}
         def capture_package(path):
             with open(path, encoding="utf-8") as handle:
                 captured["package"] = json.load(handle)
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 scope_reference="scope-123", instruction="")
+        if redirector:
+            self.plan["redirector_url_template"] = "https://in-scope.example/redirect?next={{callback_url}}"
+            self.plan["redirector_scope_reference"] = "scope-123"
         responses = [(200, b"target accepted")] + [(200, body) for body in verifier_bodies]
         with (
             patch("hunter350.ssrf_validation.discover_programs", return_value=[
@@ -61,7 +64,6 @@ class SSRFPlanTests(unittest.TestCase):
         ):
             run_ssrf_plan(self.write_plan())
         return captured["package"], get.call_count
-
     def test_exact_callback_token_confirms(self):
         package, calls = self.run_with_mocked_network([
             json.dumps({"events":[{"token":"unique-test-token"}]}).encode()
@@ -71,6 +73,17 @@ class SSRFPlanTests(unittest.TestCase):
         self.assertTrue(finding["class_proof"]["callback_verified"])
         self.assertTrue(finding["evidence"]["demonstrated_impact"])
         self.assertNotIn("unique-test-token", repr(finding))
+
+    def test_redirector_chain_is_scope_checked_and_reported_when_callback_confirms(self):
+        package, calls = self.run_with_mocked_network([
+            json.dumps({"events":[{"token":"unique-test-token"}]}).encode()
+        ], redirector=True)
+        finding = package["packages"][0]
+        self.assertEqual(calls, 2)
+        self.assertIn("open redirect", finding["title"])
+        self.assertTrue(finding["class_proof"]["redirect_chain_verified"])
+        self.assertIn("redirect-chain=yes", finding["evidence"]["evidence_artifact"])
+        self.assertTrue(finding["evidence"]["demonstrated_impact"])
 
     def test_absent_or_wrong_callback_token_is_not_proof(self):
         package, calls = self.run_with_mocked_network([

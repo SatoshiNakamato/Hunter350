@@ -14,7 +14,7 @@ from .autonomous_validation import run_autonomous_live_checks
 
 
 def run_autonomous_hunt() -> int:
-    """Process the first due program; generate live checks from its discovered surface."""
+    """Process the first due program; generate and execute supported validators autonomously."""
     memory = ResearchMemory()
     storage = memory.storage_status()
     print(
@@ -106,13 +106,15 @@ def run_autonomous_hunt() -> int:
         "live_validation_checks_run": live_validation.get("checks_run", 0),
         "live_validation_results": live_validation.get("results", [])[:10],
         "live_validation_note": live_validation.get("note"),
-        "chain_test_execution": "CORS_PREFLIGHT_ONLY; other vulnerability classes require independently implemented safe validators",
+        "live_validation_adapters": live_validation.get("adapters", []),
+        "live_validation_limitations": live_validation.get("limitations", {}),
+        "chain_test_execution": "Only independently proven findings may enter evidence-backed chain assessment; AI chain plans are hypotheses, not executed proof.",
         "hackerone_submissions": 0,
     })
     print(
         f"Processed program {sequence_number}/{len(programs)} @{selected.get('handle')}; "
         f"scan={final_status}; endpoints={len(tasks)} validation tasks={len(tasks)}; "
-        f"live checks={live_validation.get('checks_run', 0)}; chain plans={len(chain_plans)}. "
+        f"live checks={live_validation.get('checks_run', 0)}; adapters={len(live_validation.get('adapters', []))}; chain plans={len(chain_plans)}. "
         "No unproven report emailed and no HackerOne submission made."
     )
     return 0
