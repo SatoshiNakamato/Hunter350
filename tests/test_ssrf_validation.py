@@ -46,7 +46,7 @@ class SSRFPlanTests(unittest.TestCase):
                 captured["package"] = json.load(handle)
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 scope_reference="scope-123", instruction="")
-        responses = [(200, b"target accepted")] + [(200, body) for body in verifier_bodies]
+        if redirector:\n            self.plan["redirector_url_template"] = "https://in-scope.example/redirect?next={{callback_url}}"\n            self.plan["redirector_scope_reference"] = "scope-123"\n        responses = [(200, b"target accepted")] + [(200, body) for body in verifier_bodies]
         with (
             patch("hunter350.ssrf_validation.discover_programs", return_value=[
                 {"handle":"test-program", "policy":"Automated security testing is permitted"}]),
@@ -71,6 +71,17 @@ class SSRFPlanTests(unittest.TestCase):
         self.assertTrue(finding["class_proof"]["callback_verified"])
         self.assertTrue(finding["evidence"]["demonstrated_impact"])
         self.assertNotIn("unique-test-token", repr(finding))
+
+    def test_redirector_chain_is_scope_checked_and_reported_when_callback_confirms(self):
+        package, calls = self.run_with_mocked_network([
+            json.dumps({"events":[{"token":"unique-test-token"}]}).encode()
+        ], redirector=True)
+        finding = package["packages"][0]
+        self.assertEqual(calls, 2)
+        self.assertIn("open-redirect chain", finding["title"])
+        self.assertTrue(finding["class_proof"]["redirect_chain_verified"])
+        self.assertIn("redirect-chain=yes", finding["evidence"]["evidence_artifact"])
+        self.assertTrue(finding["evidence"]["demonstrated_impact"])
 
     def test_absent_or_wrong_callback_token_is_not_proof(self):
         package, calls = self.run_with_mocked_network([
