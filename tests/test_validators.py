@@ -1,5 +1,5 @@
 import unittest
-from hunter350.validators import validate_evidence_package, validation_checklist
+from hunter350.validators import validate_evidence_package, validation_checklist, VALIDATOR_TYPES
 
 def package(kind):
     proof={
@@ -34,6 +34,21 @@ class ValidatorTests(unittest.TestCase):
     def test_checklists_exist_for_all_types(self):
         for kind in ("authorization","ssrf","injection","xss","business_logic","authentication"):
             self.assertGreaterEqual(len(validation_checklist(kind)),6)
+    def test_expanded_class_checklists_are_registered(self):
+        for kind in ("sql_injection", "nosql_injection", "command_injection", "dom_xss", "xxe", "path_traversal", "csrf", "oauth", "jwt", "websocket", "race_condition", "cache_poisoning", "request_smuggling", "prototype_pollution", "deserialization", "clickjacking"):
+            with self.subTest(kind=kind):
+                self.assertIn(kind, VALIDATOR_TYPES)
+                self.assertGreaterEqual(len(validation_checklist(kind)), 6)
+
+    def test_expanded_class_cannot_report_without_its_own_proof_contract(self):
+        evidence = {"scope_confirmed":True,"policy_allows_test":True,"reproducible":True,
+          "actual_security_failure":True,"demonstrated_impact":True,"researcher_controlled_data":True,
+          "alternative_explanations_checked":True,"evidence_artifact":"private://fixture",
+          "impact_statement":"Synthetic fixture only.","reproduction_steps":"Fixture steps."}
+        result = validate_evidence_package({"validator":"sql_injection","impact_type":"sensitive_data_exposure","evidence":evidence,"class_proof":{}})
+        self.assertFalse(result.reportable)
+        self.assertEqual(result.status, "EVIDENCE_INCOMPLETE")
+
     def test_unknown_validator_rejected(self):
         with self.assertRaises(ValueError): validate_evidence_package({"validator":"unknown","evidence":{}})
 
