@@ -11,6 +11,7 @@ import os
 import re
 import socket
 import ssl
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
@@ -211,7 +212,38 @@ def run_auth_plan(path: str) -> int:
         "title": "Unauthenticated access to researcher-owned synthetic API resource",
         "program": program["handle"], "target": target,
         "root_cause": "unauthenticated-api-resource-access",
-        "validator": "api_exposure", "impact_type": "sensitive_data_exposure",
+        "root_cause_explanation": "The endpoint returned a private synthetic resource marker to a request with no Authorization header while the owner-authenticated control returned the same marker.",
+        "technical_details": "The validator performed two anonymous GET requests and two owner-authenticated control GET requests to the exact same researcher-owned synthetic resource. It retained response status, byte count and SHA-256 only; response bodies and credentials were not retained.",
+        "preconditions": [
+            "A private synthetic resource created and controlled by the researcher.",
+            "The owner token is configured as a deployment secret and is never included in the report.",
+            "The exact resource URL is currently eligible in structured HackerOne scope and program policy explicitly permits automated testing.",
+        ],
+        "impact_boundaries": [
+            "Only the researcher's synthetic resource was tested.",
+            "No third-party account, user record, or real secret was accessed.",
+            "This proves only the observed unauthenticated boundary failure on the supplied resource.",
+        ],
+        "remediation": "Enforce authentication and object-level authorization on every resource read. Deny by default, bind resource ownership to the authenticated principal, and ensure caches cannot serve private responses to anonymous callers. Add server-side authorization checks rather than relying on client-side route hiding.",
+        "regression_tests": [
+            "Anonymous GET to the private synthetic resource returns 401 or 403 and never contains the marker.",
+            "Owner account can retrieve the resource.",
+            "A distinct researcher-controlled account is denied unless explicitly granted access.",
+            "Repeat authorization checks at the API/service layer and verify private responses are not shared-cached.",
+        ],
+        "artifacts": [{
+            "label": "Anonymous versus owner response comparison",
+            "type": "sanitized_http_summary",
+            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "sha256": latest["anonymous"]["body_sha256"],
+            "content": (
+                f"Anonymous: HTTP {latest['anonymous']['status']}, marker_present={latest['anonymous']['marker_present']}, "
+                f"body_bytes={latest['anonymous']['body_bytes']}, sha256={latest['anonymous']['body_sha256']}; "
+                f"Owner control: HTTP {latest['owner']['status']}, marker_present={latest['owner']['marker_present']}, "
+                f"body_bytes={latest['owner']['body_bytes']}, sha256={latest['owner']['body_sha256']}; "
+                "Authorization values and response bodies were not retained."
+            ),
+        }],
         "evidence": {
             "scope_confirmed": True, "policy_allows_test": True,
             "reproducible": confirmed, "actual_security_failure": confirmed,
@@ -230,10 +262,21 @@ def run_auth_plan(path: str) -> int:
                 "researcher-owned synthetic resource." if confirmed else
                 "The repeated anonymous comparison did not demonstrate unauthenticated access."
             ),
-            "reproduction_steps": (
-                "Create a private synthetic resource; verify its unique marker as owner; "
-                "request the exact resource twice without Authorization; compare status and marker presence."
+            "expected_behavior": "Anonymous requests must be denied; only the resource owner or an explicitly authorized principal may read the private resource.",
+            "observed_behavior": (
+                f"Anonymous GET returned HTTP {latest['anonymous']['status']} and the synthetic marker; "
+                f"the owner control returned HTTP {latest['owner']['status']} and the same marker."
+                if confirmed else "The anonymous comparison did not reproduce the marker exposure."
             ),
+            "request_count": 4, "repetition_count": 2,
+            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+            "reproduction_steps": [
+                "Create a private synthetic resource under the researcher's own account and store a unique non-sensitive marker in it.",
+                "Confirm the owner-authenticated GET returns the marker.",
+                "Request the exact same resource twice without an Authorization header.",
+                "Compare anonymous and owner status codes, marker presence, byte counts and response SHA-256 values.",
+                "Confirm no response body or credential is copied into the report.",
+            ],
         },
         "class_proof": {
             "unauthenticated_resource_access": confirmed,
