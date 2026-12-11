@@ -1,1 +1,1 @@
-"""Hunter-350 Hookdeck bounty research assistant."""
+"""Hunter-350 read-only HackerOne program discovery assistant."""
