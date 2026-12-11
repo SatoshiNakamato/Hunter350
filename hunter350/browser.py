@@ -356,6 +356,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                         "class_proof": {
                                             "browser_execution_verified": confirmed,
                                             "browser_execution_in_isolated_context": True,
+                                            "controlled_template_context_proof": confirmed,
                                             "researcher_canary": True,
                                             "expected_origin_verified": confirmed,
                                             "fixture_id": "hunter350-isolated-anonymous-browser",
