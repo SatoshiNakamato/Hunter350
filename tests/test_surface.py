@@ -78,7 +78,8 @@ class SurfaceMappingTests(unittest.TestCase):
         self.assertEqual(result["endpoint_requests_made"], 0)
         self.assertEqual(result["openapi_documents"][0]["paths_discovered"], 2)
         users = next(row for row in result["endpoints"] if row["url"].endswith("/api/users"))
-        self.assertEqual(users["declared_methods"], ["GET", "POST"])\n        self.assertEqual(users["query_parameter_names"], ["account_id"])\n        self.assertEqual(users["query_parameter_names"], ["account_id"])
+        self.assertEqual(users["declared_methods"], ["GET", "POST"])
+        self.assertEqual(users["query_parameter_names"], ["account_id"])
 
     def test_javascript_static_signals_redact_secret_values(self):
         source = '''
