@@ -13,7 +13,7 @@ class ReconEngineTests(unittest.TestCase):
                 return ["session=super-secret; Path=/"]
         findings = _cookie_observations(Headers())
         self.assertEqual(len(findings), 1)
-        self.assertIn("Secure", findings[0])
+        self.assertIn("secure", findings[0])
         self.assertNotIn("super-secret", findings[0])
 
     def test_digest_labels_observations_as_unconfirmed(self):
