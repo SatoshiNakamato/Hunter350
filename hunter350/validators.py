@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from typing import Any
 from .impact_gate import evaluate_finding
 from .class_validators import CLASS_SPECS, qualify_class_evidence
+from .class_proof_contracts import validate_class_proof
 
 VALIDATOR_TYPES = {
     "authorization": "Cross-account or cross-role access to a researcher-controlled synthetic resource.",
@@ -96,12 +97,19 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
                 merged_proof[key] = package[key]
         class_gate = qualify_class_evidence(kind, merged_proof)
         missing = class_gate.get("missing", [])
+    typed_gate = validate_class_proof(kind, class_proof)
     if gate.status == "BLOCKED":
         status, reportable = "BLOCKED", False
         reasons = gate.reasons
-    elif not gate.reportable or not class_gate.get("qualified"):
+    elif (not gate.reportable or not class_gate.get("qualified")
+          or not typed_gate.get("qualified")):
         status, reportable = "EVIDENCE_INCOMPLETE", False
-        reasons = tuple(gate.reasons) + tuple("class_proof:" + key for key in (missing or [class_gate.get("status", "not_qualified")]))
+        typed_missing = (typed_gate.get("missing", []) + typed_gate.get("invalid", [])
+                         + typed_gate.get("prohibited", []))
+        reasons = tuple(gate.reasons) + tuple(
+            "class_proof:" + str(key)
+            for key in (missing or [class_gate.get("status", "not_qualified")])
+        ) + tuple("typed_class_proof:" + str(key) for key in typed_missing or [typed_gate.get("status", "not_required")])
     else:
         status, reportable, reasons = "VALIDATED_FOR_MANUAL_REVIEW", True, ()
     impact = str(package.get("impact_type") or "unknown")
