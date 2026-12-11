@@ -42,10 +42,10 @@ class ChainPlannerTests(unittest.TestCase):
         ])
         self.assertEqual(len(result["plans"]), 1)
         plan = result["plans"][0]
-        self.assertEqual(plan["status"], "AUTOMATIC_CHAIN_ADAPTER_AVAILABLE")
+        self.assertEqual(plan["status"], "CHAIN_EXECUTOR_REGISTERED_COMPONENTS_UNPROVEN")
         self.assertEqual(plan["execution_adapter"], "ssrf_open_redirect_chain")
-        self.assertEqual(plan["execution"], "AUTONOMOUS_SSRF_OPEN_REDIRECT_ADAPTER")
-        self.assertIsNone(plan["unsupported_chain_reason"])
+        self.assertIn("component and dependency evidence remain unproven", plan["execution"])
+        self.assertIn("not proof", plan["unsupported_chain_reason"])
         self.assertEqual(plan["proof_status"], "NOT_PROVEN")
 
     def test_cross_program_or_cross_origin_tasks_do_not_combine(self):
