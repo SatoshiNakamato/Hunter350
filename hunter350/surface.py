@@ -6,6 +6,7 @@ No redirects, credentials, form submissions, mutations, or response-body persist
 """
 from __future__ import annotations
 
+import json
 import re
 import time
 from datetime import datetime, timezone
