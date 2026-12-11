@@ -223,6 +223,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
 
     results, requests = [], 0
+    redirector_candidates = []
+    ssrf_candidates = []
     auth_fixture_attempted = False
     ssrf_fixture_attempted = False
     pause = max(MIN_DELAY, min(float(delay), 10.0))
@@ -321,6 +323,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             requests += 1
             location = str((observed.get("headers") or {}).get("Location") or "")
             external = bool(location and urlsplit(location).hostname == "hunter350.invalid")
+            if external:
+                redirector_candidates.append({"url": url, "scope_reference": endpoint["scope_reference"], "parameter": param})
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "OPEN_REDIRECT_CANARY", "parameter": param,
@@ -374,10 +378,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         fetcher = ssrf_candidates[0]
         if permitted(fetcher):
             redirector = next((item for item in redirector_candidates
-                               if item["url"] != fetcher["url"]
-                               and any(p.lower() in REDIRECT_PARAMS for p in
-                                       next((row["query_parameter_names"] for row in endpoints
-                                             if row["url"] == item["url"]), []))), None)
+                               if item["url"] != fetcher["url"]), None)
             if redirector:
                 redirector_row = next(row for row in endpoints if row["url"] == redirector["url"])
                 redirector = {**redirector, "parameter": redirector["parameter"]}
