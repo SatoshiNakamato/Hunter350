@@ -145,6 +145,31 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertEqual(check["proof_status"], "NOT_PROVEN")
         self.assertFalse(check["data_extracted"])
 
+    def test_template_expression_canary_is_inert_and_never_claims_proof(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/search", "query_parameter_names": ["q"],
+            }]},
+        }]}
+        seen = []
+        def fake_request(url, **kwargs):
+            from urllib.parse import urlsplit, parse_qs
+            seen.append(parse_qs(urlsplit(url).query)["q"][0])
+            return {"status": 200, "headers": {}, "body": "result 512647"}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        self.assertIn("{{713*719}}", seen)
+        check = next(x for x in result["results"] if x["check"] == "TEMPLATE_EXPRESSION_CANARY")
+        self.assertTrue(check["arithmetic_result_observed"])
+        self.assertEqual(check["proof_status"], "NOT_PROVEN")
+
     def test_graphql_adapter_sends_only_read_only_typename_query(self):
         scan = {"observations": [{
             "scope_reference": "asset-1",
