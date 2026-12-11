@@ -34,6 +34,22 @@ class ValidationEngineTests(unittest.TestCase):
         self.assertTrue(task["evidence_needed"])
         self.assertTrue(task["regression_tests"])
 
+    def test_additional_classes_route_to_real_bounded_adapters(self):
+        classes = {
+            "open_redirect": "open_redirect_canary",
+            "cors": "cors_preflight",
+            "graphql": "graphql_read_only",
+            "template_injection": "template_expression_canary",
+        }
+        recommendations = [
+            dict(self.ai["recommendations"][0], **{"class": kind})
+            for kind in classes
+        ]
+        queue = build_validation_queue(self.program, self.scan, {"recommendations": recommendations})
+        routes = {task["class"]: task["adapter"] for task in queue["tasks"]}
+        self.assertEqual(routes, classes)
+        self.assertTrue(all(task["proof_status"] == "NOT_PROVEN" for task in queue["tasks"]))
+
     def test_ai_cannot_invent_endpoint_or_class(self):
         ai = {"recommendations": [
             dict(self.ai["recommendations"][0], endpoint="https://outside.test/api"),
