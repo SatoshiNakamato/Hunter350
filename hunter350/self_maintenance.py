@@ -19,7 +19,7 @@ from urllib.request import Request, urlopen
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 PROTECTED = {
-    "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "impact_gate.py",
+    "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
     "validation.py", "hackerone.py", "reporting.py", "alerts.py",
     "findings.py", "correlation.py", "research_memory.py", "validators.py",
     "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
