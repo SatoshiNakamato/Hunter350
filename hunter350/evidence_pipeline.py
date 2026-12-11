@@ -142,18 +142,25 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
     memory = ResearchMemory()
     validated, pending = [], 0
     seen = set()
+    trusted_adapters = {"isolated_browser_dom_canary.v1"}
     for row in results or []:
         if not isinstance(row, dict):
             continue
         package = row.get("evidence_package")
         if not isinstance(package, dict):
             continue
+        adapter = str(row.get("proof_adapter") or "")
+        if adapter not in trusted_adapters or str(package.get("proof_adapter") or "") != adapter:
+            pending += 1
+            continue
         if str(package.get("program") or "") != str(program_handle or ""):
             pending += 1
             continue
         source_url = str(row.get("url") or row.get("target_url") or "")
         package_url = str(package.get("target") or "")
-        if not source_url or not package_url or _safe_text(source_url, 1000) != _safe_text(package_url, 1000):
+        if (not source_url or not package_url
+                or _safe_text(source_url, 1000) != _safe_text(package_url, 1000)
+                or (row.get("scope_reference") and str(row.get("scope_reference")) != str(package.get("scope_reference") or ""))):
             pending += 1
             continue
         try:
