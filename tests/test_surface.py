@@ -29,9 +29,15 @@ class SurfaceMappingTests(unittest.TestCase):
     def test_rejects_external_hosts_and_out_of_scope_paths(self):
         self.assertIsNone(_record("https://third-party.test/api/users",
                                   "https://app.example.test/", "html", self.asset))
+        narrow_asset = ScopedAsset(
+            identifier="https://app.example.test/allowed/", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="high", scope_reference="asset-2",
+            program_handle="sample",
+        )
         self.assertIsNone(_record("/outside/api/users",
                                   "https://app.example.test/allowed/",
-                                  "html", self.asset))
+                                  "html", narrow_asset))
 
     def test_discovery_fetches_only_same_origin_scripts_and_never_endpoint_routes(self):
         html = ('<html><script src="/assets/app.js"></script>'
