@@ -385,11 +385,11 @@ def run_validation_plan_data(plan: dict) -> int:
                 "type": "sanitized_http_summary",
                 "timestamp": datetime.now(timezone.utc).isoformat(),
                 "sha256": result["account_a"]["body_sha256"],
-                "content": "\n".join(
+                "content": chr(10).join(
                     f"Round {index}: Account A GET auth_header={pair['account_a']['authorization_header_present']}, HTTP {pair['account_a']['status']}, marker={pair['account_a']['marker_present']}, bytes={pair['account_a']['body_bytes']}, sha256={pair['account_a']['body_sha256']}, headers={pair['account_a']['headers']}; "
                     f"Account B GET auth_header={pair['account_b']['authorization_header_present']}, HTTP {pair['account_b']['status']}, marker={pair['account_b']['marker_present']}, bytes={pair['account_b']['body_bytes']}, sha256={pair['account_b']['body_sha256']}, headers={pair['account_b']['headers']}"
                     for index, pair in enumerate(result["repeated_pairs"], 1)
-                ) + "\nAuthorization headers and response bodies were not retained."
+                ) + chr(10) + "Authorization headers and response bodies were not retained."
             }],
             "evidence": {
                 "scope_confirmed": True,
