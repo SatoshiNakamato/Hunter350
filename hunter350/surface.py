@@ -6,6 +6,7 @@ No redirects, credentials, form submissions, mutations, or response-body persist
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -113,6 +114,40 @@ def _record(raw: str, base: str, source: str, asset: ScopedAsset) -> dict | None
         "query_parameter_names": params,
         "class_hints": _hints(parsed.path),
     }
+
+
+def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) -> list[dict]:
+    """Extract privacy-minimal static indicators; never retain source or secret values."""
+    patterns = (
+        ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.I)),
+        ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.I)),
+        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.I)),
+    )
+    results = []
+    for line_number, line in enumerate(source.splitlines(), 1):
+        for kind, pattern in patterns:
+            if pattern.search(line):
+                results.append({
+                    "type": kind, "script_url": script_url[:500],
+                    "line": line_number, "status": "STATIC_SIGNAL_ONLY",
+                    "line_sha256": hashlib.sha256(line.encode("utf-8", errors="replace")).hexdigest(),
+                })
+                if len(results) >= max_signals:
+                    return results
+        for match in re.finditer(
+            r"(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['\"]([^'\"]{12,})['\"]",
+            line,
+        ):
+            value = match.group(2)
+            results.append({
+                "type": "possible_client_secret", "key_name": match.group(1)[:80],
+                "script_url": script_url[:500], "line": line_number,
+                "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
+                "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
+            })
+            if len(results) >= max_signals:
+                return results
+    return results
 
 
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
