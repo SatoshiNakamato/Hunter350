@@ -1,0 +1,64 @@
+import unittest
+from unittest.mock import patch
+
+from hunter350.scope import ScopedAsset
+from hunter350.surface import _record, discover_surface
+
+
+class SurfaceMappingTests(unittest.TestCase):
+    def setUp(self):
+        self.asset = ScopedAsset(
+            identifier="https://app.example.test/",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=True,
+            instruction="Automated testing is permitted.",
+            max_severity="high",
+            scope_reference="asset-1",
+            program_handle="sample",
+        )
+
+    def test_extracts_only_in_scope_api_paths_and_parameter_names(self):
+        item = _record("/api/users?id=123&token=secret", "https://app.example.test/",
+                       "html", self.asset)
+        self.assertEqual(item["url"], "https://app.example.test/api/users")
+        self.assertEqual(item["query_parameter_names"], ["id", "token"])
+        self.assertNotIn("123", str(item))
+        self.assertNotIn("secret", str(item))
+
+    def test_rejects_external_hosts_and_out_of_scope_paths(self):
+        self.assertIsNone(_record("https://third-party.test/api/users",
+                                  "https://app.example.test/", "html", self.asset))
+        self.assertIsNone(_record("/outside/api/users",
+                                  "https://app.example.test/allowed/",
+                                  "html", self.asset))
+
+    def test_discovery_fetches_only_same_origin_scripts_and_never_endpoint_routes(self):
+        html = ('<html><script src="/assets/app.js"></script>'
+                '<script src="https://cdn.third-party.test/vendor.js"></script>'
+                '<a href="/api/users?account=mine">users</a>'
+                '<form action="/api/profile"></form></html>')
+        js = 'const a="/api/orders"; const b="https://api.other.test/api/admin";'
+        with patch("hunter350.surface._fetch_text", side_effect=[
+            (200, html, "text/html"), (200, js, "application/javascript")
+        ]) as fetch, patch("hunter350.surface.time.sleep"):
+            result = discover_surface("https://app.example.test/", self.asset, delay=1)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(fetch.call_args_list[1].args[0], "https://app.example.test/assets/app.js")
+        self.assertEqual(result["endpoint_requests_made"], 0)
+        urls = [row["url"] for row in result["endpoints"]]
+        self.assertIn("https://app.example.test/api/users", urls)
+        self.assertIn("https://app.example.test/api/profile", urls)
+        self.assertIn("https://app.example.test/api/orders", urls)
+        self.assertFalse(any("third-party" in url or "other.test" in url for url in urls))
+
+    def test_no_network_when_seed_is_out_of_scope(self):
+        with patch("hunter350.surface._fetch_text") as fetch:
+            result = discover_surface("https://outside.example.test/", self.asset)
+        fetch.assert_not_called()
+        self.assertEqual(result["status"], "BLOCKED_SCOPE")
+        self.assertEqual(result["requests"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
