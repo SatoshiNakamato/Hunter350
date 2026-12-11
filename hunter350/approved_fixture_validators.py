@@ -8,13 +8,15 @@ its own isolated synthetic test case and returns a typed proof record.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
 import json
 import os
+import socket
 import secrets
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .class_proof_contracts import validate_class_proof
 from .hackerone import fetch_structured_scopes
@@ -100,10 +102,26 @@ def _current_asset(program: dict, row: dict):
     return None, "FIXTURE_NOT_IN_CURRENT_ELIGIBLE_SCOPE"
 
 
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _public_fixture_host(host: str) -> bool:
+    try:
+        addresses = {item[4][0].split("%", 1)[0]
+                     for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+        return bool(addresses) and all(ipaddress.ip_address(value).is_global for value in addresses)
+    except (OSError, ValueError):
+        return False
+
+
 def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
     fixture_id = str(row.get("fixture_id") or "")[:120]
     url = str(row.get("url") or "")
     profile, purpose = SUPPORTED_FIXTURES[kind]
+    if not _public_fixture_host(urlsplit(url).hostname or ""):
+        return {"status": "FIXTURE_HOST_NOT_PUBLIC", "proof_status": "NOT_PROVEN"}
     nonce = secrets.token_hex(16)
     body = {
         "protocol": "hunter350.approved-fixture.v1",
@@ -133,7 +151,7 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
                                "X-Hunter350-Correlation": nonce},
                       method="POST")
     try:
-        with urlopen(request, timeout=TIMEOUT_SECONDS) as response:
+        with build_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             status = int(response.status)
     except (HTTPError, URLError, TimeoutError, OSError) as exc:
