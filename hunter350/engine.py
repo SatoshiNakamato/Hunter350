@@ -23,9 +23,11 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _automation_prohibited(policy: str) -> bool:
-    """Treat explicit bans and prior-approval requirements as asset-level blocks."""
-    return automation_policy_status(policy) in {
-        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"
+    """Fail closed on any non-empty asset instruction that does not authorize recon."""
+    if not str(policy or "").strip():
+        return False  # an empty asset note inherits the program-level policy
+    return automation_policy_status(policy) not in {
+        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"
     }
 
 
