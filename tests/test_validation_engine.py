@@ -46,6 +46,12 @@ class ValidationEngineTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED_POLICY")
         self.assertEqual(result["tasks"], [])
 
+    def test_scanner_only_permission_does_not_authorize_active_validation(self):
+        program = dict(self.program, policy="Scanners must be configured to not send more than 5 requests per second.")
+        result = build_validation_queue(program, self.scan, self.ai)
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["tasks"], [])
+
     def test_current_structured_scope_is_rechecked(self):
         task = build_validation_queue(self.program, self.scan, self.ai)["tasks"][0]
         scopes = [{"id": "asset-1", "attributes": {
