@@ -109,6 +109,30 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             from hunter350.autonomous_validation import _current_assets
             self.assertEqual(_current_assets(self.program), [])
 
+    def test_asset_specific_callback_constraint_inherits_program_permission(self):
+        raw = {"attributes": {
+            "asset_type": "URL", "asset_identifier": "https://app.example.test",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "Use only researcher-owned callback domains for blind testing.",
+            "reference": "asset-1",
+        }}
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]):
+            from hunter350.autonomous_validation import _current_assets
+            assets = _current_assets(self.program)
+        self.assertEqual(len(assets), 1)
+
+    def test_manual_only_asset_instruction_blocks_active_validation(self):
+        raw = {"attributes": {
+            "asset_type": "URL", "asset_identifier": "https://app.example.test",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "Manual testing only.",
+            "reference": "asset-1",
+        }}
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]):
+            from hunter350.autonomous_validation import _current_assets
+            assets = _current_assets(self.program)
+        self.assertEqual(assets, [])
+
     def test_reflection_and_redirect_checks_are_inert_and_never_claim_proof(self):
         scan = {"observations": [{
             "scope_reference": "asset-1",
