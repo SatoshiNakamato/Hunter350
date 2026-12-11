@@ -118,6 +118,33 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertTrue(checks["OPEN_REDIRECT_CANARY"]["external_location"])
         self.assertFalse(checks["OPEN_REDIRECT_CANARY"]["redirects_followed"])
 
+    def test_injection_adapter_uses_single_quote_canary_without_extraction(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/search",
+                "query_parameter_names": ["q"],
+            }]},
+        }]}
+        seen = []
+        def fake_request(url, **kwargs):
+            from urllib.parse import urlsplit, parse_qs
+            seen.append(parse_qs(urlsplit(url).query)["q"][0])
+            return {"status": 400, "headers": {}, "body": "invalid request"}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation._request", side_effect=fake_request),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        self.assertEqual(len(seen), 1)
+        self.assertTrue(seen[0].endswith("'"))
+        check = next(x for x in result["results"] if x["check"] == "SQL_SYNTAX_ERROR_CANARY")
+        self.assertEqual(check["proof_status"], "NOT_PROVEN")
+        self.assertFalse(check["data_extracted"])
+
     def test_graphql_adapter_sends_only_read_only_typename_query(self):
         scan = {"observations": [{
             "scope_reference": "asset-1",
