@@ -57,58 +57,132 @@ def load_ssrf_plan(path: str) -> dict:
         raise ValidationError("Plan must attest researcher ownership of callback service.")
     if "{{callback_url}}" not in plan["target_url"] or "{{token}}" not in plan["callback_url_template"] or "{{token}}" not in plan["verifier_url_template"]:
         raise ValidationError("Target/callback/verifier placeholders are invalid.")
+    if plan.get("redirector_url_template"):
+        if "{{callback_url}}" not in plan["redirector_url_template"] or not str(plan.get("redirector_scope_reference") or "").strip():
+            raise ValidationError("Redirector chain requires an in-scope redirector template and scope reference.")
     return plan
 
 def run_ssrf_plan(path: str) -> int:
     plan = load_ssrf_plan(path)
     programs = discover_programs(max_pages=10, page_size=100)
-    program = next((p for p in programs if p.get("handle")==plan["program_handle"]),None)
+    program = next((p for p in programs if p.get("handle") == plan["program_handle"]), None)
     if not program or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
         raise ValidationError("Current program policy does not explicitly permit automated testing; no target contacted.")
-    callback_origin = _public_origin(plan["callback_url_template"].replace("{{token}}","placeholder"))
-    verifier_origin = _public_origin(plan["verifier_url_template"].replace("{{token}}","placeholder"))
+
+    callback_origin = _public_origin(plan["callback_url_template"].replace("{{token}}", "placeholder"))
+    verifier_origin = _public_origin(plan["verifier_url_template"].replace("{{token}}", "placeholder"))
     if callback_origin != verifier_origin:
         raise ValidationError("Callback and verifier must share one researcher-owned HTTPS origin.")
-    scopes = [scope_asset_from_api(raw,plan["program_handle"]) for raw in fetch_structured_scopes(plan["program_handle"])]
-    assets = [a for a in scopes if a and a.eligible_for_submission and a.eligible_for_bounty and a.scope_reference==plan["scope_reference"] and _asset_allows_automation(a.instruction)]
-    candidate = plan["target_url"].replace("{{callback_url}}","https://callback.invalid/unique")
-    if not any(url_is_in_scope(candidate,a) for a in assets):
+
+    scopes = [scope_asset_from_api(raw, plan["program_handle"])
+              for raw in fetch_structured_scopes(plan["program_handle"])]
+    assets = [a for a in scopes if a and a.eligible_for_submission and a.eligible_for_bounty
+              and a.scope_reference == plan["scope_reference"] and _asset_allows_automation(a.instruction)]
+    candidate = plan["target_url"].replace("{{callback_url}}", "https://callback.invalid/unique")
+    if not any(url_is_in_scope(candidate, asset) for asset in assets):
         raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+
+    redirector_asset = None
+    redirector_template = str(plan.get("redirector_url_template") or "")
+    if redirector_template:
+        redirector_asset = next((a for a in scopes if a and a.eligible_for_submission
+                                 and a.eligible_for_bounty
+                                 and a.scope_reference == plan["redirector_scope_reference"]
+                                 and _asset_allows_automation(a.instruction)), None)
+        redirector_candidate = redirector_template.replace(
+            "{{callback_url}}", "https://callback.invalid/unique"
+        )
+        if not redirector_asset or not url_is_in_scope(redirector_candidate, redirector_asset):
+            raise ValidationError("Redirector hop is not in current eligible structured scope; no target contacted.")
+
     token = secrets.token_urlsafe(24)
-    callback_url = plan["callback_url_template"].replace("{{token}}",token)
-    verifier_url = plan["verifier_url_template"].replace("{{token}}",token)
+    callback_url = plan["callback_url_template"].replace("{{token}}", token)
+    verifier_url = plan["verifier_url_template"].replace("{{token}}", token)
     if _public_origin(callback_url) != callback_origin:
         raise ValidationError("Callback URL origin changed after token substitution.")
-    target_url = plan["target_url"].replace("{{callback_url}}",quote(callback_url,safe=""))
-    if not any(url_is_in_scope(target_url,a) for a in assets):
+
+    delivery_url = callback_url
+    if redirector_template:
+        delivery_url = redirector_template.replace("{{callback_url}}", quote(callback_url, safe=""))
+        if not url_is_in_scope(delivery_url, redirector_asset):
+            raise ValidationError("Final redirector hop failed its current scope check; no target contacted.")
+
+    target_url = plan["target_url"].replace("{{callback_url}}", quote(delivery_url, safe=""))
+    if not any(url_is_in_scope(target_url, asset) for asset in assets):
         raise ValidationError("Final target URL failed structured scope check; no target contacted.")
-    target_status,_ = _get(target_url)
-    verified=False
-    events_seen=0
+
+    target_status, _ = _get(target_url)
+    verified = False
+    events_seen = 0
     for attempt in range(MAX_POLLS):
-        status,body=_get(verifier_url,True)
+        status, body = _get(verifier_url, True)
         if 200 <= status < 300:
-            try: payload=json.loads(body.decode("utf-8"))
-            except (UnicodeDecodeError,json.JSONDecodeError): payload={}
-            events=payload.get("events",[]) if isinstance(payload,dict) else []
-            if isinstance(events,list):
-                events_seen=sum(1 for event in events if isinstance(event,dict) and secrets.compare_digest(str(event.get("token","")),token))
-                if events_seen: verified=True; break
-        if attempt+1 < MAX_POLLS: time.sleep(1)
+            try:
+                payload = json.loads(body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                payload = {}
+            events = payload.get("events", []) if isinstance(payload, dict) else []
+            if isinstance(events, list):
+                events_seen = sum(
+                    1 for event in events if isinstance(event, dict)
+                    and secrets.compare_digest(str(event.get("token", "")), token)
+                )
+                if events_seen:
+                    verified = True
+                    break
+        if attempt + 1 < MAX_POLLS:
+            time.sleep(1)
+
     parsed_target = urlparse(target_url)
     safe_target = urlunsplit((parsed_target.scheme, parsed_target.netloc, parsed_target.path, "", ""))
-    package={"packages":[{
-        "title":"Server-side request to researcher-owned callback endpoint","program":program["handle"],"target":safe_target,
-        "root_cause":"server-side-request-forgery","validator":"ssrf","impact_type":"ssrf",
-        "evidence":{"scope_confirmed":True,"policy_allows_test":True,"reproducible":verified,"actual_security_failure":verified,
-        "demonstrated_impact":verified,"researcher_controlled_data":True,"alternative_explanations_checked":verified,
-        "evidence_artifact":f"one target GET; target-status={target_status}; verifier-polls<=3; exact-token-events={events_seen}; callback-host={callback_origin[1]}",
-        "impact_statement":"The in-scope server made an outbound request to the researcher's public callback endpoint, verified by an exact unique token." if verified else "No matching callback was observed; SSRF is not confirmed.",
-        "reproduction_steps":"Repeat the one-shot test with a fresh token and verify the exact token in the researcher-owned callback event log."},
-        "class_proof":{"callback_verified":verified,"researcher_callback_endpoint":True,"unique_correlation_token":verified}
-    }],"dependencies":[]}
+    chain_label = " via in-scope open redirect" if redirector_template else ""
+    redirector_host = urlparse(delivery_url).hostname if redirector_template else None
+    title = "SSRF" + chain_label + " to researcher-owned callback endpoint"
+    impact = (
+        "The in-scope server followed an in-scope open-redirect hop and made an outbound request "
+        "to the researcher's public callback endpoint, verified by an exact unique token."
+        if verified and redirector_template else
+        "The in-scope server made an outbound request to the researcher's public callback endpoint, "
+        "verified by an exact unique token."
+        if verified else "No matching callback was observed; SSRF is not confirmed."
+    )
+    package = {"packages": [{
+        "title": title, "program": program["handle"], "target": safe_target,
+        "root_cause": "server-side-request-forgery", "validator": "ssrf", "impact_type": "ssrf",
+        "evidence": {
+            "scope_confirmed": True, "policy_allows_test": True,
+            "reproducible": verified, "actual_security_failure": verified,
+            "demonstrated_impact": verified, "researcher_controlled_data": True,
+            "alternative_explanations_checked": verified,
+            "evidence_artifact": (
+                f"one target GET; target-status={target_status}; verifier-polls<=3; "
+                f"exact-token-events={events_seen}; callback-host={callback_origin[1]}; "
+                f"redirect-chain={'yes' if redirector_template else 'no'}; "
+                f"redirector-host={redirector_host or 'none'}"
+            ),
+            "impact_statement": impact,
+            "reproduction_steps": (
+                "Repeat the one-shot test with a fresh token. The in-scope server must fetch the "
+                "in-scope redirector, follow its redirect to the researcher-owned callback, and "
+                "produce the exact token in the callback event log."
+                if redirector_template else
+                "Repeat the one-shot test with a fresh token and verify the exact token in the "
+                "researcher-owned callback event log."
+            ),
+        },
+        "class_proof": {
+            "callback_verified": verified, "researcher_callback_endpoint": True,
+            "unique_correlation_token": verified,
+            "open_redirect_chain_used": bool(redirector_template),
+            "redirect_chain_verified": bool(verified and redirector_template),
+        },
+    }], "dependencies": []}
     from .evidence_pipeline import process_evidence_package
-    with tempfile.NamedTemporaryFile("w",encoding="utf-8",suffix=".json") as handle:
-        json.dump(package,handle); handle.flush(); process_evidence_package(handle.name)
-    print("SSRF validation: "+("CALLBACK_CONFIRMED" if verified else "NOT_CONFIRMED")+"; one target GET; no redirects; no HackerOne submission.")
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+        json.dump(package, handle)
+        handle.flush()
+        process_evidence_package(handle.name)
+    label = "SSRF redirect chain" if redirector_template else "SSRF"
+    print(f"{label} validation: " + ("CALLBACK_CONFIRMED" if verified else "NOT_CONFIRMED")
+          + "; one target GET; no HackerOne submission.")
     return 0
