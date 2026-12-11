@@ -154,13 +154,13 @@ def format_digest(programs: list[dict]) -> str:
             f"{index}. {program['name']} (@{program['handle']})",
             f"   Minimum bounty: {bounty_text}",
             f"   Offers bounty: {'yes' if program['offers_bounties'] else 'not confirmed'}",
-            f"   Open scope: {'yes' if program['open_scope'] else 'not confirmed'}",
+            f"   Scope mode: {'open scope' if program['open_scope'] else 'defined structured scope'}",
             f"   Program: {program['url']}",
             f"   Policy: {program['policy'][:1200] or 'Open the program page to review the current policy.'}",
             "",
         ])
     if not programs:
-        lines.append("No programs matched the API's public, open-submission, open-scope filters.")
+        lines.append("No programs matched the API's public, open-submission, bounty filters.")
     lines.append("Reminder: low bounty thresholds do not mean a program is easy or that any issue will qualify.")
     return "\n".join(lines)
 
