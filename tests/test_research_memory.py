@@ -34,6 +34,13 @@ class ResearchMemoryTests(unittest.TestCase):
             self.assertTrue(status["ready"])
             self.assertFalse(status["requires_data_mount"])
 
+    def test_missing_non_data_parent_can_be_created_for_ci_cache(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = str(Path(tmp) / "cache" / "research.json")
+            status = ResearchMemory(path).storage_status()
+            self.assertFalse(status["parent_exists"])
+            self.assertTrue(status["ready"])
+
     def test_corrupt_state_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:
             p=Path(tmp)/"state.json"; p.write_text("{bad")
