@@ -1,31 +1,33 @@
-name: Hunter-350 HackerOne discovery
+name: Hunter-350 HackerOne discovery and recon
 
 on:
   pull_request:
   schedule:
-    - cron: "17,47 * * * *"
+    - cron: "17 * * * *"
+    - cron: "47 * * * *"
   workflow_dispatch:
     inputs:
       mode:
-        description: "Discover programs or test Gmail SMTP"
+        description: "Discover programs, run bounded scope recon, or test Gmail SMTP"
         required: true
         default: "discover"
         type: choice
         options:
           - discover
+          - scan
           - test-email
 
 permissions:
   contents: read
 
 concurrency:
-  group: hunter350-discovery
+  group: hunter350-recon
   cancel-in-progress: false
 
 jobs:
-  discovery:
+  hunter350:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
     env:
       HACKERONE_USERNAME: ${{ secrets.HACKERONE_USERNAME }}
       HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
@@ -47,6 +49,9 @@ jobs:
       - name: Test SMTP configuration
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
         run: python -m hunter350 --test-email
-      - name: Discover open public HackerOne programs
-        if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
+      - name: Discover public bounty programs
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
         run: python -m hunter350 --discover
+      - name: Run bounded scope reconnaissance
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '47 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'scan') }}
+        run: python -m hunter350 --scan --scan-assets 12
