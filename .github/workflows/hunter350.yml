@@ -1,6 +1,7 @@
 name: Hunter-350 HackerOne discovery
 
 on:
+  pull_request:
   schedule:
     - cron: "17,47 * * * *"
   workflow_dispatch:
