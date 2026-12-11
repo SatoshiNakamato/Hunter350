@@ -4,7 +4,7 @@ AI output is untrusted hypothesis data. It cannot authorize traffic, establish p
 or cause a target request. Only sanitized endpoint metadata is sent to providers.
 """
 from __future__ import annotations
-import json, os
+import json, os, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import Request, urlopen
@@ -13,6 +13,8 @@ ALLOWED_CLASSES = {"authorization", "authentication", "ssrf", "injection", "xss"
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
 MAX_ENDPOINTS = 30
 MAX_RECOMMENDATIONS = 20
+PROVIDER_MAX_ATTEMPTS = 2
+PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
 
 def _endpoint_rows(scan_result: dict) -> list[dict]:
@@ -123,6 +125,31 @@ def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
     return clean
 
 
+def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str) -> tuple[str, int]:
+    """Retry transient provider failures once; never retry invalid model output."""
+    attempts = 0
+    while attempts < PROVIDER_MAX_ATTEMPTS:
+        attempts += 1
+        try:
+            raw = _call_gemini(prompt, key, model_name) if name == "gemini" else _call_groq(prompt, key, model_name)
+            return raw, attempts
+        except HTTPError as exc:
+            transient = exc.code == 429 or exc.code in {500, 502, 503, 504}
+            if not transient or attempts >= PROVIDER_MAX_ATTEMPTS:
+                raise
+            retry_after = exc.headers.get("Retry-After") if exc.headers else None
+            try:
+                delay = float(retry_after) if retry_after else PROVIDER_RETRY_DELAY_SECONDS * attempts
+            except (TypeError, ValueError):
+                delay = PROVIDER_RETRY_DELAY_SECONDS * attempts
+            time.sleep(max(0.0, min(delay, 30.0)))
+        except (URLError, TimeoutError, OSError):
+            if attempts >= PROVIDER_MAX_ATTEMPTS:
+                raise
+            time.sleep(PROVIDER_RETRY_DELAY_SECONDS * attempts)
+    raise RuntimeError("Provider retry loop exhausted.")
+
+
 def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | None = None,
                     groq_api_key: str | None = None, provider: str | None = None) -> dict:
     """Try Gemini first, then Groq; provider errors fail over without stopping the hunt."""
@@ -138,20 +165,30 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     if mode in {"auto", "groq"} and groq_key:
         candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()))
     if not candidates: return {"status": "SKIPPED_NO_API_KEY", "recommendations": [], "providers_attempted": []}
-    prompt, errors = _prompt(endpoints), []
+    prompt, errors, attempts_by_provider = _prompt(endpoints), [], {}
     for name, key, model_name in candidates:
         try:
-            raw = _call_gemini(prompt, key, model_name) if name == "gemini" else _call_groq(prompt, key, model_name)
+            raw, attempts = _call_provider_with_retry(name, prompt, key, model_name)
+            attempts_by_provider[name] = attempts
             parsed = json.loads(raw)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
                 raise ValueError("response schema invalid")
             return {"status": "ANALYZED", "recommendations": _clean_recommendations(parsed, endpoints),
                     "endpoint_count": len(endpoints), "provider": name, "model": model_name,
-                    "providers_attempted": [x[0] for x in candidates[:len(errors)+1]],
+                    "providers_attempted": [x[0] for x in candidates[:len(attempts_by_provider)]],
+                    "provider_attempts": attempts_by_provider,
+                    "provider_errors": errors,
                     "network_actions_from_model": 0}
-        except HTTPError as exc: errors.append(f"{name}:HTTP_{exc.code}")
-        except (URLError, TimeoutError, OSError): errors.append(f"{name}:UNAVAILABLE")
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError): errors.append(f"{name}:INVALID_RESPONSE")
+        except HTTPError as exc:
+            attempts_by_provider.setdefault(name, PROVIDER_MAX_ATTEMPTS if exc.code in {429, 500, 502, 503, 504} else 1)
+            errors.append(f"{name}:HTTP_{exc.code}")
+        except (URLError, TimeoutError, OSError):
+            attempts_by_provider.setdefault(name, PROVIDER_MAX_ATTEMPTS)
+            errors.append(f"{name}:UNAVAILABLE")
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
+            attempts_by_provider.setdefault(name, 1)
+            errors.append(f"{name}:INVALID_RESPONSE")
     return {"status": "ALL_PROVIDERS_FAILED", "recommendations": [],
-            "providers_attempted": [x[0] for x in candidates], "errors": errors,
+            "providers_attempted": [x[0] for x in candidates],
+            "provider_attempts": attempts_by_provider, "errors": errors,
             "network_actions_from_model": 0}
