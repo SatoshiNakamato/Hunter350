@@ -40,6 +40,9 @@ def safe_url(value: str) -> str:
 
 
 def _items(value, limit=12):
+    if isinstance(value, str):
+        value = [line.strip().lstrip("- ").strip()
+                 for line in value.splitlines() if line.strip()]
     if not isinstance(value, list):
         return []
     return [safe_text(item, 1000) for item in value[:limit] if str(item or "").strip()]
