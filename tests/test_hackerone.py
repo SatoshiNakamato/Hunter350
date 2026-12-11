@@ -13,6 +13,16 @@ class HackerOneDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["handle"], "example")
         self.assertEqual(result["minimum_bounty"], 25)
 
+
+    def test_includes_public_defined_scope_program(self):
+        row = {"attributes": {
+            "handle": "defined-scope", "name": "Defined Scope", "state": "public_mode",
+            "submission_state": "open", "offers_bounties": True, "open_scope": False,
+        }}
+        result = _program(row)
+        self.assertIsNotNone(result)
+        self.assertFalse(result["open_scope"])
+
     def test_excludes_closed_program(self):
         row = {"attributes": {"handle": "closed", "state": "public_mode",
             "submission_state": "closed", "offers_bounties": True, "open_scope": True}}
