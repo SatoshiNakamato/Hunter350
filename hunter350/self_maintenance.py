@@ -21,7 +21,7 @@ MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "impact_gate.py",
     "validation.py", "hackerone.py", "reporting.py", "alerts.py",
-    "findings.py", "correlation.py", "research_memory.py", "validators.py",\n    "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",\n    "operations.py", "self_maintenance.py",
+    "findings.py", "correlation.py", "research_memory.py", "validators.py",\n    "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",\n    "operations.py", "policy.py", "self_maintenance.py",
 }
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
