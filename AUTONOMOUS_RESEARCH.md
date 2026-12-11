@@ -104,3 +104,29 @@ Example shape (replace every placeholder with a researcher-owned synthetic resou
 Configure the referenced token environment variables as GitHub Actions secrets too. The coordinator caps each batch at five plans, accepts only the two implemented validator types, deletes its temporary plan files, and reports exception types without printing exception messages. Each validator independently fetches the current program policy and structured scope before contacting the target. Only reproducible evidence that passes the existing impact and class-proof gates can generate a PoC email.
 
 The batch is optional: without the secret, scheduled hunting still performs discovery, bounded reconnaissance, and hypothesis triage, but does not run live validation plans. The coordinator does not infer resource IDs, create accounts, or turn Gemini suggestions into test payloads. SSRF, injection, XSS, file-handling, and business-logic live validators are not implemented yet and are rejected by the coordinator rather than falsely reported as tested. No HackerOne submission is made.
+
+
+### One-shot SSRF callback validation
+
+The scheduled validation batch accepts a third type, `ssrf`. It requires a public HTTPS callback service that you own, with two endpoints on the same origin:
+
+- Callback endpoint template, for example `https://YOUR-CALLBACK.example/hit/{{token}}`, which records the exact token when requested.
+- Verifier endpoint template, for example `https://YOUR-CALLBACK.example/events/{{token}}`, returning JSON in the form `{"events":[{"token":"the-exact-token"}]}`.
+
+Add a plan entry to `HUNTER350_VALIDATION_BATCH_JSON`:
+
+    {
+      "type": "ssrf",
+      "plan": {
+        "program_handle": "your-program",
+        "scope_reference": "exact-current-scope-reference",
+        "target_url": "https://in-scope.example/fetch?url={{callback_url}}",
+        "callback_url_template": "https://YOUR-CALLBACK.example/hit/{{token}}",
+        "verifier_url_template": "https://YOUR-CALLBACK.example/events/{{token}}",
+        "researcher_owns_callback_endpoint": true
+      }
+    }
+
+Replace every example with a real endpoint and exact structured-scope reference. The service must resolve only to public IP addresses. The validator makes exactly one GET to the in-scope target, follows no redirects, polls the same-origin verifier at most three times, and only confirms SSRF when the exact unpredictable token is observed. No token is included in the PoC. A missing callback is not evidence that the target is safe. Program policy and structured scope are rechecked immediately before the target request.
+
+The callback service is not supplied or hosted by Hunter350; the researcher must deploy and operate it. Do not use a public third-party callback provider.
