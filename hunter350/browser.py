@@ -166,6 +166,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
             for observation, seed, asset in pages:
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
+                page_assets = assets
                 requests = []
                 endpoints = []
                 console_errors = []
@@ -383,6 +384,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                             xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
                                           "proof_status": "NOT_PROVEN"}
                     page_xss_result = xss_result
+                    assets = page_assets
                     for form in dom.get("forms", []):
                         item = _candidate(form.get("action", ""), "browser_form",
                                           form.get("method", "GET"), assets)
