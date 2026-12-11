@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
 
-from hunter350.ai_analysis import analyze_surface
+from hunter350.ai_analysis import analyze_surface, _endpoint_rows, _environment_rows, _prompt
 
 
 class MultiProviderAnalysisTests(unittest.TestCase):
@@ -36,6 +36,29 @@ class MultiProviderAnalysisTests(unittest.TestCase):
             def __exit__(self, *args): return False
             def read(self, size): return json.dumps(payload).encode()
         return FakeResponse()
+
+    def test_browser_and_terminal_metadata_reaches_ai_without_sensitive_values(self):
+        scan = self.sample()
+        endpoint = scan["observations"][0]["surface_manifest"]["endpoints"][0]
+        endpoint.update({"browser_discovered": True, "form_field_names": ["email"],
+                         "form_field_types": ["email"]})
+        scan["observations"][0]["terminal_recon"] = {
+            "status": "COMPLETED", "resolved_addresses": ["1.1.1.1"],
+            "tls": {"protocol": "TLSv1.3", "verification": "OK"},
+        }
+        scan["observations"][0]["browser_manifest"] = {
+            "status": 200, "xhr_fetch_requests": 3, "console_error_count": 2,
+            "endpoints_added": 4,
+        }
+        rows = _endpoint_rows(scan)
+        self.assertTrue(rows[0]["browser_discovered"])
+        self.assertEqual(rows[0]["form_field_types"], ["email"])
+        environment = _environment_rows(scan)
+        self.assertEqual(environment[0]["tls_protocol"], "TLSv1.3")
+        self.assertEqual(environment[0]["browser_xhr_fetch_requests"], 3)
+        prompt = _prompt(rows, environment)
+        self.assertIn("TLSv1.3", prompt)
+        self.assertNotIn("1.1.1.1", prompt)
 
     def test_missing_keys_skip_without_network(self):
         with patch.dict("os.environ", {}, clear=True), patch("hunter350.ai_analysis.urlopen") as request:
