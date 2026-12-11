@@ -1,3 +1,4 @@
+import json
 import unittest
 from unittest.mock import patch
 
@@ -8,8 +9,8 @@ from hunter350.surface import _record, discover_surface
 class SurfaceMappingTests(unittest.TestCase):
     def setUp(self):
         self.asset = ScopedAsset(
-            identifier="https://app.example.test/",
-            asset_type="URL",
+            identifier="app.example.test",
+            asset_type="DOMAIN",
             eligible_for_submission=True,
             eligible_for_bounty=True,
             instruction="Automated testing is permitted.",
@@ -57,6 +58,27 @@ class SurfaceMappingTests(unittest.TestCase):
         self.assertIn("https://app.example.test/api/profile", urls)
         self.assertIn("https://app.example.test/api/orders", urls)
         self.assertFalse(any("third-party" in url or "other.test" in url for url in urls))
+
+    def test_openapi_document_is_read_only_and_paths_are_inventory_only(self):
+        html = '<html><a href="/openapi.json">API description</a></html>'
+        spec = json.dumps({
+            "openapi": "3.0.0",
+            "paths": {
+                "/api/users": {"get": {}, "post": {}},
+                "/api/orders/{order_id}": {"get": {}},
+                "https://outside.test/api/admin": {"get": {}},
+            },
+        })
+        with patch("hunter350.surface._fetch_text", side_effect=[
+            (200, html, "text/html"), (200, spec, "application/json")
+        ]) as fetch, patch("hunter350.surface.time.sleep"):
+            result = discover_surface("https://app.example.test/", self.asset)
+        self.assertEqual(fetch.call_count, 2)
+        self.assertEqual(result["requests"], 2)
+        self.assertEqual(result["endpoint_requests_made"], 0)
+        self.assertEqual(result["openapi_documents"][0]["paths_discovered"], 2)
+        users = next(row for row in result["endpoints"] if row["url"].endswith("/api/users"))
+        self.assertEqual(users["declared_methods"], ["GET", "POST"])
 
     def test_no_network_when_seed_is_out_of_scope(self):
         with patch("hunter350.surface._fetch_text") as fetch:
