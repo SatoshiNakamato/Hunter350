@@ -1,0 +1,27 @@
+{
+  "program": {"name": "Program name", "url": "https://hackerone.com/program-handle"},
+  "generated_at": "2026-12-11T00:00:00Z",
+  "chain_assessment": "Explain dependencies, prerequisites, end-to-end reproduction, and impact demonstrated using researcher-controlled resources. Do not infer higher severity from chaining alone.",
+  "findings": [{
+    "id": "F-001",
+    "title": "Concise vulnerability title",
+    "category": "CWE or vulnerability category",
+    "target_url": "https://in-scope.example.com/affected-endpoint",
+    "scope_url": "https://hackerone.com/program-handle",
+    "description": "Technical root cause and observed behavior.",
+    "severity": "Medium",
+    "severity_rationale": "Map demonstrated impact to the program's severity rubric.",
+    "observed_at": "2026-12-11T00:00:00Z",
+    "scope_authorized": true,
+    "non_destructive": true,
+    "impact_demonstrated": true,
+    "reproduction_steps": ["Use a researcher-owned test account.", "Reproduce against a controlled test resource.", "Record expected and observed results."],
+    "impact": ["State only the impact actually demonstrated."],
+    "evidence": [{"label": "Sanitized HTTP response", "content": "HTTP/1.1 200 OK\\nContent-Type: application/json\\n\\n{\\\"example\\\":true}"}],
+    "related_ids": [],
+    "chain_explanation": "Explain how this finding contributes to the chain, if applicable.",
+    "references": [{"title": "Affected endpoint", "url": "https://in-scope.example.com/affected-endpoint"}],
+    "remediation": "Suggested defensive remediation.",
+    "limitations": "State what was deliberately not accessed or tested."
+  }]
+}
