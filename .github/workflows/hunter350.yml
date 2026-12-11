@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Discover programs, run a bounded hunt, or test SMTP"
+        description: "Discover programs, monitor approved program policy, or test SMTP"
         required: true
         default: "discover"
         type: choice
@@ -57,11 +57,6 @@ jobs:
       ALERT_TO: ${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
       HUNTER350_RESEARCH_STATE: ".hunter350-state/research.json"
       HUNTER350_AUTOMATION_APPROVED: ${{ vars.HUNTER350_AUTOMATION_APPROVED }}
-      HUNTER350_PRIOR_APPROVAL_CONFIRMED: ${{ vars.HUNTER350_PRIOR_APPROVAL_CONFIRMED }}
-      HUNTER350_PROGRAM_ALLOWLIST: ${{ vars.HUNTER350_PROGRAM_ALLOWLIST }}
-      HUNTER350_VALIDATION_PLAN_JSON: ${{ secrets.HUNTER350_VALIDATION_PLAN_JSON }}
-      HUNTER350_ACCOUNT_A_TOKEN: ${{ secrets.HUNTER350_ACCOUNT_A_TOKEN }}
-      HUNTER350_ACCOUNT_B_TOKEN: ${{ secrets.HUNTER350_ACCOUNT_B_TOKEN }}
       HUNTER350_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       HUNTER350_RUN_STATUS: failure
     steps:
