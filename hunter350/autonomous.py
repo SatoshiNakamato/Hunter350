@@ -88,6 +88,12 @@ def run_autonomous_hunt() -> int:
         for item in scan_result.get("observations", [])
     )
     tasks = (validation_queue or {}).get("tasks", [])
+    print(
+        f"AI analysis: status={(ai_result or {}).get('status', 'NOT_RUN')}; "
+        f"provider={(ai_result or {}).get('provider', 'none')}; "
+        f"model={(ai_result or {}).get('model', 'none')}; "
+        f"validation tasks={len((validation_queue or {}).get('tasks', []))}."
+    )
     memory.record_program(
         selected,
         f"SEQUENTIALLY_SELECTED_{final_status}",
