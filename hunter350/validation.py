@@ -30,6 +30,11 @@ class ValidationError(ValueError):
     pass
 
 
+def _asset_allows_automation(instruction: str) -> bool:
+    status = automation_policy_status(str(instruction or ""))
+    return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -188,7 +193,7 @@ def run_auth_plan(path: str) -> int:
     matched = False
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
-        if asset and asset.eligible_for_submission and asset.eligible_for_bounty and asset.scope_reference == plan["scope_reference"] and url_is_in_scope(target, asset):
+        if asset and asset.eligible_for_submission and asset.eligible_for_bounty and _asset_allows_automation(asset.instruction) and asset.scope_reference == plan["scope_reference"] and url_is_in_scope(target, asset):
             matched = True
             break
     if not matched:
@@ -266,6 +271,7 @@ def run_validation_plan_data(plan: dict) -> int:
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
         if (asset and asset.eligible_for_submission and asset.eligible_for_bounty
+                and _asset_allows_automation(asset.instruction)
                 and asset.scope_reference == plan["scope_reference"]
                 and url_is_in_scope(target, asset)):
             assets.append(asset)
