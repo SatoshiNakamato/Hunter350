@@ -159,6 +159,15 @@ def run_ssrf_plan(path: str) -> int:
             "Redirects were not followed by Hunter350; where configured, the in-scope redirector was supplied "
             "as the server-side fetch destination and the callback verifier matched the exact per-run token."
         ),
+        "request_examples": [
+            "GET $IN_SCOPE_FETCHER?url=[URL-ENCODED RESEARCHER-OWNED PUBLIC HTTPS CALLBACK WITH SINGLE-USE TOKEN].",
+            "For the chain variant, the fetcher receives an independently in-scope redirector URL that redirects only to the same researcher-owned callback.",
+        ],
+        "severity_rationale": (
+            "The evidence proves an outbound request to a researcher-owned public callback only. "
+            "No private-network, metadata, local-file or third-party access was attempted; severity must reflect "
+            "the demonstrated capability and the program rubric, not a presumed internal-network impact."
+        ),
         "preconditions": [
             "A currently eligible in-scope URL-fetch endpoint and explicitly permitted automated testing.",
             "A researcher-owned public HTTPS callback/verifier service on one origin.",
