@@ -82,7 +82,7 @@ def _known_endpoints(scan_result: dict) -> dict[str, dict]:
 
 
 def build_validation_queue(program: dict, scan_result: dict,
-                           ai_result: dict | None = None, *, max_tasks: int = 20) -> dict:
+                           ai_result: dict | None = None, *, max_tasks: int = 100) -> dict:
     """Build automatic adapter-dispatch metadata from observed, currently permitted URLs."""
     policy_status = automation_policy_status(str(program.get("policy") or ""))
     if policy_status != "AUTOMATION_ALLOWED":
@@ -130,7 +130,7 @@ def build_validation_queue(program: dict, scan_result: dict,
             "evidence_status": "NO_PROOF",
             "proof_status": "NOT_PROVEN",
         })
-        if len(tasks) >= max(1, min(int(max_tasks), 20)):
+        if len(tasks) >= max(1, min(int(max_tasks), 500)):
             break
 
     # Autonomous fallback: route and browser class hints are enough to enqueue
@@ -171,9 +171,9 @@ def build_validation_queue(program: dict, scan_result: dict,
                 "evidence_status": "NO_PROOF",
                 "proof_status": "NOT_PROVEN",
             })
-            if len(tasks) >= max(1, min(int(max_tasks), 20)):
+            if len(tasks) >= max(1, min(int(max_tasks), 500)):
                 break
-        if len(tasks) >= max(1, min(int(max_tasks), 20)):
+        if len(tasks) >= max(1, min(int(max_tasks), 500)):
             break
     return {
         "status": "READY" if tasks else "EMPTY",

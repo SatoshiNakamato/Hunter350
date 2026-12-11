@@ -22,8 +22,8 @@ from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 from .class_validators import coverage_catalog
 
-MAX_ENDPOINTS = 12
-MAX_REQUESTS = 30
+MAX_ENDPOINTS = 100
+MAX_REQUESTS = 120
 MAX_BODY = 65536
 MIN_DELAY = 2.0
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
@@ -253,6 +253,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
 
     results, requests = [], 0
+    request_limit = MAX_REQUESTS
     redirector_candidates = []
     ssrf_candidates = []
     auth_fixture_attempted = False
@@ -265,7 +266,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                    and url_is_in_scope(endpoint["url"], a) for a in current)
 
     for endpoint in endpoints:
-        if requests >= MAX_REQUESTS:
+        if requests >= request_limit:
             break
         url = endpoint["url"]
         if not permitted(endpoint):
@@ -277,7 +278,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # resource fixture that substitutes a real test identifier.
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
-            if (not auth_fixture_attempted and requests + 4 <= MAX_REQUESTS
+            if (not auth_fixture_attempted and requests + 4 <= request_limit
                     and any(h in {"authorization", "authentication", "api_exposure"}
                             for h in endpoint["class_hints"]) and permitted(endpoint)):
                 auth_result = _run_owned_auth_fixture(program, endpoint)
@@ -298,7 +299,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
-        if requests < MAX_REQUESTS and permitted(endpoint):
+        if requests < request_limit and permitted(endpoint):
             head = _request(url, method="HEAD", timeout=6)
             requests += 1
             headers = head.get("headers") or {}
@@ -346,7 +347,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # A random inert marker is sent once; response content is inspected in memory
         # and never retained. Reflection alone is not XSS proof.
         for param in endpoint["query_parameter_names"][:2]:
-            if requests >= MAX_REQUESTS:
+            if requests >= request_limit:
                 break
             if not permitted(endpoint):
                 break
@@ -373,7 +374,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # discovered query parameter. No boolean extraction, time delay, stacked
         # query, write, or data retrieval is attempted. Server errors are signals,
         # never proof.
-        if endpoint["query_parameter_names"] and requests < MAX_REQUESTS:
+        if endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 parsed = urlsplit(url)
@@ -400,7 +401,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 2c. Server-side template arithmetic canary. One inert expression is
         # sent only to an observed parameter; no file, object, environment,
         # or command access is attempted.
-        if endpoint["query_parameter_names"] and requests < MAX_REQUESTS:
+        if endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 expression, expected = "{{713*719}}", "512647"
@@ -427,7 +428,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         redirect_params = [p for p in endpoint["query_parameter_names"]
                            if p.lower() in REDIRECT_PARAMS][:1]
         for param in redirect_params:
-            if requests >= MAX_REQUESTS or not permitted(endpoint):
+            if requests >= request_limit or not permitted(endpoint):
                 break
             parsed = urlsplit(url)
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
@@ -449,7 +450,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
-        if ("graphql" in path or path.endswith("/gql")) and requests < MAX_REQUESTS and permitted(endpoint):
+        if ("graphql" in path or path.endswith("/gql")) and requests < request_limit and permitted(endpoint):
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
             observed = _request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
@@ -470,7 +471,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if (not auth_fixture_attempted and requests + 4 <= MAX_REQUESTS
+        if (not auth_fixture_attempted and requests + 4 <= request_limit
                 and any(h in {"authorization", "authentication", "api_exposure"} for h in endpoint["class_hints"])):
             if permitted(endpoint):
                 auth_result = _run_owned_auth_fixture(program, endpoint)
@@ -487,7 +488,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     # Execute one bounded SSRF chain attempt after both components have been
     # independently observed: in-scope fetcher -> in-scope open redirect -> owned callback.
-    if (not ssrf_fixture_attempted and requests + 4 <= MAX_REQUESTS and ssrf_candidates):
+    if (not ssrf_fixture_attempted and requests + 4 <= request_limit and ssrf_candidates):
         fetcher = ssrf_candidates[0]
         if permitted(fetcher):
             redirector = next((item for item in redirector_candidates
@@ -511,7 +512,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     return {
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
-        "checks_run": requests, "results": results[:MAX_REQUESTS],
+        "checks_run": requests, "results": results[:request_limit],
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],

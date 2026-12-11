@@ -47,7 +47,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
     try:
         scan_result = scan_program(
-            selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 5, 1, 5), delay=delay,
+            selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 20), delay=delay,
         )
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
         if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
@@ -65,9 +65,42 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         chain_queue = build_chain_validation_queue(tasks)
         live_validation = run_autonomous_live_checks(
             selected, scan_result,
-            max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 10, 1, 10),
+            max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
             delay=delay,
         )
+        retained_lead_count = 0
+        for observation in live_validation.get("results", []):
+            if not isinstance(observation, dict):
+                continue
+            signals = observation.get("signals")
+            has_signal = (
+                (isinstance(signals, list) and bool(signals))
+                or observation.get("marker_reflected") is True
+                or bool(observation.get("observation"))
+                or bool(observation.get("allow_origin"))
+                or observation.get("callback_observed") is True
+                or observation.get("proof_status") == "EVIDENCE_CAPTURED"
+            )
+            if not has_signal or not str(observation.get("url") or "").strip():
+                continue
+            summary_parts = []
+            if isinstance(signals, list):
+                summary_parts.extend(str(value)[:100] for value in signals[:6])
+            for field in ("observation", "status", "http_status"):
+                if observation.get(field) not in (None, ""):
+                    summary_parts.append(f"{field}={str(observation[field])[:120]}")
+            memory.record_lead({
+                "program": handle,
+                "target": str(observation.get("url") or ""),
+                "scope_reference": str(observation.get("scope_reference") or ""),
+                "class": str(observation.get("check") or "live_signal"),
+                "check": str(observation.get("check") or "live_signal"),
+                "parameter": str(observation.get("parameter") or ""),
+                "status": str(observation.get("status") or "OBSERVED"),
+                "proof_status": str(observation.get("proof_status") or "NOT_PROVEN"),
+                "signal_summary": "; ".join(summary_parts),
+            })
+            retained_lead_count += 1
     except Exception as exc:
         retry = memory.record_failure(selected, type(exc).__name__)
         memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
@@ -112,10 +145,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "terminal_recon": [item.get("terminal_recon") for item in scan_result.get("observations", [])][:10],
         "live_validation_status": live_validation.get("status"),
         "live_validation_checks_run": live_requests,
-        "live_validation_results": live_validation.get("results", [])[:10],
+        "live_validation_results": live_validation.get("results", [])[:50],
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
-        "chain_test_execution": "Only independently proven findings may enter evidence-backed chain assessment; AI chain plans are hypotheses, not executed proof.",
+        "retained_leads": len(memory.open_leads(handle)),
+        "new_leads_retained_this_cycle": retained_lead_count,
+        "chain_test_execution": "Low, medium, high, critical, and unrated leads are retained for cross-endpoint chain investigation; plans remain hypotheses until the dependency and combined impact are reproduced.",
         "hackerone_submissions": 0,
     })
     print(

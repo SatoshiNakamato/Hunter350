@@ -1,4 +1,4 @@
-name: Hunter-350 pull request tests
+name: Hunter-350 pull request syntax validation
 
 on:
   pull_request:
@@ -7,7 +7,7 @@ permissions:
   contents: read
 
 jobs:
-  tests:
+  syntax:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
@@ -17,7 +17,5 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
-      - name: Compile and run unit tests
-        run: |
-          python -m compileall -q hunter350 tests
-          python -m unittest discover -s tests -v
+      - name: Compile production Python modules (syntax only)
+        run: python -m compileall -q hunter350

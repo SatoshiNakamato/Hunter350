@@ -12,6 +12,7 @@ from urllib.parse import urlsplit
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_PROGRAMS = 2000
 MAX_FINDINGS = 5000
+MAX_LEADS = 20000
 
 class MemoryError(RuntimeError):
     pass
@@ -45,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -55,6 +56,9 @@ class ResearchMemory:
                 or not isinstance(state.get("findings"), dict)
                 or not isinstance(state.get("runs"), list)):
             raise MemoryError("Research memory schema is invalid; refusing to overwrite it.")
+        state.setdefault("leads", {})
+        if not isinstance(state["leads"], dict):
+            raise MemoryError("Research lead ledger is invalid; refusing to overwrite it.")
         return state
 
     def storage_status(self) -> dict:
@@ -175,6 +179,59 @@ class ResearchMemory:
                              key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
             self.state["findings"] = dict(ordered[:MAX_FINDINGS])
         return result
+
+
+    def record_lead(self, lead: dict) -> dict:
+        """Retain a credible, unproven signal for cross-run investigation and chaining.
+
+        Only metadata is persisted: no response bodies, credentials, secrets, or PoCs.
+        A lead is never promoted to a reportable finding by this ledger.
+        """
+        program = str(lead.get("program") or "").strip()
+        target = str(lead.get("target") or "").strip()
+        kind = str(lead.get("class") or lead.get("check") or "unknown").strip().lower()
+        if not program or not target or not kind:
+            raise MemoryError("Lead program, target, and class are required.")
+        target_key = _target_key(target)
+        material = "\n".join((program.lower(), target_key, kind,
+                                 str(lead.get("parameter") or "").lower()))
+        key = hashlib.sha256(material.encode("utf-8")).hexdigest()
+        now = _now()
+        row = self.state["leads"].get(key)
+        if row:
+            row["last_seen"] = now
+            row["seen_count"] = int(row.get("seen_count", 1)) + 1
+            row["latest_status"] = str(lead.get("status") or "OBSERVED")[:80]
+            row["proof_status"] = str(lead.get("proof_status") or "NOT_PROVEN")[:40]
+            disposition = "LEAD_UPDATED"
+        else:
+            row = {
+                "fingerprint": key, "program": program[:120], "target_key": target_key,
+                "scope_reference": str(lead.get("scope_reference") or "")[:160],
+                "class": kind[:80], "check": str(lead.get("check") or kind)[:80],
+                "parameter": str(lead.get("parameter") or "")[:80],
+                "latest_status": str(lead.get("status") or "OBSERVED")[:80],
+                "proof_status": str(lead.get("proof_status") or "NOT_PROVEN")[:40],
+                "signal_summary": str(lead.get("signal_summary") or "")[:500],
+                "first_seen": now, "last_seen": now, "seen_count": 1,
+                "investigation_status": "RETAINED_FOR_FOLLOW_UP",
+            }
+            self.state["leads"][key] = row
+            disposition = "LEAD_RETAINED"
+        if len(self.state["leads"]) > MAX_LEADS:
+            ordered = sorted(self.state["leads"].items(),
+                             key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
+            self.state["leads"] = dict(ordered[:MAX_LEADS])
+        return {"disposition": disposition, "fingerprint": key,
+                "seen_count": row["seen_count"]}
+
+    def open_leads(self, program: str | None = None) -> list[dict]:
+        """Return retained leads for correlation; never treats them as confirmed bugs."""
+        rows = list(self.state["leads"].values())
+        if program:
+            rows = [row for row in rows if row.get("program") == program]
+        return [dict(row) for row in rows
+                if row.get("investigation_status") != "CLOSED_FALSE_POSITIVE"]
 
     def record_run(self, status: str, details: dict | None = None):
         self.state["runs"].append({"at": _now(), "status": str(status)[:80],
