@@ -65,13 +65,21 @@ class ResearchMemory:
         mount_active = data_root.is_mount() if requires_mount else None
         parent_exists = parent.exists()
         writable = parent_exists and os.access(parent, os.W_OK)
+        if requires_mount:
+            ready = bool(parent_exists and writable and mount_active)
+        else:
+            # GitHub Actions may restore an empty cache; save() creates missing parents.
+            ancestor = parent
+            while not ancestor.exists() and ancestor != ancestor.parent:
+                ancestor = ancestor.parent
+            ready = bool(ancestor.exists() and os.access(ancestor, os.W_OK))
         return {
             "path": str(self.path),
             "parent_exists": parent_exists,
             "writable": writable,
             "requires_data_mount": requires_mount,
             "data_mount_active": mount_active,
-            "ready": bool(parent_exists and writable and (not requires_mount or mount_active)),
+            "ready": ready,
         }
 
     def save(self):
