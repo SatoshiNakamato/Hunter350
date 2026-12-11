@@ -6,6 +6,7 @@ claim alone is insufficient for fixture-only vulnerability classes.
 from __future__ import annotations
 
 from typing import Any
+from urllib.parse import urlsplit
 
 # Required typed observations are deliberately class-specific. These records must
 # be emitted by an owned fixture adapter or supplied from a reproducible capture.
@@ -294,6 +295,29 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
                                or any(type(code) is not int or code < 100 or code > 599
                                       for code in proof[field])):
             invalid.append(field + ":must_contain_two_http_statuses")
+    kind_name = str(kind or "").strip().lower()
+    if kind_name in {"authorization", "idor"}:
+        for field in ("account_a_statuses", "account_b_owner_statuses"):
+            statuses = proof.get(field)
+            if isinstance(statuses, list) and any(not 200 <= code < 300 for code in statuses if type(code) is int):
+                invalid.append(field + ":expected_successful_controlled_read")
+    if kind_name == "api_exposure":
+        for field in ("anonymous_statuses", "owner_statuses"):
+            statuses = proof.get(field)
+            if isinstance(statuses, list) and any(not 200 <= code < 300 for code in statuses if type(code) is int):
+                invalid.append(field + ":expected_successful_marker_read")
+    if kind_name in {"sql_injection", "nosql_injection", "injection"}:
+        left, right = proof.get("true_case_sha256"), proof.get("false_case_sha256")
+        if left and right and left == right:
+            invalid.append("true_false_cases_must_differ")
+    if kind_name == "business_logic":
+        left, right = proof.get("precondition_state_sha256"), proof.get("postcondition_state_sha256")
+        if left and right and left == right:
+            invalid.append("state_hashes_must_show_invariant_change")
+    if kind_name == "xss":
+        origin = urlsplit(str(proof.get("execution_origin") or ""))
+        if origin.scheme != "https" or not origin.hostname or origin.path not in {"", "/"}:
+            invalid.append("execution_origin_must_be_https_origin")
     safety_false = []
     for field in (
         "data_extracted", "command_output_collected", "local_file_read",
