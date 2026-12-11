@@ -1,119 +1,74 @@
 # Hunter-350
 
-Hunter-350 discovers public HackerOne bounty programs, retrieves current structured scope, performs bounded low-impact reconnaissance, correlates observations locally, and includes a controlled differential authorization-validation module. It emails findings and PoCs to the researcher. **It never submits reports to HackerOne.**
+Hunter350 discovers eligible public HackerOne bounty programs, monitors program policy and scope, qualifies researcher-collected evidence, correlates validated findings, builds evidence-backed vulnerability chains, and emails PoCs for manual submission. **It never submits reports to HackerOne and never merges Gemini pull requests.**
 
-## Autonomous background operation
+## Background automation
 
-GitHub Actions is the background runner; no phone, Termux session, Voroa worker, or always-open browser is required while scheduled workflows are enabled.
+GitHub Actions is the background runner. No phone, Termux session, Voroa worker, or always-open browser is required while scheduled workflows are enabled.
 
-- Every hour at minute 17 UTC: discover public, open-submission bounty programs and email the digest.
-- Reconnaissance sends one unauthenticated HTTPS GET and one CORS OPTIONS preflight per selected URL. It does not crawl, enumerate paths/subdomains, follow redirects, collect response bodies, authenticate, or mutate data.
+- Every hour at minute 17 UTC: discover public, open-submission bounty programs.
+- Every six hours: recheck allowlisted program eligibility and published policy in single-researcher evidence mode.
+- Every Monday at 14:23 UTC: Gemini proposes repository improvements; changes are tested and opened as pull requests for human review.
+- Pull-request tests run without HackerOne, SMTP, Gemini, or target-account secrets.
+- Research memory uses GitHub Actions cache; cache eviction is possible.
+- Failed scheduled/manual runs attempt an operational email alert.
 
-GitHub may delay scheduled workflows, and scheduled Actions can be disabled by GitHub after long periods of repository inactivity. Check the Actions tab for actual run status.
+GitHub may delay scheduled workflows and may disable them after long repository inactivity. Check Actions for actual run status.
 
-## Scope and discovery
+## One HackerOne identity only
 
-- Uses HackerOne's live `/v1/hackers/programs/{handle}/structured_scopes` endpoint.
-- Requires both `eligible_for_submission=true` and `eligible_for_bounty=true`.
-- Enforces exact URL path boundaries; wildcard assets are not expanded or guessed.
-- Skips unsupported asset types and does not infer scope from `open_scope`.
-- Selects public, open-submission bounty programs independently of reward size.
+Use your existing HackerOne account and API token. Do not create another HackerOne account or KYC identity.
 
-## Stage 1 — bounded reconnaissance and cross-run correlation
+The scheduled research coordinator makes **zero requests to target applications**. It does not require a second target account, Account A/B tokens, or a private two-account validation plan. It monitors the exact allowlisted programs and policy status, then waits for researcher-collected evidence.
 
-The local `--scan` command observes eligible URL/domain roots only; the scheduled GitHub Actions workflow does not run this scanner. Missing headers, banners, and CORS posture are low-confidence leads, not confirmed vulnerabilities. The correlation store fingerprints repeat observations across runs and helps suppress repeated noise. It does not infer vulnerability impact from configuration posture.
+A legacy two-target-account authorization validator remains manual/optional only. It is not part of scheduled operation. One account's successful access to its own resource cannot prove cross-account IDOR/BOLA.
 
-## Stage 2 — controlled authorization validation
+## Configuration
 
-`hunter350/validation.py` adds an evidence-limited differential test for cross-account read authorization failures. It is deliberately not an arbitrary exploit runner:
+Repository variables:
+- `HUNTER350_AUTOMATION_APPROVED=true` only after reviewing the program's published policy. This enables program monitoring, not active target testing.
+- `HUNTER350_PROGRAM_ALLOWLIST=exact-program-handle` with the exact approved handle(s).
 
-- The target must match a current HackerOne structured-scope asset eligible for both submission and bounty.
-- The current program policy must be present and must not clearly prohibit automated testing.
-- A private local plan must name the program, exact target URL, scope reference, a synthetic Account-B resource ID, and a unique synthetic marker.
-- Two distinct researcher-controlled test-account tokens are read from environment variables; tokens are never placed in the plan or report.
-- Exactly two HTTPS GET requests are made to the same resource: once as Account A and once as Account B. Redirects are disabled, response size is capped at 64 KiB, and no writes or state changes are attempted.
-- A positive result requires the synthetic marker to be returned to both accounts, with Account B establishing that the resource exists and Account A demonstrating cross-account access.
-- Only status, selected safe headers, body hashes, and marker presence are retained. Response bodies and tokens are not emailed or persisted.
-
-This module currently runs only when explicitly invoked locally with a private validation plan. The scheduled GitHub Actions workflow does **not** run authenticated tests automatically because test-account tokens, synthetic fixtures, and program-specific authorization are not configured. Never put personal or real-user account credentials into GitHub secrets for this purpose.
-
-### Private validation plan
-
-Create a private JSON file outside the repository. Example structure:
-
-```json
-{
-  "program_handle": "your-program",
-  "scope_url": "https://hackerone.com/your-program",
-  "scope_reference": "the-current-structured-scope-reference",
-  "target_url": "https://app.example.com/api/items/{{resource_id_b}}",
-  "resource_id_b": "synthetic-resource-id-created-by-you",
-  "expected_synthetic_marker": "H350-SYNTHETIC-UNIQUE-12345",
-  "account_a_token_env": "H350_ACCOUNT_A_TOKEN",
-  "account_b_token_env": "H350_ACCOUNT_B_TOKEN"
-}
-```
-
-The exact URL must already be in current eligible structured scope. The resource must be created by you under Account B and contain the unique marker. Use only two accounts you control and follow the current program policy. Set the two token environment variables in your private runtime, then run:
-
-```bash
-export H350_ACCOUNT_A_TOKEN='your-account-a-test-token'
-export H350_ACCOUNT_B_TOKEN='your-account-b-test-token'
-python -m hunter350 --validate-plan /private/path/validation-plan.json
-```
-
-Do not commit the plan, tokens, test data, screenshots, or real PoC evidence to this repository.
-
-## Stage 3 — evidence-backed chain reporting
-
-The report validator distinguishes related findings from a demonstrated vulnerability chain.
-
-- Every component must independently pass report validation: current authorized scope, non-destructive testing, reproduction steps, evidence, and demonstrated impact.
-- A chain requires explicit dependency edges between known finding IDs.
-- Every edge must be marked demonstrated and include a concrete dependency description.
-- The case must include separate end-to-end chain evidence and an explicit demonstrated-combined-impact flag.
-- Merely listing related IDs or describing a hypothetical path is rendered as related findings, not a confirmed chain.
-- Combined severity is never automatically escalated.
-
-This is strict report validation and correlation—not yet a general-purpose multi-class exploit-validation engine. Additional safe, program-specific validators and synthetic fixtures remain future development work.
-
-## GitHub setup
-
-Open https://github.com/SatoshiNakamato/Hunter350/settings/secrets/actions
-
-Existing required secrets:
+Existing secrets:
 - `HACKERONE_USERNAME`
 - `HACKERONE_API_TOKEN`
 - `SMTP_HOST`
 - `SMTP_PORT`
 - `SMTP_USER`
 - `SMTP_APP_PASSWORD`
+- `GEMINI_API_KEY`
 
-Optional repository variable: `ALERT_TO`.
+Optional variable: `ALERT_TO`.
 
-## Run manually
+No second HackerOne account or target-account token is required.
 
-Open https://github.com/SatoshiNakamato/Hunter350/actions/workflows/hunter350.yml → Run workflow:
-- `discover`: email the public program list.
-- `test-email`: test SMTP.
+## Evidence qualification
 
-The local `--scan` command is not exposed as a GitHub Actions workflow mode because its posture-only digest is suppressed and it is not a validated vulnerability detector.
+The evidence registry supports authorization, SSRF, injection, XSS, business logic, and authentication/session findings. These classes are not all autonomous active scanners. Evidence must demonstrate a real, reproducible security failure, concrete impact, researcher-controlled data, current scope, and policy permission. A signal or checklist alone is not a vulnerability.
 
-Local commands:
+For single-account research, use only your own account, sessions, resources, synthetic data, and permitted sandbox workflows. Do not attempt to access another user's data. Cross-account authorization findings remain unconfirmed unless an authorized comparison is available.
+
+## Vulnerability chaining and reporting
+
+- Chain dependencies must be explicitly proven, reproducible, and supported by evidence of combined impact.
+- Co-occurrence, shared hosts, and similar fingerprints do not create chain edges.
+- Possible duplicate fingerprints are flagged for human review, not automatically discarded.
+- Impact priority is an internal triage score, not CVSS or a bounty prediction.
+- Consolidated evidence emails are for manual review only. No HackerOne submission is performed.
+
+## Manual commands
 
 ```bash
 python -m hunter350 --discover
 python -m hunter350 --scan --scan-assets 12
-python -m hunter350 --validate-plan /private/path/validation-plan.json
+python -m hunter350 --evidence-package /private/path/evidence-package.json
 python -m hunter350 --test-email
 python -m unittest discover -s tests -v
 ```
 
-## Manual HackerOne submission only
+The legacy `--validate-plan` two-account validator is optional/manual and is not used by the scheduled workflow.
 
-Every report email is for your review. No HackerOne report is created or submitted. Verify current policy/scope, reproduce the PoC yourself, assess the program severity rubric, and submit manually only if the evidence supports it.
-
-## API references
+## References
 
 - HackerOne Hacker API — https://api.hackerone.com/hacker-resources/
-- HackerOne program scope and eligibility — https://docs.hackerone.com/en/articles/8593105-asset-details-and-scoping
+- HackerOne program scope — https://docs.hackerone.com/en/articles/8593105-asset-details-and-scoping

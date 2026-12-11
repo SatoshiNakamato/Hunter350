@@ -21,7 +21,9 @@ MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "impact_gate.py",
     "validation.py", "hackerone.py", "reporting.py", "alerts.py",
-    "findings.py", "correlation.py", "self_maintenance.py",
+    "findings.py", "correlation.py", "research_memory.py", "validators.py",
+    "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
+    "operations.py", "policy.py", "self_maintenance.py",
 }
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
@@ -90,6 +92,7 @@ Return ONLY JSON in this exact shape:
 
 Rules:
 - Do not change or weaken authorization, scope checks, impact gates, report gates, rate limits, or safety restrictions.
+- Do not modify protected research memory, validator, vulnerability chaining, evidence pipeline, or autonomous orchestration modules.
 - Do not add arbitrary scanning, subdomain/path enumeration, credential attacks, brute force, destructive actions, unauthorized access, or automatic HackerOne submissions.
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use only researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, README, or existing tests.

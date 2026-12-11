@@ -19,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .alerts import send_detailed_report
 from .hackerone import discover_programs, fetch_structured_scopes
 from .scope import scope_asset_from_api, url_is_in_scope
+from .policy import automation_policy_status
 
 MAX_BODY = 65536
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,80}$")
@@ -54,6 +55,8 @@ def load_plan(path: str) -> dict:
             raise ValidationError(f"Invalid environment variable name: {key}")
     if plan["account_a_token_env"] == plan["account_b_token_env"]:
         raise ValidationError("Account A and B must use separate token environment variables.")
+    if plan.get("accounts_are_distinct_researcher_owned") is not True:
+        raise ValidationError("Plan must explicitly confirm two distinct researcher-owned test accounts.")
     if "{{resource_id_b}}" not in plan["target_url"]:
         raise ValidationError("target_url must contain the literal {{resource_id_b}} placeholder.")
     return plan
@@ -103,38 +106,49 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str) -> dic
     parsed = urlparse(url)
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
-    result_a = _request_once(url, token_a)
-    result_b = _request_once(url, token_b)
-    result_a["marker_present"] = marker in result_a.pop("_body")
-    result_b["marker_present"] = marker in result_b.pop("_body")
-    confirmed = (
-        200 <= result_b["status"] < 300
-        and result_b["marker_present"]
-        and 200 <= result_a["status"] < 300
-        and result_a["marker_present"]
+    pairs = []
+    for _ in range(2):
+        result_a = _request_once(url, token_a)
+        result_b = _request_once(url, token_b)
+        result_a["marker_present"] = marker in result_a.pop("_body")
+        result_b["marker_present"] = marker in result_b.pop("_body")
+        pairs.append((result_a, result_b))
+    confirmed = all(
+        200 <= a["status"] < 300 and a["marker_present"]
+        and 200 <= b["status"] < 300 and b["marker_present"]
+        for a, b in pairs
     )
     return {
         "status": "CONFIRMED_CROSS_ACCOUNT_READ" if confirmed else "NOT_CONFIRMED",
-        "account_a": result_a,
-        "account_b": result_b,
+        "account_a": pairs[-1][0],
+        "account_b": pairs[-1][1],
+        "repeated_pairs": [{"account_a": a, "account_b": b} for a, b in pairs],
         "marker": marker,
         "method": "GET",
-        "request_count": 2,
+        "request_count": 4,
+        "reproducible": confirmed,
         "response_bodies_retained": False,
     }
 
 
 def run_validation_plan(path: str) -> int:
-    plan = load_plan(path)
+    return run_validation_plan_data(load_plan(path))
+
+
+def run_validation_plan_data(plan: dict) -> int:
+    if not isinstance(plan, dict):
+        raise ValidationError("Validation plan must be a JSON object.")
     programs = discover_programs(max_pages=10, page_size=100)
     program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
     if not program:
         raise ValidationError("Program is not currently public, open for submissions, and bounty-eligible.")
     if not program.get("policy", "").strip():
         raise ValidationError("Current program policy is missing; no target contacted.")
-    from .engine import _automation_prohibited
-    if _automation_prohibited(program["policy"]):
-        raise ValidationError("Program policy appears to prohibit automated testing; no target contacted.")
+    policy_status = automation_policy_status(program["policy"])
+    if policy_status in ("POLICY_MISSING", "AUTOMATION_PROHIBITED"):
+        raise ValidationError("Program policy does not permit automated testing; no target contacted.")
+    if policy_status == "PRIOR_APPROVAL_REQUIRED" and os.getenv("HUNTER350_PRIOR_APPROVAL_CONFIRMED", "").strip().lower() != "true":
+        raise ValidationError("Program requires prior approval; no target contacted.")
 
     target = plan["target_url"].replace(
         "{{resource_id_b}}", quote(plan["resource_id_b"], safe="")
@@ -153,44 +167,57 @@ def run_validation_plan(path: str) -> int:
     token_b = os.getenv(plan["account_b_token_env"], "")
     result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"])
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
-    report = [
-        "# Hunter-350 — Controlled authorization validation",
-        "",
-        f"Program: {program['name']} ({program['url']})",
-        f"Target: {target}",
-        f"Scope reference: {plan['scope_reference']}",
-        "Method: GET only; exactly two requests; redirects disabled.",
-        "Accounts: two researcher-controlled test accounts; synthetic test resource only.",
-        f"Result: {result['status']}",
-        "",
-        "## Evidence",
-        f"- Account B response: HTTP {result['account_b']['status']}; synthetic marker present: {result['account_b']['marker_present']}.",
-        f"- Account A response: HTTP {result['account_a']['status']}; synthetic marker present: {result['account_a']['marker_present']}.",
-        f"- Synthetic marker: {plan['expected_synthetic_marker']}",
-        f"- Account A body SHA-256: {result['account_a']['body_sha256']}",
-        f"- Account B body SHA-256: {result['account_b']['body_sha256']}",
-        "- Response bodies were inspected in memory only and were not retained or emailed.",
-        "",
-        "## PoC steps",
-        "1. Create two accounts controlled by the researcher in accordance with the program policy.",
-        "2. Create a synthetic resource under Account B containing the unique marker shown above.",
-        "3. Send the same read-only GET for that resource using Account B's token; verify the marker is returned.",
-        "4. Send the identical GET using Account A's token; verify whether the same marker is returned.",
-        "5. Recheck the result manually and preserve only redacted evidence.",
-        "",
-        "## Impact and confidence",
-        ("Account A received the synthetic Account B marker despite using a distinct account token. "
-         "This is evidence of a cross-account read authorization failure on the tested resource."
-         if confirmed else
-         "The controlled comparison did not demonstrate cross-account access. Do not report this as a confirmed vulnerability."),
-        "This result applies only to the tested endpoint, resource, and account pair; it does not establish broader access or severity.",
-        "",
-        "## Safety and submission",
-        "No writes, deletes, state changes, brute force, crawling, or real-user data access were performed.",
-        "No report was submitted to HackerOne. This email is for researcher review and manual submission only.",
-    ]
-    send_detailed_report("\n".join(report),
-        subject=("[Hunter-350] VALIDATED controlled authorization issue — manual review"
-                 if confirmed else "[Hunter-350] Authorization check inconclusive — manual review"))
-    print(f"Validation finished: {result['status']}; email sent; no HackerOne submission.")
+    package = {
+        "packages": [{
+            "id": f"{program['handle']}:{plan['scope_reference']}:authorization:{result['account_a']['body_sha256'][:12]}",
+            "title": "Cross-account access to a researcher-controlled synthetic resource",
+            "program": program["handle"],
+            "target": target,
+            "root_cause": "cross-account-object-authorization",
+            "validator": "authorization",
+            "impact_type": "sensitive_data_exposure",
+            "evidence": {
+                "scope_confirmed": True,
+                "policy_allows_test": True,
+                "reproducible": result["reproducible"],
+                "actual_security_failure": confirmed,
+                "demonstrated_impact": confirmed,
+                "researcher_controlled_data": True,
+                "alternative_explanations_checked": result["reproducible"],
+                "evidence_artifact": (
+                    f"4 controlled GET requests; marker={plan['expected_synthetic_marker']}; "
+                    f"account-A-sha256={result['account_a']['body_sha256']}; "
+                    f"account-B-sha256={result['account_b']['body_sha256']}; "
+                    f"A-status={result['account_a']['status']}; "
+                    f"B-status={result['account_b']['status']}; "
+                    f"A-marker={result['account_a']['marker_present']}; "
+                    f"B-marker={result['account_b']['marker_present']}"
+                ),
+                "impact_statement": (
+                    "A distinct researcher-controlled Account A repeatedly retrieved a unique synthetic marker "
+                    "belonging to Account B, demonstrating cross-account disclosure on this resource."
+                    if confirmed else
+                    "The repeated controlled comparison did not demonstrate cross-account access."
+                ),
+                "reproduction_steps": (
+                    "1. Create a synthetic resource under researcher-controlled Account B. "
+                    "2. Confirm the unique marker using Account B. "
+                    "3. Request the same exact resource twice using distinct researcher-controlled Account A. "
+                    "4. Compare status and marker presence across both repeated pairs."
+                ),
+            },
+            "class_proof": {
+                "cross_account_boundary_failure": confirmed,
+                "owner_resource_marker_verified": result["account_b"]["marker_present"],
+                "synthetic_resource": True,
+            },
+        }],
+        "dependencies": [],
+    }
+    from .evidence_pipeline import process_evidence_package
+    with __import__("tempfile").NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+        json.dump(package, handle)
+        handle.flush()
+        process_evidence_package(handle.name)
+    print(f"Validation finished: {result['status']}; evidence pipeline processed; no HackerOne submission.")
     return 0
