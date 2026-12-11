@@ -55,7 +55,10 @@ def rank_due_programs(programs: list[dict], memory_state: dict) -> list[dict]:
         handle = str(program.get("handle") or "")
         previous = known.get(handle, {}) if isinstance(known.get(handle), dict) else {}
         checked = str(previous.get("last_checked") or "")
-        failures = max(0, int(previous.get("failure_attempts", 0) or 0))
+        try:
+            failures = max(0, int(previous.get("failure_attempts", 0) or 0))
+        except (TypeError, ValueError):
+            failures = 0
         return (bool(checked), checked, failures, handle.casefold())
 
     return sorted((row for row in programs if isinstance(row, dict)), key=key)
