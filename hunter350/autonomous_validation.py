@@ -401,7 +401,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 2c. Server-side template arithmetic canary. One inert expression is
         # sent only to an observed parameter; no file, object, environment,
         # or command access is attempted.
-        if endpoint["query_parameter_names"] and requests < MAX_REQUESTS:
+        if endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 expression, expected = "{{713*719}}", "512647"
@@ -428,7 +428,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         redirect_params = [p for p in endpoint["query_parameter_names"]
                            if p.lower() in REDIRECT_PARAMS][:1]
         for param in redirect_params:
-            if requests >= MAX_REQUESTS or not permitted(endpoint):
+            if requests >= request_limit or not permitted(endpoint):
                 break
             parsed = urlsplit(url)
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
@@ -450,7 +450,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
-        if ("graphql" in path or path.endswith("/gql")) and requests < MAX_REQUESTS and permitted(endpoint):
+        if ("graphql" in path or path.endswith("/gql")) and requests < request_limit and permitted(endpoint):
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
             observed = _request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
@@ -488,7 +488,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     # Execute one bounded SSRF chain attempt after both components have been
     # independently observed: in-scope fetcher -> in-scope open redirect -> owned callback.
-    if (not ssrf_fixture_attempted and requests + 4 <= MAX_REQUESTS and ssrf_candidates):
+    if (not ssrf_fixture_attempted and requests + 4 <= request_limit and ssrf_candidates):
         fetcher = ssrf_candidates[0]
         if permitted(fetcher):
             redirector = next((item for item in redirector_candidates
