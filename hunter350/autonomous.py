@@ -77,16 +77,19 @@ def run_autonomous_hunt() -> int:
         # Active validation queue remains gated by explicit permission for automated testing.
         validation_queue = build_validation_queue(selected, scan_result, ai_result)
     except Exception as exc:
-        memory.record_program(selected, f"RESEARCH_ERROR_{type(exc).__name__}", 0)
-        memory.record_run("PROGRAM_RESEARCH_ERROR", {
+        retry = memory.record_failure(selected, type(exc).__name__)
+        memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
             "sequence_number": sequence_number,
             "selected_program": selected.get("handle"),
             "error_type": type(exc).__name__,
+            "failure_attempts": retry["failure_attempts"],
+            "retry_after_minutes": retry["retry_after_minutes"],
             "target_requests": 0,
         })
         print(
-            f"Research cycle failed for program {sequence_number}/{len(programs)} "
-            f"@{selected.get('handle')}: {type(exc).__name__}; no email sent."
+            f"Research failed for program {sequence_number}/{len(programs)} "
+            f"@{selected.get('handle')}: {type(exc).__name__}; retry scheduled in "
+            f"{retry['retry_after_minutes']} minutes; no email sent."
         )
         return 0
 
