@@ -173,12 +173,20 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         "surface_manifest": {**manifest, "endpoints": filtered},
                     })
             if adaptive_browser_observations:
-                adaptive_browser_result = run_browser_recon(
-                    selected,
-                    {"status": "ADAPTIVE_XSS_REASSESSMENT", "scanned": [],
-                     "observations": adaptive_browser_observations},
-                    max_pages=1,
-                )
+                try:
+                    adaptive_browser_result = run_browser_recon(
+                        selected,
+                        {"status": "ADAPTIVE_XSS_REASSESSMENT", "scanned": [],
+                         "observations": adaptive_browser_observations},
+                        max_pages=1,
+                    )
+                except Exception as browser_exc:
+                    adaptive_browser_result = {
+                        "status": "BROWSER_ERROR", "error_type": type(browser_exc).__name__,
+                        "pages_rendered": 0, "endpoints_discovered": 0,
+                        "pages": [], "xss_proof_packages": 0,
+                        "allowed_requests": 0, "blocked_requests": 0,
+                    }
                 for page_result in adaptive_browser_result.get("pages", []):
                     if not isinstance(page_result, dict):
                         continue
