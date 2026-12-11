@@ -167,7 +167,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
     return None
 
-def _run_owned_ssrf_fixture(program: dict, endpoint: dict) -> dict | None:
+def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: dict | None = None) -> dict | None:
     callback = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
     verifier = os.getenv("H350_SSRF_VERIFIER_URL_TEMPLATE", "").strip()
     if not callback or not verifier:
@@ -187,6 +187,12 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict) -> dict | None:
         "verifier_url_template": verifier,
         "researcher_owns_callback_endpoint": True,
     }
+    if redirector_endpoint:
+        redirect_param = str(redirector_endpoint["parameter"])
+        plan["redirector_scope_reference"] = redirector_endpoint["scope_reference"]
+        plan["redirector_url_template"] = (
+            redirector_endpoint["url"] + "?" + quote(redirect_param, safe="") + "={{callback_url}}"
+        )
     try:
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
             json.dump(plan, handle)
@@ -357,25 +363,44 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                                      "BLOCKED_FIXTURE_TEMPLATE"}:
                         auth_fixture_attempted = True
                         requests += 4
-        # 6. SSRF callback fixture is attempted only when researcher-owned callback
-        # and verifier endpoints are configured and an SSRF-like parameter exists.
-        if (not ssrf_fixture_attempted and requests + 4 <= MAX_REQUESTS
-                and any(p.lower() in SSRF_PARAMS for p in endpoint["query_parameter_names"])
-                and permitted(endpoint)):
-            ssrf_result = _run_owned_ssrf_fixture(program, endpoint)
-            if ssrf_result:
-                ssrf_fixture_attempted = True
-                requests += 4  # one target request and at most three verifier polls
-                results.append({"url": url, "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
+        if any(p.lower() in SSRF_PARAMS for p in endpoint["query_parameter_names"]):
+            ssrf_candidates.append(endpoint)
 
         time.sleep(pause)
+
+    # Execute one bounded SSRF chain attempt after both components have been
+    # independently observed: in-scope fetcher -> in-scope open redirect -> owned callback.
+    if (not ssrf_fixture_attempted and requests + 4 <= MAX_REQUESTS and ssrf_candidates):
+        fetcher = ssrf_candidates[0]
+        if permitted(fetcher):
+            redirector = next((item for item in redirector_candidates
+                               if item["url"] != fetcher["url"]
+                               and any(p.lower() in REDIRECT_PARAMS for p in
+                                       next((row["query_parameter_names"] for row in endpoints
+                                             if row["url"] == item["url"]), []))), None)
+            if redirector:
+                redirector_row = next(row for row in endpoints if row["url"] == redirector["url"])
+                redirector = {**redirector, "parameter": redirector["parameter"]}
+                if permitted(redirector_row):
+                    ssrf_result = _run_owned_ssrf_fixture(program, fetcher, redirector)
+                    if ssrf_result:
+                        ssrf_fixture_attempted = True
+                        requests += 4
+                        results.append({"url": fetcher["url"], "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
+                                        "redirector": redirector["url"], **ssrf_result})
+            else:
+                ssrf_result = _run_owned_ssrf_fixture(program, fetcher)
+                if ssrf_result:
+                    ssrf_fixture_attempted = True
+                    requests += 4
+                    results.append({"url": fetcher["url"], "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
 
     return {
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
         "checks_run": requests, "results": results[:MAX_REQUESTS],
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "open_redirect_canary",
-                     "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf"],
+                     "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
         "limitations": {
             "injection": "No destructive or data-extracting injection payloads are sent; use a controlled fixture for deeper proof.",
             "xss": "Reflection is detected, but script execution is not attempted against live users.",
