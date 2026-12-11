@@ -94,7 +94,7 @@ class MultiProviderAnalysisTests(unittest.TestCase):
         ]) as request:
             result = analyze_surface(self.sample(), api_key="gemini-test", groq_api_key="groq-test")
         self.assertEqual(result["provider"], "groq")
-        self.assertEqual(result["provider_attempts"], {"groq": 1})
+        self.assertEqual(result["provider_attempts"], {"gemini": 2, "groq": 1})
         self.assertEqual(request.call_count, 3)
         self.assertEqual(sleep.call_count, 1)
 
