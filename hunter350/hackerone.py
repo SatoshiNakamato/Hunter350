@@ -142,7 +142,7 @@ def format_digest(programs: list[dict]) -> str:
         "HUNTER-350 — HACKERONE PROGRAM DISCOVERY",
         "",
         f"Open public bounty programs found: {len(programs)}",
-        "Sorted by published minimum bounty where the API exposes it.",
+        "Program list is alphabetical; automated program selection is random and independent of bounty size.",
         "A missing minimum means NOT DISCLOSED, not zero.",
         "",
         "DISCOVERY ONLY: no target was scanned, no account was accessed, and no report was submitted.",
