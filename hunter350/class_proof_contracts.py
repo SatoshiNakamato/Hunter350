@@ -93,6 +93,7 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
     "xss": {
         "fixture_id": (str,), "execution_origin": (str,),
         "unique_dom_canary_executed": (bool,), "isolated_context": (bool,),
+        "controlled_template_context_proof": (bool,),
         "cookies_or_storage_accessed": (bool,),
     },
     "file_handling": {
@@ -189,7 +190,7 @@ MUST_TRUE = {
     "xxe": ("unique_callback_verified", "external_entity_resolution"),
     "path_traversal": ("synthetic_boundary_crossing",),
     "dom_xss": ("unique_dom_canary_executed", "isolated_context"),
-    "xss": ("unique_dom_canary_executed", "isolated_context"),
+    "xss": ("unique_dom_canary_executed", "isolated_context", "controlled_template_context_proof"),
     "file_handling": ("boundary_failure_reproduced", "researcher_created_file"),
     "business_logic": ("invariant_violation", "reset_verified"),
     "race_condition": ("invariant_violation", "reset_verified"),
