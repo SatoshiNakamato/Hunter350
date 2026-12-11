@@ -155,9 +155,11 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
         result["surface_manifest"] = discover_surface(
             url, asset, max_scripts=3, max_endpoints=50, delay=delay
         )
+        from .terminal import run_terminal_recon
+        result["terminal_recon"] = run_terminal_recon(url, asset)
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
-            "asset_type": asset.asset_type, "max_severity": asset.max_severity,
+            "asset_type": asset.asset_type, "asset_identifier": asset.identifier,\n            "max_severity": asset.max_severity,
             "scope_instruction": asset.instruction[:1000]})
         results.append(result)
         if index + 1 < len(assets):
