@@ -7,8 +7,8 @@ PROHIBITED = (
     r"automated (?:scanning|testing|tools).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}automated (?:scanning|testing|tools)",
     r"do not use automated (?:scanners|tools)",
-    r"\\bmanual(?:ly)?\\s+(?:security )?testing\\s+only\\b",
-    r"\\bmanual\\s+validation\\s+only\\b",
+    r"\bmanual(?:ly)?\s+(?:security )?testing\s+only\b",
+    r"\bmanual\s+validation\s+only\b",
 )
 PRIOR_APPROVAL = (
     r"prior (?:written )?approval.{0,120}(?:automated|security testing|scanning)",
