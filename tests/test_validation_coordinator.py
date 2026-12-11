@@ -14,7 +14,7 @@ class ValidationCoordinatorTests(unittest.TestCase):
                 load_batch(raw)
 
     def test_rejects_unsupported_validator_instead_of_claiming_it_ran(self):
-        raw = json.dumps({"plans": [{"type": "ssrf", "plan": {}}]})
+        raw = json.dumps({"plans": [{"type": "injection", "plan": {}}]})
         with self.assertRaises(BatchConfigurationError):
             load_batch(raw)
 
