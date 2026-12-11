@@ -1,0 +1,46 @@
+name: Hunter350 Gemini self-maintenance
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: "23 14 * * 1"
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: hunter350-self-maintenance
+  cancel-in-progress: false
+
+jobs:
+  maintain:
+    if: ${{ github.repository == 'SatoshiNakamato/Hunter350' && github.ref == 'refs/heads/main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    steps:
+      - name: Check out main
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Verify baseline tests
+        run: |
+          python -m compileall -q hunter350 tests
+          python -m unittest discover -s tests -v
+      - name: Generate constrained proposal
+        env:
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_MODEL: gemini-3.8-flash
+        run: python hunter350/self_maintenance.py propose
+      - name: Validate proposal without credentials
+        run: python hunter350/self_maintenance.py validate
+      - name: Publish proposal branch and pull request
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GITHUB_REPOSITORY: ${{ github.repository }}
+          GITHUB_RUN_ID: ${{ github.run_id }}
+        run: python hunter350/self_maintenance.py publish
