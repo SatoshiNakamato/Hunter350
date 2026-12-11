@@ -477,6 +477,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
+        "class_coverage": coverage_catalog(),
         "limitations": {
             "injection": "SQL syntax canary is signal-only. SQLi, NoSQLi and command-injection proof require isolated class-specific fixtures.",
             "dom_xss": "No DOM execution proof adapter is enabled; isolated browser fixture required.",
