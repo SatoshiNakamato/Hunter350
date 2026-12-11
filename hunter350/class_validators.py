@@ -1,0 +1,149 @@
+"""A-Z vulnerability-class coverage and evidence qualification.
+
+This registry is deliberately conservative: a detector, AI hypothesis, HTTP error,
+or reflected marker is not proof. Classes without a safe, class-specific live adapter
+are explicitly fixture-required or research-only until their evidence contract passes.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+from typing import Any
+
+
+@dataclass(frozen=True)
+class ClassSpec:
+    adapter: str | None
+    mode: str
+    evidence: tuple[str, ...]
+    forbidden: tuple[str, ...] = ()
+
+
+# Coverage describes what the worker can actually validate today, not every bug it
+# can imagine. "fixture" means a researcher-owned isolated app/account is required.
+CLASS_SPECS: dict[str, ClassSpec] = {
+    "authorization": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+        ("owner_allowed", "second_owned_account_denied_or_proven_exposure", "synthetic_marker_match")),
+    "authentication": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+        ("authenticated_control", "anonymous_control", "session_boundary_reproduced")),
+    "api_exposure": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+        ("synthetic_resource", "unauthorized_control", "sensitive_field_exposure")),
+    "ssrf": ClassSpec("owned_callback_ssrf", "owned_callback",
+        ("unique_callback_observed", "callback_token_match", "scope_rechecked"),
+        ("private_network_probe", "metadata_probe")),
+    "open_redirect": ClassSpec("open_redirect_canary", "bounded_live_signal",
+        ("response_location_matches_reserved_destination", "redirect_not_followed")),
+    "cors": ClassSpec("cors_preflight", "bounded_live_signal",
+        ("origin_behavior_recorded", "credentials_behavior_recorded", "browser_read_proof")),
+    "graphql": ClassSpec("graphql_read_only", "bounded_live_signal",
+        ("read_only_typename_response",)),
+    "injection": ClassSpec("sql_syntax_error_canary", "signal_only",
+        ("controlled_fixture_differential", "reproducible_backend_interpretation")),
+    "sql_injection": ClassSpec(None, "owned_fixture",
+        ("controlled_fixture_differential", "reproducible_query_effect", "no_data_extraction")),
+    "nosql_injection": ClassSpec(None, "owned_fixture",
+        ("controlled_fixture_differential", "reproducible_query_effect", "synthetic_records_only")),
+    "command_injection": ClassSpec(None, "owned_fixture",
+        ("fixed_non_sensitive_command_marker", "out_of_band_fixture_confirmation"),
+        ("shell_expansion_on_live_target", "command_output_exfiltration")),
+    "template_injection": ClassSpec("template_expression_canary", "signal_only",
+        ("inert_expression_evaluated", "controlled_template_context_proof")),
+    "xss": ClassSpec("reflected_input_canary", "signal_only",
+        ("browser_execution_in_isolated_context", "unique_dom_canary_executed")),
+    "dom_xss": ClassSpec(None, "owned_browser_fixture",
+        ("source_to_sink_trace", "unique_dom_canary_executed", "isolated_context")),
+    "xxe": ClassSpec(None, "owned_fixture",
+        ("synthetic_entity_resolution_proof", "controlled_callback_match"),
+        ("local_file_read", "internal_network_access")),
+    "path_traversal": ClassSpec(None, "owned_fixture",
+        ("synthetic_file_boundary_crossing", "expected_canary_match")),
+    "file_handling": ClassSpec(None, "owned_fixture",
+        ("researcher_file_upload", "isolated_retrieval_or_processing", "content_boundary_verified")),
+    "business_logic": ClassSpec(None, "owned_fixture",
+        ("precondition_snapshot", "invariant_violation", "postcondition_snapshot", "reproducible_reset")),
+    "race_condition": ClassSpec(None, "owned_fixture",
+        ("controlled_concurrent_fixture", "invariant_violation", "repeatable_run")),
+    "cache_poisoning": ClassSpec(None, "owned_fixture",
+        ("unique_cache_key", "cross_request_cache_effect", "controlled_victim_context")),
+    "cache_deception": ClassSpec(None, "owned_fixture",
+        ("private_synthetic_resource", "cache_retrieval_proof", "controlled_cache")),
+    "request_smuggling": ClassSpec(None, "isolated_protocol_fixture",
+        ("front_back_parser_disagreement", "isolated_fixture_confirmation")),
+    "http_host_header": ClassSpec(None, "owned_fixture",
+        ("host_input_reaches_security_sensitive_url", "controlled_effect")),
+    "jwt": ClassSpec(None, "owned_fixture",
+        ("token_validation_boundary", "signature_or_claim_failure_reproduced"),
+        ("forged_token_against_live_accounts",)),
+    "oauth": ClassSpec(None, "owned_fixture",
+        ("researcher_owned_client_and_accounts", "redirect_or_state_boundary_reproduced")),
+    "websocket": ClassSpec(None, "owned_fixture",
+        ("handshake_scope_verified", "message_authorization_boundary_reproduced")),
+    "idor": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+        ("two_researcher_owned_accounts", "synthetic_object_marker", "cross_account_result")),
+    "privilege_escalation": ClassSpec(None, "owned_fixture",
+        ("two_owned_roles", "role_boundary_violation", "synthetic_resource_only")),
+    "information_disclosure": ClassSpec(None, "owned_fixture",
+        ("synthetic_secret_canary", "unauthorized_boundary", "response_provenance")),
+    "prototype_pollution": ClassSpec(None, "owned_fixture",
+        ("isolated_runtime_pollution_marker", "security_relevant_gadget_effect")),
+    "deserialization": ClassSpec(None, "owned_fixture",
+        ("inert_serialization_marker", "controlled_type_confusion_effect")),
+    "clickjacking": ClassSpec(None, "bounded_live_signal",
+        ("framing_policy_observed", "sensitive_action_context_verified")),
+    "csrf": ClassSpec(None, "owned_browser_fixture",
+        ("researcher_owned_session", "cross_origin_request_reproduced", "state_change_confined_to_fixture")),
+    "ssrf_open_redirect_chain": ClassSpec("ssrf_open_redirect_chain", "owned_callback",
+        ("redirect_dependency_proven", "unique_callback_observed", "combined_impact_reproduced")),
+}
+
+
+def coverage_catalog() -> dict[str, dict[str, Any]]:
+    """Return machine-readable current support without overstating proof."""
+    return {
+        name: {
+            "adapter": spec.adapter,
+            "mode": spec.mode,
+            "status": (
+                "AUTOMATED_SIGNAL_ONLY" if spec.mode == "signal_only"
+                else "AUTOMATED_BOUNDED_CHECK" if spec.mode == "bounded_live_signal"
+                else "AUTOMATED_OWNED_FIXTURE" if spec.adapter
+                else "NOT_YET_AUTOMATED_FIXTURE_REQUIRED"
+            ),
+            "required_evidence": list(spec.evidence),
+            "prohibited_evidence_methods": list(spec.forbidden),
+        }
+        for name, spec in CLASS_SPECS.items()
+    }
+
+
+def qualify_class_evidence(vulnerability_class: str, evidence: dict) -> dict:
+    """Fail-closed evidence gate; caller must supply independently captured artifacts."""
+    kind = str(vulnerability_class or "").strip().lower()
+    spec = CLASS_SPECS.get(kind)
+    if not spec or not isinstance(evidence, dict):
+        return {"qualified": False, "status": "UNKNOWN_CLASS_OR_INVALID_EVIDENCE"}
+    if any(evidence.get(flag) is True for flag in spec.forbidden):
+        return {"qualified": False, "status": "PROHIBITED_METHOD_REJECTED"}
+    missing = [field for field in spec.evidence if evidence.get(field) is not True]
+    if missing:
+        return {"qualified": False, "status": "INSUFFICIENT_EVIDENCE", "missing": missing}
+    # Evidence qualification never overrides current scope/policy checks.
+    if evidence.get("scope_rechecked") is not True:
+        return {"qualified": False, "status": "CURRENT_SCOPE_RECHECK_REQUIRED",
+                "missing": ["scope_rechecked"]}
+    if evidence.get("program_authorized") is not True:
+        return {"qualified": False, "status": "PROGRAM_AUTHORIZATION_REQUIRED",
+                "missing": ["program_authorized"]}
+    if evidence.get("researcher_owned_test_data") is not True:
+        return {"qualified": False, "status": "RESEARCHER_OWNED_DATA_REQUIRED",
+                "missing": ["researcher_owned_test_data"]}
+    if evidence.get("reproducible") is not True:
+        return {"qualified": False, "status": "REPRODUCIBILITY_REQUIRED",
+                "missing": ["reproducible"]}
+    artifact = str(evidence.get("evidence_artifact") or "").strip()
+    impact = str(evidence.get("impact_statement") or "").strip()
+    if not artifact or not impact:
+        return {"qualified": False, "status": "ARTIFACT_AND_IMPACT_REQUIRED",
+                "missing": ["evidence_artifact", "impact_statement"]}
+    return {"qualified": True, "status": "EVIDENCE_CONTRACT_PASSED",
+            "class": kind, "evidence_artifact": artifact[:500],
+            "impact_statement": impact[:1000]}
