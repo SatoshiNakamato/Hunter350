@@ -1,4 +1,4 @@
-"""Bounded dispatcher for explicitly configured, researcher-owned live validators.
+""""Bounded dispatcher for explicitly configured, researcher-owned live validators.
 
 Only explicitly configured, evidence-gated validators can be dispatched. Gemini output
 never supplies a plan. Every validator re-fetches current program policy/scope.
@@ -85,7 +85,18 @@ def run_validation_batch(raw: str) -> dict[str, Any]:
 
 
 def run_validation_batch_from_env() -> int:
+    """Run optional fixture-backed validators, or cleanly skip when unconfigured.
+
+    The normal discovery/recon/Gemini research workflow does not depend on this
+    optional secret. Missing researcher-owned fixtures are not a hunt failure.
+    """
     raw = os.getenv("HUNTER350_VALIDATION_BATCH_JSON", "")
+    if not raw.strip():
+        print(
+            "Optional live-validation adapters skipped: no validation plans configured. "
+            "Autonomous HackerOne discovery and scoped research are unaffected."
+        )
+        return 0
     result = run_validation_batch(raw)
     print(
         "Validation batch finished: "
