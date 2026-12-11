@@ -11,7 +11,7 @@ from .autonomous import run_autonomous_hunt
 
 
 def _interval_seconds() -> int:
-    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "3600")
+    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "60")
     try:
         value = int(raw)
     except (TypeError, ValueError) as exc:
@@ -26,7 +26,7 @@ def run_worker(
     sleep_fn: Callable[[float], None] = time.sleep,
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
 ) -> int:
-    """Run a hunt immediately, then at a fixed interval; never overlap cycles."""
+    """Run an immediate hunt, then advance the sequential program queue every minute."""
     interval = _interval_seconds() if interval_seconds is None else max(60, min(int(interval_seconds), 86400))
     stop = threading.Event()
 
@@ -39,7 +39,6 @@ def run_worker(
         try:
             previous[sig] = signal.signal(sig, request_stop)
         except ValueError:
-            # Signal handlers can only be installed from the main thread.
             previous = {}
             break
 
@@ -47,16 +46,14 @@ def run_worker(
     try:
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
-            print(f"Worker cycle {cycles} starting.", flush=True)
+            print(f"Worker cycle {cycles} starting; next eligible program is selected automatically.", flush=True)
             try:
                 result = hunt_fn()
                 print(f"Worker cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:
-                # Keep the worker alive; the next cycle retries discovery.
                 print(f"Worker cycle {cycles} failed: {type(exc).__name__}.", flush=True)
             if max_cycles is not None and cycles >= max_cycles:
                 break
-            # Event-based wait allows prompt graceful shutdown.
             stop.wait(interval) if sleep_fn is time.sleep else sleep_fn(interval)
     finally:
         for sig, handler in previous.items():
