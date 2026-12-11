@@ -3,12 +3,17 @@ from hunter350.engine import _automation_prohibited, _cookie_observations, forma
 
 class ReconEngineTests(unittest.TestCase):
     def test_detects_policy_ban_on_automated_scanning(self):
-        self.assertTrue(_automation_prohibited("Automated scanning is not permitted."))
-        self.assertTrue(_automation_prohibited("Do not use automated scanners."))
-        self.assertTrue(_automation_prohibited("Manual testing is permitted."))
-        self.assertTrue(_automation_prohibited("Testing within scope is permitted."))
-        self.assertFalse(_automation_prohibited(""))
-        self.assertFalse(_automation_prohibited("Scanners must be configured to not send more than 5 requests per second."))
+        program_policy = "Automated security testing is permitted within scope."
+        self.assertTrue(_automation_prohibited("Automated scanning is not permitted.", program_policy))
+        self.assertTrue(_automation_prohibited("Do not use automated scanners.", program_policy))
+        self.assertTrue(_automation_prohibited("Manual testing only.", program_policy))
+        self.assertFalse(_automation_prohibited("Manual testing is permitted.", program_policy))
+        self.assertFalse(_automation_prohibited("Testing within scope is permitted.", program_policy))
+        self.assertFalse(_automation_prohibited("", program_policy))
+        self.assertFalse(_automation_prohibited(
+            "Scanners must be configured to not send more than 5 requests per second.",
+            program_policy,
+        ))
 
     def test_cookie_posture_does_not_return_cookie_value(self):
         class Headers:
