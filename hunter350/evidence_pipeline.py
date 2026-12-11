@@ -212,6 +212,6 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
                 "",
             ])
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
-        send_detailed_report("\\n".join(lines))
+        send_detailed_report("\n".join(lines))
     return {"validated": len(validated), "pending": pending,
             "email_sent": bool(validated), "hackerone_submissions": 0}
