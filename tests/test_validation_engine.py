@@ -28,7 +28,7 @@ class ValidationEngineTests(unittest.TestCase):
         self.assertEqual(task["evidence_status"], "NO_PROOF")
         self.assertEqual(task["proof_status"], "NOT_PROVEN")
         self.assertIn("two distinct researcher-owned accounts", task["validation_plan"])
-        self.assertIn("ownership", task["remediation"])
+        self.assertIn("authorization", task["remediation"])
         self.assertTrue(task["validation_steps"])
         self.assertTrue(task["evidence_needed"])
         self.assertTrue(task["regression_tests"])
