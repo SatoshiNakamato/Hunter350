@@ -7,6 +7,9 @@ from .hackerone import discover_programs, format_digest
 from .reporting import build_report
 from .engine import run_scan
 from .validation import run_validation_plan
+from .autonomous import run_autonomous_hunt
+from .evidence_pipeline import process_evidence_package
+from .operations import send_run_failure
 
 def run_discovery() -> int:
     try:
@@ -33,12 +36,26 @@ def main() -> None:
     mode.add_argument("--validate-plan", metavar="JSON_PATH",
                       help="Run a controlled two-account synthetic-resource authorization check and email evidence")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
+    mode.add_argument("--hunt", action="store_true",
+                      help="Run one scheduled, scope-bound Hunter350 research pass")
+    mode.add_argument("--evidence-package", metavar="JSON_PATH",
+                      help="Validate evidence packages, deduplicate, chain proven issues, and email validated PoCs")
+    mode.add_argument("--ops-alert", action="store_true",
+                      help="Email an operational failure notice from GitHub Actions")
     mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
     if args.test_email:
         send_test_email()
+    elif args.hunt:
+        raise SystemExit(run_autonomous_hunt())
+    elif args.evidence_package:
+        raise SystemExit(process_evidence_package(args.evidence_package))
+    elif args.ops_alert:
+        send_run_failure(os.getenv("HUNTER350_RUN_STATUS", "failure"),
+                         os.getenv("HUNTER350_RUN_URL", ""),
+                         os.getenv("GITHUB_SHA", ""))
     elif args.report:
         try:
             send_detailed_report(build_report(args.report))
