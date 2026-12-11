@@ -9,6 +9,7 @@ from .policy import automation_policy_status
 from .engine import scan_program
 from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
+from .chain_planner import build_chain_validation_queue
 
 
 def run_autonomous_hunt() -> int:
@@ -74,8 +75,9 @@ def run_autonomous_hunt() -> int:
             delay=max(2.0, min(10.0, float(os.getenv("HUNTER350_REQUEST_DELAY", "3")))),
         )
         ai_result = analyze_surface(scan_result)
-        # Active validation queue remains gated by explicit permission for automated testing.
         validation_queue = build_validation_queue(selected, scan_result, ai_result)
+        tasks = (validation_queue or {}).get("tasks", [])
+        chain_queue = build_chain_validation_queue(tasks)
     except Exception as exc:
         retry = memory.record_failure(selected, type(exc).__name__)
         memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
@@ -98,20 +100,18 @@ def run_autonomous_hunt() -> int:
         2 + int((item.get("surface_manifest") or {}).get("requests", 0))
         for item in scan_result.get("observations", [])
     )
-    tasks = (validation_queue or {}).get("tasks", [])
+    chain_plans = (chain_queue or {}).get("plans", [])
     print(
         f"AI analysis: status={(ai_result or {}).get('status', 'NOT_RUN')}; "
         f"provider={(ai_result or {}).get('provider', 'none')}; "
         f"model={(ai_result or {}).get('model', 'none')}; "
-        f"validation tasks={len((validation_queue or {}).get('tasks', []))}."
+        f"validation tasks={len(tasks)}; chain plans={len(chain_plans)}."
     )
     memory.record_program(
         selected,
         f"SEQUENTIALLY_SELECTED_{final_status}",
         len(scan_result.get("scanned", [])),
     )
-    # Preserve the generated research queue across worker restarts. This contains
-    # sanitized endpoint metadata and AI hypotheses only, never credentials or response bodies.
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": len(programs),
         "due_programs": len(due),
@@ -130,11 +130,15 @@ def run_autonomous_hunt() -> int:
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
         "validation_tasks": tasks[:20],
         "validation_task_count": len(tasks),
+        "chain_validation_plans": chain_plans,
+        "chain_validation_plan_count": len(chain_plans),
+        "chain_test_execution": "NOT_AUTOMATED; controlled researcher validation required",
         "second_hackerone_account_required": False,
     })
     print(
         f"Processed program {sequence_number}/{len(programs)} @{selected.get('handle')}; "
         f"policy={status}; scan={final_status}; target requests={target_requests}; "
-        f"hypothesis tasks={len(tasks)}; no program email sent and no report submitted."
+        f"hypothesis tasks={len(tasks)}; chain plans={len(chain_plans)}; "
+        "no program email sent and no report submitted."
     )
     return 0

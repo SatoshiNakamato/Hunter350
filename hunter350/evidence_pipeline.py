@@ -123,7 +123,7 @@ def process_evidence_package(path: str) -> int:
             for chain in chains:
                 lines.append(
                     f"- {' → '.join(chain['finding_ids'])}: {_safe_text(chain['combined_impact'])} "
-                    f"(priority {chain['priority_score']}/100)"
+                    f"(combined severity: {chain['combined_severity']}; {chain['severity_status']}; priority {chain['priority_score']}/100)"
                 )
             lines.append("")
         lines += [

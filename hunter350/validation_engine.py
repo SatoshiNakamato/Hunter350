@@ -38,20 +38,30 @@ def build_validation_queue(program: dict, scan_result: dict,
     if policy_status != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "policy_status": policy_status, "tasks": []}
     known = _known_endpoints(scan_result)
-    if not known: return {"status": "EMPTY", "tasks": []}
+    if not known:
+        return {"status": "EMPTY", "tasks": []}
     tasks, seen = [], set()
     for recommendation in (ai_result or {}).get("recommendations", []):
-        if not isinstance(recommendation, dict): continue
-        endpoint, kind = str(recommendation.get("endpoint") or ""), str(recommendation.get("class") or "").lower()
-        if endpoint not in known or kind not in CLASS_GUIDANCE: continue
+        if not isinstance(recommendation, dict):
+            continue
+        endpoint = str(recommendation.get("endpoint") or "")
+        kind = str(recommendation.get("class") or "").lower()
+        if endpoint not in known or kind not in CLASS_GUIDANCE:
+            continue
         key = (endpoint, kind)
-        if key in seen: continue
+        if key in seen:
+            continue
         seen.add(key)
+        severity = str(recommendation.get("severity") or "").strip().lower()
         tasks.append({
-            "id": f"{kind}:{len(tasks)+1}", "program": str(program.get("handle") or ""),
-            "program_url": str(program.get("url") or ""), "endpoint": endpoint,
-            "scope_reference": known[endpoint]["scope_reference"], "source": known[endpoint]["source"],
+            "id": f"{kind}:{len(tasks)+1}",
+            "program": str(program.get("handle") or ""),
+            "program_url": str(program.get("url") or ""),
+            "endpoint": endpoint,
+            "scope_reference": known[endpoint]["scope_reference"],
+            "source": known[endpoint]["source"],
             "class": kind,
+            "severity": severity if severity in {"low", "medium", "high", "critical"} else "unrated",
             "priority": recommendation.get("priority") if recommendation.get("priority") in {"P1", "P2"} else "P2",
             "confidence": recommendation.get("confidence") if recommendation.get("confidence") in {"low", "medium", "high"} else "low",
             "rationale": str(recommendation.get("rationale") or "")[:700],
@@ -63,19 +73,27 @@ def build_validation_queue(program: dict, scan_result: dict,
             "patch_example": str(recommendation.get("patch_example") or "")[:2500],
             "regression_tests": [str(x)[:500] for x in recommendation.get("regression_tests", [])[:8]],
             "validation_plan": CLASS_GUIDANCE[kind],
-            "status": "MANUAL_CONTROLLED_VALIDATION_REQUIRED", "evidence_status": "NO_PROOF",
+            "status": "MANUAL_CONTROLLED_VALIDATION_REQUIRED",
+            "evidence_status": "NO_PROOF",
             "proof_status": "NOT_PROVEN",
         })
-        if len(tasks) >= max(1, min(int(max_tasks), 20)): break
-    return {"status": "READY" if tasks else "EMPTY", "tasks": tasks,
-            "note": "AI analysis is hypothesis only. No candidate endpoint was requested and no vulnerability is confirmed."}
+        if len(tasks) >= max(1, min(int(max_tasks), 20)):
+            break
+    return {
+        "status": "READY" if tasks else "EMPTY",
+        "tasks": tasks,
+        "note": "AI analysis is hypothesis only. No candidate endpoint was requested and no vulnerability is confirmed.",
+    }
 
 
 def validate_task_binding(task: dict, program: dict, raw_scopes: list[dict]) -> bool:
     """Re-check current structured scope immediately before a researcher acts."""
-    if not isinstance(task, dict) or not isinstance(program, dict): return False
-    if str(task.get("program") or "") != str(program.get("handle") or ""): return False
-    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED": return False
+    if not isinstance(task, dict) or not isinstance(program, dict):
+        return False
+    if str(task.get("program") or "") != str(program.get("handle") or ""):
+        return False
+    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
+        return False
     target = str(task.get("endpoint") or "")
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
