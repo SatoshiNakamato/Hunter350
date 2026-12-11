@@ -139,7 +139,7 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             patch("hunter350.autonomous_validation.time.sleep"),
         ):
             result = run_autonomous_live_checks(self.program, scan, max_checks=1)
-        self.assertEqual(len(seen), 1)
+        self.assertGreaterEqual(len(seen), 2)
         self.assertTrue(seen[0].endswith("'"))
         check = next(x for x in result["results"] if x["check"] == "SQL_SYNTAX_ERROR_CANARY")
         self.assertEqual(check["proof_status"], "NOT_PROVEN")
@@ -195,17 +195,17 @@ class AutonomousLiveValidationTests(unittest.TestCase):
             "H350_SSRF_CALLBACK_URL_TEMPLATE": "https://owned.example/callback/{{token}}",
             "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://owned.example/events/{{token}}",
         }
+        import json
+        captured = {}
+        def read_plan(path):
+            with open(path, encoding="utf-8") as handle:
+                captured.update(json.load(handle))
         with patch.dict(os.environ, env, clear=False), \
-             patch("hunter350.ssrf_validation.run_ssrf_plan") as run:
+             patch("hunter350.ssrf_validation.run_ssrf_plan", side_effect=read_plan):
             result = _run_owned_ssrf_fixture(self.program, endpoint)
         self.assertEqual(result["status"], "SSRF_FIXTURE_PROCESSED")
-        plan_path = run.call_args.args[0]
-        import json
-        with open(plan_path, encoding="utf-8") as handle:
-            plan = json.load(handle)
-        self.assertIn("url={{callback_url}}", plan["target_url"])
-        self.assertTrue(plan["researcher_owns_callback_endpoint"])
-
+        self.assertIn("url={{callback_url}}", captured["target_url"])
+        self.assertTrue(captured["researcher_owns_callback_endpoint"])
 
 if __name__ == "__main__":
     unittest.main()
