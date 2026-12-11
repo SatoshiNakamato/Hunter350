@@ -144,8 +144,11 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     resolved = values["template"].replace("{{resource_id_b}}", quote(values["resource_id"], safe=""))
     if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
         return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
-    run_validation_plan_data(plan)
-    return {"status": "AUTH_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+    try:
+        run_validation_plan_data(plan)
+        return {"status": "AUTH_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+    except Exception as exc:
+        return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
 
 def _run_owned_ssrf_fixture(program: dict, endpoint: dict) -> dict | None:
@@ -168,11 +171,14 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict) -> dict | None:
         "verifier_url_template": verifier,
         "researcher_owns_callback_endpoint": True,
     }
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
-        json.dump(plan, handle)
-        handle.flush()
-        run_ssrf_plan(handle.name)
-    return {"status": "SSRF_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+    try:
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+            json.dump(plan, handle)
+            handle.flush()
+            run_ssrf_plan(handle.name)
+        return {"status": "SSRF_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+    except Exception as exc:
+        return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
 
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = MAX_ENDPOINTS,
