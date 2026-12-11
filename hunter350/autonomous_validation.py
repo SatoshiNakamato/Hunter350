@@ -115,41 +115,57 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
 
 def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     """Use researcher-owned synthetic fixture secrets when supplied; never invent records."""
-    names = {
-        "resource_id": "H350_SYNTHETIC_RESOURCE_ID",
-        "marker": "H350_SYNTHETIC_MARKER",
-        "template": "H350_AUTH_TARGET_TEMPLATE",
-        "token_a": "H350_ACCOUNT_A_TOKEN",
-        "token_b": "H350_ACCOUNT_B_TOKEN",
-    }
-    values = {key: os.getenv(env, "").strip() for key, env in names.items()}
-    if not all(values.values()):
+    resource_id = os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
+    marker = os.getenv("H350_SYNTHETIC_MARKER", "").strip()
+    template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
+    if not all((resource_id, marker, template)):
         return None
-    if "{{resource_id_b}}" not in values["template"]:
-        return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
-    from .validation import run_validation_plan_data
-    plan = {
-        "program_handle": program["handle"],
-        "scope_reference": endpoint["scope_reference"],
-        "scope_url": program.get("url", ""),
-        "target_url": values["template"],
-        "resource_id_b": values["resource_id"],
-        "expected_synthetic_marker": values["marker"],
-        "account_a_token_env": names["token_a"],
-        "account_b_token_env": names["token_b"],
-        "accounts_are_distinct_researcher_owned": True,
-    }
-    # The template is accepted only if it resolves to this independently discovered endpoint.
     from urllib.parse import quote
-    resolved = values["template"].replace("{{resource_id_b}}", quote(values["resource_id"], safe=""))
-    if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
-        return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
-    try:
-        run_validation_plan_data(plan)
-        return {"status": "AUTH_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
-    except Exception as exc:
-        return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
+    from urllib.parse import urlsplit
+    from .validation import run_validation_plan_data
+    account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
+    account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
+    if account_a and account_b:
+        if "{{resource_id_b}}" not in template:
+            return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
+        resolved = template.replace("{{resource_id_b}}", quote(resource_id, safe=""))
+        if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
+            return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
+        plan = {
+            "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
+            "scope_url": program.get("url", ""), "target_url": template,
+            "resource_id_b": resource_id, "expected_synthetic_marker": marker,
+            "account_a_token_env": "H350_ACCOUNT_A_TOKEN",
+            "account_b_token_env": "H350_ACCOUNT_B_TOKEN",
+            "accounts_are_distinct_researcher_owned": True,
+        }
+        try:
+            run_validation_plan_data(plan)
+            return {"status": "CROSS_ACCOUNT_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+        except Exception as exc:
+            return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
+    owner_token = os.getenv("H350_OWNER_TOKEN", "").strip()
+    if owner_token and "{{resource_id}}" in template:
+        resolved = template.replace("{{resource_id}}", quote(resource_id, safe=""))
+        if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
+            return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
+        plan = {
+            "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
+            "target_url": template, "resource_id": resource_id,
+            "expected_synthetic_marker": marker, "owner_token_env": "H350_OWNER_TOKEN",
+            "researcher_owns_resource": True, "resource_requires_auth": True,
+        }
+        try:
+            with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+                json.dump(plan, handle)
+                handle.flush()
+                from .validation import run_auth_plan
+                run_auth_plan(handle.name)
+            return {"status": "ANONYMOUS_ACCESS_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+        except Exception as exc:
+            return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
+    return None
 
 def _run_owned_ssrf_fixture(program: dict, endpoint: dict) -> dict | None:
     callback = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
