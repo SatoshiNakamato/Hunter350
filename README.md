@@ -55,19 +55,19 @@ Open https://github.com/SatoshiNakamato/Hunter350/actions/workflows/hunter350.ym
 The scheduled workflow discovers programs at minute 17 and performs a bounded recon run at minute 47 of each hour (UTC).
 
 From a local environment with the same secrets configured:
-\`\`\`bash
+```bash
 python -m hunter350 --discover
 python -m hunter350 --scan --scan-assets 12
 python -m hunter350 --test-email
 python -m unittest discover -s tests -v
-\`\`\`
+```
 
 ## Detailed report email
 
 Copy reports/finding-template.json to a private local file, fill it with real sanitized evidence, and run:
-\`\`\`bash
+```bash
 python -m hunter350 --report path/to/private-findings.json
-\`\`\`
+```
 The report is emailed to you for manual review. No HackerOne report is created or submitted. Never commit real vulnerability evidence, credentials, cookies, tokens, or private PoC data to this public repository.
 
 ## API references
