@@ -7,6 +7,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 from .impact_gate import evaluate_finding
+from .class_validators import CLASS_SPECS, qualify_class_evidence
 
 VALIDATOR_TYPES = {
     "authorization": "Cross-account or cross-role access to a researcher-controlled synthetic resource.",
@@ -17,6 +18,7 @@ VALIDATOR_TYPES = {
     "authentication": "A reproducible authentication/session boundary failure using researcher-controlled accounts.",
     "api_exposure": "Unauthenticated access to a private researcher-owned synthetic API resource.",
     "file_handling": "A file access or processing boundary failure using a harmless researcher-created file in an approved test workflow.",
+    **{name: "Class-specific proof contract: " + spec.mode for name, spec in CLASS_SPECS.items()},
 }
 
 @dataclass(frozen=True)
@@ -49,7 +51,12 @@ def validation_checklist(kind: str) -> list[str]:
         "api_exposure": ["Compare anonymous access with owner access to a private synthetic resource; do not enumerate identifiers or read other users' data."],
         "file_handling": ["Use only a harmless file created by the researcher in an approved test workflow; do not read server files or other users' files."],
     }
-    return common + specific[kind]
+    if kind in specific:
+        return common + specific[kind]
+    spec = CLASS_SPECS[kind]
+    return common + ["Required class evidence: " + item for item in spec.evidence] + [
+        "Evidence mode: " + spec.mode + "; missing adapters remain unproven and are not auto-reported."
+    ]
 
 def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
     if not isinstance(package, dict):
@@ -73,14 +80,24 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
         "authentication": ("session_boundary_failure_reproduced", "researcher_accounts", "session_evidence"),
         "api_exposure": ("unauthenticated_resource_access", "owner_resource_marker_verified", "synthetic_resource"),
         "file_handling": ("file_access_boundary_failure", "researcher_created_file", "approved_test_workflow"),
-    }[kind]
-    missing = [key for key in required if class_proof.get(key) is not True]
+    }.get(kind)
+    if required is not None:
+        missing = [key for key in required if class_proof.get(key) is not True]
+        class_gate = {"qualified": not missing, "status": "LEGACY_CLASS_PROOF", "missing": missing}
+    else:
+        merged_proof = dict(class_proof)
+        for key in ("scope_rechecked", "program_authorized", "researcher_owned_test_data",
+                    "reproducible", "evidence_artifact", "impact_statement"):
+            if key in package:
+                merged_proof.setdefault(key, package[key])
+        class_gate = qualify_class_evidence(kind, merged_proof)
+        missing = class_gate.get("missing", [])
     if gate.status == "BLOCKED":
         status, reportable = "BLOCKED", False
         reasons = gate.reasons
-    elif not gate.reportable or missing:
+    elif not gate.reportable or not class_gate.get("qualified"):
         status, reportable = "EVIDENCE_INCOMPLETE", False
-        reasons = tuple(gate.reasons) + tuple("class_proof:" + key for key in missing)
+        reasons = tuple(gate.reasons) + tuple("class_proof:" + key for key in (missing or [class_gate.get("status", "not_qualified")]))
     else:
         status, reportable, reasons = "VALIDATED_FOR_MANUAL_REVIEW", True, ()
     impact = str(package.get("impact_type") or "unknown")
