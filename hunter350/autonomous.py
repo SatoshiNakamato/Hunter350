@@ -264,6 +264,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "browser_status": browser_result.get("status"),
         "browser_pages_rendered": browser_result.get("pages_rendered", 0),
         "browser_endpoints_discovered": browser_result.get("endpoints_discovered", 0),
+        "browser_proof_adapters": browser_result.get("proof_adapters", []),
+        "browser_xss_proof_packages": browser_result.get("xss_proof_packages", 0),
         "browser_requests_allowed": browser_requests,
         "browser_blocked_requests": browser_result.get("blocked_requests", 0),
         "terminal_assets_checked": sum(bool(item.get("terminal_recon")) for item in scan_result.get("observations", [])),
@@ -288,7 +290,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"({browser_result.get('pages_rendered', 0)} pages); terminal assets="
         f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
         f"validation tasks={len(tasks)}; live checks={live_requests}; "
-        f"chain hypotheses={len(chain_plans)}. "
+        f"chain hypotheses={len(chain_plans)}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
         "Only independently evidenced impact findings are emailed; no HackerOne submission."
     )
     return {"status": "PROCESSED", "target_requests": recon_requests + browser_requests + live_requests}
