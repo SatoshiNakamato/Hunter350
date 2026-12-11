@@ -7,9 +7,9 @@ from __future__ import annotations
 import json, os, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import Request, urlopen\nfrom .class_validators import CLASS_SPECS
 
-ALLOWED_CLASSES = {"authorization", "authentication", "ssrf", "injection", "xss", "business_logic", "file_handling", "api_exposure", "open_redirect", "cors", "graphql", "template_injection", "unknown"}
+ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
 MAX_ENDPOINTS = 30
 MAX_RECOMMENDATIONS = 20
