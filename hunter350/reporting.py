@@ -49,6 +49,11 @@ def validate_case(case):
     if not isinstance(findings, list) or not findings:
         raise ReportError("At least one finding is required.")
     by_id = {}
+    impact_fields = (
+        "scope_authorized", "policy_allows_testing", "non_destructive",
+        "reproducible", "actual_security_failure", "impact_demonstrated",
+        "researcher_controlled_data", "alternative_explanations_checked",
+    )
     for f in findings:
         if not isinstance(f, dict):
             raise ReportError("Every finding must be an object.")
@@ -60,13 +65,14 @@ def validate_case(case):
             required(f, key)
         https_url(required(f, "target_url"), "target_url")
         https_url(required(f, "scope_url"), "scope_url")
-        if f.get("scope_authorized") is not True or f.get("non_destructive") is not True:
-            raise ReportError(f"{fid}: authorized scope and non-destructive testing must be true.")
-        if f.get("impact_demonstrated") is not True:
-            raise ReportError(f"{fid}: demonstrated impact is required; speculation cannot be marked confirmed.")
+        for key in impact_fields:
+            if f.get(key) is not True:
+                raise ReportError(f"{fid}: {key} must be explicitly true; finding is not submission-ready.")
         for key in ("reproduction_steps", "impact", "evidence"):
             if not isinstance(f.get(key), list) or not f[key]:
                 raise ReportError(f"{fid}: {key} must be a non-empty array.")
+        for key in ("impact_statement", "severity_rationale", "limitations"):
+            required(f, key)
         for ref in f.get("references", []):
             https_url(required(ref, "url"), "reference URL")
         for ev in f["evidence"]:
@@ -86,6 +92,7 @@ def validate_case(case):
     if edges:
         if case.get("chain_impact_demonstrated") is not True:
             raise ReportError("A vulnerability chain requires demonstrated combined impact.")
+        required(case, "chain_assessment")
         chain_evidence = case.get("chain_evidence")
         if not isinstance(chain_evidence, list) or not chain_evidence:
             raise ReportError("A vulnerability chain requires separate end-to-end evidence.")
@@ -118,7 +125,7 @@ def render_report(case):
         f"**Program:** [{name}]({program_url})",
         f"**Generated:** {case.get('generated_at', 'Not supplied')}",
         "**Submission status: NOT SUBMITTED — manual review only.**", "",
-        "> Evidence is researcher-provided. Severity is not independently certified by Hunter-350. Recheck scope, policy, and evidence before submission.", ""
+        "> Submission-readiness gate passed. Recheck current program policy, scope, and evidence before submission.", ""
     ]
     by_id = {f["id"]: f for f in findings}
     for f in findings:
@@ -130,13 +137,13 @@ def render_report(case):
             "### Technical details", f["description"], "",
             "### Reproduction / PoC steps"]
         lines += [f"{i}. {step}" for i, step in enumerate(f["reproduction_steps"], 1)]
-        lines += ["", "### Demonstrated impact"] + [f"- {x}" for x in f["impact"]]
+        lines += ["", "### Demonstrated impact", f["impact_statement"]] + [f"- {x}" for x in f["impact"]]
         lines += ["", "### Evidence (credentials redacted)"]
         for ev in f["evidence"]:
             lines += [f"**{ev['label']}**", "", "~~~~text", redact(ev["content"]), "~~~~", ""]
-        lines += ["### Severity rationale", f.get("severity_rationale", "Not supplied; do not infer severity from the label."), "",
+        lines += ["### Severity rationale", f["severity_rationale"], "",
                    "### Remediation", f.get("remediation", "Not supplied."), "",
-                   "### Limitations", f.get("limitations", "Not supplied."), ""]
+                   "### Limitations", f["limitations"], ""]
         if f.get("related_ids"):
             lines += ["### Related findings (relationship does not itself prove a chain)"]
             for rid in f["related_ids"]:
@@ -148,8 +155,7 @@ def render_report(case):
 
     edges = case.get("chain_edges", [])
     if edges:
-        lines += ["## Demonstrated vulnerability chain", "",
-            str(case.get("chain_assessment") or "Combined impact demonstrated in the controlled test described below."), "",
+        lines += ["## Demonstrated vulnerability chain", "", case["chain_assessment"], "",
             "### Demonstrated dependencies"]
         for edge in edges:
             lines.append(f"- **{edge['from']} → {edge['to']}**: {edge['dependency']}")
