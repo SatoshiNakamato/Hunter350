@@ -149,7 +149,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
         "retained_leads": len(memory.open_leads(handle)),
-        "new_leads_retained_this_cycle": retained_lead_count,\n        "chain_test_execution": "Low, medium, high, critical, and unrated leads are retained for cross-endpoint chain investigation; plans remain hypotheses until the dependency and combined impact are reproduced.",
+        "new_leads_retained_this_cycle": retained_lead_count,
+        "chain_test_execution": "Low, medium, high, critical, and unrated leads are retained for cross-endpoint chain investigation; plans remain hypotheses until the dependency and combined impact are reproduced.",
         "hackerone_submissions": 0,
     })
     print(
