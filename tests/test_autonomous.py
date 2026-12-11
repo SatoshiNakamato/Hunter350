@@ -126,7 +126,8 @@ class AutonomousTests(unittest.TestCase):
             runner.assert_called_once()
             email.assert_not_called()
         state = json.loads(Path(self.state).read_text())
-        details = next(row["details"] for row in state["runs"]\n                       if row["status"] == "SEQUENTIAL_PROGRAM_RESEARCHED")
+        details = next(row["details"] for row in state["runs"]
+                       if row["status"] == "SEQUENTIAL_PROGRAM_RESEARCHED")
         self.assertEqual(details["ai_provider"], "groq")
         self.assertEqual(details["ai_recommendation_count"], 1)
         self.assertEqual(details["hypotheses"][0]["root_cause_hypothesis"], recommendation["root_cause_hypothesis"])
@@ -146,7 +147,8 @@ class AutonomousTests(unittest.TestCase):
         self.assertEqual(program["last_status"], "RESEARCH_ERROR_TimeoutError")
         self.assertEqual(program["failure_attempts"], 1)
         self.assertIn("retry_at", program)
-        self.assertTrue(any(row["status"] == "PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED"\n                            for row in state["runs"]))
+        self.assertTrue(any(row["status"] == "PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED"
+                            for row in state["runs"]))
 
     def test_program_cooldown_prevents_repeated_selection_without_email(self):
         scan_result = {"status": "COMPLETED", "scanned": [], "observations": []}
