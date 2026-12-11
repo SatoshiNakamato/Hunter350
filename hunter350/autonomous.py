@@ -81,7 +81,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 or observation.get("callback_observed") is True
                 or observation.get("proof_status") == "EVIDENCE_CAPTURED"
             )
-            if not has_signal:
+            if not has_signal or not str(observation.get("url") or "").strip():
                 continue
             summary_parts = []
             if isinstance(signals, list):
