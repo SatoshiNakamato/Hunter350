@@ -1,0 +1,80 @@
+name: Hunter-350 scheduled HackerOne research
+
+on:
+  schedule:
+    - cron: "17 * * * *"
+    - cron: "0 */6 * * *"
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: "Discover programs, run autonomous random selection, or test SMTP"
+        required: true
+        default: "discover"
+        type: choice
+        options:
+          - discover
+          - hunt
+          - test-email
+
+permissions:
+  contents: read
+
+concurrency:
+  group: hunter350-scheduled
+  cancel-in-progress: false
+
+jobs:
+  hunter350:
+    # This workflow has no pull_request trigger. Manual runs are accepted only from main.
+    if: ${{ github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main') }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 35
+    env:
+      HACKERONE_USERNAME: ${{ secrets.HACKERONE_USERNAME }}
+      HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
+      HACKERONE_MAX_PAGES: "5"
+      SMTP_HOST: ${{ secrets.SMTP_HOST }}
+      SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+      SMTP_USER: ${{ secrets.SMTP_USER }}
+      SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+      ALERT_TO: ${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
+      HUNTER350_RESEARCH_STATE: ".hunter350-state/research.json"
+      HUNTER350_AUTOMATION_APPROVED: ${{ vars.HUNTER350_AUTOMATION_APPROVED }}
+      HUNTER350_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+      HUNTER350_RUN_STATUS: failure
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Restore cross-run research memory
+        uses: actions/cache/restore@v4
+        with:
+          path: .hunter350-state
+          key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            hunter350-research-
+      - name: Compile and run unit tests
+        run: |
+          python -m compileall -q hunter350 tests
+          python -m unittest discover -s tests -v
+      - name: Test SMTP configuration
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
+        run: python -m hunter350 --test-email
+      - name: Discover public bounty programs
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '17 * * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'discover') }}
+        run: python -m hunter350 --discover
+      - name: Run autonomous random program selection and policy triage
+        if: ${{ (github.event_name == 'schedule' && github.event.schedule == '0 */6 * * *') || (github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt') }}
+        run: python -m hunter350 --hunt
+      - name: Save cross-run research memory
+        if: ${{ always() }}
+        uses: actions/cache/save@v4
+        with:
+          path: .hunter350-state
+          key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
+      - name: Email operational failure notice
+        if: ${{ failure() }}
+        run: python -m hunter350 --ops-alert

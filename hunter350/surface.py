@@ -1,0 +1,225 @@
+"""Bounded, same-origin attack-surface mapping for explicitly authorized assets.
+
+Fetches one scoped HTML document and at most three same-origin JavaScript bundles.
+Extracted API routes are inventory only: they are never requested or submitted.
+No redirects, credentials, form submissions, mutations, or response-body persistence.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+from datetime import datetime, timezone
+from html.parser import HTMLParser
+from urllib.error import HTTPError, URLError
+from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+from .scope import ScopedAsset, url_is_in_scope
+
+MAX_DOCUMENT_BYTES = 256 * 1024
+MAX_SCRIPT_FETCHES = 3
+MAX_OPENAPI_FETCHES = 1
+MAX_ENDPOINTS = 50
+API_PATH = re.compile(
+    r"/(?:api|rest|graphql|gql|v[0-9]+|auth|oauth|sso|session|token|"
+    r"account|accounts|user|users|admin|internal|webhook|upload|download|"
+    r"file|files|export|import|search|query|order|invoice|payment|report)"
+    r"(?:/[A-Za-z0-9._~!$&'()*+,;=:@%-]*)*",
+    re.I,
+)
+JS_ROUTE = re.compile(r"""["'`]((?:/|https?://)[^"'\s`<>]{1,500})["'`]""")
+HINTS = (
+    ("authorization", re.compile(r"/(?:users?|accounts?|admin|roles?|permissions?)(?:/|$)", re.I)),
+    ("authentication", re.compile(r"/(?:auth|oauth|sso|session|login|token)(?:/|$)", re.I)),
+    ("graphql_or_api", re.compile(r"/(?:api|rest|graphql|gql|v[0-9]+)(?:/|$)", re.I)),
+    ("file_handling", re.compile(r"/(?:upload|download|files?|export|import)(?:/|$)", re.I)),
+    ("business_workflow", re.compile(r"/(?:orders?|invoices?|payments?|checkout|refunds?)(?:/|$)", re.I)),
+)
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _HTMLReferences(HTMLParser):
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.scripts: list[str] = []
+        self.references: list[tuple[str, str]] = []
+
+    def handle_starttag(self, tag, attrs):
+        values = {str(k).lower(): str(v) for k, v in attrs if v is not None}
+        if tag.lower() == "script" and values.get("src"):
+            self.scripts.append(values["src"])
+        for attr in ("href", "action"):
+            value = values.get(attr)
+            if value:
+                self.references.append((value, "form" if attr == "action" else "html"))
+
+
+def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
+    candidate = urljoin(base, raw.strip())
+    parsed = urlsplit(candidate)
+    seed_host = (urlsplit(base).hostname or "").lower().rstrip(".")
+    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        return None
+    if parsed.hostname.lower().rstrip(".") != seed_host:
+        return None
+    clean = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
+    return clean if url_is_in_scope(clean, asset) else None
+
+
+def _fetch_text(url: str, timeout: float) -> tuple[int | None, str, str]:
+    request = Request(url, method="GET", headers={
+        "User-Agent": "Hunter-350/2.0 (authorized, bounded surface inventory)",
+        "Accept": "text/html,application/javascript,text/javascript,*/*;q=0.1",
+        "Range": f"bytes=0-{MAX_DOCUMENT_BYTES - 1}",
+    })
+    opener = build_opener(_NoRedirect)
+    try:
+        with opener.open(request, timeout=timeout) as response:
+            content_type = str(response.headers.get("Content-Type", "")).lower()
+            body = response.read(MAX_DOCUMENT_BYTES + 1)
+            status = response.status
+    except HTTPError as exc:
+        return exc.code, "", str((exc.headers or {}).get("Content-Type", "")).lower()
+    except (URLError, TimeoutError, OSError):
+        return None, "", ""
+    if len(body) > MAX_DOCUMENT_BYTES:
+        body = body[:MAX_DOCUMENT_BYTES]
+    if not any(kind in content_type for kind in ("html", "javascript", "ecmascript", "text/plain", "json")):
+        return status, "", content_type
+    return status, body.decode("utf-8", errors="replace"), content_type
+
+
+def _hints(path: str) -> list[str]:
+    return [name for name, pattern in HINTS if pattern.search(path)]
+
+
+def _record(raw: str, base: str, source: str, asset: ScopedAsset) -> dict | None:
+    safe = _safe_candidate(raw, base, asset)
+    if not safe:
+        return None
+    parsed = urlsplit(safe)
+    raw_query = urlsplit(urljoin(base, raw.strip())).query
+    params = sorted({key[:80] for key, _ in parse_qsl(raw_query, keep_blank_values=True)})[:20]
+    if not (API_PATH.search(parsed.path) or params or source == "form"):
+        return None
+    return {
+        "url": safe,
+        "source": source,
+        "query_parameter_names": params,
+        "class_hints": _hints(parsed.path),
+    }
+
+
+def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
+                     max_endpoints: int = 50, delay: float = 2.0,
+                     timeout: float = 8.0) -> dict:
+    """Build a privacy-minimal manifest; discovered endpoints are not probed."""
+    if not url_is_in_scope(seed_url, asset):
+        return {"status": "BLOCKED_SCOPE", "seed_url": seed_url, "requests": 0,
+                "scripts": [], "endpoints": []}
+
+    status, html, content_type = _fetch_text(seed_url, timeout)
+    requests_made = 1
+    parser = _HTMLReferences()
+    if html and "html" in content_type:
+        parser.feed(html)
+
+    endpoints: dict[str, dict] = {}
+    scripts: list[str] = []
+    openapi_urls: list[str] = []
+    for raw, source in parser.references:
+        safe = _safe_candidate(raw, seed_url, asset)
+        if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+            if safe not in openapi_urls:
+                openapi_urls.append(safe)
+            continue
+        item = _record(raw, seed_url, source, asset)
+        if item:
+            endpoints[item["url"]] = item
+    for raw in parser.scripts:
+        item = _safe_candidate(raw, seed_url, asset)
+        if item and (urlsplit(item).path.lower().endswith(".js") or "/_next/" in urlsplit(item).path):
+            if item not in scripts:
+                scripts.append(item)
+
+    fetched_scripts = []
+    for script_url in scripts[:max(0, min(int(max_scripts), MAX_SCRIPT_FETCHES))]:
+        if requests_made:
+            time.sleep(max(1.0, min(float(delay), 10.0)))
+        js_status, js_text, js_type = _fetch_text(script_url, timeout)
+        requests_made += 1
+        fetched_scripts.append({"url": script_url, "status": js_status,
+                                "content_type": js_type[:100]})
+        if not js_text:
+            continue
+        for raw in JS_ROUTE.findall(js_text):
+            safe = _safe_candidate(raw, script_url, asset)
+            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+                if safe not in openapi_urls:
+                    openapi_urls.append(safe)
+                continue
+            item = _record(raw, script_url, "javascript", asset)
+            if item:
+                endpoints[item["url"]] = item
+                if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
+                    break
+        if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
+            break
+
+    openapi_documents = []
+    for spec_url in openapi_urls[:MAX_OPENAPI_FETCHES]:
+        if requests_made:
+            time.sleep(max(1.0, min(float(delay), 10.0)))
+        spec_status, spec_text, spec_type = _fetch_text(spec_url, timeout)
+        requests_made += 1
+        try:
+            spec = json.loads(spec_text) if spec_text else {}
+        except json.JSONDecodeError:
+            spec = {}
+        paths = spec.get("paths", {}) if isinstance(spec, dict) else {}
+        discovered = 0
+        if isinstance(paths, dict):
+            for path, operations in paths.items():
+                if not isinstance(path, str) or not path.startswith("/"):
+                    continue
+                safe = _safe_candidate(path, spec_url, asset)
+                if not safe:
+                    continue
+                methods = sorted(
+                    method.upper() for method in operations
+                    if method.lower() in {"get", "head", "options", "post", "put", "patch", "delete"}
+                ) if isinstance(operations, dict) else []
+                endpoints[safe] = {
+                    "url": safe, "source": "openapi", "query_parameter_names": [],
+                    "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
+                }
+                discovered += 1
+                if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
+                    break
+        openapi_documents.append({
+            "url": spec_url, "status": spec_status, "content_type": spec_type[:100],
+            "paths_discovered": discovered,
+        })
+
+    rows = sorted(endpoints.values(), key=lambda row: (row["url"], row["source"]))
+    rows = rows[:max(1, min(int(max_endpoints), MAX_ENDPOINTS))]
+    return {
+        "schema_version": "1.0",
+        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "status": "COMPLETED" if status and 200 <= status < 400 else "PARTIAL",
+        "seed_url": seed_url,
+        "http_status": status,
+        "requests": requests_made,
+        "scripts": fetched_scripts,
+        "openapi_documents": openapi_documents,
+        "endpoints": rows,
+        "endpoint_requests_made": 0,
+        "response_bodies_retained": False,
+        "redirects_followed": False,
+        "credentials_sent": False,
+    }

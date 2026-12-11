@@ -23,9 +23,17 @@ class ReconEngineTests(unittest.TestCase):
                     "observed_at": "now", "elapsed_seconds": 0.1,
                     "observations": [{"type": "header_posture", "detail": "CSP missing", "confidence": "low"}],
                     "scope_reference": "S-1"}]}
+        result["observations"][0]["surface_manifest"] = {
+            "requests": 2, "endpoints": [{"url": "https://example.com/api/users", "source": "openapi",
+            "class_hints": ["authorization"], "query_parameter_names": [], "declared_methods": ["GET"]}],
+            "openapi_documents": [{"url": "https://example.com/openapi.json", "paths_discovered": 1}],
+        }
         digest = format_scan_digest(result)
         self.assertIn("NOT confirmed vulnerabilities", digest)
         self.assertIn("No HackerOne report was submitted", digest)
+        self.assertIn("response bodies are not retained", digest)
+        self.assertIn("Candidate API/form routes discovered: 1", digest)
+        self.assertIn("no discovered route was requested", digest)
 
 if __name__ == "__main__":
     unittest.main()

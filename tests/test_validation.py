@@ -1,6 +1,6 @@
 import unittest
 from unittest.mock import patch
-from hunter350.validation import ValidationError, differential_check, load_plan
+from hunter350.validation import ValidationError, differential_check, load_plan, run_validation_plan_data
 
 class ValidationTests(unittest.TestCase):
     def plan(self):
@@ -42,5 +42,25 @@ class ValidationTests(unittest.TestCase):
         result=differential_check("https://example.com/api/item/1","token-a","token-b","H350-SYNTHETIC-123")
         self.assertEqual(result["status"],"NOT_CONFIRMED")
         self.assertFalse(result["reproducible"])
+
+
+    def test_unclear_policy_blocks_validation_before_scope_fetch(self):
+        plan = self.plan()
+        program = {"handle": "example", "policy": "The program welcomes responsible disclosure."}
+        with patch("hunter350.validation.discover_programs", return_value=[program]), \
+             patch("hunter350.validation.fetch_structured_scopes") as scopes:
+            with self.assertRaises(ValidationError):
+                run_validation_plan_data(plan)
+        scopes.assert_not_called()
+
+    def test_prior_approval_policy_cannot_be_bypassed_by_environment_flag(self):
+        plan = self.plan()
+        program = {"handle": "example", "policy": "Prior written approval is required for automated security testing."}
+        with patch.dict("os.environ", {"HUNTER350_PRIOR_APPROVAL_CONFIRMED": "true"}), \
+             patch("hunter350.validation.discover_programs", return_value=[program]), \
+             patch("hunter350.validation.fetch_structured_scopes") as scopes:
+            with self.assertRaises(ValidationError):
+                run_validation_plan_data(plan)
+        scopes.assert_not_called()
 
 if __name__=="__main__": unittest.main()

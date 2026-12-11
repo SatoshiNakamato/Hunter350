@@ -1,13 +1,13 @@
 # Hunter-350
 
-Hunter350 discovers eligible public HackerOne bounty programs, monitors program policy and scope, qualifies researcher-collected evidence, correlates validated findings, builds evidence-backed vulnerability chains, and emails PoCs for manual submission. **It never submits reports to HackerOne and never merges Gemini pull requests.**
+Hunter350 discovers eligible public HackerOne bounty programs, randomly selects one for policy triage, qualifies researcher-collected evidence, correlates validated findings, builds evidence-backed vulnerability chains, and emails PoCs for manual submission. **It never submits reports to HackerOne and never merges Gemini pull requests.**
 
 ## Background automation
 
 GitHub Actions is the background runner. No phone, Termux session, Voroa worker, or always-open browser is required while scheduled workflows are enabled.
 
 - Every hour at minute 17 UTC: discover public, open-submission bounty programs.
-- Every six hours: recheck allowlisted program eligibility and published policy in single-researcher evidence mode.
+- Every six hours: randomly select one discovered public bounty program and email its policy status for review. No manually maintained program allowlist is required.
 - Every Monday at 14:23 UTC: Gemini proposes repository improvements; changes are tested and opened as pull requests for human review.
 - Pull-request tests run without HackerOne, SMTP, Gemini, or target-account secrets.
 - Research memory uses GitHub Actions cache; cache eviction is possible.
@@ -17,30 +17,29 @@ GitHub may delay scheduled workflows and may disable them after long repository 
 
 ## One HackerOne identity only
 
-Use your existing HackerOne account and API token. Do not create another HackerOne account or KYC identity.
+Use your one existing HackerOne researcher account and API token. Do not create another HackerOne account or KYC identity.
 
-The scheduled research coordinator makes **zero requests to target applications**. It does not require a second target account, Account A/B tokens, or a private two-account validation plan. It monitors the exact allowlisted programs and policy status, then waits for researcher-collected evidence.
+**Random program selection is not permission to test.** The current scheduled coordinator discovers programs, randomly selects one, triages the published policy, and emails the selection. It makes **zero requests to target applications**. This is deliberate until class-specific active validation is implemented and each program's policy, safe-harbor terms, structured scope, asset instructions, exclusions, and researcher eligibility have been checked.
 
 A legacy two-target-account authorization validator remains manual/optional only. It is not part of scheduled operation. One account's successful access to its own resource cannot prove cross-account IDOR/BOLA.
 
 ## Configuration
 
-Repository variables:
-- `HUNTER350_AUTOMATION_APPROVED=true` only after reviewing the program's published policy. This enables program monitoring, not active target testing.
-- `HUNTER350_PROGRAM_ALLOWLIST=exact-program-handle` with the exact approved handle(s).
+Repository variable:
+- HUNTER350_AUTOMATION_APPROVED=true: enables scheduled HackerOne discovery and random program selection. It does not authorize or enable active target testing.
 
 Existing secrets:
-- `HACKERONE_USERNAME`
-- `HACKERONE_API_TOKEN`
-- `SMTP_HOST`
-- `SMTP_PORT`
-- `SMTP_USER`
-- `SMTP_APP_PASSWORD`
-- `GEMINI_API_KEY`
+- HACKERONE_USERNAME
+- HACKERONE_API_TOKEN
+- SMTP_HOST
+- SMTP_PORT
+- SMTP_USER
+- SMTP_APP_PASSWORD
+- GEMINI_API_KEY
 
-Optional variable: `ALERT_TO`.
+Optional variable: ALERT_TO.
 
-No second HackerOne account or target-account token is required.
+HUNTER350_PROGRAM_ALLOWLIST is no longer required for program selection.
 
 ## Evidence qualification
 
@@ -58,15 +57,14 @@ For single-account research, use only your own account, sessions, resources, syn
 
 ## Manual commands
 
-```bash
-python -m hunter350 --discover
-python -m hunter350 --scan --scan-assets 12
-python -m hunter350 --evidence-package /private/path/evidence-package.json
-python -m hunter350 --test-email
-python -m unittest discover -s tests -v
-```
+    python -m hunter350 --discover
+    python -m hunter350 --hunt
+    python -m hunter350 --scan --scan-assets 12
+    python -m hunter350 --evidence-package /private/path/evidence-package.json
+    python -m hunter350 --test-email
+    python -m unittest discover -s tests -v
 
-The legacy `--validate-plan` two-account validator is optional/manual and is not used by the scheduled workflow.
+The legacy --validate-plan two-account validator is optional/manual and is not used by the scheduled workflow.
 
 ## References
 

@@ -13,6 +13,8 @@ from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
 from .scope import observation_targets, scope_asset_from_api
+from .policy import automation_policy_status
+from .surface import discover_surface
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -21,14 +23,10 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _automation_prohibited(policy: str) -> bool:
-    text = re.sub(r"\s+", " ", policy or "").lower()
-    patterns = (
-        r"no automated (?:scanning|testing|tools)",
-        r"automated (?:scanning|testing|tools).{0,80}(?:prohibited|not allowed|not permitted|forbidden)",
-        r"(?:prohibited|not allowed|not permitted|forbidden).{0,80}automated (?:scanning|testing|tools)",
-        r"do not use automated (?:scanners|tools)",
-    )
-    return any(re.search(pattern, text) for pattern in patterns)
+    """Treat explicit bans and prior-approval requirements as asset-level blocks."""
+    return automation_policy_status(policy) in {
+        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"
+    }
 
 
 def _cookie_observations(headers) -> list[str]:
@@ -128,11 +126,9 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
     """Scan only currently eligible structured URL/DOMAIN assets for one chosen program."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
-    if not policy.strip():
-        return {"program": program, "status": "BLOCKED_POLICY_MISSING",
-                "scanned": [], "skipped": [], "observations": []}
-    if _automation_prohibited(policy):
-        return {"program": program, "status": "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
+    policy_status = automation_policy_status(policy)
+    if policy_status != "AUTOMATION_ALLOWED":
+        return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
     assets, skipped = [], []
@@ -144,6 +140,9 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
         if not asset.eligible_for_submission or not asset.eligible_for_bounty:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
+        if _automation_prohibited(asset.instruction):
+            skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
+            continue
         try:
             urls = observation_targets(asset)
         except ValueError as exc:
@@ -154,6 +153,9 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
     results = []
     for index, (asset, url) in enumerate(assets):
         result = observe_url(url)
+        result["surface_manifest"] = discover_surface(
+            url, asset, max_scripts=3, max_endpoints=50, delay=delay
+        )
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
             "asset_type": asset.asset_type, "max_severity": asset.max_severity,
@@ -174,7 +176,8 @@ def format_scan_digest(result: dict) -> str:
         f"Status: {result.get('status')}",
         f"Scoped URLs observed: {len(result.get('scanned', []))}", "",
         "IMPORTANT: These are low-confidence configuration observations, NOT confirmed vulnerabilities.",
-        "No exploit payloads, authentication attempts, crawling, brute force, redirects, or response-body collection were performed.",
+        "No broad crawling, exploit payloads, authentication attempts, brute force, redirect following, or state-changing requests were performed.",
+        "Bounded same-origin HTML/JavaScript/OpenAPI documents are parsed in memory only; response bodies are not retained or emailed.",
         "No HackerOne report was submitted.", "",
     ]
     for item in result.get("observations", []):
@@ -186,6 +189,17 @@ def format_scan_digest(result: dict) -> str:
                       for obs in item["observations"]]
         else:
             lines.append("- No posture observations generated.")
+        surface = item.get("surface_manifest") or {}
+        endpoints = surface.get("endpoints", [])
+        lines += [
+            f"- Same-origin surface requests: {surface.get('requests', 0)}",
+            f"- Candidate API/form routes discovered: {len(endpoints)}",
+            "- Candidate routes were inventoried only; no discovered route was requested.",
+        ]
+        for endpoint in endpoints[:20]:
+            hints = ", ".join(endpoint.get("class_hints", [])) or "unclassified"
+            params = ", ".join(endpoint.get("query_parameter_names", [])) or "none"
+            lines.append(f"  - {endpoint['url']} | source={endpoint['source']} | hints={hints} | parameter names={params}")
         lines += [f"Scope reference: {item.get('scope_reference', 'n/a')}", ""]
     if result.get("skipped"):
         lines += ["## Skipped scope entries"] + [f"- {item}" for item in result["skipped"][:30]] + [""]
