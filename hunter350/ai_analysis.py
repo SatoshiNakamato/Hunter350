@@ -30,6 +30,8 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                 "class_hints": [str(x)[:80] for x in endpoint.get("class_hints", [])[:10]],
                 "declared_methods": [str(x).upper()[:10] for x in endpoint.get("declared_methods", [])[:8]],
                 "form_field_names": [str(x)[:80] for x in endpoint.get("form_field_names", [])[:20]],
+                "form_field_types": [str(x)[:30] for x in endpoint.get("form_field_types", [])[:20]],
+                "browser_discovered": endpoint.get("browser_discovered") is True,
                 "path_parameter_names": [str(x)[:80] for x in endpoint.get("path_parameter_names", [])[:20]],
                 "file_upload": endpoint.get("file_upload") is True,
                 "request_content_types": [str(x)[:100] for x in endpoint.get("request_content_types", [])[:10]],
@@ -53,7 +55,28 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
     return unique[:MAX_ENDPOINTS]
 
 
-def _prompt(endpoints: list[dict]) -> str:
+def _environment_rows(scan_result: dict) -> list[dict]:
+    """Return only non-sensitive browser/terminal metadata for AI triage."""
+    rows = []
+    for target in scan_result.get("observations", []):
+        terminal = target.get("terminal_recon") or {}
+        tls = terminal.get("tls") or {}
+        browser = target.get("browser_manifest") or {}
+        rows.append({
+            "url": str(target.get("url") or "")[:500],
+            "terminal_status": str(terminal.get("status") or "NOT_RUN"),
+            "public_dns_address_count": len(terminal.get("resolved_addresses", [])),
+            "tls_protocol": str(tls.get("protocol") or "")[:40],
+            "tls_verification": str(tls.get("verification") or "")[:80],
+            "browser_status": str(browser.get("status") or "NOT_RUN"),
+            "browser_xhr_fetch_requests": int(browser.get("xhr_fetch_requests") or 0),
+            "browser_console_error_count": int(browser.get("console_error_count") or 0),
+            "browser_endpoints_added": int(browser.get("endpoints_added") or 0),
+        })
+    return rows[:20]
+
+
+def _prompt(endpoints: list[dict], environment: list[dict] | None = None) -> str:
     schema = {"recommendations": [{
         "endpoint": "exact inventory URL", "priority": "P1|P2|IGNORE",
         "class": "authorization|authentication|ssrf|injection|xss|business_logic|file_handling|api_exposure|unknown",
@@ -78,6 +101,8 @@ def _prompt(endpoints: list[dict]) -> str:
         "otherwise explain what source context is needed. Include regression tests. AI output is not "
         "proof or permission; no requests will be made from your output.\nInventory JSON:\n"
         + json.dumps(endpoints, separators=(",", ":"))
+        + "\nSanitized browser and terminal metadata (observations, not proof):\n"
+        + json.dumps(environment or [], separators=(",", ":"))
     )
 
 
@@ -184,7 +209,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     if mode in {"auto", "groq"} and groq_key:
         candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()))
     if not candidates: return {"status": "SKIPPED_NO_API_KEY", "recommendations": [], "providers_attempted": []}
-    prompt, errors, attempts_by_provider = _prompt(endpoints), [], {}
+    prompt, errors, attempts_by_provider = _prompt(endpoints, _environment_rows(scan_result)), [], {}
     for name, key, model_name in candidates:
         try:
             raw, attempts = _call_provider_with_retry(name, prompt, key, model_name)
