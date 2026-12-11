@@ -151,7 +151,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         adaptive_xss_urls = {
             str(task.get("endpoint") or "") for task in adaptive_tasks
-            if str(task.get("class") or "").lower() in {"xss", "dom_xss"}
+            if str(task.get("class") or "").lower() == "xss"
             and str(task.get("endpoint") or "") not in browser_tested_urls
         }
         adaptive_browser_result = {
