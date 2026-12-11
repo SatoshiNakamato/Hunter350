@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.autonomous_validation import (
-    run_autonomous_live_checks, _run_owned_auth_fixture, _run_owned_ssrf_fixture,
+    run_autonomous_live_checks, _run_owned_auth_fixture, _run_owned_ssrf_fixture, _matches_inventory_endpoint,
 )
 
 
@@ -57,6 +57,28 @@ class AutonomousLiveValidationTests(unittest.TestCase):
                 result = run_autonomous_live_checks(dict(self.program, policy=policy), self.scan)
             self.assertEqual(result["status"], "BLOCKED_POLICY")
             probe.assert_not_called()
+
+    def test_literal_openapi_path_template_is_not_requested(self):
+        scan = {"observations": [{
+            "scope_reference": "asset-1",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://app.example.test/api/users/{user_id}",
+                "query_parameter_names": [],
+                "class_hints": ["authorization"],
+                "declared_methods": ["GET"],
+            }]},
+        }]}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[FakeAsset()]),
+            patch("hunter350.autonomous_validation.url_is_in_scope", return_value=True),
+            patch("hunter350.autonomous_validation.probe_cors") as probe,
+            patch("hunter350.autonomous_validation._request") as request,
+        ):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1)
+        template = next(x for x in result["results"] if x["check"] == "OPENAPI_PATH_TEMPLATE")
+        self.assertEqual(template["status"], "SKIPPED_NO_OWNED_FIXTURE")
+        probe.assert_not_called()
+        request.assert_not_called()
 
     def test_write_only_openapi_endpoint_is_never_sent_generic_get_canaries(self):
         scan = {"observations": [{
@@ -240,8 +262,22 @@ class AutonomousLiveValidationTests(unittest.TestCase):
         self.assertFalse(gql["introspection_sent"])
         self.assertEqual(gql["proof_status"], "NOT_PROVEN")
 
+    def test_synthetic_resource_matches_observed_openapi_path_template(self):
+        self.assertTrue(_matches_inventory_endpoint(
+            "https://app.example.test/api/users/test-id",
+            "https://app.example.test/api/users/{user_id}",
+        ))
+        self.assertFalse(_matches_inventory_endpoint(
+            "https://outside.example/api/users/test-id",
+            "https://app.example.test/api/users/{user_id}",
+        ))
+        self.assertFalse(_matches_inventory_endpoint(
+            "https://app.example.test/api/admin/test-id",
+            "https://app.example.test/api/users/{user_id}",
+        ))
+
     def test_owned_auth_fixture_is_generated_from_global_env_not_per_target_plan(self):
-        endpoint = {"url": "https://app.example.test/api/users/test-id", "scope_reference": "asset-1"}
+        endpoint = {"url": "https://app.example.test/api/users/{user_id}", "scope_reference": "asset-1"}
         env = {
             "H350_SYNTHETIC_RESOURCE_ID": "test-id",
             "H350_SYNTHETIC_MARKER": "synthetic-marker-123",

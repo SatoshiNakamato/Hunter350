@@ -277,10 +277,14 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                     if method.lower() in {"get", "head", "options", "post", "put", "patch", "delete"}
                 ) if isinstance(operations, dict) else []
                 parameter_names = set()
+                path_parameter_names = set()
                 request_content_types = set()
                 file_upload = False
                 if isinstance(operations, dict):
-                    for operation in operations.values():
+                    parameter_groups = [operations.get("parameters", [])]
+                    for method, operation in operations.items():
+                        if method.lower() not in {"get", "head", "options", "post", "put", "patch", "delete"}:
+                            continue
                         if isinstance(operation, dict):
                             request_body = operation.get("requestBody", {})
                             content = request_body.get("content", {}) if isinstance(request_body, dict) else {}
@@ -288,14 +292,22 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                                 request_content_types.update(str(kind)[:100] for kind in content)
                                 if any(kind in {"multipart/form-data", "application/octet-stream"} for kind in content):
                                     file_upload = True
-                        params = operation.get("parameters", []) if isinstance(operation, dict) else []
-                        if isinstance(params, list):
-                            for parameter in params:
-                                if isinstance(parameter, dict) and parameter.get("in") == "query" and parameter.get("name"):
-                                    parameter_names.add(str(parameter["name"])[:80])
+                            parameter_groups.append(operation.get("parameters", []))
+                    for params in parameter_groups:
+                        if not isinstance(params, list):
+                            continue
+                        for parameter in params:
+                            if not isinstance(parameter, dict) or not parameter.get("name"):
+                                continue
+                            name = str(parameter["name"])[:80]
+                            if parameter.get("in") == "query":
+                                parameter_names.add(name)
+                            elif parameter.get("in") == "path":
+                                path_parameter_names.add(name)
                 endpoints[safe] = {
                     "url": safe, "source": "openapi", "query_parameter_names": sorted(parameter_names)[:20],
                     "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
+                    "path_parameter_names": sorted(path_parameter_names)[:20],
                     "request_content_types": sorted(request_content_types),
                     "file_upload": file_upload,
                 }

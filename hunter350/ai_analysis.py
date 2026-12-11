@@ -30,6 +30,7 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                 "class_hints": [str(x)[:80] for x in endpoint.get("class_hints", [])[:10]],
                 "declared_methods": [str(x).upper()[:10] for x in endpoint.get("declared_methods", [])[:8]],
                 "form_field_names": [str(x)[:80] for x in endpoint.get("form_field_names", [])[:20]],
+                "path_parameter_names": [str(x)[:80] for x in endpoint.get("path_parameter_names", [])[:20]],
                 "file_upload": endpoint.get("file_upload") is True,
                 "request_content_types": [str(x)[:100] for x in endpoint.get("request_content_types", [])[:10]],
                 "static_code_signals": [
