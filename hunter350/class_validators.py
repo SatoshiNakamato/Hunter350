@@ -103,6 +103,12 @@ def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
         return False, "FIXTURE_OR_PROTOCOL_IMPLEMENTATION_REQUIRED"
     if mode == "signal_only":
         return True, "SIGNAL_ONLY_NOT_REPORT_PROOF"
+    if mode == "bounded_live_proof" and adapter == "isolated_browser_xss_canary":
+        try:
+            import playwright.sync_api  # noqa: F401
+            return True, "ISOLATED_BROWSER_PROOF_ADAPTER_AVAILABLE"
+        except ImportError:
+            return False, "PLAYWRIGHT_NOT_INSTALLED"
     if mode == "owned_fixture":
         configured = bool(
             os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
@@ -134,6 +140,7 @@ def coverage_catalog() -> dict[str, dict[str, Any]]:
             "mode": spec.mode,
             "status": (
                 "AUTOMATED_SIGNAL_ONLY" if spec.mode == "signal_only"
+                else "AUTOMATED_BOUNDED_PROOF" if spec.mode == "bounded_live_proof"
                 else "AUTOMATED_BOUNDED_CHECK" if spec.mode == "bounded_live_signal"
                 else "AUTOMATED_OWNED_FIXTURE" if spec.adapter
                 else "NOT_YET_AUTOMATED_FIXTURE_REQUIRED"
