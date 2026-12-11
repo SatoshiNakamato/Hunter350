@@ -9,7 +9,8 @@ from .engine import run_scan
 from .validation import run_validation_plan, run_auth_plan
 from .autonomous import run_autonomous_hunt
 from .evidence_pipeline import process_evidence_package
-from .operations import send_run_failure\nfrom .validation_coordinator import run_validation_batch_from_env
+from .operations import send_run_failure
+from .validation_coordinator import run_validation_batch_from_env
 
 def run_discovery() -> int:
     try:
@@ -40,6 +41,8 @@ def main() -> None:
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     mode.add_argument("--hunt", action="store_true",
                       help="Run one scheduled, scope-bound Hunter350 research pass")
+    mode.add_argument("--validate-batch-env", action="store_true",
+                      help="Run configured live validation plans from HUNTER350_VALIDATION_BATCH_JSON")
     mode.add_argument("--evidence-package", metavar="JSON_PATH",
                       help="Validate evidence packages, deduplicate, chain proven issues, and email validated PoCs")
     mode.add_argument("--ops-alert", action="store_true",
@@ -52,6 +55,11 @@ def main() -> None:
         send_test_email()
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
+    elif args.validate_batch_env:
+        try:
+            raise SystemExit(run_validation_batch_from_env())
+        except Exception as exc:
+            raise SystemExit(f"Validation batch blocked: {type(exc).__name__}: {exc}")
     elif args.evidence_package:
         raise SystemExit(process_evidence_package(args.evidence_package))
     elif args.ops_alert:
