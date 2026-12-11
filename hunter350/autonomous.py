@@ -99,7 +99,24 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delay=delay,
         )
         retained_lead_count = 0
-        combined_live_results = list(followup_validation.get("results", [])) + list(live_validation.get("results", []))
+        browser_evidence_rows = []
+        for page_result in (browser_result or {}).get("pages", []):
+            if not isinstance(page_result, dict):
+                continue
+            canary = page_result.get("xss_canary") if isinstance(page_result.get("xss_canary"), dict) else {}
+            package = canary.get("evidence_package")
+            if isinstance(package, dict):
+                browser_evidence_rows.append({
+                    "url": str(package.get("target") or ""),
+                    "check": "ISOLATED_BROWSER_XSS_CANARY",
+                    "proof_status": str(canary.get("proof_status") or "NOT_PROVEN"),
+                    "evidence_package": package,
+                })
+        combined_live_results = (
+            list(followup_validation.get("results", []))
+            + list(live_validation.get("results", []))
+            + browser_evidence_rows
+        )
         # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
         # AI provider. It may revise hypotheses and remediation, never authorize probes.
         feedback_inventory = {
