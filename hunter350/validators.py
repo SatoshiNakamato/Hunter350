@@ -1,0 +1,91 @@
+"""Evidence validators and class-specific validation plans.
+
+These validators assess researcher-collected evidence. They do not send payloads,
+make network requests, or turn a scanner observation into a vulnerability.
+"""
+from __future__ import annotations
+from dataclasses import dataclass
+from typing import Any
+from .impact_gate import evaluate_finding
+
+VALIDATOR_TYPES = {
+    "authorization": "Cross-account or cross-role access to a researcher-controlled synthetic resource.",
+    "ssrf": "A verified callback from the target to a researcher-controlled interaction endpoint.",
+    "injection": "A reproducible security boundary failure using a controlled test fixture and benign canary.",
+    "xss": "Execution in the intended browser security context with a unique researcher-controlled canary.",
+    "business_logic": "A demonstrated unauthorized state transition using test accounts and non-production value.",
+    "authentication": "A reproducible authentication/session boundary failure using researcher-controlled accounts.",
+}
+
+@dataclass(frozen=True)
+class ValidationResult:
+    validator: str
+    status: str
+    reportable: bool
+    reasons: tuple[str, ...]
+    impact_type: str
+    priority: int
+
+def validation_checklist(kind: str) -> list[str]:
+    if kind not in VALIDATOR_TYPES:
+        raise ValueError("Unsupported validator type.")
+    common = [
+        "Reconfirm the exact current HackerOne scope asset and program policy.",
+        "Record the test timestamp, endpoint, method, and account role without storing credentials.",
+        "Use only researcher-controlled accounts, resources, and synthetic data.",
+        "Capture sanitized request/response or controlled browser/callback evidence.",
+        "Reproduce the result independently and check alternative explanations.",
+        "Document the concrete security consequence and affected security boundary.",
+    ]
+    specific = {
+        "authorization": ["Compare expected denial with actual cross-account/role access to the synthetic marker."],
+        "ssrf": ["Verify a unique callback token at a researcher-controlled endpoint; record source, time, and correlation token."],
+        "injection": ["Use a controlled fixture and benign canary; establish a baseline and a reproducible security-boundary change."],
+        "xss": ["Verify the canary executes in the relevant browser origin; distinguish inert reflection from execution."],
+        "business_logic": ["Demonstrate the prohibited state transition in a sandbox/test workflow; do not move real funds or affect real users."],
+        "authentication": ["Demonstrate the authentication/session failure using accounts and sessions owned by the researcher."],
+    }
+    return common + specific[kind]
+
+def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
+    if not isinstance(package, dict):
+        raise ValueError("Evidence package must be an object.")
+    kind = str(package.get("validator") or "")
+    if kind not in VALIDATOR_TYPES:
+        raise ValueError("Unknown validator type.")
+    evidence = package.get("evidence")
+    if not isinstance(evidence, dict):
+        raise ValueError("Evidence object is required.")
+    gate = evaluate_finding(evidence)
+    class_proof = package.get("class_proof")
+    if not isinstance(class_proof, dict):
+        class_proof = {}
+    required = {
+        "authorization": ("account_a_denied_or_expected", "account_b_marker_verified", "synthetic_resource"),
+        "ssrf": ("callback_verified", "researcher_callback_endpoint", "unique_correlation_token"),
+        "injection": ("baseline_recorded", "canary_result_reproduced", "controlled_fixture"),
+        "xss": ("browser_execution_verified", "researcher_canary", "expected_origin_verified"),
+        "business_logic": ("unauthorized_transition_reproduced", "test_environment", "synthetic_value_only"),
+        "authentication": ("session_boundary_failure_reproduced", "researcher_accounts", "session_evidence"),
+    }[kind]
+    missing = [key for key in required if class_proof.get(key) is not True]
+    if gate.status == "BLOCKED":
+        status, reportable = "BLOCKED", False
+        reasons = gate.reasons
+    elif not gate.reportable or missing:
+        status, reportable = "EVIDENCE_INCOMPLETE", False
+        reasons = tuple(gate.reasons) + tuple("class_proof:" + key for key in missing)
+    else:
+        status, reportable, reasons = "VALIDATED_FOR_MANUAL_REVIEW", True, ()
+    impact = str(package.get("impact_type") or "unknown")
+    priorities = {
+        "account_takeover": 100, "remote_code_execution": 100,
+        "privilege_escalation": 95, "sensitive_data_exposure": 90,
+        "payment_or_transaction_manipulation": 90, "authentication_bypass": 90,
+        "authorization_bypass": 85, "ssrf": 75, "stored_xss": 70,
+        "business_logic_abuse": 70, "information_disclosure": 25, "unknown": 0,
+    }
+    if impact not in priorities:
+        raise ValueError("Unknown impact_type.")
+    return ValidationResult(kind, status, reportable, tuple(reasons), impact,
+                            priorities[impact] if reportable else 0)
