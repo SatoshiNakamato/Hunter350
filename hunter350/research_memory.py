@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib, json, os, tempfile
 from datetime import datetime, timezone
 from pathlib import Path
+from urllib.parse import urlsplit
 
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_PROGRAMS = 2000
@@ -18,12 +19,20 @@ class MemoryError(RuntimeError):
 def _now():
     return datetime.now(timezone.utc).isoformat()
 
+def _target_key(value: str) -> str:
+    parsed = urlsplit(str(value))
+    host = (parsed.hostname or "").lower()
+    path = parsed.path or "/"
+    path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
+    return host + "/path-sha256:" + path_hash
+
+
 def fingerprint_finding(item: dict) -> str:
     # Include root cause/type, not just target URL: distinct bugs on one endpoint
-    # must not be collapsed into one duplicate.
+    # must not be collapsed into one duplicate. Store no raw paths or query data.
     parts = [
         str(item.get("program") or "").strip().lower(),
-        str(item.get("target") or "").split("?", 1)[0].rstrip("/").lower(),
+        _target_key(str(item.get("target") or "")),
         str(item.get("root_cause") or item.get("vulnerability_type") or "").strip().lower(),
         str(item.get("impact_type") or "").strip().lower(),
     ]
@@ -99,7 +108,7 @@ class ResearchMemory:
         else:
             record = {
                 "fingerprint": key, "program": str(finding.get("program") or "")[:120],
-                "target": str(finding.get("target") or "").split("?", 1)[0][:500],
+                "target_key": _target_key(str(finding.get("target") or "")),
                 "root_cause": str(finding.get("root_cause") or finding.get("vulnerability_type") or "")[:160],
                 "impact_type": str(finding.get("impact_type") or "unknown")[:80],
                 "first_seen": now, "last_seen": now, "seen_count": 1,
