@@ -11,10 +11,14 @@ def sample_case():
         "description": "Observed behavior using a researcher-owned test resource.",
         "severity": "High", "severity_rationale": "Map demonstrated impact to the program rubric.",
         "observed_at": "2026-12-11T10:00:00Z", "scope_authorized": True,
-        "non_destructive": True, "impact_demonstrated": True,
+        "policy_allows_testing": True, "non_destructive": True,
+        "reproducible": True, "actual_security_failure": True,
+        "impact_demonstrated": True, "researcher_controlled_data": True,
+        "alternative_explanations_checked": True,
+        "impact_statement": "A controlled test resource crossed its intended access boundary.",
         "reproduction_steps": ["Sign in with researcher-owned account.", "Request the seeded test resource.", "Record the response."],
         "impact": ["Access to a researcher-owned test resource was demonstrated."],
-        "evidence": [{"label": "Response", "content": "HTTP/1.1 200 OK\nContent-Type: application/json"}],
+        "evidence": [{"label": "Response", "content": "HTTP/1.1 200 OK\\nContent-Type: application/json"}],
         "references": [{"title": "Endpoint", "url": "https://api.example.com/test-resource"}],
         "limitations": "No third-party data accessed."
     }
@@ -46,6 +50,7 @@ class FindingReportTests(unittest.TestCase):
                                 "dependency": "Controlled proof of dependency",
                                 "demonstrated": True}]
         case["chain_impact_demonstrated"] = True
+        case["chain_assessment"] = "Both issues combine to expose the controlled synthetic record."
         case["chain_evidence"] = [{"label": "End-to-end proof", "content": "Synthetic Account B marker reached through tested dependency."}]
         report = render_report(case)
         self.assertIn("Demonstrated vulnerability chain", report)
@@ -64,7 +69,7 @@ class FindingReportTests(unittest.TestCase):
             render_report(case)
 
     def test_redacts_secrets(self):
-        cleaned = redact("Authorization: Bearer abc123\nCookie: session=secret\napi_key=secret")
+        cleaned = redact("Authorization: Bearer abc123\\nCookie: session=secret\\napi_key=secret")
         self.assertNotIn("abc123", cleaned)
         self.assertNotIn("session=secret", cleaned)
         self.assertNotIn("api_key=secret", cleaned)
