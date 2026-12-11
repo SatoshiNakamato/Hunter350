@@ -56,8 +56,17 @@ def run_autonomous_hunt() -> int:
                 outcomes.append(f"{program['handle']}: no eligible structured assets")
                 continue
             result = scan_program(program, max_assets=max_assets)
+            lead_count = 0
+            for observed in result.get("observations", []):
+                for signal in observed.get("observations", []):
+                    memory.record_finding({
+                        "program": program["handle"], "target": observed.get("url", ""),
+                        "root_cause": signal.get("type", "unknown"),
+                        "impact_type": "unknown", "status": "POSTURE_LEAD_ONLY",
+                    })
+                    lead_count += 1
             memory.record_program(program, result.get("status", "UNKNOWN"), len(eligible))
-            outcomes.append(f"{program['handle']}: {result.get('status')}; {len(result.get('scanned', []))} URLs")
+            outcomes.append(f"{program['handle']}: {result.get('status')}; {len(result.get('scanned', []))} URLs; {lead_count} low-confidence leads fingerprinted")
             attempted += 1
         except Exception as exc:
             memory.record_program(program, "ERROR_" + type(exc).__name__, 0)
