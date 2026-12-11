@@ -52,7 +52,8 @@ class SurfaceMappingTests(unittest.TestCase):
             result = discover_surface("https://app.example.test/", self.asset, delay=1)
         self.assertEqual(fetch.call_count, 2)
         self.assertEqual(fetch.call_args_list[1].args[0], "https://app.example.test/assets/app.js")
-        self.assertEqual(result["endpoint_requests_made"], 0)\n        self.assertGreaterEqual(result["code_signal_count"], 1)
+        self.assertEqual(result["endpoint_requests_made"], 0)
+        self.assertGreaterEqual(result["code_signal_count"], 1)
         urls = [row["url"] for row in result["endpoints"]]
         self.assertIn("https://app.example.test/api/users", urls)
         self.assertIn("https://app.example.test/api/profile", urls)
