@@ -92,9 +92,9 @@ def _program(item: dict) -> dict | None:
         return None
     if submission != "open":
         return None
-    if attrs.get("open_scope") is False:
+    if attrs.get("open_scope") is not True:
         return None
-    if attrs.get("offers_bounties") is False:
+    if attrs.get("offers_bounties") is not True:
         return None
     minimum = _minimum_bounty(attrs, rel)
     return {
@@ -127,7 +127,7 @@ def discover_programs(max_pages: int = 5, page_size: int = 100) -> list[dict]:
                 if parsed:
                     programs[parsed["handle"]] = parsed
         links = payload.get("links") or {}
-        if not rows or not links.get("next"):
+        if not rows or (not links.get("next") and len(rows) < page_size):
             break
         time.sleep(1.0)
     results = list(programs.values())
