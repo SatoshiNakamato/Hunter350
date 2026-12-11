@@ -52,4 +52,20 @@ class EvidencePipelineTests(unittest.TestCase):
             state=json.loads((Path(tmp)/"state.json").read_text())
             self.assertEqual(next(iter(state["findings"].values()))["seen_count"],2)
 
+    def test_email_redacts_credentials_and_url_query_values(self):
+        package = {"packages": [pkg("A", "authorization", "authorization_bypass", "cross-account-bola")]}
+        package["packages"][0]["evidence"]["evidence_artifact"] = (
+            "Authorization: Bearer supersecret https://app.example.test/item?id=123&token=secret"
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            p=Path(tmp)/"p.json"; p.write_text(json.dumps(package))
+            env={"HUNTER350_RESEARCH_STATE":str(Path(tmp)/"state.json")}
+            with patch("hunter350.evidence_pipeline.send_detailed_report") as send, patch.dict("os.environ",env):
+                process_evidence_package(str(p))
+            body=send.call_args.args[0]
+            self.assertNotIn("supersecret", body)
+            self.assertNotIn("token=secret", body)
+            self.assertNotIn("id=123", body)
+            self.assertIn("[REDACTED]", body)
+
 if __name__=="__main__": unittest.main()
