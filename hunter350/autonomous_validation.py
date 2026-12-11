@@ -253,7 +253,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
 
     results, requests = [], 0
-    request_limit = MAX_REQUESTS
+    # Scale the total request budget to the selected endpoint count. This keeps
+    # one-endpoint chain revalidation from inheriting the full-cycle request cap.
+    request_limit = max(4, min(MAX_REQUESTS, limit * 8))
     redirector_candidates = []
     ssrf_candidates = []
     auth_fixture_attempted = False
@@ -332,16 +334,24 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             time.sleep(pause)
 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
-        cors = probe_cors(url, timeout=8)
-        requests += 1
-        results.append({
-            "url": url, "scope_reference": endpoint["scope_reference"],
-            "check": "CORS_PREFLIGHT", "http_status": cors.get("status"),
-            "allow_origin": cors.get("allow_origin"),
-            "allow_credentials": cors.get("allow_credentials"),
-            "observation": cors.get("observation"),
-            "status": "OBSERVATION_ONLY", "proof_status": "NOT_PROVEN",
-        })
+        # Re-fetch current scope immediately before this separate network action.
+        if requests < request_limit and permitted(endpoint):
+            cors = probe_cors(url, timeout=8)
+            requests += 1
+            results.append({
+                "url": url, "scope_reference": endpoint["scope_reference"],
+                "check": "CORS_PREFLIGHT", "http_status": cors.get("status"),
+                "allow_origin": cors.get("allow_origin"),
+                "allow_credentials": cors.get("allow_credentials"),
+                "observation": cors.get("observation"),
+                "status": "OBSERVATION_ONLY", "proof_status": "NOT_PROVEN",
+            })
+        else:
+            results.append({
+                "url": url, "scope_reference": endpoint["scope_reference"],
+                "check": "CORS_PREFLIGHT", "status": "SKIPPED_SCOPE_OR_REQUEST_BUDGET",
+                "proof_status": "NOT_PROVEN",
+            })
 
         # 2. Reflected-input canary: only parameters actually seen in the inventory.
         # A random inert marker is sent once; response content is inspected in memory
