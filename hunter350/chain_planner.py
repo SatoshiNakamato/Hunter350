@@ -119,9 +119,9 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                    ensure_ascii=True).encode()
     ).hexdigest()
 
-    # Build a directed compatibility graph. Components on unrelated hosts and
-    # different scope references are not combined without an explicit shared scope.
-    adjacency: dict[int, list[int]] = {index: [] for index in range(len(candidates))}
+    # Index candidates by host and structured scope. Neighbor lists are
+    # merged lazily during DFS; materializing a dense adjacency matrix can
+    # require O(N^2) memory for large same-scope programs.
     by_program_host: dict[tuple[str, str], list[int]] = {}
     by_program_scope: dict[tuple[str, str], list[int]] = {}
     candidate_hosts = []
@@ -130,49 +130,41 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         candidate_hosts.append(host)
         by_program_host.setdefault((str(row["program"]), host), []).append(index)
         by_program_scope.setdefault((str(row["program"]), str(row["scope_reference"])), []).append(index)
-    for left_index, left in enumerate(candidates):
-        allowed_next = CHAIN_CLASS_COMPATIBILITY.get(str(left["class"]), set())
-        if not allowed_next:
-            continue
-        related = set(
-            by_program_host.get((str(left["program"]), candidate_hosts[left_index]), [])
-            + by_program_scope.get((str(left["program"]), str(left["scope_reference"])), [])
-        )
-        adjacency[left_index] = sorted(
-            right_index for right_index in related
-            if right_index != left_index
-            and str(candidates[right_index]["class"]) in allowed_next
-        )
 
-    # Persist the explicit DFS frontier. This avoids recounting or replaying
-    # every earlier path on each worker restart, while keeping memory bounded by
-    # the active path depth (duplicate classes are prohibited within a path).
-    fresh_state = {"next_start": 0, "stack": []}
+    # Persist one shared path plus DFS frames. This is O(depth), not O(depth^2),
+    # and does not materialize every edge or every possible chain combination.
+    fresh_state = {"next_start": 0, "path": [], "stack": []}
     state = dict(cursor_state) if isinstance(cursor_state, dict) else fresh_state
     if cursor_digest and cursor_digest != candidate_digest:
         state = fresh_state
     try:
         next_start = int(state.get("next_start", 0))
+        path = [int(value) for value in state.get("path", [])]
         raw_stack = state.get("stack", [])
-        if next_start < 0 or next_start > len(candidates) or not isinstance(raw_stack, list):
+        if (next_start < 0 or next_start > len(candidates)
+                or not isinstance(raw_stack, list) or len(raw_stack) != len(path)
+                or len(path) > len(candidates) or len(set(path)) != len(path)
+                or any(value < 0 or value >= len(candidates) for value in path)):
             raise ValueError("invalid DFS cursor")
         stack = []
-        for frame in raw_stack:
+        for position, frame in enumerate(raw_stack):
             if not isinstance(frame, dict):
                 raise ValueError("invalid DFS frame")
             node = int(frame.get("node"))
-            path = [int(value) for value in frame.get("path", [])]
-            child_offset = int(frame.get("child_offset", 0))
-            if (node < 0 or node >= len(candidates) or not path
-                    or path[-1] != node or any(value < 0 or value >= len(candidates) for value in path)
-                    or len(path) > len(candidates)
-                    or child_offset < 0 or child_offset > len(adjacency[node])):
-                raise ValueError("invalid DFS frame values")
-            stack.append({"node": node, "path": path, "child_offset": child_offset})
-        if len(stack) > len(candidates):
-            raise ValueError("invalid DFS stack depth")
+            host_pos = int(frame.get("host_pos", 0))
+            scope_pos = int(frame.get("scope_pos", 0))
+            if node != path[position]:
+                raise ValueError("DFS path/frame mismatch")
+            row = candidates[node]
+            host_rows = by_program_host.get((str(row["program"]), candidate_hosts[node]), [])
+            scope_rows = by_program_scope.get((str(row["program"]), str(row["scope_reference"])), [])
+            if (host_pos < 0 or host_pos > len(host_rows)
+                    or scope_pos < 0 or scope_pos > len(scope_rows)):
+                raise ValueError("invalid DFS neighbor cursor")
+            stack.append({"node": node, "host_pos": host_pos, "scope_pos": scope_pos})
     except (TypeError, ValueError):
-        next_start, stack = 0, []
+        next_start, path, stack = 0, [], []
+    path_set = set(path)
 
     def next_path():
         nonlocal next_start
@@ -182,18 +174,52 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                     return None
                 root = next_start
                 next_start += 1
-                stack.append({"node": root, "path": [root], "child_offset": 0})
+                path.append(root)
+                path_set.add(root)
+                stack.append({"node": root, "host_pos": 0, "scope_pos": 0})
             frame = stack[-1]
-            children = adjacency[frame["node"]]
-            if frame["child_offset"] >= len(children):
+            node = frame["node"]
+            row = candidates[node]
+            allowed_next = CHAIN_CLASS_COMPATIBILITY.get(str(row["class"]), set())
+            host_rows = by_program_host.get((str(row["program"]), candidate_hosts[node]), [])
+            scope_rows = by_program_scope.get((str(row["program"]), str(row["scope_reference"])), [])
+            child = None
+            while allowed_next and (
+                frame["host_pos"] < len(host_rows)
+                or frame["scope_pos"] < len(scope_rows)
+            ):
+                if frame["host_pos"] >= len(host_rows):
+                    candidate = scope_rows[frame["scope_pos"]]
+                    frame["scope_pos"] += 1
+                elif frame["scope_pos"] >= len(scope_rows):
+                    candidate = host_rows[frame["host_pos"]]
+                    frame["host_pos"] += 1
+                else:
+                    host_candidate = host_rows[frame["host_pos"]]
+                    scope_candidate = scope_rows[frame["scope_pos"]]
+                    if host_candidate < scope_candidate:
+                        candidate = host_candidate
+                        frame["host_pos"] += 1
+                    elif scope_candidate < host_candidate:
+                        candidate = scope_candidate
+                        frame["scope_pos"] += 1
+                    else:
+                        candidate = host_candidate
+                        frame["host_pos"] += 1
+                        frame["scope_pos"] += 1
+                if candidate == node or candidate in path_set:
+                    continue
+                if str(candidates[candidate]["class"]) not in allowed_next:
+                    continue
+                child = candidate
+                break
+            if child is None:
                 stack.pop()
+                path_set.remove(path.pop())
                 continue
-            child = children[frame["child_offset"]]
-            frame["child_offset"] += 1
-            if child in frame["path"]:
-                continue
-            path = frame["path"] + [child]
-            stack.append({"node": child, "path": path, "child_offset": 0})
+            path.append(child)
+            path_set.add(child)
+            stack.append({"node": child, "host_pos": 0, "scope_pos": 0})
             return [candidates[index] for index in path]
 
     offset = max(0, int(start_offset or 0))
@@ -210,15 +236,16 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
             break
         selected_groups.append(group)
     state_after_page = json.loads(json.dumps({
-        "next_start": next_start, "stack": stack,
+        "next_start": next_start, "path": path, "stack": stack,
     }))
     has_more_hypotheses = next_path() is not None
     if has_more_hypotheses:
         next_start = state_after_page["next_start"]
+        path = state_after_page["path"]
         stack = state_after_page["stack"]
     else:
-        next_start, stack = 0, []
-    next_cursor_state = {"next_start": next_start, "stack": stack}
+        next_start, path, stack = 0, [], []
+    next_cursor_state = {"next_start": next_start, "path": path, "stack": stack}
     next_offset = offset + len(selected_groups) if has_more_hypotheses else 0
     cycle_complete = not has_more_hypotheses
 
