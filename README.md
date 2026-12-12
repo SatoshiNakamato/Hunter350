@@ -41,6 +41,8 @@ The approved fixture sweep now includes authentication, authorization/IDOR, API 
 - Current structured scope, bounty eligibility, submission eligibility and asset-specific restrictions are rechecked.
 - Scanner-rate limits authorize reconnaissance only, not active validation.
 - AI recommendations are hypotheses, never proof or authorization.
+- Every worker HTTPS request to targets, fixtures, callbacks, and configured registration/API endpoints is DNS-pinned to a globally routable address; mixed/private DNS answers and environment proxies are blocked. TLS verification still uses the original hostname.
+- URL-scoped path checks reject literal and encoded traversal before any request.
 - No brute force, destructive requests, real-user data access, private-network/metadata probing, persistence, or exfiltration.
 - Only reproducible findings with class-specific proof and demonstrated impact can be emailed.
 - Email is pinned to Ineed2pnaga@gmail.com. Nothing is submitted to HackerOne.
