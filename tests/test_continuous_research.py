@@ -397,23 +397,21 @@ class ContinuousResearchTests(unittest.TestCase):
             )
             self.assertEqual(proofs[0]["evidence_package"]["validator"], "authorization")
 
-    def test_program_rate_limit_gate_prevents_new_scope_requests(self):
-        from hunter350.autonomous import _research_program
-
+    def test_surface_rate_limit_is_not_a_program_wide_gate(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
-            program = {
-                "handle": "sample-program", "name": "Sample",
-                "url": "https://hackerone.com/sample", "policy": "allowed",
-            }
-            memory.set_program_rate_limit("sample-program", 120, "HTTP_429")
-            with patch("hunter350.autonomous.automation_policy_status",
-                       return_value="AUTOMATION_ALLOWED"), \
-                 patch("hunter350.autonomous.scan_program") as scan:
-                result = _research_program(memory, program, 1, 1, 1)
-            self.assertEqual(result["status"], "DEFERRED_SERVER_RATE_LIMIT")
-            self.assertEqual(result["target_requests"], 0)
-            scan.assert_not_called()
+            memory.set_origin_rate_limit(
+                "sample-program", "surface_discovery", "api.example.com",
+                "scope-a", 120, "HTTP_429",
+            )
+            self.assertTrue(memory.origin_rate_limited(
+                "sample-program", "surface_discovery", "api.example.com", "scope-a"
+            ))
+            self.assertFalse(memory.program_rate_limited("sample-program"))
+            self.assertFalse(memory.origin_rate_limited(
+                "sample-program", "live_validation", "api.example.com", "scope-a"
+            ))
+
 
     def test_surface_cursor_persists_source_failure_recovery_state(self):
         with tempfile.TemporaryDirectory() as directory:
