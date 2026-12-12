@@ -25,7 +25,7 @@ class CapabilityAuditTests(unittest.TestCase):
             }:
                 self.assertNotEqual(row["proof_status"], "LIVE_TARGET_PROOF")
 
-    def test_readiness_does_not_claim_a_vulnerability_or_submission(self):
+    def test_browser_xss_is_classified_as_live_proof_path_not_reflection_only(self):\n        snapshot = build_capability_snapshot()\n        xss = snapshot["classes"]["xss"]\n        self.assertEqual(xss["category"], "LIVE_TARGET_PROOF_ADAPTER")\n        self.assertEqual(xss["proof_status"], "REQUIRES_CAPTURED_CLASS_EVIDENCE")\n\n    def test_readiness_does_not_claim_a_vulnerability_or_submission(self):
         snapshot = build_capability_snapshot()
         self.assertFalse(snapshot["report_submission_enabled"])
         self.assertIn("does not mean", snapshot["meaning"])
