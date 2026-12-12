@@ -232,7 +232,8 @@ LEBREL_MODEL = "lebrel/deepseek-v4.1-flash-uncensored"
 
 
 def _call_lebrel(messages: list[dict], key: str, model: str = LEBREL_MODEL) -> tuple[str, dict]:
-    """Single paid Lebrel call; deliberately no automatic replay or JSON-mode assumption."""
+    """Single Lebrel text call; reserve daily quota before sending and never replay."""
+    _reserve_lebrel_text_request()
     try:
         max_tokens = int(os.getenv("HUNTER350_LEBREL_MAX_TOKENS", "32768"))
     except (TypeError, ValueError):
@@ -292,7 +293,7 @@ from email.utils import parsedate_to_datetime
 from datetime import datetime, timezone
 
 _AI_STATE_LOCK = threading.RLock()
-_AI_STATE_CACHE = {"providers": {}}
+_AI_STATE_CACHE = {"providers": {}, "daily_usage": {}}
 
 
 def _provider_state_path() -> str:
@@ -311,6 +312,9 @@ def _load_provider_state() -> dict:
                     data = json.load(handle)
                 if isinstance(data, dict) and isinstance(data.get("providers"), dict):
                     _AI_STATE_CACHE["providers"] = data["providers"]
+                    usage = data.get("daily_usage")
+                    if isinstance(usage, dict):
+                        _AI_STATE_CACHE["daily_usage"] = usage
             except (OSError, ValueError, TypeError):
                 pass
         return _AI_STATE_CACHE
@@ -334,9 +338,54 @@ def _save_provider_state() -> None:
             pass
 
 
+class LebrelDailyLimitReached(RuntimeError):
+    """Raised when the locally enforced daily Lebrel text allowance is exhausted."""
+
+
+def _lebrel_daily_text_limit() -> int:
+    try:
+        configured = int(os.getenv("HUNTER350_LEBREL_DAILY_TEXT_LIMIT", "20"))
+    except (TypeError, ValueError):
+        configured = 20
+    # The user's stated free-plan allowance is 20 text messages/day. Never permit
+    # an environment override to silently raise the local guard above that amount.
+    return max(0, min(configured, 20))
+
+
+def _lebrel_daily_text_budget_status(now: float | None = None) -> dict:
+    current = time.time() if now is None else float(now)
+    day = datetime.fromtimestamp(current, timezone.utc).date().isoformat()
+    with _AI_STATE_LOCK:
+        usage = _load_provider_state().setdefault("daily_usage", {}).get("lebrel_text", {})
+        used = int(usage.get("count", 0) or 0) if usage.get("date") == day else 0
+        limit = _lebrel_daily_text_limit()
+        next_day = datetime.fromtimestamp(current, timezone.utc).replace(
+            hour=0, minute=0, second=0, microsecond=0
+        ).timestamp() + 86400
+        return {"date_utc": day, "used": used, "limit": limit,
+                "remaining": max(0, limit - used),
+                "retry_in_seconds": max(1, int(next_day - current))}
+
+
+def _reserve_lebrel_text_request() -> None:
+    """Persist a request reservation before network I/O to avoid overspending on retries."""
+    with _AI_STATE_LOCK:
+        status = _lebrel_daily_text_budget_status()
+        if status["remaining"] <= 0:
+            raise LebrelDailyLimitReached("LEBREL_DAILY_TEXT_LIMIT_REACHED")
+        _AI_STATE_CACHE.setdefault("daily_usage", {})["lebrel_text"] = {
+            "date": status["date_utc"], "count": status["used"] + 1,
+        }
+        _save_provider_state()
+
+
 def _provider_available(name: str, now: float | None = None) -> bool:
     state = _load_provider_state()["providers"].get(name, {})
-    return float(state.get("retry_at", 0) or 0) <= (time.time() if now is None else now)
+    if float(state.get("retry_at", 0) or 0) > (time.time() if now is None else now):
+        return False
+    if name == "lebrel":
+        return _lebrel_daily_text_budget_status(now)["remaining"] > 0
+    return True
 
 
 def _retry_after_seconds(exc: HTTPError) -> int | None:
@@ -463,10 +512,14 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     prompt = _prompt(endpoints, _environment_rows(scan_result),
         scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [])
 
-    # Auto mode randomizes the first choice on every request, then visits every
-    # remaining configured provider exactly once. Explicit provider mode stays pinned.
+    # Conserve Lebrel's user-reported 20-text-message daily allowance: try
+    # Gemini/Groq first (randomized between themselves), and use Lebrel as fallback.
+    # Explicit provider mode remains pinned but still obeys the Lebrel daily guard.
     if mode == "auto":
-        random.SystemRandom().shuffle(candidates)
+        primary = [item for item in candidates if item[0] != "lebrel"]
+        fallback = [item for item in candidates if item[0] == "lebrel"]
+        random.SystemRandom().shuffle(primary)
+        candidates = primary + fallback
 
     now = time.time()
     eligible, cooling = [], []
@@ -474,8 +527,15 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         if _provider_available(candidate[0], now):
             eligible.append(candidate)
         else:
-            state = _load_provider_state()["providers"].get(candidate[0], {})
-            cooling.append({"provider": candidate[0], "retry_in_seconds": max(1, int(float(state.get("retry_at", now)) - now))})
+            if candidate[0] == "lebrel":
+                budget = _lebrel_daily_text_budget_status(now)
+                cooling.append({"provider": "lebrel", "reason": "DAILY_TEXT_LIMIT",
+                                "used": budget["used"], "limit": budget["limit"],
+                                "retry_in_seconds": budget["retry_in_seconds"]})
+            else:
+                state = _load_provider_state()["providers"].get(candidate[0], {})
+                cooling.append({"provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
+                                "retry_in_seconds": max(1, int(float(state.get("retry_at", now)) - now))})
     if not eligible and cooling:
         # Do not hammer exhausted keys. Return a clear deferred status; the next
         # worker cycle automatically retries after the persisted cooldown expires.
@@ -498,6 +558,14 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                     "providers_attempted": attempted, "provider_attempts": {**attempts_by_provider, name: attempts},
                     "provider_errors": errors, "providers_skipped_cooldown": cooling,
                     "usage": usage, "network_actions_from_model": 0}
+        except LebrelDailyLimitReached:
+            if name in attempted:
+                attempted.remove(name)
+            budget = _lebrel_daily_text_budget_status()
+            cooling.append({"provider": "lebrel", "reason": "DAILY_TEXT_LIMIT",
+                            "used": budget["used"], "limit": budget["limit"],
+                            "retry_in_seconds": budget["retry_in_seconds"]})
+            continue
         except HTTPError as exc:
             attempts_by_provider[name] = 1 if name == "lebrel" else (PROVIDER_MAX_ATTEMPTS if exc.code in {500, 502, 503, 504} else 1)
             reason = f"HTTP_{exc.code}"
@@ -512,6 +580,10 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             delay = _record_provider_failure(name, "INVALID_RESPONSE")
             errors.append(f"{name}:INVALID_RESPONSE:cooldown_{delay}s")
 
+    if not attempted and cooling:
+        return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
+                "providers_attempted": [], "providers_skipped_cooldown": cooling,
+                "network_actions_from_model": 0}
     return {"status": "ALL_PROVIDERS_FAILED", "recommendations": [],
             "providers_attempted": attempted, "provider_attempts": attempts_by_provider,
             "providers_skipped_cooldown": cooling, "errors": errors,
