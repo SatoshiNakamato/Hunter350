@@ -499,11 +499,14 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             manifest.get("inventory_truncated") is False
             for manifest in manifests
         )
+        no_scope_targets = (
+            not manifests and str(scan_result.get("status") or "").upper() == "COMPLETED"
+        )
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
                 "reportable_findings": 0, "coverage_complete": complete_empty_inventory,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": "",
-                "cycle_complete": complete_empty_inventory}
+                "cycle_complete": complete_empty_inventory or no_scope_targets}
     assets = _current_assets(program)
     inventory_endpoint_count = sum(
         len((observation.get("surface_manifest") or {}).get("endpoints", []))
