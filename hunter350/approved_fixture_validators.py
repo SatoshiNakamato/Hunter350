@@ -15,8 +15,9 @@ import socket
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
+from .network_safety import build_public_opener
 from .class_proof_contracts import validate_class_proof
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
@@ -223,7 +224,7 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
                                "User-Agent": "Hunter350-Approved-Fixture/1.1",
                                "X-Hunter350-Correlation": nonce}, method="POST")
     try:
-        with build_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
+        with build_public_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
             status = int(response.status)
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as exc:
