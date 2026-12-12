@@ -9,7 +9,7 @@ permissions:
 jobs:
   syntax:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
@@ -29,4 +29,10 @@ jobs:
           print(f"Validated {len(CLASS_PROFILES)} synthetic fixture proof contracts.")
           PY
           docker build -f fixture_service/Dockerfile -t hunter350-fixture-conformance:ci .
+      - name: Build the production worker image
+        run: docker build -f Dockerfile -t hunter350-worker:ci .
+      - name: Verify the worker drops root before starting Python
+        run: |
+          docker run --rm --entrypoint /usr/local/bin/hunter350-entrypoint hunter350-worker:ci \
+            python -c "import os; assert os.getuid() == 10001, os.getuid(); print('worker uid:', os.getuid())"
           python -m unittest discover -s tests -v
