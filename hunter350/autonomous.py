@@ -208,6 +208,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "discovered_programs": discovered_count, "sequence_number": sequence_number,
             "selected_program": handle, "policy_status": status, "target_requests": 0,
         })
+        memory.record_program(selected, "PROGRAM_SKIPPED_POLICY", 0)
+        memory.record_checkpoint(handle, "PROGRAM_SKIPPED_POLICY", {
+            "sequence_number": sequence_number, "discovered_programs": discovered_count,
+            "policy_status": status, "target_requests": 0,
+        })
         print(f"Skipped program {sequence_number}/{discovered_count} @{handle}: policy={status}; no target contacted.")
         print(
             f"Approved fixture validation for @{handle}: "
@@ -780,6 +785,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "pending_packages": int(evidence_report.get("pending", 0) or 0),
             "email_sent": evidence_report.get("email_sent") is True,
         })
+        print(
+            f"Evidence hand-off @{handle}: validated={evidence_report.get('validated', 0)}; "
+            f"pending={evidence_report.get('pending', 0)}; "
+            f"email_sent={evidence_report.get('email_sent') is True}; "
+            f"delivery_error={evidence_report.get('error_type', 'none')}; "
+            f"hackerone_submissions=0.",
+            flush=True,
+        )
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
@@ -1061,6 +1074,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "validated": 0, "pending": 0, "email_sent": False,
             "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
         }
+    print(
+        f"Chain evidence hand-off @{handle}: validated={chain_evidence_report.get('validated', 0)}; "
+        f"pending={chain_evidence_report.get('pending', 0)}; "
+        f"email_sent={chain_evidence_report.get('email_sent') is True}; "
+        f"delivery_error={chain_evidence_report.get('error_type', 'none')}; "
+        "hackerone_submissions=0.",
+        flush=True,
+    )
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
     validated_report_count = (
@@ -1330,6 +1351,26 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )}
 
 
+def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[str, int]]:
+    """Keep policy-unclear/prohibited programs out of the active queue.
+
+    Policy is reevaluated from fresh HackerOne discovery every cycle, so a
+    published policy change immediately makes a program eligible again.
+    """
+    allowed = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+    eligible = []
+    blocked: dict[str, int] = {}
+    for program in programs or []:
+        if not isinstance(program, dict) or program.get("research_eligible") is not True:
+            continue
+        status = automation_policy_status(str(program.get("policy") or ""))
+        if status in allowed:
+            eligible.append(program)
+        else:
+            blocked[status] = blocked.get(status, 0) + 1
+    return eligible, blocked
+
+
 def run_autonomous_hunt() -> int:
     """Process several due programs in discovery order; no per-target plans are required."""
     memory = ResearchMemory()
@@ -1353,9 +1394,18 @@ def run_autonomous_hunt() -> int:
         print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
         return 0
 
-    # Every eligible program remains in the fair rotating queue. A clean
-    # result is recorded for learning only; it never delays a future research pass.
-    researchable_programs = [p for p in programs if p.get("research_eligible") is True]
+    # A program is queued for active work only when its current published policy
+    # explicitly permits automated scanning/testing. Re-evaluate every discovery
+    # cycle: policy changes are picked up without a manual reset. Prohibited,
+    # approval-required and unclear programs consume no active queue slots.
+    researchable_programs, policy_blocked = _policy_eligible_programs(programs)
+    if policy_blocked:
+        print(
+            "Policy queue filter: excluded from active queue "
+            + ", ".join(f"{kind}={count}" for kind, count in sorted(policy_blocked.items()))
+            + "; no target requests sent to excluded programs.",
+            flush=True,
+        )
     due = memory.rank_programs(researchable_programs)
     due = rotate_due_programs(due, memory.program_queue_cursor())
     rate_limited_handles = [
@@ -1377,6 +1427,8 @@ def run_autonomous_hunt() -> int:
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
+            "policy_blocked_programs": sum(policy_blocked.values()),
+            "policy_blocked_by_status": policy_blocked,
             "rate_limited_programs": len(rate_limited_handles),
             "target_requests": 0, "hackerone_submissions": 0,
         })
@@ -1413,7 +1465,10 @@ def run_autonomous_hunt() -> int:
 
     summary = {
         "discovered_programs": len(programs),
-        "researchable_programs": len(researchable_programs), "due_programs": len(due),
+        "researchable_programs": len(researchable_programs),
+        "policy_blocked_programs": sum(policy_blocked.values()),
+        "policy_blocked_by_status": policy_blocked,
+        "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
         "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],

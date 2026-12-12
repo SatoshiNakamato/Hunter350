@@ -463,6 +463,42 @@ class ContinuousResearchTests(unittest.TestCase):
             row = memory.state["programs"]["sample-program"]
             self.assertEqual(row["rate_limit_reason"], "HTTP_429")
 
+    def test_policy_unclear_programs_do_not_consume_active_queue_slots(self):
+        from hunter350.autonomous import _policy_eligible_programs
+        programs = [
+            {"handle": "allowed", "research_eligible": True,
+             "policy": "Automated security testing is permitted within scope."},
+            {"handle": "scanner-only", "research_eligible": True,
+             "policy": "Scanners are configured not send more than 1 requests per second."},
+            {"handle": "unclear", "research_eligible": True, "policy": "Be respectful."},
+            {"handle": "manual", "research_eligible": True, "policy": "Manual testing only."},
+            {"handle": "not-open", "research_eligible": False,
+             "policy": "Automated security testing is permitted."},
+        ]
+        eligible, blocked = _policy_eligible_programs(programs)
+        self.assertEqual([row["handle"] for row in eligible], ["allowed", "scanner-only"])
+        self.assertEqual(blocked["POLICY_PERMISSION_UNCLEAR"], 1)
+        self.assertEqual(blocked["AUTOMATION_PROHIBITED"], 1)
+
+    def test_policy_skip_is_a_terminal_checkpoint_and_never_scans(self):
+        from hunter350.autonomous import _research_program
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {"handle": "unclear-program", "name": "Unclear",
+                       "url": "https://hackerone.com/unclear-program", "policy": ""}
+            with patch("hunter350.autonomous.scan_program") as scan:
+                result = _research_program(memory, program, 1, 1, 1)
+            self.assertEqual(result["status"], "SKIPPED_POLICY")
+            scan.assert_not_called()
+            self.assertEqual(
+                memory.checkpoint_for("unclear-program")["phase"],
+                "PROGRAM_SKIPPED_POLICY",
+            )
+            self.assertEqual(
+                memory.state["programs"]["unclear-program"]["last_status"],
+                "PROGRAM_SKIPPED_POLICY",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

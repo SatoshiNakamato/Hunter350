@@ -13,6 +13,7 @@ from .capability_audit import build_capability_snapshot
 from .approved_fixture_validators import fixture_readiness
 from .chain_fixture_adapter import chain_fixture_readiness
 from .account_vault import AccountVault, AccountVaultError
+from .browser import browser_runtime_healthcheck
 
 
 def _interval_seconds() -> int:
@@ -92,6 +93,48 @@ def _startup_vault_healthcheck() -> None:
               "Credential values and encryption key are never logged.", flush=True)
 
 
+def _startup_browser_healthcheck() -> None:
+    """Verify Chromium can launch with sandbox requested, without network navigation."""
+    result = browser_runtime_healthcheck()
+    status = str(result.get("status") or "UNKNOWN")
+    if status == "READY":
+        print(
+            f"Browser runtime: status=READY; chromium_version={result.get('version')}; "
+            f"sandbox_requested={result.get('sandbox_requested') is True}; "
+            "network_navigation=none.",
+            flush=True,
+        )
+    else:
+        print(
+            f"Browser runtime: status={status}; "
+            f"sandbox_requested={result.get('sandbox_requested') is True}; "
+            f"error_type={result.get('error_type', 'none')}; "
+            "browser research will remain incomplete until runtime is healthy.",
+            flush=True,
+        )
+
+
+def _startup_notification_healthcheck() -> None:
+    """Report SMTP configuration only; never send an unsolicited test message."""
+    required = ("SMTP_HOST", "SMTP_USER", "SMTP_APP_PASSWORD")
+    missing = [name for name in required if not os.getenv(name, "").strip()]
+    try:
+        port = int(os.getenv("SMTP_PORT", "587"))
+        valid_port = 1 <= port <= 65535
+    except (TypeError, ValueError):
+        valid_port = False
+        port = 0
+    recipient_ready = bool(os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com").strip())
+    configured = not missing and valid_port and recipient_ready
+    print(
+        "Email configuration: "
+        f"configured={configured}; missing={','.join(missing) if missing else 'none'}; "
+        f"port_valid={valid_port}; recipient_configured={recipient_ready}; "
+        "delivery=NOT_TESTED (no startup email sent).",
+        flush=True,
+    )
+
+
 def run_worker(
     interval_seconds: int | None = None,
     *,
@@ -120,6 +163,8 @@ def run_worker(
     try:
         _startup_ai_healthcheck()
         _startup_vault_healthcheck()
+        _startup_browser_healthcheck()
+        _startup_notification_healthcheck()
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
