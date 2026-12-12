@@ -513,7 +513,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "candidate_endpoints": inventory_endpoint_count,
                 "processed_endpoints": 0, "deferred_endpoints": inventory_endpoint_count,
                 "next_offset": 0, "inventory_digest": "",
-                "cycle_complete": complete_empty_inventory or inventory_endpoint_count > 0}
+                "cycle_complete": inventory_endpoint_count > 0}
 
     inventory_digest = hashlib.sha256("\\n".join(
         str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
@@ -536,8 +536,15 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     def permitted(endpoint: dict) -> bool:
         current = _current_assets(program)
-        return any(a.scope_reference == endpoint["scope_reference"]
-                   and url_is_in_scope(endpoint["url"], a) for a in current)
+        return any(
+            a.scope_reference == endpoint["scope_reference"]
+            and a.eligible_for_bounty and a.eligible_for_submission
+            and asset_automation_policy_status(
+                a.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+            and url_is_in_scope(endpoint["url"], a)
+            for a in current
+        )
 
     rate_limited = False
     retry_after_seconds = 0
@@ -624,6 +631,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "has_set_cookie": bool(head.get("has_set_cookie")),
                 "signals": passive_signals,
                 "response_body_collected": False,
+                "response_truncated": head.get("body_truncated") is True,
                 "proof_status": "NOT_PROVEN",
             })
             time.sleep(pause)
@@ -861,7 +869,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if any(h in {"authorization", "authentication", "api_exposure", "idor"} for h in endpoint["class_hints"]):
+        if (_has_auth_fixture_hint(endpoint)
+                or any(h in {"authorization", "authentication", "api_exposure", "idor"}
+                       for h in endpoint["class_hints"])):
             if permitted(endpoint):
                 if requests + 4 <= request_limit:
                     auth_result = _run_owned_auth_fixture(program, endpoint)
@@ -875,6 +885,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
                     }:
                         requests += 4
+                else:
+                    results.append({
+                        "url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
+                        "status": "SKIPPED_NO_OWNED_FIXTURE",
+                        "proof_status": "NOT_PROVEN",
+                    })
 
         time.sleep(pause)
         # If the request budget was reached while this endpoint was being
