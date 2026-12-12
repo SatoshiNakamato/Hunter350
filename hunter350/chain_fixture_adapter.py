@@ -104,7 +104,10 @@ def _component_proofs(results: list[dict]) -> dict:
         # Fixture proof is keyed to its declared subject endpoint for adapter
         # compatibility checks, never treated as proof that the subject is vulnerable.
         target = str(row.get("target_url") or package.get("target") or row.get("url") or "")
-        raw_kind = str(package.get("validator") or row.get("class") or "").lower()
+        raw_kind = str(
+            package.get("vulnerability_class") or package.get("class")
+            or row.get("class") or package.get("validator") or ""
+        ).strip().lower()
         kind = {
             "cors_preflight": "cors",
             "reflected_input_canary": "xss",
@@ -115,6 +118,20 @@ def _component_proofs(results: list[dict]) -> dict:
             "owned_synthetic_authorization": "authorization",
             "owned_callback_ssrf": "ssrf",
             "isolated_browser_xss_canary": "xss",
+            "server_side_request_forgery": "ssrf",
+            "cross_site_scripting": "xss",
+            "cross_site_request_forgery": "csrf",
+            "insecure_direct_object_reference": "idor",
+            "xml_external_entity": "xxe",
+            "remote_code_execution": "command_injection",
+            "sql_injection": "sql_injection",
+            "nosql_injection": "nosql_injection",
+            "path_traversal": "path_traversal",
+            "race_condition": "race_condition",
+            "business_logic_abuse": "business_logic",
+            "privilege_escalation": "privilege_escalation",
+            "authentication_bypass": "authentication",
+            "authorization_bypass": "authorization",
         }.get(raw_kind, raw_kind)
         scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "")
         if target and kind and scope_ref:

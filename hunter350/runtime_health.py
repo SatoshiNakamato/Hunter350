@@ -1,0 +1,38 @@
+"""Container liveness/readiness checks for the Northflank worker."""
+from __future__ import annotations
+import json
+import os
+import sys
+import time
+from pathlib import Path
+
+HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+MAX_AGE_SECONDS = max(120, min(int(os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180")), 3600))
+
+def health_status() -> dict:
+    result = {"status": "UNHEALTHY", "heartbeat": str(HEARTBEAT),
+              "heartbeat_age_seconds": None, "persistent_storage_ready": False}
+    try:
+        age = max(0.0, time.time() - HEARTBEAT.stat().st_mtime)
+        result["heartbeat_age_seconds"] = round(age, 1)
+        result["heartbeat_fresh"] = age <= MAX_AGE_SECONDS
+    except OSError:
+        result["heartbeat_fresh"] = False
+    try:
+        from .research_memory import ResearchMemory
+        storage = ResearchMemory().storage_status()
+        result["persistent_storage_ready"] = storage.get("ready") is True
+        result["storage_mount_active"] = storage.get("data_mount_active")
+    except Exception as exc:
+        result["storage_error"] = type(exc).__name__
+    if result["heartbeat_fresh"] and result["persistent_storage_ready"]:
+        result["status"] = "HEALTHY"
+    return result
+
+def main() -> int:
+    status = health_status()
+    print(json.dumps(status, sort_keys=True), flush=True)
+    return 0 if status["status"] == "HEALTHY" else 1
+
+if __name__ == "__main__":
+    raise SystemExit(main())

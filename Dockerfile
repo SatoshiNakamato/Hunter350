@@ -2,7 +2,8 @@ FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
-    HUNTER350_WORKER_INTERVAL_SECONDS=60 \
+    HUNTER350_WORKER_INTERVAL_SECONDS=1 \
+    HUNTER350_SMTP_PROBE=true \
     HUNTER350_RESEARCH_STATE=/data/research.json \
     HUNTER350_BROWSER_ENABLED=true \
     HUNTER350_BROWSER_MAX_PAGES=2 \
@@ -31,5 +32,7 @@ RUN chmod 0755 /usr/local/bin/hunter350-entrypoint
 
 # The entrypoint fixes persistent-volume ownership, then drops all worker/browser
 # processes to an unprivileged UID before starting the autonomous worker.
+HEALTHCHECK --interval=60s --timeout=10s --start-period=120s --retries=3 CMD ["python", "-m", "hunter350", "--health"]
+
 ENTRYPOINT ["/usr/local/bin/hunter350-entrypoint"]
 CMD ["python", "-m", "hunter350", "--worker"]

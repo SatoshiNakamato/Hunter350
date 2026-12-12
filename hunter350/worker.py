@@ -5,6 +5,7 @@ import os
 import signal
 import threading
 import time
+from pathlib import Path
 from collections.abc import Callable
 
 from .autonomous import run_autonomous_hunt
@@ -14,15 +15,28 @@ from .approved_fixture_validators import fixture_readiness
 from .chain_fixture_adapter import chain_fixture_readiness
 from .account_vault import AccountVault, AccountVaultError
 from .browser import browser_runtime_healthcheck
+from .alerts import smtp_healthcheck
+
+
+def _heartbeat_loop(stop_event: threading.Event) -> None:
+    """Refresh a persistent worker heartbeat until shutdown; never kill the worker on I/O errors."""
+    heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    while not stop_event.is_set():
+        try:
+            heartbeat.parent.mkdir(parents=True, exist_ok=True)
+            heartbeat.touch()
+        except OSError as exc:
+            print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+        stop_event.wait(30)
 
 
 def _interval_seconds() -> int:
-    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "1")
-    try:
-        value = int(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("HUNTER350_WORKER_INTERVAL_SECONDS must be an integer.") from exc
-    return max(1, min(value, 86400))
+    """Use a fixed one-second cooperative yield; deployment env cannot add long idle gaps.
+
+    Target request pacing and server Retry-After windows are enforced separately.
+    This scheduler yield is not a target-request rate limit.
+    """
+    return 1
 
 
 def _quota_backoff(previous: int) -> int:
@@ -115,7 +129,7 @@ def _startup_browser_healthcheck() -> None:
 
 
 def _startup_notification_healthcheck() -> None:
-    """Report SMTP configuration only; never send an unsolicited test message."""
+    """Report SMTP configuration and optionally verify transport/auth without sending."""
     required = ("SMTP_HOST", "SMTP_USER", "SMTP_APP_PASSWORD")
     missing = [name for name in required if not os.getenv(name, "").strip()]
     try:
@@ -123,16 +137,26 @@ def _startup_notification_healthcheck() -> None:
         valid_port = 1 <= port <= 65535
     except (TypeError, ValueError):
         valid_port = False
-        port = 0
     recipient_ready = bool(os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com").strip())
     configured = not missing and valid_port and recipient_ready
-    print(
-        "Email configuration: "
-        f"configured={configured}; missing={','.join(missing) if missing else 'none'}; "
-        f"port_valid={valid_port}; recipient_configured={recipient_ready}; "
-        "delivery=NOT_TESTED (no startup email sent).",
-        flush=True,
-    )
+    if not configured:
+        print("Email configuration: configured=False; missing=" +
+              (",".join(missing) if missing else "none") +
+              "; port_valid=" + str(valid_port) +
+              "; recipient_configured=" + str(recipient_ready) +
+              "; delivery=NOT_TESTED.", flush=True)
+        return
+    if os.getenv("HUNTER350_SMTP_PROBE", "false").strip().lower() != "true":
+        print("Email configuration: configured=True; transport_probe=DISABLED; "
+              "delivery=NOT_TESTED (no startup email sent).", flush=True)
+        return
+    try:
+        result = smtp_healthcheck()
+        print("Email transport: status=" + str(result.get("status")) +
+              "; message_sent=false; delivery_receipt=NOT_VERIFIED.", flush=True)
+    except Exception as exc:
+        print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
+              "; message_sent=false.", flush=True)
 
 
 def run_worker(
@@ -160,7 +184,11 @@ def run_worker(
             break
 
     cycles = 0
+    heartbeat_stop = threading.Event()
+    heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
+        heartbeat_thread.start()
+        print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
         _startup_ai_healthcheck()
         _startup_vault_healthcheck()
         _startup_browser_healthcheck()
@@ -193,6 +221,9 @@ def run_worker(
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
     finally:
+        heartbeat_stop.set()
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=2)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return 0

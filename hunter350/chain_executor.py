@@ -29,7 +29,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                                component_inventory: list[dict] | None = None,
                                start_offset: int = 0,
                                cursor_digest: str = "",
-                               max_components: int = 10000) -> dict:
+                               max_components: int = 10000,
+                               rate_limit_checker=None) -> dict:
     """Page through component revalidation without losing failed or deferred work."""
     import hashlib
     import json
@@ -98,6 +99,18 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     for component in page:
         endpoint = str(component["endpoint"])
         scope_ref = str(component["scope_reference"])
+        if callable(rate_limit_checker) and rate_limit_checker(endpoint, scope_ref):
+            pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
+                            "status": "DEFERRED_ASSET_RATE_LIMIT"})
+            results.append({
+                "endpoint": endpoint, "scope_reference": scope_ref,
+                "class": str(component.get("class") or ""),
+                "status": "DEFERRED_ASSET_RATE_LIMIT",
+                "coverage_complete": False, "proof_status": "NOT_PROVEN",
+                "edge_status": "NOT_EVALUATED",
+            })
+            processed += 1
+            continue
         parameter_names = [
             str(value).strip()[:80]
             for value in component.get("parameter_names", [])
