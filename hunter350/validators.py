@@ -73,13 +73,18 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
     if not isinstance(class_proof, dict):
         class_proof = {}
     required = {
-        "authorization": ("cross_account_boundary_failure", "owner_resource_marker_verified", "synthetic_resource"),
+        "authorization": ("distinct_researcher_owned_accounts", "synthetic_resource",
+                          "account_a_marker_observed", "account_b_owner_marker_observed"),
+        "idor": ("distinct_researcher_owned_accounts", "synthetic_resource",
+                 "account_a_marker_observed", "account_b_owner_marker_observed"),
+        "authentication": ("researcher_owned_accounts", "authenticated_control_passed",
+                           "session_boundary_failure_reproduced"),
+        "api_exposure": ("anonymous_marker_observed", "owner_marker_observed",
+                         "synthetic_resource", "no_auth_header_sent"),
         "ssrf": ("callback_verified", "researcher_callback_endpoint", "unique_correlation_token"),
         "injection": ("baseline_recorded", "canary_result_reproduced", "controlled_fixture"),
         "xss": ("browser_execution_verified", "researcher_canary", "expected_origin_verified"),
         "business_logic": ("unauthorized_transition_reproduced", "test_environment", "synthetic_value_only"),
-        "authentication": ("session_boundary_failure_reproduced", "researcher_accounts", "session_evidence"),
-        "api_exposure": ("unauthenticated_resource_access", "owner_resource_marker_verified", "synthetic_resource"),
         "file_handling": ("file_access_boundary_failure", "researcher_created_file", "approved_test_workflow"),
     }.get(kind)
     if required is not None:
