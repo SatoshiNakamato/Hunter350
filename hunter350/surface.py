@@ -190,7 +190,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         return {"status": "BLOCKED_SCOPE", "seed_url": seed_url, "requests": 0,
                 "scripts": [], "endpoints": [], "inventory_truncated": False,
                 "surface_complete": False}
-    cursor = surface_cursor if isinstance(surface_cursor, dict) else {}
+    cursor_row = surface_cursor if isinstance(surface_cursor, dict) else {}
+    cursor = cursor_row.get("cursor") if isinstance(cursor_row.get("cursor"), dict) else cursor_row
     try:
         script_offset = max(0, int(cursor.get("script_offset", 0) or 0))
         openapi_offset = max(0, int(cursor.get("openapi_offset", 0) or 0))
@@ -210,6 +211,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         if item and (urlsplit(item).path.lower().endswith(".js") or "/_next/" in urlsplit(item).path):
             if item not in scripts:
                 scripts.append(item)
+    inventory_digest = hashlib.sha256(
+        (seed_url + "\\n" + "\\n".join(scripts)).encode("utf-8")
+    ).hexdigest()
+    if cursor_row.get("inventory_digest") and str(cursor_row.get("inventory_digest")) != inventory_digest:
+        script_offset = openapi_offset = endpoint_offset = 0
     script_cap = max(1, min(int(max_scripts), MAX_SCRIPT_FETCHES))
     script_page = scripts[script_offset:script_offset + script_cap]
     script_page_end = script_offset + len(script_page)
