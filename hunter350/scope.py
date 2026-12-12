@@ -31,7 +31,19 @@ def _host(value: str) -> str:
         raise ScopeError("Invalid internationalized scope hostname.") from exc
 
 def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
-    attrs = item.get("attributes") or {}
+    """Parse one API scope row; malformed data must fail closed, never abort a scan."""
+    try:
+        return _scope_asset_from_api(item, handle)
+    except (ScopeError, TypeError, ValueError, UnicodeError):
+        return None
+
+
+def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
+    if not isinstance(item, dict):
+        return None
+    attrs = item.get("attributes")
+    if not isinstance(attrs, dict):
+        return None
     kind = str(attrs.get("asset_type") or "").upper()
     ident = str(attrs.get("asset_identifier") or "").strip()
     if not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}:
@@ -52,13 +64,16 @@ def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
             return None
         if parsed.port not in (None, 443):
             return None
+    scope_reference = str(attrs.get("reference") or item.get("id") or "").strip()
+    if not scope_reference:
+        return None
     return ScopedAsset(
         identifier=ident, asset_type=kind,
         eligible_for_submission=attrs.get("eligible_for_submission") is True,
         eligible_for_bounty=attrs.get("eligible_for_bounty") is True,
         instruction=str(attrs.get("instruction") or ""),
         max_severity=str(attrs.get("max_severity") or "unknown"),
-        scope_reference=str(attrs.get("reference") or item.get("id") or ""),
+        scope_reference=scope_reference,
         program_handle=handle,
     )
 
