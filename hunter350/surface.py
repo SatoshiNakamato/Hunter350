@@ -14,8 +14,9 @@ from datetime import datetime, timezone
 from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
+from .network_safety import build_public_opener
 from .scope import ScopedAsset, url_is_in_scope
 
 MAX_DOCUMENT_BYTES = 256 * 1024
@@ -99,7 +100,7 @@ def _fetch_text(url: str, timeout: float) -> tuple[int | None, str, str]:
         "Accept": "text/html,application/javascript,text/javascript,*/*;q=0.1",
         "Range": f"bytes=0-{MAX_DOCUMENT_BYTES - 1}",
     })
-    opener = build_opener(_NoRedirect)
+    opener = build_public_opener(_NoRedirect)
     try:
         with opener.open(request, timeout=timeout) as response:
             content_type = str(response.headers.get("Content-Type", "")).lower()
