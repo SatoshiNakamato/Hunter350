@@ -114,6 +114,34 @@ class AutomaticProvisioningTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE")
         scopes.assert_not_called()
 
+    def test_pending_registration_is_not_retried_automatically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            AccountVault(path=path, key=key).put("sample-program", "A", {
+                "status": "PENDING", "idempotency_key": "prior-request-key"})
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
+                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://app.example/api/register",
+            }
+            program = {"handle": "sample-program", "research_eligible": True,
+                       "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
+            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            with patch.dict(os.environ, env, clear=False):
+                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]), \\
+                     patch("hunter350.scope.scope_asset_from_api", return_value=asset), \\
+                     patch("hunter350.scope.url_is_in_scope", return_value=True), \\
+                     patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
+                     patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
+                     patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
+                    result = provision_configured_program_accounts(program)
+            self.assertEqual(result["status"], "MANUAL_RECONCILIATION_REQUIRED")
+            provision.assert_not_called()
+
+
     def test_two_accounts_created_once_and_tokens_stored_encrypted(self):
         with tempfile.TemporaryDirectory() as directory:
             key = Fernet.generate_key().decode()
