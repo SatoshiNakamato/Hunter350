@@ -245,8 +245,8 @@ class ResearchMemory:
         self.state["checkpoints"][handle] = event
         journal = self.state.setdefault("checkpoint_events", [])
         journal.append(dict(event))
-        # Keep a bounded audit trail; the latest checkpoint remains separately indexed.
-        self.state["checkpoint_events"] = journal[-1000:]
+        # Keep the full checkpoint journal; unfinished programs must never lose
+        # their recovery history to a fixed event-count eviction policy.
         self.save()
 
     def checkpoint_for(self, program: str) -> dict:
@@ -651,6 +651,8 @@ class ResearchMemory:
             priority = str(item.get("priority") or "P2").upper()
             if priority not in {"P1", "P2", "IGNORE"}:
                 priority = "P2"
+            raw_parameters = item.get("query_parameter_names", [])
+            raw_evidence = item.get("evidence_needed", [])
             row = {
                 "fingerprint": fingerprint,
                 "program": handle[:120],
@@ -662,16 +664,16 @@ class ResearchMemory:
                 "confidence": str(item.get("confidence") or "low")[:20],
                 "parameter": str(item.get("parameter") or "")[:80],
                 "query_parameter_names": [
-                    str(value)[:80] for value in item.get("query_parameter_names", [])
+                    str(value)[:80] for value in raw_parameters
                     if str(value).strip()
-                ][:20],
+                ][:20] if isinstance(raw_parameters, list) else [],
                 "rationale": str(item.get("rationale") or "")[:700],
                 "root_cause_hypothesis": str(item.get("root_cause_hypothesis") or "")[:1200],
                 "impact_hypothesis": str(item.get("impact_hypothesis") or "")[:1200],
                 "evidence_needed": [
-                    str(value)[:500] for value in item.get("evidence_needed", [])
+                    str(value)[:500] for value in raw_evidence
                     if str(value).strip()
-                ][:12],
+                ][:12] if isinstance(raw_evidence, list) else [],
                 "first_seen": str(previous.get("first_seen") or now),
                 "last_seen": now,
                 "seen_count": int(previous.get("seen_count", 0) or 0) + 1,
