@@ -25,9 +25,9 @@ class ProgramScopedValidatorHandoffTests(unittest.TestCase):
         endpoint = {"url": "https://app.example/api/items/{id}",
                     "scope_reference": "scope-1"}
         program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
-        with patch.dict(os.environ, env, clear=False), \\
-             patch("hunter350.validation.run_validation_plan_data") as run_plan:
-            result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
+        with patch.dict(os.environ, env, clear=False):
+            with patch("hunter350.validation.run_validation_plan_data") as run_plan:
+                result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
         self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
         plan = run_plan.call_args.args[0]
         self.assertEqual(plan["account_a_token_env"], names["account_a"])
