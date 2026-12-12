@@ -238,6 +238,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         rows.append({"status": "EDGE_PROOF_CONTRACT_INCOMPLETE",
                                      "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
                         continue
+                    edge["proof_origin"] = "APPROVED_FIXTURE_ONLY"
                     rows.append({
                         "url": fixture_url, "scope_reference": fixture_asset.scope_reference,
                         "check": "APPROVED_CHAIN_EDGE_FIXTURE", "status": "EDGE_PROOF_CAPTURED",
