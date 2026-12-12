@@ -230,7 +230,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
             handle.flush()
             details = run_ssrf_plan(handle.name, return_evidence=True)
         return {
-            "status": "SSRF_FIXTURE_PROCESSED",
+            "status": "SSRF_CALLBACK_VALIDATION_COMPLETED",
             "proof_status": details.get("proof_status", "NOT_PROVEN"),
             "evidence_package": details.get("evidence_package"),
             "qualification_status": details.get("qualification_status"),
