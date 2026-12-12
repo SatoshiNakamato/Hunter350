@@ -36,6 +36,38 @@ def _browser_process_env() -> dict[str, str]:
     return result
 
 
+def browser_runtime_healthcheck() -> dict:
+    """Launch and close an isolated Chromium instance without navigating anywhere.
+
+    This verifies the installed browser can start under the production sandbox
+    setting. It performs no target or external HTTP requests.
+    """
+    if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
+        return {"status": "DISABLED", "sandbox_requested": True}
+    try:
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as playwright:
+            browser = playwright.chromium.launch(
+                headless=True, chromium_sandbox=True, env=_browser_process_env(),
+                args=[
+                    "--disable-dev-shm-usage", "--disable-gpu",
+                    "--disable-background-networking", "--disable-extensions",
+                    "--disable-sync", "--disable-default-apps",
+                    "--no-first-run", "--no-default-browser-check",
+                    "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE localhost",
+                ],
+            )
+            version = str(browser.version)
+            browser.close()
+        return {"status": "READY", "version": version, "sandbox_requested": True}
+    except Exception as exc:
+        return {
+            "status": "BROWSER_LAUNCH_FAILED",
+            "error_type": type(exc).__name__,
+            "sandbox_requested": True,
+        }
+
+
 def _public_host(host: str) -> bool:
     host = (host or "").lower().rstrip(".")
     if not host:
@@ -190,7 +222,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     resolver_rules += ",EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, env=_browser_process_env(), args=[
+            browser = playwright.chromium.launch(
+                headless=True, chromium_sandbox=True, env=_browser_process_env(), args=[
                 "--disable-dev-shm-usage", "--disable-gpu",
                 "--disable-background-networking",
                 "--disable-extensions", "--disable-sync", "--disable-default-apps",
