@@ -84,6 +84,9 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     page = components[offset:offset + limit]
     results, pending = [], []
     completed = 0
+    processed = 0
+    rate_limited = False
+    retry_after_seconds = 0
 
     for component in page:
         endpoint = str(component["endpoint"])
