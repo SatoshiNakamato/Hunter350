@@ -276,8 +276,12 @@ class ResearchMemory:
         if not asset:
             return phase_key
         parsed = urlsplit(str(asset))
+        try:
+            port = parsed.port
+        except ValueError:
+            port = None
         origin = (parsed.scheme.lower() + "://" + (parsed.hostname or "").lower()
-                  + ((":" + str(parsed.port)) if parsed.port else ""))
+                  + ((":" + str(port)) if port else ""))
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             origin = str(asset).strip().lower()[:300]
         material = origin + "\n" + str(scope_reference or "").strip()[:200]
