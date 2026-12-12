@@ -28,6 +28,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                                *, delay: float = 3.0,
                                component_inventory: list[dict] | None = None,
                                start_offset: int = 0,
+                               cursor_digest: str = "",
                                max_components: int = 10000) -> dict:
     """Page through component revalidation without losing failed or deferred work."""
     import hashlib
@@ -57,7 +58,9 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             continue
         endpoint = str(row["endpoint"])
         scope_ref = str(row["scope_reference"])
-        key = (endpoint, scope_ref)
+        # Preserve independently discovered vulnerability classes on the same route.
+        kind = str(row.get("class") or "").strip().lower()
+        key = (endpoint, scope_ref, kind)
         if key in seen:
             continue
         seen.add(key)
@@ -76,6 +79,10 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     ], separators=(",", ":")).encode()).hexdigest()
     total = len(components)
     offset = max(0, int(start_offset or 0))
+    # A changed inventory invalidates its numeric cursor; restart rather than skip
+    # newly inserted or reordered in-scope components.
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
     if total:
         offset %= total
     else:
