@@ -688,11 +688,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
-        approved_fixture_validation = _run_resumable_fixture_validators(
-            memory, selected,
-            list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks),
-            limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
-        )
+        if memory.program_rate_limited(handle):
+            approved_fixture_validation = {
+                "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+                "results": [], "coverage_complete": False, "cycle_complete": False,
+            }
+        else:
+            approved_fixture_validation = _run_resumable_fixture_validators(
+                memory, selected,
+                list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks),
+                limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
+            )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
         fixture_status_counts = {}
         for fixture_row in approved_fixture_validation.get("results", []):
@@ -884,12 +890,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         memory.record_contextual_outcomes(handle, chain_component_results)
         memory.record_application_context(handle, chain_component_results)
     edge_cursor = memory.work_cursor_for(handle, "chain_edge_fixtures")
-    chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
-        selected, chain_plans, combined_live_results,
-        limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
-        start_offset=int(edge_cursor.get("next_offset", 0) or 0),
-        cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
-    )
+    if memory.program_rate_limited(handle):
+        chain_edge_fixture_validation = {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+        }
+    else:
+        chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
+            selected, chain_plans, combined_live_results,
+            limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
+            start_offset=int(edge_cursor.get("next_offset", 0) or 0),
+            cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
+        )
     if chain_edge_fixture_validation.get("rate_limited") is True:
         memory.set_program_rate_limit(
             handle, int(chain_edge_fixture_validation.get("retry_after_seconds", 60) or 60),
