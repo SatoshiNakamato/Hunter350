@@ -43,7 +43,11 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                         "key_name": str(signal.get("key_name") or "")[:80],
                         "value_sha256": str(signal.get("value_sha256") or "")[:64],
                         "status": str(signal.get("status") or "")[:80],
-                        "snippet": str(signal.get("snippet") or "")[:240],
+                        # Free-tier providers may log prompts. Source excerpts are
+                        # withheld by default; enable only after reviewing provider terms.
+                        **({"snippet": str(signal.get("snippet") or "")[:240]}
+                           if os.getenv("HUNTER350_AI_SHARE_CODE_SNIPPETS", "false").strip().lower() == "true"
+                           else {}),
                     }
                     for signal in (manifest.get("code_signals") or [])[:20]
                     if isinstance(signal, dict)
