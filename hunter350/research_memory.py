@@ -603,6 +603,144 @@ class ResearchMemory:
         self.save()
         return dict(row)
 
+    def record_chain_candidates(self, handle: str, tasks: list[dict]) -> dict:
+        """Persist minimal in-scope chain components across every scope page."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain candidates.")
+        root = self.state.setdefault("chain_candidates", {}).setdefault(program, {})
+        severity_rank = {"unrated": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+        recorded = 0
+        allowed_methods = {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}
+        for task in tasks or []:
+            if not isinstance(task, dict):
+                continue
+            endpoint = str(task.get("endpoint") or "")
+            scope_ref = str(task.get("scope_reference") or "").strip()
+            kind = str(task.get("class") or "").strip().lower()[:80]
+            parsed = urlsplit(endpoint)
+            if (not kind or not scope_ref or parsed.scheme != "https" or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.port not in (None, 443)):
+                continue
+            safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
+            if not safe_endpoint:
+                continue
+            material = "\n".join((program.lower(), scope_ref, safe_endpoint, kind))
+            key = hashlib.sha256(material.encode("utf-8")).hexdigest()
+            raw_methods = task.get("declared_methods")
+            methods = sorted({
+                str(value).upper() for value in raw_methods
+                if str(value).upper() in allowed_methods
+            }) if isinstance(raw_methods, list) else ["GET"]
+            raw_parameters = task.get("query_parameter_names")
+            parameters = sorted({
+                str(value).strip()[:80] for value in raw_parameters
+                if str(value).strip()
+            })[:20] if isinstance(raw_parameters, list) else []
+            parameter = str(task.get("parameter") or "").strip()[:80]
+            if parameter and parameter not in parameters and len(parameters) < 20:
+                parameters.append(parameter)
+                parameters.sort()
+            severity = str(task.get("severity") or "unrated").strip().lower()
+            if severity not in severity_rank:
+                severity = "unrated"
+            row = root.get(key)
+            if not isinstance(row, dict):
+                row = {
+                    "id": "chain-component-" + key[:32],
+                    "program": program, "endpoint": safe_endpoint,
+                    "scope_reference": scope_ref, "class": kind,
+                    "severity": severity, "declared_methods": methods or ["GET"],
+                    "query_parameter_names": parameters,
+                    "source": str(task.get("source") or "research_inventory")[:80],
+                    "first_seen": _now(), "last_seen": _now(),
+                }
+                root[key] = row
+                recorded += 1
+            else:
+                old_severity = str(row.get("severity") or "unrated")
+                if severity_rank[severity] > severity_rank.get(old_severity, 0):
+                    row["severity"] = severity
+                row["declared_methods"] = sorted(
+                    set(row.get("declared_methods", [])) | set(methods)
+                ) or ["GET"]
+                row["query_parameter_names"] = sorted(
+                    set(row.get("query_parameter_names", [])) | set(parameters)
+                )[:20]
+                row["last_seen"] = _now()
+                if task.get("source"):
+                    row["source"] = str(task.get("source"))[:80]
+        if recorded or tasks:
+            self.save()
+        return {"recorded": recorded, "candidate_components": len(root)}
+
+    def chain_candidates(self, handle: str) -> list[dict]:
+        """Return all retained in-scope components for cross-page chain planning."""
+        root = self.state.setdefault("chain_candidates", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)),
+            key=lambda row: (
+                str(row.get("class") or ""),
+                str(row.get("endpoint") or ""),
+                str(row.get("scope_reference") or ""),
+            ),
+        )
+
+    def record_contextual_dependencies(self, handle: str, nodes: list[dict]) -> dict:
+        """Persist passive-only dependency metadata; never promote it to an active asset."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for contextual dependencies.")
+        root = self.state.setdefault("contextual_dependencies", {}).setdefault(program, {})
+        recorded = 0
+        for node in nodes or []:
+            if (not isinstance(node, dict) or node.get("context_only") is not True
+                    or node.get("interaction_allowed") is not False):
+                continue
+            host = str(node.get("host") or "").strip().lower().rstrip(".")
+            scope_ref = str(node.get("source_scope_reference") or "").strip()[:160]
+            status = str(node.get("scope_status") or "")
+            if not host or not scope_ref or status not in {"OUT_OF_SCOPE", "IN_SCOPE_OTHER_ASSET"}:
+                continue
+            parsed = urlsplit("https://" + host)
+            if (not parsed.hostname or parsed.username or parsed.password
+                    or parsed.port is not None or parsed.path or parsed.query or parsed.fragment):
+                continue
+            source = str(node.get("source") or "reference")[:40]
+            key = hashlib.sha256(
+                "\n".join((program.lower(), scope_ref, parsed.hostname.lower(), source)).encode("utf-8")
+            ).hexdigest()
+            root[key] = {
+                "program": program, "host": parsed.hostname.lower(),
+                "source_scope_reference": scope_ref, "source": source,
+                "scope_status": status, "context_only": True,
+                "interaction_allowed": False,
+                "relationship": "PASSIVE_REFERENCE_ONLY",
+                "last_seen": _now(),
+            }
+            recorded += 1
+        if recorded:
+            self.save()
+        return {"recorded": recorded, "contextual_dependencies": len(root)}
+
+    def contextual_dependencies_for(self, handle: str) -> list[dict]:
+        """Return passive-only dependency context for chain reasoning."""
+        root = self.state.setdefault("contextual_dependencies", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)
+             and row.get("context_only") is True
+             and row.get("interaction_allowed") is False),
+            key=lambda row: (
+                str(row.get("source_scope_reference") or ""),
+                str(row.get("host") or ""),
+                str(row.get("source") or ""),
+            ),
+        )
+
     def account_setup_request_due(self, program: str, *, cooldown_hours: int = 24) -> bool:
         """Rate-limit account setup alerts; the ledger stores metadata only."""
         row = self.state.setdefault("account_requests", {}).get(str(program or ""), {})
