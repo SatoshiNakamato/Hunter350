@@ -373,6 +373,17 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                 or not any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))):
             source_fetch_failed = True
             source_fetch_failures.append({"source": "javascript", "status": js_status})
+        script_failure_key = _source_failure_key("javascript", script_url)
+        script_fetch_ok = (
+            js_status is not None and 200 <= js_status < 400
+            and any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))
+            and "hunter350-truncated" not in js_type
+        )
+        if not rate_limited:
+            if script_fetch_ok:
+                source_failures.pop(script_failure_key, None)
+            else:
+                _mark_source_failure("javascript", script_url)
         fetched_scripts.append({"url": script_url, "status": js_status,
                                 "content_type": js_type[:100],
                                 "content_truncated": "hunter350-truncated" in js_type})
