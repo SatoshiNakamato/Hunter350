@@ -105,12 +105,21 @@ def _fetch_text(url: str, timeout: float) -> tuple[int | None, str, str]:
             content_type = str(response.headers.get("Content-Type", "")).lower()
             body = response.read(MAX_DOCUMENT_BYTES + 1)
             status = response.status
+            content_range = str(response.headers.get("Content-Range", ""))
     except HTTPError as exc:
         return exc.code, "", str((exc.headers or {}).get("Content-Type", "")).lower()
     except (URLError, TimeoutError, OSError):
         return None, "", ""
-    if len(body) > MAX_DOCUMENT_BYTES:
+    truncated = len(body) > MAX_DOCUMENT_BYTES
+    if content_range and "/" in content_range:
+        try:
+            total_bytes = int(content_range.rsplit("/", 1)[1])
+            truncated = truncated or total_bytes > MAX_DOCUMENT_BYTES
+        except ValueError:
+            pass
+    if truncated:
         body = body[:MAX_DOCUMENT_BYTES]
+        content_type += "; hunter350-truncated"
     if not any(kind in content_type for kind in ("html", "javascript", "ecmascript", "text/plain", "json")):
         return status, "", content_type
     return status, body.decode("utf-8", errors="replace"), content_type
@@ -201,6 +210,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
 
     status, html, content_type = _fetch_text(seed_url, timeout)
     requests_made = 1
+    document_truncated = "hunter350-truncated" in content_type
     parser = _HTMLReferences()
     if html and "html" in content_type:
         parser.feed(html)
@@ -301,8 +311,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             time.sleep(max(1.0, min(float(delay), 10.0)))
         js_status, js_text, js_type = _fetch_text(script_url, timeout)
         requests_made += 1
+        if "hunter350-truncated" in js_type:
+            document_truncated = True
         fetched_scripts.append({"url": script_url, "status": js_status,
-                                "content_type": js_type[:100]})
+                                "content_type": js_type[:100],
+                                "content_truncated": "hunter350-truncated" in js_type})
         if not js_text:
             continue
         code_signals.extend(_javascript_signals(js_text, script_url, max_signals=20))
@@ -325,6 +338,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             time.sleep(max(1.0, min(float(delay), 10.0)))
         spec_status, spec_text, spec_type = _fetch_text(spec_url, timeout)
         requests_made += 1
+        if "hunter350-truncated" in spec_type:
+            document_truncated = True
         try:
             spec = json.loads(spec_text) if spec_text else {}
         except json.JSONDecodeError:
@@ -414,6 +429,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         not endpoint_inventory_truncated
         and not (openapi_offset + 1 < len(openapi_urls))
         and not (script_page_end < len(scripts))
+        and not document_truncated
     )
     inventory_digest = hashlib.sha256(
         (seed_url + "\n" + "\n".join(scripts)).encode("utf-8")
@@ -439,6 +455,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "openapi_inventory_truncated": openapi_offset + 1 < len(openapi_urls),
         "inventory_truncated": not surface_complete,
         "surface_complete": surface_complete,
+        "document_content_truncated": document_truncated,
         "inventory_digest": inventory_digest,
         "next_surface_cursor": next_cursor,
         "external_references": list(external_references.values()),
