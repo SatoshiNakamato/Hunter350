@@ -65,6 +65,9 @@ class ResearchMemory:
         state.setdefault("scope_cursors", {})
         if not isinstance(state["scope_cursors"], dict):
             raise MemoryError("Research scope cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("work_rate_limits", {})
+        if not isinstance(state["work_rate_limits"], dict):
+            raise MemoryError("Research work rate-limit ledger is invalid; refusing to overwrite it.")
         state.setdefault("work_cursors", {})
         if not isinstance(state["work_cursors"], dict):
             raise MemoryError("Research work cursor ledger is invalid; refusing to overwrite it.")
