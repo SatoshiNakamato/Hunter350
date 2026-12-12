@@ -159,7 +159,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
 
     def test_explicit_rest_registration_returns_token_ephemerally(self):
         response = {"access_token": "secret-token-value", "user_id": "account-123"}
-        with patch("hunter350.registration.build_opener") as opener:
+        with patch("hunter350.registration.safe_https_opener") as opener:
             class FakeResponse:
                 status = 201
                 def __enter__(self): return self
@@ -188,7 +188,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
     def test_verification_required_is_not_bypassed(self):
         # Exercise response handling without making a network request.
         response = {"verification_required": True}
-        with patch("hunter350.registration.build_opener") as opener:
+        with patch("hunter350.registration.safe_https_opener") as opener:
             class FakeResponse:
                 status = 202
                 def __enter__(self): return self
