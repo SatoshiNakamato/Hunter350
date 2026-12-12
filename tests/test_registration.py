@@ -8,8 +8,10 @@ from hunter350 import account_access, autonomous_validation
 from hunter350.registration import (
     ExplicitRestJsonAdapter, RegistrationBlocked, RegistrationResult,
     discover_browser_form_metadata, discover_registration_workflows,
-    registration_capability_summary,
+    registration_capability_summary, _program_env_handle,
 )
+
+SAMPLE_PREFIX = _program_env_handle("sample-program")
 
 
 class ProgramScopedValidatorHandoffTests(unittest.TestCase):
