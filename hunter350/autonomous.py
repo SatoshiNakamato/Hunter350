@@ -158,7 +158,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
-        if account_request.get("needed") and account_request.get("requires_two_accounts"):
+        if (account_request.get("needed") and account_request.get("requires_two_accounts")
+                and not account_request.get("credentials_ready")):
             try:
                 from .registration import provision_configured_program_accounts
                 registration_result = provision_configured_program_accounts(selected)
