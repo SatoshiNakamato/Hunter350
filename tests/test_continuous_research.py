@@ -288,6 +288,29 @@ class ContinuousResearchTests(unittest.TestCase):
                 )
             self.assertEqual(len(memory.state["programs"]), 2005)
 
+
+    def test_unknown_size_work_cursor_persists_json_frontier(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            row = memory.set_work_cursor(
+                "sample-program", "chain_hypotheses", "a" * 64,
+                2, 0, cycle_complete=False, total_items_known=False,
+                cursor_state={"next_start": 1, "stack": [
+                    {"node": 0, "path": [0, 1], "child_offset": 2}
+                ]},
+            )
+            self.assertFalse(row["cycle_complete"])
+            self.assertEqual(row["next_offset"], 2)
+            restored = memory.work_cursor_for("sample-program", "chain_hypotheses")
+            self.assertEqual(restored["cursor_state"]["stack"][0]["path"], [0, 1])
+            completed = memory.set_work_cursor(
+                "sample-program", "chain_hypotheses", "a" * 64,
+                0, 0, cycle_complete=True, total_items_known=False,
+                cursor_state={"next_start": 0, "stack": []},
+            )
+            self.assertTrue(completed["cycle_complete"])
+            self.assertEqual(completed["next_offset"], 0)
+
     def test_server_rate_limit_survives_program_status_updates(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
