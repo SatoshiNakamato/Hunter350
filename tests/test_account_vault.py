@@ -46,6 +46,13 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(ready["file_mode"], 0o600)
             self.assertNotIn("private-token", str(ready))
 
+    def test_health_status_flags_unrestricted_vault_file_permissions(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            vault = AccountVault(path=path, key=Fernet.generate_key().decode())
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
+            os.chmod(path, 0o644)
+            self.assertEqual(vault.health_status()["status"], "INSECURE_FILE_PERMISSIONS")
     def test_health_status_rejects_wrong_key_for_existing_vault(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
