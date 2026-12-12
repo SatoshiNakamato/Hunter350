@@ -102,6 +102,14 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertFalse(result["surface_complete"])
         self.assertTrue(result["inventory_truncated"])
 
+    def test_failed_seed_fetch_never_claims_complete_surface(self):
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(503, "", "text/html")):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertFalse(result["surface_complete"])
+        self.assertTrue(result["inventory_truncated"])
+        self.assertTrue(result["source_fetch_failures"])
+
 
 if __name__ == "__main__":
     unittest.main()
