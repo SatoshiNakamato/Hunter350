@@ -15,6 +15,21 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
         keys = [node.value for node in registry.value.keys]
         self.assertEqual(len(keys), len(set(keys)))
 
+    def test_every_fixture_adapter_has_a_typed_class_contract(self):
+        from hunter350.approved_fixture_validators import SUPPORTED_FIXTURES
+        from hunter350.class_validators import CLASS_SPECS
+        from hunter350.class_proof_contracts import contract_catalog
+        from hunter350.validation_engine import AUTOMATED_ADAPTERS, CLASS_REQUIREMENTS
+
+        contracts = contract_catalog()
+        for kind in SUPPORTED_FIXTURES:
+            self.assertIn(kind, CLASS_SPECS, kind)
+            self.assertEqual(CLASS_SPECS[kind].mode, "approved_fixture", kind)
+            self.assertEqual(CLASS_SPECS[kind].adapter, "approved_class_fixture", kind)
+            self.assertIn(kind, contracts, kind)
+        self.assertTrue(set(CLASS_REQUIREMENTS).issubset(AUTOMATED_ADAPTERS))
+        self.assertTrue(set(CLASS_SPECS).issubset(AUTOMATED_ADAPTERS))
+
 
 if __name__ == "__main__":
     unittest.main()
