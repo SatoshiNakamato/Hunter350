@@ -139,6 +139,8 @@ class SurfaceCoverageTests(unittest.TestCase):
         calls = []
         def fetch(url, timeout):
             calls.append(url)
+            if url == "https://example.com/":
+                return 200, html, "text/html"
             if url.endswith("app-0.js"):
                 return 429, "", "application/javascript; hunter350-rate-limited=90"
             return 200, "const route = '/api/users';", "application/javascript"
