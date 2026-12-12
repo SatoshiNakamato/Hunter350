@@ -331,7 +331,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     request_limit = max(12, min(MAX_REQUESTS, limit * 12))
     redirector_candidates = []
     ssrf_candidates = []
-    auth_fixture_attempted = False
     ssrf_fixture_attempted = False
     pause = max(MIN_DELAY, min(float(delay), 10.0))
 
@@ -367,6 +366,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
                     }:
                         requests += 4
+                else:
+                    results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
+                                    "status": "SKIPPED_NO_OWNED_FIXTURE",
+                                    "proof_status": "NOT_PROVEN"})
             results.append({
                 "url": url, "check": "OPENAPI_PATH_TEMPLATE",
                 "status": auth_result["status"] if auth_result else "SKIPPED_NO_OWNED_FIXTURE",
