@@ -17,6 +17,16 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertTrue(memory.program_due("sample-program", 24))
             self.assertTrue(memory.program_due("sample-program", 168))
 
+    def test_rate_limits_are_isolated_by_phase_and_persist_across_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_work_rate_limit("sample-program", "live_validation", 120, "HTTP_429")
+            restarted = ResearchMemory(path)
+            self.assertTrue(restarted.work_rate_limited("sample-program", "live_validation"))
+            self.assertFalse(restarted.work_rate_limited("sample-program", "browser_recon"))
+            self.assertFalse(restarted.program_rate_limited("sample-program"))
+
     def test_program_queue_cursor_persists_across_restart(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
