@@ -112,6 +112,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "status": str(browser_result.get("status") or "UNKNOWN"),
             "pages_rendered": int(browser_result.get("pages_rendered", 0) or 0),
             "endpoints_discovered": int(browser_result.get("endpoints_discovered", 0) or 0),
+            "registration_candidates": sum(
+                len(row.get("registration_candidates", []))
+                for row in (browser_result.get("pages", []) or [])
+                if isinstance(row, dict) and isinstance(row.get("registration_candidates", []), list)
+            ),
+            "registration_submissions": 0,
         })
         # Feed retained leads back into reasoning so previous discoveries influence
         # new hypotheses, rather than being stored and forgotten.
