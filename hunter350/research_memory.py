@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -71,6 +71,9 @@ class ResearchMemory:
         state.setdefault("work_cursors", {})
         if not isinstance(state["work_cursors"], dict):
             raise MemoryError("Research work cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("surface_cursors", {})
+        if not isinstance(state["surface_cursors"], dict):
+            raise MemoryError("Research surface cursor ledger is invalid; refusing to overwrite it.")
         state.setdefault("class_research_stats", {})
         if not isinstance(state["class_research_stats"], dict):
             raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
@@ -499,6 +502,56 @@ class ResearchMemory:
                              key=lambda item: str((item[1] or {}).get("updated_at", "")),
                              reverse=True)
             self.state["work_cursors"] = dict(ordered[:20000])
+        self.save()
+        return dict(row)
+
+    def surface_cursor_for(self, handle: str, asset_key: str, inventory_digest: str = "") -> dict:
+        key = str(handle or "").strip() + "::" + str(asset_key or "").strip()[:64]
+        row = self.state.setdefault("surface_cursors", {}).get(key, {})
+        if not isinstance(row, dict):
+            return {}
+        if inventory_digest and str(row.get("inventory_digest") or "") != str(inventory_digest):
+            return {}
+        return dict(row)
+
+    def surface_cursors_for(self, handle: str) -> dict:
+        prefix = str(handle or "").strip() + "::"
+        return {
+            key[len(prefix):]: dict(row)
+            for key, row in self.state.setdefault("surface_cursors", {}).items()
+            if key.startswith(prefix) and isinstance(row, dict)
+        }
+
+    def set_surface_cursor(self, handle: str, asset_key: str, inventory_digest: str,
+                           cursor: dict, *, complete: bool = False) -> dict:
+        program = str(handle or "").strip()
+        asset = str(asset_key or "").strip()[:64]
+        digest = str(inventory_digest or "").strip()
+        if not program or not asset or not digest:
+            raise MemoryError("Program, asset key, and inventory digest are required for surface cursors.")
+        raw = cursor if isinstance(cursor, dict) else {}
+        safe_cursor = {}
+        for name in ("script_offset", "openapi_offset", "endpoint_offset"):
+            try:
+                safe_cursor[name] = max(0, int(raw.get(name, 0) or 0))
+            except (TypeError, ValueError):
+                safe_cursor[name] = 0
+        if complete:
+            safe_cursor = {"script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0}
+        key = program + "::" + asset
+        row = {
+            "inventory_digest": digest[:64],
+            "cursor": safe_cursor,
+            "complete": bool(complete),
+            "updated_at": _now(),
+        }
+        cursors = self.state.setdefault("surface_cursors", {})
+        cursors[key] = row
+        if len(cursors) > 20000:
+            ordered = sorted(cursors.items(),
+                             key=lambda item: str((item[1] or {}).get("updated_at", "")),
+                             reverse=True)
+            self.state["surface_cursors"] = dict(ordered[:20000])
         self.save()
         return dict(row)
 
