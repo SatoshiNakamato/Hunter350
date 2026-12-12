@@ -53,6 +53,7 @@ class AccountVaultTests(unittest.TestCase):
             vault.put("sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
             os.chmod(path, 0o644)
             self.assertEqual(vault.health_status()["status"], "INSECURE_FILE_PERMISSIONS")
+
     def test_health_status_rejects_wrong_key_for_existing_vault(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
