@@ -811,13 +811,23 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     chain_plans = (chain_queue or {}).get("plans", [])
     component_cursor = memory.work_cursor_for(handle, "chain_components")
-    chain_execution = execute_chain_revalidation(
-        selected, chain_plans, run_autonomous_live_checks,
-        delay=delay,
-        component_inventory=chain_queue.get("component_inventory", []),
-        start_offset=int(component_cursor.get("next_offset", 0) or 0),
-        max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
-    )
+    if memory.program_rate_limited(handle):
+        chain_execution = {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
+            "components_revalidated": 0,
+            "candidate_components": len(chain_queue.get("component_inventory", [])),
+            "pending_components": chain_queue.get("component_inventory", []),
+            "next_offset": int(component_cursor.get("next_offset", 0) or 0),
+            "cycle_complete": False, "coverage_complete": False,
+        }
+    else:
+        chain_execution = execute_chain_revalidation(
+            selected, chain_plans, run_autonomous_live_checks,
+            delay=delay,
+            component_inventory=chain_queue.get("component_inventory", []),
+            start_offset=int(component_cursor.get("next_offset", 0) or 0),
+            max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
+        )
     memory.set_work_cursor(
         handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
         int(chain_execution.get("next_offset", 0) or 0),
