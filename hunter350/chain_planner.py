@@ -106,8 +106,18 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
          sorted(str(value).upper() for value in row.get("declared_methods", ["GET"]))]
         for row in candidates
     ]
+    contextual_material = sorted(
+        (
+            str(node.get("program") or ""),
+            str(node.get("source_scope_reference") or ""),
+            str(node.get("host") or "").lower().rstrip("."),
+            str(node.get("scope_status") or ""),
+        )
+        for node in (context_nodes or []) if isinstance(node, dict)
+    )
     candidate_digest = hashlib.sha256(
-        json.dumps(canonical, separators=(",", ":"), ensure_ascii=True).encode()
+        json.dumps([canonical, contextual_material], separators=(",", ":"),
+                   ensure_ascii=True).encode()
     ).hexdigest()
 
     # Build a directed compatibility graph. Components on unrelated hosts and
