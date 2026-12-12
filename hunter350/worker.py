@@ -91,6 +91,7 @@ def _startup_vault_healthcheck() -> None:
         print("Account vault: UNAVAILABLE; key or stored vault could not be validated. "
               "Credential values and encryption key are never logged.", flush=True)
 
+
 def run_worker(
     interval_seconds: int | None = None,
     *,
