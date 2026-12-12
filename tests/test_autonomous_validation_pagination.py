@@ -92,6 +92,30 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["candidate_endpoints"], 0)
 
+    def test_missing_owned_auth_fixture_cannot_be_counted_as_complete(self):
+        scan = {
+            "observations": [{
+                "url": "https://example.com/",
+                "scope_reference": "scope-a",
+                "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                    "url": "https://example.com/api/users",
+                    "query_parameter_names": [], "class_hints": ["authorization"],
+                }]},
+            }],
+        }
+        patches = self._patches()
+        with patches[0], patches[1], patches[2], patches[3], patches[4], \
+             patch("hunter350.autonomous_validation._has_auth_fixture_hint", return_value=True), \
+             patch("hunter350.autonomous_validation._run_owned_auth_fixture", return_value=None):
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        self.assertFalse(result["coverage_complete"])
+        self.assertTrue(any(
+            row.get("status") == "SKIPPED_NO_OWNED_FIXTURE"
+            for row in result["results"]
+        ))
+
 
 if __name__ == "__main__":
     unittest.main()
