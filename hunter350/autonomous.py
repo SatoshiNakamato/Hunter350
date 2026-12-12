@@ -572,21 +572,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             and evidence_gate_complete and chain_research_complete
         ) else "PARTIAL_COVERAGE"
     )
-    next_review_after = None
-    if (research_disposition == "NO_REPORTABLE_FINDING"
-            and coverage_status == "BOUNDED_RESEARCH_COMPLETE"):
-        next_review_after = memory.schedule_program_review(
-            handle, _bounded_int("HUNTER350_CLEAN_RECHECK_HOURS", 24, 1, 168)
-        )
+    schedule_clean_review = (
+        research_disposition == "NO_REPORTABLE_FINDING"
+        and coverage_status == "BOUNDED_RESEARCH_COMPLETE"
+    )
     memory.record_program(
         selected, research_disposition, len(scan_result.get("scanned", []))
     )
-    # record_program updates the status; reapply the cooldown after that metadata
-    # write so the scheduler never loses the persisted next-review timestamp.
-    if next_review_after:
-        next_review_after = memory.schedule_program_review(
+    next_review_after = (
+        memory.schedule_program_review(
             handle, _bounded_int("HUNTER350_CLEAN_RECHECK_HOURS", 24, 1, 168)
-        )
+        ) if schedule_clean_review else None
+    )
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),
         "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
