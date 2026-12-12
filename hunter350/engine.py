@@ -413,8 +413,8 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         bool((item.get("surface_manifest") or {}).get("rate_limited"))
         for item in results
     )
-    # Do not advance past the asset that returned 429/503; retry it after the
-    # server-provided wait instead of silently skipping its unfinished surface.
+    # Every page slot is accounted for: a rate-limited asset is persisted for its
+    # own retry window, while unrelated assets in this page still make progress.
     processed_assets = len(results)
     next_offset = requested_offset + processed_assets
     cycle_complete = next_offset >= total_assets
