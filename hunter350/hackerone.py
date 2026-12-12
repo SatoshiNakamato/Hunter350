@@ -7,10 +7,16 @@ import time
 import re
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request
 
+from .safe_http import safe_https_opener
 API = "https://api.hackerone.com/v1/hackers/programs"
 USER_AGENT = "Hunter-350/1.0 (read-only public program discovery)"
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class HackerOneError(RuntimeError):
@@ -37,7 +43,7 @@ def _get_json(url: str, timeout: int = 20) -> dict:
         "User-Agent": USER_AGENT,
     })
     try:
-        with urlopen(request, timeout=timeout) as response:
+        with safe_https_opener(url, _NoRedirect()).open(request, timeout=timeout) as response:
             if response.status != 200:
                 raise HackerOneError(f"HackerOne API returned HTTP {response.status}")
             payload = response.read(2_000_000).decode("utf-8")

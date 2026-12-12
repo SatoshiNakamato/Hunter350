@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
+import os
 import re
 import secrets
 import socket
@@ -19,6 +20,20 @@ MAX_PAGES = 2
 MAX_ENDPOINTS = 60
 NAVIGATION_TIMEOUT_MS = 15000
 _HOST_CACHE: dict[str, bool] = {}
+
+
+def _browser_process_env() -> dict[str, str]:
+    """Pass only non-secret runtime settings to Chromium child processes."""
+    allowed = {
+        "PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH",
+        "FONTCONFIG_PATH", "PLAYWRIGHT_BROWSERS_PATH",
+    }
+    result = {key: os.environ[key] for key in allowed if os.environ.get(key)}
+    # Keep browser caches and temporary files away from the worker home/state.
+    result["HOME"] = "/tmp"
+    result["TMPDIR"] = "/tmp"
+    result["XDG_CACHE_HOME"] = "/tmp/.cache"
+    return result
 
 
 def _public_host(host: str) -> bool:
@@ -175,9 +190,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     resolver_rules += ",EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(headless=True, args=[
-                "--no-sandbox", "--disable-dev-shm-usage", "--disable-gpu",
-                "--no-zygote", "--disable-background-networking",
+            browser = playwright.chromium.launch(headless=True, env=_browser_process_env(), args=[
+                "--disable-dev-shm-usage", "--disable-gpu",
+                "--disable-background-networking",
                 "--disable-extensions", "--disable-sync", "--disable-default-apps",
                 "--no-first-run", "--no-default-browser-check",
                 f"--host-resolver-rules={resolver_rules}",

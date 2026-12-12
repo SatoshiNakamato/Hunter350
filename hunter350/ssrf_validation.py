@@ -5,10 +5,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 from .validation import ValidationError, _asset_allows_automation
 from .policy import automation_policy_status
 from .hackerone import discover_programs, fetch_structured_scopes
+from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 
 MAX_RESPONSE = 16 * 1024
@@ -41,7 +42,7 @@ class RateLimitedError(ValidationError):
 def _get(url: str, json_expected: bool = False) -> tuple[int, bytes]:
     req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
     try:
-        with build_opener(_NoRedirect).open(req, timeout=8) as response:
+        with safe_https_opener(url, _NoRedirect()).open(req, timeout=8) as response:
             status, body = response.status, response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
         if exc.code in {429, 503}:

@@ -6,15 +6,18 @@ All proposed changes are syntax-checked and unit-tested before a PR is opened.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request
+from .safe_http import safe_https_opener
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
@@ -24,10 +27,21 @@ PROTECTED = {
     "findings.py", "correlation.py", "research_memory.py", "validators.py",
     "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
     "operations.py", "policy.py", "self_maintenance.py",
+    "safe_http.py", "wildcard_discovery.py", "registration.py", "browser.py",
+    "account_vault.py", "account_access.py", "approved_fixture_validators.py",
+    "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
+    "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
+    "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py",
+    "poc_report.py", "impact_gate.py",
 }
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
 MAX_CONTEXT_CHARS = 100_000
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class MaintenanceError(RuntimeError):
@@ -107,7 +121,7 @@ Repository context follows:
 """ + context
     endpoint = (
         "https://generativelanguage.googleapis.com/v1beta/models/"
-        + quote(MODEL, safe="") + ":generateContent?key=" + quote(api_key, safe="")
+        + quote(MODEL, safe="") + ":generateContent"
     )
     payload = {
         "systemInstruction": {
@@ -125,11 +139,11 @@ Repository context follows:
     request = Request(
         endpoint,
         data=json.dumps(payload).encode("utf-8"),
-        headers={"Content-Type": "application/json"},
+        headers={"Content-Type": "application/json", "x-goog-api-key": api_key},
         method="POST",
     )
     try:
-        with urlopen(request, timeout=90) as response:
+        with safe_https_opener(endpoint, _NoRedirect()).open(request, timeout=90) as response:
             result = json.loads(response.read(1_500_000).decode("utf-8"))
     except HTTPError as exc:
         raise MaintenanceError(f"Gemini API returned HTTP {exc.code}; check the model, API key, and free-tier quota.") from None
@@ -147,6 +161,12 @@ Repository context follows:
 
 def _run(command: list[str], *, extra_env: dict | None = None, use_github_token: bool = False) -> str:
     child_env = os.environ.copy()
+    # Generated tests are untrusted code. Never expose runtime credentials to
+    # compilation/test subprocesses; publication adds only its narrowly scoped
+    # GitHub credential after validation has completed.
+    for variable in list(child_env):
+        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.I):
+            child_env.pop(variable, None)
     child_env.pop("GEMINI_API_KEY", None)
     child_env.pop("GH_TOKEN", None)
     child_env.pop("GITHUB_TOKEN", None)
@@ -164,6 +184,39 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
         detail = (result.stdout + "\n" + result.stderr)[-4000:]
         raise MaintenanceError(f"Command failed ({command[0]}):\n{detail}")
     return result.stdout.strip()
+
+
+def _snapshot_changed_files(paths: list[str]) -> dict[str, tuple[str, int]]:
+    """Fingerprint file bytes and mode before untrusted generated tests execute."""
+    snapshots = {}
+    for relative in paths:
+        target = ROOT / relative
+        try:
+            if target.is_symlink() or not target.is_file():
+                raise MaintenanceError(f"Approved path is not a regular file: {relative}")
+            content = target.read_bytes()
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except OSError as exc:
+            raise MaintenanceError(f"Cannot snapshot approved file: {relative}") from exc
+        snapshots[relative] = (hashlib.sha256(content).hexdigest(), mode)
+    return snapshots
+
+
+def _assert_snapshot_unchanged(snapshots: dict[str, tuple[str, int]]) -> None:
+    """Reject test-run mutation of bytes, file type, or executable mode."""
+    for relative, expected in snapshots.items():
+        target = ROOT / relative
+        try:
+            if target.is_symlink() or not target.is_file():
+                raise MaintenanceError(f"Validated path is no longer a regular file: {relative}")
+            actual = hashlib.sha256(target.read_bytes()).hexdigest()
+            mode = stat.S_IMODE(target.stat().st_mode)
+        except OSError as exc:
+            raise MaintenanceError(f"Validated file disappeared during tests: {relative}") from exc
+        if (actual, mode) != expected:
+            raise MaintenanceError(
+                f"Validated file changed while tests were running: {relative}"
+            )
 
 
 def _metadata_path() -> Path:
@@ -233,9 +286,14 @@ def validate() -> int:
     if expected_branch != "main":
         raise MaintenanceError("Validation must run from main.")
     expected_remote = "https://github.com/" + os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350") + ".git"
+    # Generated tests are untrusted executable code. Fingerprint every file
+    # before running them so a test cannot rewrite an approved source/test file
+    # after the checks and smuggle the altered bytes into the published PR.
+    expected_file_digests = _snapshot_changed_files(changed)
     _run([sys.executable, "-m", "compileall", "-q", "hunter350", "tests"])
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
     _run(["git", "diff", "--check"])
+    _assert_snapshot_unchanged(expected_file_digests)
 
     if _run(["git", "rev-parse", "HEAD"]) != expected_head:
         raise MaintenanceError("Generated tests changed the checked-out Git commit; refusing to publish.")
@@ -288,8 +346,10 @@ def publish() -> int:
     branch = f"bot/self-maintenance-{run_id}"
     _run(["git", "config", "user.name", "Hunter350 Maintenance Bot"])
     _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
-    _run(["git", "checkout", "-b", branch])
-    _run(["git", "add", "--", *changed])
+    # Never execute repository hooks during publication; a test proposal may
+    # have attempted to plant hooks inside .git during its untrusted test run.
+    _run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "-b", branch])
+    _run(["git", "-c", "core.hooksPath=/dev/null", "add", "--", *changed])
     _run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Hunter350: automated maintenance proposal"])
 
     import base64

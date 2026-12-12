@@ -254,6 +254,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
             asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
             surface_cursors=memory.surface_cursors_for(handle),
+            wildcard_cursors=memory.wildcard_cursors_for(handle),
+            wildcard_inventory=memory.wildcard_inventory_for(handle),
         )
         if scan_result.get("rate_limited") is True:
             memory.set_program_rate_limit(
@@ -261,11 +263,19 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "HTTP_SURFACE_RATE_LIMIT",
             )
         coverage = scan_result.get("scope_coverage") or {}
+        for scope_ref, cursor_row in (coverage.get("wildcard_cursor_updates") or {}).items():
+            if isinstance(cursor_row, dict):
+                memory.set_wildcard_cursor(handle, scope_ref, cursor_row)
+        for scope_ref, discovered_hosts in (coverage.get("wildcard_inventory_updates") or {}).items():
+            if isinstance(discovered_hosts, list):
+                memory.merge_wildcard_inventory(handle, scope_ref, discovered_hosts)
         print(
             f"Scope pagination @{handle}: page={coverage.get('page_start', 0)}:"
             f"{coverage.get('page_end_exclusive', 0)}/"
             f"{coverage.get('total_eligible_targets', 0)} eligible targets; "
-            f"cycle_complete={coverage.get('cycle_complete', False)}.",
+            f"cycle_complete={coverage.get('cycle_complete', False)}; "
+            f"wildcard_ct_caught_up={coverage.get('wildcard_discovery_complete', True)}; "
+            f"wildcard_coverage={coverage.get('wildcard_coverage_status', 'NOT_APPLICABLE')}.",
             flush=True,
         )
         memory.record_checkpoint(handle, "SURFACE_DISCOVERED", {
@@ -1057,7 +1067,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         int(evidence_report.get("validated", 0) or 0)
         + int(chain_evidence_report.get("validated", 0) or 0)
     )
-    scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("cycle_complete") is True
+    scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("coverage_complete") is True
     ai_triage_complete = (
         ai_result.get("coverage_complete") is True
         and feedback_ai_result.get("coverage_complete") is True

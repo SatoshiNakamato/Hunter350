@@ -6,6 +6,7 @@ Generic signup automation is intentionally not attempted: applications require
 site-specific adapters and may require human verification or prohibit duplicates.
 """
 from __future__ import annotations
+import hashlib
 import os
 import re
 from urllib.parse import urlsplit
@@ -15,10 +16,14 @@ AUTH_CLASSES = {"authorization", "authentication", "api_exposure", "idor",
 TWO_ACCOUNT_CLASSES = {"authorization", "authentication", "idor", "privilege_escalation", "oauth", "websocket"}
 
 def credential_env_names(program_handle: str) -> dict[str, str]:
-    handle = re.sub(r"[^A-Z0-9]+", "_", str(program_handle or "").upper()).strip("_")[:48].strip("_")
+    raw_handle = str(program_handle or "").strip()
+    handle = re.sub(r"[^A-Z0-9]+", "_", raw_handle.upper()).strip("_")[:36].strip("_")
     if not handle:
         raise ValueError("A program handle is required.")
-    prefix = "H350_ACCT_" + handle
+    # Normalization alone collides (for example, "foo-bar" and "foo_bar").
+    # Bind every runtime secret namespace to the exact original program handle.
+    suffix = hashlib.sha256(raw_handle.lower().encode("utf-8")).hexdigest()[:10].upper()
+    prefix = "H350_ACCT_" + handle + "_" + suffix
     return {"account_a": prefix + "_A_TOKEN", "account_b": prefix + "_B_TOKEN",
             "owner": prefix + "_OWNER_TOKEN", "resource_id": prefix + "_RESOURCE_ID",
             "marker": prefix + "_MARKER", "target_template": prefix + "_TARGET_TEMPLATE"}

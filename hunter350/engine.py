@@ -1,6 +1,7 @@
 """Low-impact, scope-bound HTTP posture reconnaissance (not exploit testing)."""
 from __future__ import annotations
 import hashlib
+from dataclasses import replace
 import os
 import re
 import socket
@@ -8,12 +9,14 @@ import ssl
 import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
-from .scope import observation_targets, scope_asset_from_api
+from .safe_http import safe_https_opener
+from .scope import observation_targets, scope_asset_from_api, url_is_in_scope
+from .wildcard_discovery import discover_wildcard_hosts
 from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
 
@@ -50,14 +53,21 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
         "Access-Control-Request-Method": "GET",
         "Access-Control-Request-Headers": "content-type",
     })
-    opener = build_opener(_NoRedirect)
     try:
+        opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
             headers, status = response.headers, response.status
     except HTTPError as exc:
         headers, status = exc.headers, exc.code
     except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
         return {"status": None, "error": type(exc).__name__, "observation": None}
+    retry_after_seconds = 60
+    if status in {429, 503}:
+        raw_retry = str(headers.get("Retry-After", "60"))
+        try:
+            retry_after_seconds = max(1, min(int(raw_retry), 86400))
+        except (TypeError, ValueError):
+            retry_after_seconds = 60
     allowed_origin = str(headers.get("Access-Control-Allow-Origin", "")).strip()
     allow_credentials = str(headers.get("Access-Control-Allow-Credentials", "")).strip().lower() == "true"
     detail = None
@@ -66,7 +76,22 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
     elif allowed_origin == "*":
         detail = "Server returned wildcard Access-Control-Allow-Origin; impact depends on response sensitivity and browser credential rules."
     return {"status": status, "allow_origin": allowed_origin[:200],
-            "allow_credentials": allow_credentials, "observation": detail}
+            "allow_credentials": allow_credentials, "observation": detail,
+            "retry_after_seconds": retry_after_seconds}
+
+
+def _safe_response_headers(headers) -> dict:
+    """Keep response metadata useful without persisting secrets or redirect tokens."""
+    safe = {}
+    sensitive = re.compile(
+        r"(?:authorization|authenticate|cookie|token|secret|password|"
+        r"api[-_]?key|session|credential|location|refresh|csrf)",
+        re.I,
+    )
+    for key, value in (headers.items() if headers else []):
+        name = str(key)
+        safe[name] = "[REDACTED]" if sensitive.search(name) else str(value)[:500]
+    return safe
 
 
 def observe_url(url: str, timeout: int = 10) -> dict:
@@ -77,8 +102,8 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         "Range": "bytes=0-0",
     })
     started = time.monotonic()
-    opener = build_opener(_NoRedirect)
     try:
+        opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
             status, headers = response.status, response.headers
     except HTTPError as exc:
@@ -94,11 +119,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             retry_after = max(1, min(int(raw_retry), 86400))
         except (TypeError, ValueError):
             retry_after = 60
-        safe_headers = {
-            key: ("[REDACTED]" if key.lower() in {"set-cookie", "authorization", "proxy-authorization"}
-                  else str(value)[:500])
-            for key, value in headers.items()
-        }
+        safe_headers = _safe_response_headers(headers)
         return {"url": url, "status": status, "headers": safe_headers,
                 "observations": [], "response_body_collected": False,
                 "redirects_followed": False, "rate_limited": True,
@@ -107,11 +128,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
                 "observed_at": datetime.now(timezone.utc).isoformat()}
     cors = probe_cors(url)
     if cors.get("status") in {429, 503}:
-        raw_retry = str((cors.get("headers") or {}).get("Retry-After", "60"))
-        try:
-            retry_after = max(1, min(int(raw_retry), 86400))
-        except (TypeError, ValueError):
-            retry_after = 60
+        retry_after = max(1, min(int(cors.get("retry_after_seconds", 60) or 60), 86400))
         return {"url": url, "status": status, "headers": {},
                 "observations": [], "response_body_collected": False,
                 "redirects_followed": False, "rate_limited": True,
@@ -139,11 +156,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         observations.append({"type": "banner_disclosure", "detail": "X-Powered-By response header is present.", "evidence": str(powered)[:160], "confidence": "low"})
     observations.extend({"type": "cookie_posture", "detail": item, "confidence": "low"}
                          for item in _cookie_observations(headers))
-    safe_headers = {}
-    for key, value in headers.items():
-        safe_headers[key] = "[REDACTED]" if key.lower() in {
-            "set-cookie", "authorization", "proxy-authorization"
-        } else str(value)[:500]
+    safe_headers = _safe_response_headers(headers)
     return {"url": url, "status": status, "headers": safe_headers,
             "observations": observations, "response_body_collected": False,
             "redirects_followed": False,
@@ -153,7 +166,9 @@ def observe_url(url: str, timeout: int = 10) -> dict:
 
 def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
-                 surface_cursors: dict | None = None) -> dict:
+                 surface_cursors: dict | None = None,
+                 wildcard_cursors: dict | None = None,
+                 wildcard_inventory: dict | None = None) -> dict:
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
@@ -165,25 +180,123 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
-    assets, skipped, context_assets = [], [], []
+    assets, wildcard_target_assets, skipped, context_assets, unresolved_wildcards = [], [], [], [], []
+    scope_inventory_gaps = []
+    wildcard_scope_count = 0
+    wildcard_cursors = wildcard_cursors if isinstance(wildcard_cursors, dict) else {}
+    wildcard_inventory = wildcard_inventory if isinstance(wildcard_inventory, dict) else {}
+    wildcard_cursor_updates, wildcard_hosts_added = {}, {}
     for raw in raw_assets:
         asset = scope_asset_from_api(raw, handle)
         if asset is None:
+            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
+            attrs = attrs if isinstance(attrs, dict) else {}
+            scope_inventory_gaps.append({
+                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
+                "asset_identifier": str(attrs.get("asset_identifier") or "unknown")[:200],
+                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
+                "active_requests_made": 0,
+            })
             skipped.append("Unsupported or malformed scope asset")
             continue
         if not asset.eligible_for_submission or not asset.eligible_for_bounty:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
         context_assets.append(asset)
+        if asset.asset_type == "WILDCARD":
+            wildcard_scope_count += 1
         if _automation_prohibited(asset.instruction, policy):
             skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
+            blocked = {
+                "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "reason": "ASSET_POLICY_BLOCKS_AUTOMATION",
+                "active_requests_made": 0,
+            }
+            scope_inventory_gaps.append(blocked)
+            if asset.asset_type == "WILDCARD":
+                unresolved_wildcards.append(dict(blocked))
+            continue
+        if asset.asset_type == "WILDCARD":
+            wildcard_key = asset.scope_reference or asset.identifier
+            saved_cursor = wildcard_cursors.get(wildcard_key, {})
+            if not isinstance(saved_cursor, dict):
+                saved_cursor = {}
+            try:
+                discovery = discover_wildcard_hosts(
+                    asset.identifier,
+                    saved_cursor,
+                    api_key=os.getenv("HUNTER350_CERTSPOTTER_API_KEY") or os.getenv("CERTSPOTTER_API_KEY") or "",
+                )
+            except (TypeError, ValueError) as exc:
+                discovery = {
+                    "status": "INVALID_WILDCARD_SCOPE",
+                    "hosts": [],
+                    "after": saved_cursor.get("after", ""),
+                    "page_complete": False,
+                    "rate_limited": False,
+                    "error_type": type(exc).__name__,
+                    "source": "SSLMATE_CERTSPOTTER_CT",
+                }
+            updated_cursor = {
+                "after": discovery.get("after", (saved_cursor or {}).get("after", "")),
+                "page_complete": discovery.get("page_complete") is True,
+                "status": discovery.get("status", "UNKNOWN"),
+                "retry_after_seconds": discovery.get("retry_after_seconds", 0),
+                "retry_after_until": discovery.get(
+                    "retry_after_until", saved_cursor.get("retry_after_until", "")
+                ),
+            }
+            wildcard_cursor_updates[wildcard_key] = updated_cursor
+            # Keep append-only order: a new CT page must not shift existing queue slots.
+            candidate_hosts = []
+            seen_candidate_hosts = set()
+            for raw_host in list(wildcard_inventory.get(wildcard_key, [])) + list(discovery.get("hosts", [])):
+                if not isinstance(raw_host, str):
+                    continue
+                hostname = raw_host.strip().lower().rstrip(".")
+                if (hostname and hostname not in seen_candidate_hosts
+                        and url_is_in_scope("https://" + hostname + "/", asset)):
+                    seen_candidate_hosts.add(hostname)
+                    candidate_hosts.append(hostname)
+            known_hosts = candidate_hosts
+            wildcard_hosts_added[wildcard_key] = list(known_hosts)
+            if discovery.get("page_complete") is not True:
+                unresolved_wildcards.append({
+                    "scope_reference": asset.scope_reference,
+                    "asset_identifier": asset.identifier,
+                    "reason": discovery.get("status", "WILDCARD_DISCOVERY_INCOMPLETE"),
+                    "source": discovery.get("source", "SSLMATE_CERTSPOTTER_CT"),
+                    "after": updated_cursor["after"],
+                    "retry_after_seconds": discovery.get("retry_after_seconds", 0),
+                    "active_requests_made": 0,
+                })
+            for hostname in known_hosts:
+                candidate_url = "https://" + hostname + "/"
+                if not url_is_in_scope(candidate_url, asset):
+                    continue
+                concrete_asset = replace(asset, identifier=hostname, asset_type="DOMAIN")
+                wildcard_target_assets.extend(
+                    (concrete_asset, target) for target in observation_targets(concrete_asset)
+                )
             continue
         try:
             urls = observation_targets(asset)
         except ValueError as exc:
             skipped.append(f"{asset.identifier}: {exc}")
+            scope_inventory_gaps.append({
+                "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "reason": "UNSCANNABLE_SCOPE_ASSET",
+                "active_requests_made": 0,
+            })
             continue
         assets.extend((asset, url) for url in urls)
+    # Append passive wildcard targets after declared assets. New CT names then
+    # cannot shift the offsets of later declared in-scope targets.
+    assets.extend(wildcard_target_assets)
     # Stable deduplication is essential for a resumable cursor: duplicate scope
     # records must not consume page slots or starve later eligible assets.
     unique_assets, seen_assets = [], set()
@@ -193,8 +306,18 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             seen_assets.add(key)
             unique_assets.append((asset, url))
     assets = unique_assets
+    # Hash declared scope only. Passive CT cursor and host growth are a separate
+    # queue frontier and must not reset the target pagination cursor.
     scope_digest = hashlib.sha256("\\n".join(
-        f"{asset.scope_reference}|{url}" for asset, url in assets
+        sorted(
+            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
+            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
+            for asset in context_assets
+        )
+        + sorted(
+            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
+            for row in scope_inventory_gaps
+        )
     ).encode("utf-8")).hexdigest()
     total_assets = len(assets)
     try:
@@ -299,7 +422,22 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "page_complete": processed_assets == len(page) and not rate_limited,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
-                "coverage_mode": "FAIR_PERSISTENT_PAGINATION",
+                "coverage_complete": cycle_complete and not unresolved_wildcards and not wildcard_cursor_updates and not scope_inventory_gaps,
+                "unresolved_wildcard_assets": unresolved_wildcards,
+                "scope_inventory_gaps": scope_inventory_gaps,
+                "wildcard_scope_count": wildcard_scope_count,
+                "wildcard_discovery_complete": not unresolved_wildcards,
+                "wildcard_coverage_complete": wildcard_scope_count == 0,
+                "wildcard_coverage_status": (
+                    "NOT_APPLICABLE" if wildcard_scope_count == 0 else
+                    ("DISCOVERY_PENDING" if unresolved_wildcards else
+                     "PASSIVE_INDEX_CAUGHT_UP_NOT_EXHAUSTIVE")
+                ),
+                "wildcard_discovery_source": "SSLMATE_CERTSPOTTER_CT",
+                "wildcard_hosts_known": sum(len(hosts) for hosts in wildcard_hosts_added.values()),
+                "wildcard_cursor_updates": wildcard_cursor_updates,
+                "wildcard_inventory_updates": wildcard_hosts_added,
+                "coverage_mode": "FAIR_PERSISTENT_PAGINATION_WITH_PASSIVE_CT_DISCOVERY",
             }}
 
 

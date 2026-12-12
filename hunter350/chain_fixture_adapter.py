@@ -15,12 +15,13 @@ import socket
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
 from .approved_fixture_validators import (ACK_VALUE, _current_asset, _fixture_map,
                                            _fixture_endpoint, _valid_service_base)
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
+from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 
 ADAPTER_ID = "approved_chain_edge_fixture.v1"
@@ -280,7 +281,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         )
         requests += 1
         try:
-            with build_opener(_NoRedirect).open(request, timeout=12) as response:
+            with safe_https_opener(url, _NoRedirect()).open(request, timeout=12) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 status = int(response.status)
         except HTTPError as exc:

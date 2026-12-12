@@ -15,10 +15,11 @@ from datetime import datetime, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_detailed_report
 from .hackerone import discover_programs, fetch_structured_scopes
+from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .policy import automation_policy_status
 
@@ -81,7 +82,7 @@ def _request_once(url: str, token: str | None) -> dict:
     if token:
         headers["Authorization"] = f"Bearer {token}"
     request = Request(url, method="GET", headers=headers)
-    opener = build_opener(_NoRedirect)
+    opener = safe_https_opener(url, _NoRedirect())
     try:
         with opener.open(request, timeout=10) as response:
             status = response.status

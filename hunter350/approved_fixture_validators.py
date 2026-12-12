@@ -15,11 +15,12 @@ import socket
 import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
 from .class_proof_contracts import validate_class_proof
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
+from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, target_url as scope_target_url, url_is_in_scope
 
 ADAPTER_ID = "approved_class_fixture.v1"
@@ -223,7 +224,7 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
                                "User-Agent": "Hunter350-Approved-Fixture/1.1",
                                "X-Hunter350-Correlation": nonce}, method="POST")
     try:
-        with build_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
+        with safe_https_opener(url, _NoRedirect()).open(request, timeout=TIMEOUT_SECONDS) as response:
             status = int(response.status)
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as exc:

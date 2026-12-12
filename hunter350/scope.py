@@ -1,7 +1,8 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
 from dataclasses import dataclass
-from urllib.parse import urlparse
+import re
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 class ScopeError(ValueError):
     pass
@@ -21,12 +22,28 @@ def _host(value: str) -> str:
     parsed = urlparse(value if "://" in value else "https://" + value)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
-    if parsed.scheme not in ("https", "http") or parsed.port not in (None, 80, 443):
-        raise ScopeError("Unsupported scope scheme or port.")
-    return parsed.hostname.lower().rstrip(".")
+    if parsed.scheme != "https" or parsed.port not in (None, 443):
+        raise ScopeError("Only HTTPS scope hosts on the default port are supported.")
+    host = parsed.hostname.lower().rstrip(".")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ScopeError("Invalid internationalized scope hostname.") from exc
 
 def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
-    attrs = item.get("attributes") or {}
+    """Parse one API scope row; malformed data must fail closed, never abort a scan."""
+    try:
+        return _scope_asset_from_api(item, handle)
+    except (ScopeError, TypeError, ValueError, UnicodeError):
+        return None
+
+
+def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
+    if not isinstance(item, dict):
+        return None
+    attrs = item.get("attributes")
+    if not isinstance(attrs, dict):
+        return None
     kind = str(attrs.get("asset_type") or "").upper()
     ident = str(attrs.get("asset_identifier") or "").strip()
     if not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}:
@@ -47,22 +64,46 @@ def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
             return None
         if parsed.port not in (None, 443):
             return None
+        # Query strings may contain signed URLs, session tokens, or other secrets.
+        # Scope authorization is path-based, so never persist or request them.
+        ident = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+    scope_reference = str(attrs.get("reference") or item.get("id") or "").strip()
+    if not scope_reference:
+        return None
     return ScopedAsset(
         identifier=ident, asset_type=kind,
         eligible_for_submission=attrs.get("eligible_for_submission") is True,
         eligible_for_bounty=attrs.get("eligible_for_bounty") is True,
         instruction=str(attrs.get("instruction") or ""),
         max_severity=str(attrs.get("max_severity") or "unknown"),
-        scope_reference=str(attrs.get("reference") or item.get("id") or ""),
+        scope_reference=scope_reference,
         program_handle=handle,
     )
 
 def target_url(asset: ScopedAsset) -> str:
     if asset.asset_type == "URL":
-        return asset.identifier if "://" in asset.identifier else "https://" + asset.identifier
+        raw = asset.identifier if "://" in asset.identifier else "https://" + asset.identifier
+        parsed = urlsplit(raw)
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     if asset.asset_type == "DOMAIN":
         return "https://" + _host(asset.identifier) + "/"
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
+
+def _safe_scope_path(path: str) -> str | None:
+    """Decode path separators before scope comparison and reject traversal forms."""
+    decoded = str(path or "/")
+    for _ in range(4):
+        next_value = unquote(decoded)
+        if next_value == decoded:
+            break
+        decoded = next_value
+    if ("\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.I)
+            or any(part in {".", ".."} for part in decoded.split("/"))):
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+        return None
+    return decoded
+
 
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
@@ -72,7 +113,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         # A matching hostname/path on another port is a different network service.
         if parsed.port not in (None, 443):
             return False
-        candidate = parsed.hostname.lower().rstrip(".")
+        candidate = _host(parsed.hostname)
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
@@ -81,8 +122,12 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
             return False
         if asset.asset_type == "DOMAIN":
             return True
-        base_path = base.path or "/"
-        return parsed.path == base_path or parsed.path.startswith(base_path.rstrip("/") + "/")
+        candidate_path = _safe_scope_path(parsed.path)
+        base_path = _safe_scope_path(base.path or "/")
+        if candidate_path is None or base_path is None:
+            return False
+        return (candidate_path == base_path
+                or candidate_path.startswith(base_path.rstrip("/") + "/"))
     except (ScopeError, ValueError):
         return False
 

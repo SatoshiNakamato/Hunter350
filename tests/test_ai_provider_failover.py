@@ -4,7 +4,7 @@ import os
 import tempfile
 import time
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.error import HTTPError
 
 from hunter350 import ai_analysis
@@ -123,6 +123,54 @@ class AIProviderFailoverTests(unittest.TestCase):
         with patch.object(ai_analysis, "_provider_state_path", return_value=""):
             with self.assertRaises(ai_analysis.LebrelQuotaStateUnavailable):
                 ai_analysis._reserve_lebrel_text_request()
+
+
+    def test_provider_http_calls_use_pinned_no_redirect_transport(self):
+        class Response:
+            status = 200
+            def __init__(self, body):
+                self.body = json.dumps(body).encode()
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
+            def read(self, _size=-1):
+                return self.body
+
+        cases = [
+            (
+                lambda: ai_analysis._call_gemini("prompt", "gemini-secret", "model"),
+                {"candidates": [{"content": {"parts": [{"text": "ok"}]}}]},
+                "X-goog-api-key", "gemini-secret",
+            ),
+            (
+                lambda: ai_analysis._call_groq("prompt", "groq-secret", "model"),
+                {"choices": [{"message": {"content": "ok"}}]},
+                "Authorization", "Bearer groq-secret",
+            ),
+            (
+                lambda: ai_analysis._call_lebrel(
+                    [{"role": "user", "content": "prompt"}], "lebrel-secret", "model"
+                ),
+                {"choices": [{"message": {"content": "ok"}}], "usage": {}},
+                "Authorization", "Bearer lebrel-secret",
+            ),
+        ]
+        for call, body, header, expected in cases:
+            with self.subTest(header=header):
+                opener = Mock()
+                opener.open.return_value = Response(body)
+                with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener) as safe:
+                    if header == "Authorization" and expected.startswith("Bearer lebrel"):
+                        with patch.object(ai_analysis, "_reserve_lebrel_text_request"):
+                            call()
+                    else:
+                        call()
+                request = opener.open.call_args.args[0]
+                self.assertEqual(request.get_header(header), expected)
+                self.assertEqual(type(safe.call_args.args[1]).__name__, "_NoRedirect")
+                self.assertNotIn(expected.replace("Bearer ", ""), request.full_url)
+
 
 
 if __name__ == "__main__":
