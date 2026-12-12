@@ -990,8 +990,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         or approved_fixture_validation.get("status") == "NO_APPROVED_FIXTURES_CONFIGURED"
     )
     edge_queue_complete = chain_edge_fixture_validation.get("cycle_complete") is True
+    scope_page_traversed = coverage.get("page_complete") is True
     research_work_cycle_complete = all((
-        scope_cycle_complete,
+        scope_page_traversed,
         ai_triage_complete,
         evidence_gate_complete,
         surface_inventory_complete,
