@@ -694,6 +694,17 @@ class ResearchMemory:
         if not program:
             raise MemoryError("Program handle is required for component proofs.")
         root = self.state.setdefault("component_proofs", {}).setdefault(program, {})
+        aliases = {
+            "cors_preflight": "cors",
+            "reflected_input_canary": "xss",
+            "sql_syntax_error_canary": "sql_injection",
+            "template_expression_canary": "template_injection",
+            "open_redirect_canary": "open_redirect",
+            "graphql_read_only": "graphql",
+            "owned_synthetic_authorization": "authorization",
+            "owned_callback_ssrf": "ssrf",
+            "isolated_browser_xss_canary": "xss",
+        }
         recorded = 0
         for result in results or []:
             if (not isinstance(result, dict)
@@ -707,7 +718,8 @@ class ResearchMemory:
             target = str(result.get("target_url") or package.get("target") or result.get("url") or "")
             parsed = urlsplit(target)
             scope_ref = str(package.get("scope_reference") or result.get("scope_reference") or "").strip()
-            kind = str(package.get("validator") or result.get("class") or "").strip().lower()[:80]
+            raw_kind = str(package.get("validator") or result.get("class") or "").strip().lower()[:80]
+            kind = aliases.get(raw_kind, raw_kind)
             artifact = str(package.get("evidence_artifact_sha256") or package.get("evidence_artifact") or "")
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                     or parsed.port not in (None, 443) or not scope_ref or not kind or not artifact):
