@@ -40,7 +40,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assertFalse(url_is_in_scope(candidate, self.asset))
 
-    def test_wildcard_scope_is_not_silently_reported_as_complete(self):
+    def test_wildcard_scope_completes_only_after_passive_index_exhaustion(self):
         raw_scope = {
             "id": "wildcard-1",
             "attributes": {
@@ -55,7 +55,12 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
-             patch.object(engine, "_automation_prohibited", return_value=False):
+             patch.object(engine, "_automation_prohibited", return_value=False), \
+             patch.object(engine, "discover_wildcard_hosts", return_value={
+                 "status": "INDEX_CAUGHT_UP", "hosts": [], "after": "",
+                 "page_complete": True, "rate_limited": False,
+                 "source": "SSLMATE_CERTSPOTTER_CT",
+             }):
             result = engine.scan_program({
                 "handle": "sample-program",
                 "policy": "automated testing is permitted",
@@ -64,10 +69,74 @@ class ScopePathBoundaryTests(unittest.TestCase):
 
         coverage = result["scope_coverage"]
         self.assertTrue(coverage["cycle_complete"])
-        self.assertFalse(coverage["coverage_complete"])
-        self.assertEqual(len(coverage["unresolved_wildcard_assets"]), 1)
-        self.assertEqual(coverage["unresolved_wildcard_assets"][0]["active_requests_made"], 0)
+        self.assertTrue(coverage["coverage_complete"])
+        self.assertTrue(coverage["wildcard_discovery_complete"])
+        self.assertEqual(coverage["unresolved_wildcard_assets"], [])
         self.assertEqual(result["scanned"], [])
+
+    def test_wildcard_discovered_host_is_checked_and_only_that_host_is_queued(self):
+        raw_scope = {
+            "id": "wildcard-2",
+            "attributes": {
+                "asset_type": "WILDCARD",
+                "asset_identifier": "*.example.com",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+                "instruction": "",
+                "max_severity": "high",
+                "reference": "wildcard-scope-ref-2",
+            },
+        }
+        observation = {
+            "url": "https://api.example.com/",
+            "status": 200,
+            "headers": {},
+            "observations": [],
+            "elapsed_seconds": 0.1,
+            "observed_at": "2026-12-12T00:00:00Z",
+        }
+        surface = {
+            "inventory_digest": "a" * 64,
+            "next_surface_cursor": {},
+            "surface_complete": True,
+            "surface_cycle_complete": True,
+            "rate_limited": False,
+            "endpoints": [],
+            "external_references": [],
+        }
+        discovery = {
+            "status": "PAGE_FETCHED",
+            "hosts": ["api.example.com", "outside.test"],
+            "after": "123",
+            "page_complete": False,
+            "rate_limited": False,
+            "source": "SSLMATE_CERTSPOTTER_CT",
+        }
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch.object(engine, "_automation_prohibited", return_value=False), \
+             patch.object(engine, "discover_wildcard_hosts", return_value=discovery), \
+             patch.object(engine, "observe_url", return_value=dict(observation)) as observe, \
+             patch("hunter350.surface.discover_surface", return_value=surface), \
+             patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
+            result = engine.scan_program({
+                "handle": "sample-program",
+                "policy": "automated testing is permitted",
+                "research_eligible": True,
+            })
+
+        self.assertEqual(observe.call_count, 1)
+        observe.assert_called_once_with("https://api.example.com/")
+        self.assertEqual(result["scanned"], ["https://api.example.com/"])
+        self.assertEqual(
+            result["scope_coverage"]["wildcard_inventory_updates"]["wildcard-scope-ref-2"],
+            ["api.example.com", "outside.test"],
+        )
+        self.assertFalse(result["scope_coverage"]["coverage_complete"])
+        self.assertEqual(
+            result["scope_coverage"]["unresolved_wildcard_assets"][0]["reason"],
+            "PAGE_FETCHED",
+        )
 
 
 if __name__ == "__main__":
