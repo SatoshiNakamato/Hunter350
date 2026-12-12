@@ -716,8 +716,7 @@ def run_autonomous_hunt() -> int:
     # stays ahead of untouched programs. Do not move on after a partial asset page.
     due.sort(key=lambda row: (
         0 if memory.scope_cursor_for(str(row.get("handle") or "")).get("cycle_complete") is False
-        and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1,
-        str(row.get("handle") or "").casefold(),
+        and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1
     ))
     if not due:
         memory.record_run("NO_AUTOMATION_ELIGIBLE_PROGRAMS", {
