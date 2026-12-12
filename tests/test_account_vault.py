@@ -9,7 +9,7 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
-from hunter350 import account_access
+from hunter350 import account_access, autonomous_validation
 from hunter350.account_vault import AccountVault, AccountVaultError
 from hunter350.registration import (
     RegistrationResult, provision_configured_program_accounts,
@@ -37,6 +37,30 @@ class AccountVaultTests(unittest.TestCase):
             second = AccountVault(path=path, key=Fernet.generate_key().decode())
             with self.assertRaises(AccountVaultError):
                 second.get("sample-program", "A")
+
+    def test_encrypted_vault_tokens_reach_live_validator_without_env_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            vault = AccountVault(path=path, key=key)
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "vault-token-a"})
+            vault.put("sample-program", "B", {"status": "CREATED", "access_token": "vault-token-b"})
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+                "H350_ACCT_SAMPLE_PROGRAM_RESOURCE_ID": "synthetic-object-1",
+                "H350_ACCT_SAMPLE_PROGRAM_MARKER": "marker-123456",
+                "H350_ACCT_SAMPLE_PROGRAM_TARGET_TEMPLATE": "https://app.example/api/items/{{resource_id_b}}",
+            }
+            endpoint = {"url": "https://app.example/api/items/{id}", "scope_reference": "scope-1"}
+            program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
+            with patch.dict(os.environ, env, clear=False):
+                with patch("hunter350.validation.run_validation_plan_data") as run_plan:
+                    result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
+            self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
+            self.assertEqual(run_plan.call_args.kwargs["token_a_override"], "vault-token-a")
+            self.assertEqual(run_plan.call_args.kwargs["token_b_override"], "vault-token-b")
+            self.assertNotIn("vault-token-a", str(run_plan.call_args.args[0]))
 
     def test_vault_credentials_are_detected_without_requesting_tokens_again(self):
         with tempfile.TemporaryDirectory() as directory:
