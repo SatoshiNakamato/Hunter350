@@ -89,12 +89,6 @@ def _program(item: dict) -> dict | None:
         return None
     state = str(attrs.get("state") or "").lower()
     submission = str(attrs.get("submission_state") or "").lower()
-    if state and state != "public_mode":
-        return None
-    if submission != "open":
-        return None
-    if attrs.get("offers_bounties") is not True:
-        return None
     minimum = _minimum_bounty(attrs, rel)
     return {
         "handle": handle,
@@ -105,21 +99,34 @@ def _program(item: dict) -> dict | None:
         "minimum_bounty": minimum,
         "policy": str(attrs.get("policy") or ""),
         "url": f"https://hackerone.com/{handle}",
+        "program_state": state,
         "submission_state": submission,
+        "research_eligible": state in {"public_mode", "private_mode"} and submission == "open",
     }
 
 
-def discover_programs(max_pages: int = 5, page_size: int = 100) -> list[dict]:
-    """Fetch a bounded number of API pages; never tests any program assets."""
-    max_pages = max(1, min(int(max_pages), 10))
+def discover_programs(max_pages: int | None = None, page_size: int = 100) -> list[dict]:
+    """Enumerate every API-visible program page; never tests target assets."""
+    if max_pages is not None:
+        max_pages = max(1, int(max_pages))
     page_size = max(1, min(int(page_size), 100))
     programs = {}
-    for page in range(1, max_pages + 1):
+    page = 1
+    seen_page_signatures = set()
+    while max_pages is None or page <= max_pages:
         query = urlencode({"page[number]": page, "page[size]": page_size})
         payload = _get_json(f"{API}?{query}")
         rows = payload.get("data", [])
         if not isinstance(rows, list):
             raise HackerOneError("Unexpected program list format.")
+        signature = tuple(
+            str((row.get("attributes") or {}).get("handle") or row.get("id") or "")
+            for row in rows if isinstance(row, dict)
+        )
+        if signature and signature in seen_page_signatures:
+            raise HackerOneError("HackerOne program pagination repeated a page; refusing an incomplete inventory.")
+        if signature:
+            seen_page_signatures.add(signature)
         for row in rows:
             if isinstance(row, dict):
                 parsed = _program(row)
@@ -128,9 +135,9 @@ def discover_programs(max_pages: int = 5, page_size: int = 100) -> list[dict]:
         links = payload.get("links") or {}
         if not rows or (not links.get("next") and len(rows) < page_size):
             break
+        page += 1
         time.sleep(1.0)
     results = list(programs.values())
-    # Do not bias target selection by bounty size; selection is independent of reward.
     results.sort(key=lambda p: p["name"].casefold())
     return results
 
@@ -139,8 +146,8 @@ def format_digest(programs: list[dict]) -> str:
     lines = [
         "HUNTER-350 — HACKERONE PROGRAM DISCOVERY",
         "",
-        f"Public open-submission bounty programs found: {len(programs)}",
-        "Program list is alphabetical; automated program selection is random and independent of bounty size.",
+        f"API-visible HackerOne programs found: {len(programs)}",
+        "Inventory includes public/private records returned to this API account, including closed and non-bounty programs.",
         "A missing minimum means NOT DISCLOSED, not zero.",
         "",
         "DISCOVERY ONLY: no target was scanned, no account was accessed, and no report was submitted.",
@@ -160,26 +167,35 @@ def format_digest(programs: list[dict]) -> str:
             "",
         ])
     if not programs:
-        lines.append("No programs matched the API's public, open-submission, bounty filters.")
+        lines.append("The HackerOne API returned no visible program records.")
     lines.append("Reminder: low bounty thresholds do not mean a program is easy or that any issue will qualify.")
     return "\n".join(lines)
 
 
-def fetch_structured_scopes(handle: str, max_pages: int = 10) -> list[dict]:
-    """Fetch current program asset scope. Never infer scope from the open_scope flag."""
+def fetch_structured_scopes(handle: str, max_pages: int | None = None) -> list[dict]:
+    """Fetch every current program scope page; never infer scope from open_scope."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", handle):
         raise HackerOneError("Invalid HackerOne program handle.")
-    max_pages = max(1, min(int(max_pages), 10))
+    if max_pages is not None:
+        max_pages = max(1, int(max_pages))
     assets = []
-    for page in range(1, max_pages + 1):
+    page = 1
+    seen_page_signatures = set()
+    while max_pages is None or page <= max_pages:
         query = urlencode({"page[number]": page, "page[size]": 100})
         payload = _get_json(f"https://api.hackerone.com/v1/hackers/programs/{handle}/structured_scopes?{query}")
         rows = payload.get("data", [])
         if not isinstance(rows, list):
             raise HackerOneError(f"Unexpected structured scope response for {handle}.")
+        signature = tuple(str(row.get("id") or "") for row in rows if isinstance(row, dict))
+        if signature and signature in seen_page_signatures:
+            raise HackerOneError(f"Structured scope pagination repeated a page for {handle}.")
+        if signature:
+            seen_page_signatures.add(signature)
         assets.extend(row for row in rows if isinstance(row, dict))
         links = payload.get("links") or {}
         if not rows or (not links.get("next") and len(rows) < 100):
             break
+        page += 1
         time.sleep(1.25)
     return assets
