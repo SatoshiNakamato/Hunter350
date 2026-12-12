@@ -19,12 +19,12 @@ from .alerts import smtp_healthcheck
 
 
 def _interval_seconds() -> int:
-    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "1")
-    try:
-        value = int(raw)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("HUNTER350_WORKER_INTERVAL_SECONDS must be an integer.") from exc
-    return max(1, min(value, 86400))
+    """Use a fixed one-second cooperative yield; deployment env cannot add long idle gaps.
+
+    Target request pacing and server Retry-After windows are enforced separately.
+    This scheduler yield is not a target-request rate limit.
+    """
+    return 1
 
 
 def _quota_backoff(previous: int) -> int:
