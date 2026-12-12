@@ -127,7 +127,6 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         context_by_scope.setdefault(program + "::" + scope_ref, []).append(safe)
 
     plans = []
-    represented = set()
     for group in selected_groups:
         classes = [item["class"] for item in group]
         severities = [item["severity"] for item in group]
@@ -175,10 +174,6 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 "Combined severity assessed against the program rubric",
             ],
         })
-        represented.update(
-            (item["program"], item["scope_reference"], item["endpoint"])
-            for item in group
-        )
 
     component_inventory = [{
         "program": item["program"],
