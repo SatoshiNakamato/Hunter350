@@ -8,6 +8,43 @@ from hunter350.approved_fixture_validators import (
 
 
 class ApprovedFixturePaginationTests(unittest.TestCase):
+
+    def test_unrelated_unconfigured_fixture_classes_do_not_block_candidate_class(self):
+        candidate = sorted(SUPPORTED_FIXTURES)[0]
+        ready = {
+            "configured": True,
+            "ready_classes": [candidate],
+            "blocked_classes": {
+                kind: "NOT_CONFIGURED" for kind in SUPPORTED_FIXTURES if kind != candidate
+            },
+        }
+        row = {"url": "https://fixture.example/check", "fixture_id": "fixture",
+               "target_url": "https://example.com/api/resource",
+               "scope_reference": "scope-a"}
+        asset = object()
+        with patch("hunter350.approved_fixture_validators.fixture_readiness",
+                   return_value=ready), \
+             patch("hunter350.approved_fixture_validators._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}), \
+             patch("hunter350.approved_fixture_validators.fetch_structured_scopes",
+                   return_value=[]), \
+             patch("hunter350.approved_fixture_validators._auto_fixture_row",
+                   return_value=(row, asset, "")), \
+             patch("hunter350.approved_fixture_validators._current_asset",
+                   return_value=(asset, "")), \
+             patch("hunter350.approved_fixture_validators._request_fixture",
+                   return_value={"status": "FIXTURE_PROOF_CAPTURED",
+                                 "proof_status": "EVIDENCE_CAPTURED"}), \
+             patch("hunter350.approved_fixture_validators.time.sleep"):
+            result = run_approved_fixture_validators(
+                {"handle": "sample-program"},
+                [{"class": candidate}], limit=4,
+            )
+        self.assertEqual(result["candidate_classes"], 1)
+        self.assertEqual(result["processed_classes"], 1)
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["unconfigured_classes"], [])
+
     def test_every_configured_class_is_attempted_across_pages(self):
         ready = {
             "configured": True,
