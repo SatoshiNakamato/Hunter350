@@ -5,6 +5,7 @@ import os
 import signal
 import threading
 import time
+from pathlib import Path
 from collections.abc import Callable
 
 from .autonomous import run_autonomous_hunt
@@ -135,6 +136,18 @@ def _startup_notification_healthcheck() -> None:
     )
 
 
+def _heartbeat_loop(stop: threading.Event) -> None:
+    """Keep a liveness timestamp fresh even during long research cycles."""
+    path = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    while not stop.is_set():
+        try:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.touch()
+        except OSError as exc:
+            print(f"Worker heartbeat write failed: {type(exc).__name__}.", flush=True)
+        stop.wait(30)
+
+
 def run_worker(
     interval_seconds: int | None = None,
     *,
@@ -160,7 +173,10 @@ def run_worker(
             break
 
     cycles = 0
+    heartbeat_stop = threading.Event()
+    heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
+        heartbeat_thread.start()
         _startup_ai_healthcheck()
         _startup_vault_healthcheck()
         _startup_browser_healthcheck()
@@ -193,6 +209,9 @@ def run_worker(
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
     finally:
+        heartbeat_stop.set()
+        if heartbeat_thread.is_alive():
+            heartbeat_thread.join(timeout=2)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return 0
