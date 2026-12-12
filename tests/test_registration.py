@@ -32,6 +32,8 @@ class ProgramScopedValidatorHandoffTests(unittest.TestCase):
         plan = run_plan.call_args.args[0]
         self.assertEqual(plan["account_a_token_env"], names["account_a"])
         self.assertEqual(plan["account_b_token_env"], names["account_b"])
+        self.assertEqual(run_plan.call_args.kwargs["token_a_override"], "program-token-a")
+        self.assertEqual(run_plan.call_args.kwargs["token_b_override"], "program-token-b")
 
 
 class RegistrationDiscoveryTests(unittest.TestCase):
