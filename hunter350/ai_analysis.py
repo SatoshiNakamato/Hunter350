@@ -364,6 +364,8 @@ def _record_provider_failure(name: str, reason: str, exc: Exception | None = Non
             delay = _retry_after_seconds(exc) or min(86400, 900 * (2 ** min(failures - 1, 6)))
         elif isinstance(exc, HTTPError) and exc.code in {401, 403}:
             delay = 21600
+        elif isinstance(exc, HTTPError) and exc.code == 402:
+            delay = 86400
         elif isinstance(exc, HTTPError) and exc.code in {400, 404, 405, 422}:
             delay = 3600
         elif isinstance(exc, HTTPError) and exc.code >= 500:
@@ -491,12 +493,12 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                     "provider_errors": errors, "providers_skipped_cooldown": cooling,
                     "usage": usage, "network_actions_from_model": 0}
         except HTTPError as exc:
-            attempts_by_provider[name] = PROVIDER_MAX_ATTEMPTS if exc.code in {500, 502, 503, 504} else 1
+            attempts_by_provider[name] = 1 if name == "lebrel" else (PROVIDER_MAX_ATTEMPTS if exc.code in {500, 502, 503, 504} else 1)
             reason = f"HTTP_{exc.code}"
             delay = _record_provider_failure(name, reason, exc)
             errors.append(f"{name}:{reason}:cooldown_{delay}s")
         except (URLError, TimeoutError, OSError) as exc:
-            attempts_by_provider[name] = PROVIDER_MAX_ATTEMPTS
+            attempts_by_provider[name] = 1 if name == "lebrel" else PROVIDER_MAX_ATTEMPTS
             delay = _record_provider_failure(name, "UNAVAILABLE", exc)
             errors.append(f"{name}:UNAVAILABLE:cooldown_{delay}s")
         except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
