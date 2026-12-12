@@ -2,7 +2,7 @@
 from __future__ import annotations
 from dataclasses import dataclass
 import re
-from urllib.parse import unquote, urlparse
+from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
 class ScopeError(ValueError):
     pass
@@ -64,6 +64,9 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
             return None
         if parsed.port not in (None, 443):
             return None
+        # Query strings may contain signed URLs, session tokens, or other secrets.
+        # Scope authorization is path-based, so never persist or request them.
+        ident = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     scope_reference = str(attrs.get("reference") or item.get("id") or "").strip()
     if not scope_reference:
         return None
@@ -79,7 +82,9 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
 
 def target_url(asset: ScopedAsset) -> str:
     if asset.asset_type == "URL":
-        return asset.identifier if "://" in asset.identifier else "https://" + asset.identifier
+        raw = asset.identifier if "://" in asset.identifier else "https://" + asset.identifier
+        parsed = urlsplit(raw)
+        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     if asset.asset_type == "DOMAIN":
         return "https://" + _host(asset.identifier) + "/"
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
