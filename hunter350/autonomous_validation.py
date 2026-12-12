@@ -235,6 +235,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
             "evidence_package": details.get("evidence_package"),
             "qualification_status": details.get("qualification_status"),
             "proof_adapter": "owned_callback_ssrf.v1",
+            "scope_reference": details.get("scope_reference"),
         }
     except Exception as exc:
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
@@ -521,14 +522,16 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if ssrf_result:
                         ssrf_fixture_attempted = True
                         requests += 8
-                        results.append({"url": fetcher["url"], "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
+                        results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                                        "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
                                         "redirector": redirector["url"], **ssrf_result})
             else:
                 ssrf_result = _run_owned_ssrf_fixture(program, fetcher)
                 if ssrf_result:
                     ssrf_fixture_attempted = True
                     requests += 8
-                    results.append({"url": fetcher["url"], "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
+                    results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                                    "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
 
     from .application_intelligence import enrich_results
     results = enrich_results(results)
