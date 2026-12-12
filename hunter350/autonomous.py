@@ -17,7 +17,7 @@ from .chain_executor import execute_chain_revalidation
 from .chain_edge_evidence import assess_chain_edges
 from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .adaptive_research import sanitize_validation_feedback
+from .adaptive_research import sanitize_validation_feedback, rotate_due_programs
 from .evidence_pipeline import process_live_evidence_results
 from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
@@ -673,6 +673,7 @@ def run_autonomous_hunt() -> int:
     # the rotating queue. Fair ranking and per-check deduplication prevent waste.
     researchable_programs = [p for p in programs if p.get("research_eligible") is True]
     due = memory.rank_programs(researchable_programs)
+    due = rotate_due_programs(due, memory.program_queue_cursor())
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
         print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
@@ -684,6 +685,11 @@ def run_autonomous_hunt() -> int:
     selected_batch = due[:batch_size]
     outcomes = []
     for selected in selected_batch:
+        # Persist before processing: even a policy skip or interrupted attempt advances
+        # the queue, so the same first batch cannot starve every later program.
+        selected_handle = str(selected.get("handle") or "")
+        memory.mark_program_attempted(selected_handle)
+        memory.set_program_queue_cursor(selected_handle)
         sequence_number = programs.index(selected) + 1
         outcomes.append(_research_program(
             memory, selected, sequence_number, len(programs), len(due),

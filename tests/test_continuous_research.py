@@ -16,6 +16,47 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertTrue(memory.program_due("sample-program", 24))
             self.assertTrue(memory.program_due("sample-program", 168))
 
+    def test_program_queue_cursor_persists_across_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_program_queue_cursor("policy-skipped-program")
+            restarted = ResearchMemory(path)
+            self.assertEqual(restarted.program_queue_cursor(), "policy-skipped-program")
+
+    def test_queue_rotation_advances_past_policy_skipped_programs(self):
+        from hunter350.adaptive_research import rotate_due_programs
+        due = [{"handle": name} for name in ("a", "b", "c", "d", "e", "f")]
+        first = rotate_due_programs(due, "")[:3]
+        self.assertEqual([row["handle"] for row in first], ["a", "b", "c"])
+        second = rotate_due_programs(due, "c")[:3]
+        self.assertEqual([row["handle"] for row in second], ["d", "e", "f"])
+        third = rotate_due_programs(due, "f")[:3]
+        self.assertEqual([row["handle"] for row in third], ["a", "b", "c"])
+
+    def test_attempted_programs_rotate_even_when_some_are_policy_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            programs = [{"handle": name, "name": name} for name in ("a", "b", "c", "d", "e")]
+            first_batch = memory.rank_programs(programs)[:3]
+            self.assertEqual([row["handle"] for row in first_batch], ["a", "b", "c"])
+
+            # Simulate two policy skips and one completed program. All attempts
+            # must move behind untouched programs, regardless of outcome.
+            for row in first_batch:
+                memory.mark_program_attempted(row["handle"])
+            memory.record_program(first_batch[-1], "SCAN_COMPLETED", 1)
+
+            restarted = ResearchMemory(path)
+            second_batch = restarted.rank_programs(programs)[:2]
+            self.assertEqual([row["handle"] for row in second_batch], ["d", "e"])
+
+            for row in second_batch:
+                restarted.mark_program_attempted(row["handle"])
+            next_batch = ResearchMemory(path).rank_programs(programs)[:3]
+            self.assertEqual([row["handle"] for row in next_batch], ["a", "b", "c"])
+
     def test_deferred_ai_task_survives_restart_and_clears_on_success(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")

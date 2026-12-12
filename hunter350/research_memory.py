@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "application_context": {}, "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -74,6 +74,9 @@ class ResearchMemory:
         state.setdefault("application_context", {})
         if not isinstance(state["application_context"], dict):
             raise MemoryError("Research application context is invalid; refusing to overwrite it.")
+        state.setdefault("program_queue_cursor", "")
+        if not isinstance(state["program_queue_cursor"], str):
+            raise MemoryError("Research program queue cursor is invalid; refusing to overwrite it.")
         state.setdefault("account_requests", {})
         if not isinstance(state["account_requests"], dict):
             raise MemoryError("Account request ledger is invalid; refusing to overwrite it.")
@@ -190,6 +193,7 @@ class ResearchMemory:
             "name": str(program.get("name") or handle)[:160],
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
+            "last_attempted": str(previous.get("last_attempted") or ""),
             "last_status": f"RESEARCH_ERROR_{str(error_type)[:60]}",
             "scope_count": max(0, int(previous.get("scope_count", 0))),
             "failure_attempts": attempts,
@@ -201,10 +205,12 @@ class ResearchMemory:
         handle = str(program.get("handle") or "")
         if not handle:
             raise MemoryError("Program handle is required.")
+        previous = self.state["programs"].get(handle, {})
         self.state["programs"][handle] = {
             "name": str(program.get("name") or handle)[:160],
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
+            "last_attempted": str(previous.get("last_attempted") or ""),
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
         }
@@ -493,6 +499,26 @@ class ResearchMemory:
         """Fair scheduling independent of bounty size; resume oldest/new programs first."""
         from .adaptive_research import rank_due_programs
         return rank_due_programs(programs, self.state)
+
+    def program_queue_cursor(self) -> str:
+        """Return the last attempted program so skipped entries cannot starve the queue."""
+        return str(self.state.get("program_queue_cursor") or "")
+
+    def set_program_queue_cursor(self, handle: str) -> None:
+        handle = str(handle or "").strip()[:120]
+        if not handle:
+            raise MemoryError("Program queue cursor handle is required.")
+        self.state["program_queue_cursor"] = handle
+        self.save()
+
+    def mark_program_attempted(self, handle: str) -> None:
+        """Persist every attempt, including policy skips, for fair cross-cycle ranking."""
+        handle = str(handle or "").strip()[:120]
+        if not handle:
+            raise MemoryError("Program attempt handle is required.")
+        row = self.state["programs"].setdefault(handle, {})
+        row["last_attempted"] = _now()
+        self.save()
 
     def record_finding(self, finding: dict) -> dict:
         key = fingerprint_finding(finding)
