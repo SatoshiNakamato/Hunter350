@@ -12,9 +12,33 @@ def _token(value, limit=80):
     return str(value or "unknown").strip().lower().replace(" ", "_")[:limit] or "unknown"
 
 
+def _class_name(value):
+    raw = _token(value)
+    aliases = {
+        "cors_preflight": "cors",
+        "reflected_input_canary": "xss",
+        "sql_syntax_error_canary": "sql_injection",
+        "template_expression_canary": "template_injection",
+        "open_redirect_canary": "open_redirect",
+        "graphql_read_only": "graphql",
+        "owned_synthetic_authorization": "authorization",
+        "owned_callback_ssrf": "ssrf",
+        "isolated_browser_xss_canary": "xss",
+        "isolated_browser_dom_canary": "xss",
+        "approved_class_fixture_sql_injection": "sql_injection",
+        "approved_class_fixture_nosql_injection": "nosql_injection",
+        "approved_class_fixture_xxe": "xxe",
+        "approved_class_fixture_path_traversal": "path_traversal",
+        "approved_class_fixture_command_injection": "command_injection",
+        "approved_class_fixture_dom_xss": "dom_xss",
+        "approved_class_fixture_race_condition": "race_condition",
+    }
+    return aliases.get(raw, raw)
+
+
 def context_key(row: dict) -> str:
     fields = (
-        _token(row.get("class") or row.get("check")),
+        _class_name(row.get("class") or row.get("check")),
         _token(row.get("technology") or row.get("framework")),
         _token(row.get("auth_state") or row.get("authentication_state")),
         _token(row.get("surface_kind") or row.get("endpoint_kind")),
@@ -34,7 +58,7 @@ def record_contextual_outcomes(state: dict, program: str, results: list[dict]) -
     for row in results or []:
         if not isinstance(row, dict):
             continue
-        kind = _token(row.get("class") or row.get("check"))
+        kind = _class_name(row.get("class") or row.get("check"))
         channel = _channel(row)
         key = channel + ":" + kind + ":" + context_key(row)
         stats = root.setdefault(key, {"attempts": 0, "proofs": 0, "signals": 0,
@@ -60,7 +84,7 @@ def record_contextual_outcomes(state: dict, program: str, results: list[dict]) -
 def contextual_score(task: dict, stats: dict | None) -> float:
     if not isinstance(stats, dict):
         return 50.0
-    key = "live:" + _token(task.get("class")) + ":" + context_key(task)
+    key = "live:" + _class_name(task.get("class")) + ":" + context_key(task)
     row = stats.get(key)
     if not isinstance(row, dict):
         return 50.0
