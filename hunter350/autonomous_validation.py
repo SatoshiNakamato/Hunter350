@@ -455,9 +455,11 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     )
     all_endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_endpoint_count))
     if not all_endpoints:
-        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
-                "reportable_findings": 0, "coverage_complete": True,
-                "candidate_endpoints": 0, "deferred_endpoints": 0}
+        return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": [],
+                "reportable_findings": 0, "coverage_complete": False,
+                "candidate_endpoints": inventory_endpoint_count,
+                "processed_endpoints": 0, "deferred_endpoints": inventory_endpoint_count,
+                "next_offset": 0, "inventory_digest": "", "cycle_complete": False}
 
     inventory_digest = hashlib.sha256("\\n".join(
         str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
