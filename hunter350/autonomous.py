@@ -1057,7 +1057,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         int(evidence_report.get("validated", 0) or 0)
         + int(chain_evidence_report.get("validated", 0) or 0)
     )
-    scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("cycle_complete") is True
+    scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("coverage_complete") is True
     ai_triage_complete = (
         ai_result.get("coverage_complete") is True
         and feedback_ai_result.get("coverage_complete") is True
