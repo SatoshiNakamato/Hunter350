@@ -17,8 +17,9 @@ from datetime import datetime, timezone
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
+from .network_safety import build_public_opener
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
@@ -76,7 +77,7 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
     request_headers.update(headers or {})
     req = Request(url, data=body, method=method, headers=request_headers)
     try:
-        with build_opener(_NoRedirect).open(req, timeout=timeout) as response:
+        with build_public_opener(_NoRedirect).open(req, timeout=timeout) as response:
             status, response_headers = response.status, response.headers
             payload = response.read(MAX_BODY + 1)
     except HTTPError as exc:
