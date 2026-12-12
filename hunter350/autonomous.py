@@ -659,12 +659,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         context_nodes=contextual_dependencies,
     )
     chain_plans = (chain_queue or {}).get("plans", [])
-    memory.set_work_cursor(
-        handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
-        int(chain_queue.get("next_hypothesis_offset", 0) or 0),
-        int(chain_queue.get("total_hypotheses", 0) or 0),
-        cycle_complete=chain_queue.get("hypothesis_cycle_complete") is True,
-    )
     component_cursor = memory.work_cursor_for(handle, "chain_components")
     chain_execution = execute_chain_revalidation(
         selected, chain_plans, run_autonomous_live_checks,
@@ -689,9 +683,46 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         memory.record_validation_outcomes(handle, chain_component_results)
         memory.record_contextual_outcomes(handle, chain_component_results)
         memory.record_application_context(handle, chain_component_results)
+    edge_cursor = memory.work_cursor_for(handle, "chain_edge_fixtures")
     chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
         selected, chain_plans, combined_live_results,
         limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
+        start_offset=int(edge_cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
+    )
+    edge_digest = str(chain_edge_fixture_validation.get("inventory_digest") or "")
+    if edge_digest:
+        memory.set_work_cursor(
+            handle, "chain_edge_fixtures", edge_digest,
+            int(chain_edge_fixture_validation.get("next_offset", 0) or 0),
+            int(chain_edge_fixture_validation.get("candidate_edges", 0) or 0),
+            cycle_complete=chain_edge_fixture_validation.get("cycle_complete") is True,
+        )
+    has_independent_component_proofs = any(
+        isinstance(row, dict)
+        and row.get("proof_status") == "EVIDENCE_CAPTURED"
+        and row.get("fixture_only") is not True
+        and isinstance(row.get("evidence_package"), dict)
+        for row in combined_live_results
+    )
+    chain_edge_fixture_complete = (
+        chain_edge_fixture_validation.get("coverage_complete") is True
+        or not has_independent_component_proofs
+    )
+    hypothesis_next_offset = (
+        int(chain_queue.get("next_hypothesis_offset", 0) or 0)
+        if chain_edge_fixture_complete
+        else int(chain_queue.get("hypothesis_offset", 0) or 0)
+    )
+    hypothesis_cycle_complete = (
+        chain_edge_fixture_complete
+        and chain_queue.get("hypothesis_cycle_complete") is True
+    )
+    memory.set_work_cursor(
+        handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
+        hypothesis_next_offset,
+        int(chain_queue.get("total_hypotheses", 0) or 0),
+        cycle_complete=hypothesis_cycle_complete,
     )
     chain_fixture_status_counts = {}
     for edge_row in chain_edge_fixture_validation.get("results", []):
@@ -735,7 +766,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     chain_candidate_count = int(chain_execution.get("candidate_components", 0) or 0)
     chain_research_complete = (
         (chain_candidate_count == 0 or chain_execution.get("cycle_complete") is True)
-        and (chain_queue or {}).get("hypothesis_cycle_complete") is True
+        and hypothesis_cycle_complete
+        and chain_edge_fixture_complete
         and not any(str(row.get("status") or "").upper()
                     in {"REVALIDATION_ERROR", "COMPONENT_REVALIDATION_INCOMPLETE",
                         "ERROR", "FAILED"} for row in chain_rows)
@@ -807,6 +839,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "chain_hypotheses_total": int((chain_queue or {}).get("total_hypotheses", 0) or 0),
         "chain_component_cursor_complete": chain_execution.get("cycle_complete") is True,
         "chain_component_inventory_count": int(chain_execution.get("candidate_components", 0) or 0),
+        "chain_edge_fixture_complete": chain_edge_fixture_complete,
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
