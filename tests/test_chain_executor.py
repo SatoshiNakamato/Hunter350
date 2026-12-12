@@ -61,7 +61,7 @@ class ChainExecutorTests(unittest.TestCase):
         calls = []
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": []}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [], "coverage_complete": True}
 
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, planned["plans"], validator, delay=0,
