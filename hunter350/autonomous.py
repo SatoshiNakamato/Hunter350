@@ -214,6 +214,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         ]
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
         ai_result = _run_resumable_ai_analysis(memory, selected, research_inventory)
+        memory.record_ai_hypotheses(handle, ai_result.get("recommendations", []))
         if ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING")
         elif str((ai_result or {}).get("status", "")).upper() in {
@@ -318,6 +319,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         feedback_ai_result = _run_resumable_ai_analysis(
             memory, selected, feedback_inventory, phase="ai_feedback",
         )
+        memory.record_ai_hypotheses(handle, feedback_ai_result.get("recommendations", []))
         if feedback_ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING")
         elif str((feedback_ai_result or {}).get("status", "")).upper() in {
@@ -649,7 +651,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
 
     # Page the complete chain-combination frontier and the component inventory
     # independently. Neither per-cycle budget is a total research cutoff.
-    retained_tasks = lead_chain_tasks(handle, memory.open_leads(handle))
+    retained_tasks = (
+        lead_chain_tasks(handle, memory.open_leads(handle))
+        + memory.ai_hypothesis_tasks(handle)
+    )
     hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
     chain_queue = build_chain_validation_queue(
         list(tasks) + retained_tasks,
