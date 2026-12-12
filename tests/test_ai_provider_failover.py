@@ -2,6 +2,7 @@
 import json
 import os
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 from urllib.error import HTTPError
@@ -28,29 +29,31 @@ class AIProviderFailoverTests(unittest.TestCase):
         }, clear=True)
         self.env.start()
         ai_analysis._AI_STATE_CACHE["providers"] = {}
+        ai_analysis._AI_STATE_CACHE["daily_usage"] = {}
 
     def tearDown(self):
         self.env.stop()
         self.temp.cleanup()
         ai_analysis._AI_STATE_CACHE["providers"] = {}
+        ai_analysis._AI_STATE_CACHE["daily_usage"] = {}
 
     def test_quota_failure_falls_through_to_next_provider(self):
         calls = []
 
         def call(name, prompt, key, model):
             calls.append(name)
-            if name == "lebrel":
-                raise HTTPError("https://gateway.test", 429, "quota", {"Retry-After": "60"}, None)
+            if name == "gemini":
+                raise HTTPError("https://provider.test", 429, "quota", {"Retry-After": "60"}, None)
             return VALID_RESPONSE, 1, {}
 
         with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
              patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls[:2], ["lebrel", "gemini"])
+        self.assertEqual(calls[:2], ["gemini", "groq"])
         self.assertEqual(result["status"], "ANALYZED")
-        self.assertEqual(result["provider"], "gemini")
-        self.assertIn("lebrel", result["providers_attempted"])
+        self.assertEqual(result["provider"], "groq")
+        self.assertNotIn("lebrel", result["providers_attempted"])
 
     def test_all_providers_are_tried_once_when_each_fails(self):
         calls = []
@@ -63,11 +66,15 @@ class AIProviderFailoverTests(unittest.TestCase):
              patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls, ["lebrel", "gemini", "groq"])
+        self.assertEqual(calls, ["gemini", "groq", "lebrel"])
         self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
         self.assertEqual(len(result["providers_attempted"]), 3)
 
     def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
+        retry_at = time.time() + 3600
+        ai_analysis._AI_STATE_CACHE["providers"] = {
+            name: {"retry_at": retry_at} for name in ("gemini", "groq", "lebrel")
+        }
         with patch.object(ai_analysis, "_provider_available", return_value=False):
             result = ai_analysis.analyze_surface(SCAN)
         self.assertEqual(result["status"], "ALL_PROVIDERS_COOLDOWN")
@@ -93,6 +100,29 @@ class AIProviderFailoverTests(unittest.TestCase):
         candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "lebrel")
         self.assertEqual(mode, "lebrel")
         self.assertEqual(candidates, [("lebrel", "test-lebrel", "lebrel/deepseek-v4.1-flash-uncensored")])
+
+    def test_lebrel_daily_text_limit_is_persisted_and_enforced(self):
+        with patch.dict(os.environ, {"HUNTER350_LEBREL_DAILY_TEXT_LIMIT": "2"}):
+            ai_analysis._reserve_lebrel_text_request()
+            ai_analysis._reserve_lebrel_text_request()
+            status = ai_analysis._lebrel_daily_text_budget_status()
+            self.assertEqual(status["used"], 2)
+            self.assertEqual(status["remaining"], 0)
+            self.assertFalse(ai_analysis._provider_available("lebrel"))
+            ai_analysis._AI_STATE_CACHE = {"providers": {}, "daily_usage": {}}
+            restarted = ai_analysis._lebrel_daily_text_budget_status()
+            self.assertEqual(restarted["used"], 2)
+            with self.assertRaises(ai_analysis.LebrelDailyLimitReached):
+                ai_analysis._reserve_lebrel_text_request()
+
+    def test_lebrel_daily_limit_cannot_be_raised_above_twenty(self):
+        with patch.dict(os.environ, {"HUNTER350_LEBREL_DAILY_TEXT_LIMIT": "999"}):
+            self.assertEqual(ai_analysis._lebrel_daily_text_limit(), 20)
+
+    def test_lebrel_fails_closed_when_quota_state_cannot_be_persisted(self):
+        with patch.object(ai_analysis, "_provider_state_path", return_value=""):
+            with self.assertRaises(ai_analysis.LebrelQuotaStateUnavailable):
+                ai_analysis._reserve_lebrel_text_request()
 
 
 if __name__ == "__main__":
