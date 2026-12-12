@@ -117,7 +117,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
              patch.object(engine, "_automation_prohibited", return_value=False), \
              patch.object(engine, "discover_wildcard_hosts", return_value=discovery), \
              patch.object(engine, "observe_url", return_value=dict(observation)) as observe, \
-             patch("hunter350.surface.discover_surface", return_value=surface), \
+             patch("hunter350.engine.discover_surface", return_value=surface), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
             result = engine.scan_program({
                 "handle": "sample-program",
