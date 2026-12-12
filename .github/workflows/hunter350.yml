@@ -29,4 +29,5 @@ jobs:
           print(f"Validated {len(CLASS_PROFILES)} synthetic fixture proof contracts.")
           PY
           docker build -f fixture_service/Dockerfile -t hunter350-fixture-conformance:ci .
+          docker build -f Dockerfile -t hunter350-worker:ci .
           python -m unittest discover -s tests -v
