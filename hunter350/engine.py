@@ -1,6 +1,7 @@
 """Low-impact, scope-bound HTTP posture reconnaissance (not exploit testing)."""
 from __future__ import annotations
 import hashlib
+from dataclasses import replace
 import os
 import re
 import socket
@@ -14,7 +15,8 @@ from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
 from .safe_http import safe_https_opener
-from .scope import observation_targets, scope_asset_from_api
+from .scope import observation_targets, scope_asset_from_api, url_is_in_scope
+from .wildcard_discovery import discover_wildcard_hosts
 from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
 
@@ -154,7 +156,9 @@ def observe_url(url: str, timeout: int = 10) -> dict:
 
 def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
-                 surface_cursors: dict | None = None) -> dict:
+                 surface_cursors: dict | None = None,
+                 wildcard_cursors: dict | None = None,
+                 wildcard_inventory: dict | None = None) -> dict:
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
@@ -167,6 +171,9 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
     assets, skipped, context_assets, unresolved_wildcards = [], [], [], []
+    wildcard_cursors = wildcard_cursors if isinstance(wildcard_cursors, dict) else {}
+    wildcard_inventory = wildcard_inventory if isinstance(wildcard_inventory, dict) else {}
+    wildcard_cursor_updates, wildcard_hosts_added = {}, {}
     for raw in raw_assets:
         asset = scope_asset_from_api(raw, handle)
         if asset is None:
@@ -180,12 +187,43 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
             continue
         if asset.asset_type == "WILDCARD":
-            unresolved_wildcards.append({
-                "scope_reference": asset.scope_reference,
-                "asset_identifier": asset.identifier,
-                "reason": "WILDCARD_REQUIRES_PASSIVE_CONCRETE_HOST_DISCOVERY",
-                "active_requests_made": 0,
-            })
+            wildcard_key = asset.scope_reference or asset.identifier
+            saved_cursor = wildcard_cursors.get(wildcard_key, {})
+            discovery = discover_wildcard_hosts(
+                asset.identifier,
+                saved_cursor if isinstance(saved_cursor, dict) else {},
+                api_key=os.getenv("HUNTER350_CERTSPOTTER_API_KEY") or os.getenv("CERTSPOTTER_API_KEY") or "",
+            )
+            updated_cursor = {
+                "after": discovery.get("after", (saved_cursor or {}).get("after", "")),
+                "page_complete": discovery.get("page_complete") is True,
+                "status": discovery.get("status", "UNKNOWN"),
+                "retry_after_seconds": discovery.get("retry_after_seconds", 0),
+            }
+            wildcard_cursor_updates[wildcard_key] = updated_cursor
+            known_hosts = set(
+                str(host).strip().lower().rstrip(".")
+                for host in wildcard_inventory.get(wildcard_key, [])
+                if isinstance(host, str) and host.strip()
+            )
+            known_hosts.update(discovery.get("hosts", []))
+            wildcard_hosts_added[wildcard_key] = sorted(known_hosts)
+            if discovery.get("page_complete") is not True:
+                unresolved_wildcards.append({
+                    "scope_reference": asset.scope_reference,
+                    "asset_identifier": asset.identifier,
+                    "reason": discovery.get("status", "WILDCARD_DISCOVERY_INCOMPLETE"),
+                    "source": discovery.get("source", "SSLMATE_CERTSPOTTER_CT"),
+                    "after": updated_cursor["after"],
+                    "retry_after_seconds": discovery.get("retry_after_seconds", 0),
+                    "active_requests_made": 0,
+                })
+            for hostname in sorted(known_hosts):
+                candidate_url = "https://" + hostname + "/"
+                if not url_is_in_scope(candidate_url, asset):
+                    continue
+                concrete_asset = replace(asset, identifier=hostname, asset_type="DOMAIN")
+                assets.extend((concrete_asset, target) for target in observation_targets(concrete_asset))
             continue
         try:
             urls = observation_targets(asset)
@@ -312,7 +350,12 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "cycle_complete": cycle_complete,
                 "coverage_complete": cycle_complete and not unresolved_wildcards,
                 "unresolved_wildcard_assets": unresolved_wildcards,
-                "coverage_mode": "FAIR_PERSISTENT_PAGINATION",
+                "wildcard_discovery_complete": not unresolved_wildcards,
+                "wildcard_discovery_source": "SSLMATE_CERTSPOTTER_CT",
+                "wildcard_hosts_known": sum(len(hosts) for hosts in wildcard_hosts_added.values()),
+                "wildcard_cursor_updates": wildcard_cursor_updates,
+                "wildcard_inventory_updates": wildcard_hosts_added,
+                "coverage_mode": "FAIR_PERSISTENT_PAGINATION_WITH_PASSIVE_CT_DISCOVERY",
             }}
 
 
