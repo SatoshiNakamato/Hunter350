@@ -102,7 +102,8 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
     ))
     canonical = [
         [str(row["program"]), str(row["scope_reference"]), str(row["endpoint"]),
-         str(row["class"]), str(row.get("severity") or "unrated")]
+         str(row["class"]), str(row.get("severity") or "unrated"),
+         sorted(str(value).upper() for value in row.get("declared_methods", ["GET"]))]
         for row in candidates
     ]
     candidate_digest = hashlib.sha256(
