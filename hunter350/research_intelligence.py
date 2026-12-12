@@ -6,6 +6,7 @@ a probe, upgrades severity, or turns a hypothesis into a finding.
 from __future__ import annotations
 
 from collections import Counter
+import math
 from urllib.parse import urlsplit
 
 CLASS_VALUE = {
@@ -33,13 +34,32 @@ def _class(value: str) -> str:
     return str(value or "").strip().lower().replace("-", "_").replace(" ", "_")
 
 
-def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None) -> list[dict]:
-    """Stable, explainable task order; low and unrated leads are not discarded."""
+def _class_ucb_score(kind: str, class_stats: dict | None = None) -> float:
+    """Upper-confidence score: exploit classes with validated signals, explore under-tested classes."""
+    stats = class_stats if isinstance(class_stats, dict) else {}
+    row = stats.get(_class(kind), {}) if isinstance(stats.get(_class(kind), {}), dict) else {}
+    attempts = max(0, int(row.get("attempts", 0) or 0))
+    total = max(0, int(stats.get("_total_attempts", 0) or 0))
+    reward_sum = max(0.0, float(row.get("reward_sum", 0.0) or 0.0))
+    mean_reward = min(1.0, reward_sum / attempts) if attempts else 0.0
+    exploration = math.sqrt(2.0 * math.log(total + 2.0) / (attempts + 1.0))
+    exploration = min(1.0, exploration / 2.0)
+    return round(100.0 * (0.65 * mean_reward + 0.35 * exploration), 3)
+
+
+def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None,
+                     class_stats: dict | None = None) -> list[dict]:
+    """Rank by impact, evidence readiness, contextual confidence, and UCB exploration.
+
+    The score orders research only. It cannot authorize probes, establish a bug,
+    or increase report severity. A greedy diversity penalty avoids spending a
+    whole cycle on near-identical classes/origins when other work is available.
+    """
     lead_counts = Counter(
         (_class(row.get("class") or row.get("check")), str(row.get("target") or ""))
         for row in (retained_leads or []) if isinstance(row, dict)
     )
-    ranked = []
+    candidates = []
     for index, task in enumerate(tasks or []):
         if not isinstance(task, dict) or not _url_ok(task.get("endpoint", "")):
             continue
@@ -47,14 +67,61 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
         severity = str(task.get("severity") or "unrated").lower()
         if severity not in SEVERITY_VALUE:
             severity = "unrated"
-        score = CLASS_VALUE.get(kind, 3) * 10
-        score += SEVERITY_VALUE[severity] * 3
-        score += min(12, lead_counts[(kind, str(task.get("endpoint") or ""))] * 3)
-        score += 4 if task.get("confidence") == "high" else 2 if task.get("confidence") == "medium" else 0
-        ranked.append((score, index, {**task, "research_priority_score": score,
-                                      "research_priority_reason": "class impact potential + supplied severity hypothesis + retained corroboration; not proof"}))
-    ranked.sort(key=lambda row: (-row[0], row[1]))
-    return [row[2] for row in ranked]
+        confidence = {"high": 100, "medium": 65, "low": 35}.get(
+            str(task.get("confidence") or "low").lower(), 35
+        )
+        impact = CLASS_VALUE.get(kind, 3) * 10
+        severity_score = SEVERITY_VALUE[severity] * 25
+        adapter_ready = 100 if task.get("adapter") else (
+            45 if task.get("coverage_mode") in {"owned_fixture", "approved_fixture"} else 20
+        )
+        corroboration = min(100, lead_counts[(kind, str(task.get("endpoint") or ""))] * 25)
+        parameter_count = len(task.get("query_parameter_names", [])) if isinstance(
+            task.get("query_parameter_names", []), list
+        ) else 0
+        parameter_count += int(bool(task.get("parameter")))
+        surface_richness = min(100, parameter_count * 20)
+        exploration = _class_ucb_score(kind, class_stats)
+        base_score = round(
+            0.25 * impact + 0.12 * severity_score + 0.15 * confidence
+            + 0.15 * adapter_ready + 0.20 * exploration
+            + 0.08 * corroboration + 0.05 * surface_richness, 3
+        )
+        parsed = urlsplit(str(task.get("endpoint") or ""))
+        origin = (parsed.scheme + "://" + parsed.netloc).lower()
+        candidates.append({
+            "index": index, "kind": kind, "origin": origin,
+            "base_score": base_score, "task": dict(task),
+            "exploration_score": exploration,
+        })
+
+    ranked = []
+    class_counts, origin_counts = Counter(), Counter()
+    remaining = list(candidates)
+    while remaining:
+        scored = []
+        for row in remaining:
+            diversity_penalty = min(18, class_counts[row["kind"]] * 7)
+            diversity_penalty += min(10, origin_counts[row["origin"]] * 4)
+            effective = row["base_score"] - diversity_penalty
+            scored.append((effective, -row["index"], row))
+        effective, _, chosen = max(scored, key=lambda item: (item[0], item[1]))
+        task = chosen["task"]
+        task.update({
+            "research_priority_score": round(effective, 3),
+            "research_priority_base_score": chosen["base_score"],
+            "research_exploration_score": chosen["exploration_score"],
+            "research_priority_reason": (
+                "weighted impact prior + severity hypothesis + confidence + adapter readiness "
+                "+ UCB exploration + retained corroboration + endpoint parameter richness; "
+                "diversity-adjusted; selection score only, not proof or authorization"
+            ),
+        })
+        ranked.append(task)
+        class_counts[chosen["kind"]] += 1
+        origin_counts[chosen["origin"]] += 1
+        remaining.remove(chosen)
+    return ranked
 
 
 def summarize_evidence_states(results: list[dict] | None) -> dict:

@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from hunter350.research_memory import ResearchMemory
+from hunter350.research_intelligence import _class_ucb_score, prioritize_tasks
 
 
 class ContinuousResearchTests(unittest.TestCase):
@@ -46,7 +47,49 @@ class ContinuousResearchTests(unittest.TestCase):
             restarted.complete_ai_pending("sample-program", "PRIMARY_ANALYSIS_PENDING")
             self.assertEqual(ResearchMemory(path).pending_ai_tasks(), [])
 
+
+    def test_class_validation_outcomes_persist_as_bandit_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            result = memory.record_validation_outcomes("sample-program", [
+                {"check": "CORS_PREFLIGHT", "status": "COMPLETED",
+                 "allow_origin": "https://hunter350.invalid", "signals": ["origin-reflected"]},
+                {"check": "APPROVED_CLASS_FIXTURE_SQL_INJECTION", "status": "FIXTURE_PROOF_CAPTURED",
+                 "proof_status": "EVIDENCE_CAPTURED"},
+                {"check": "OPEN_REDIRECT_CANARY", "status": "SKIPPED_SCOPE_RECHECK"},
+            ])
+            self.assertEqual(result["recorded_attempts"], 2)
+            stats = ResearchMemory(path).class_research_stats("sample-program")
+            self.assertEqual(stats["_total_attempts"], 2)
+            self.assertEqual(stats["cors"]["signal_count"], 1)
+            self.assertEqual(stats["sql_injection"]["proof_count"], 1)
+
+
+    def test_ucb_rewards_evidence_but_explores_untested_classes(self):
+        unseen = _class_ucb_score("cors", {"_total_attempts": 50})
+        repeatedly_tested = _class_ucb_score(
+            "cors", {"_total_attempts": 50,
+                     "cors": {"attempts": 25, "reward_sum": 2.5}},
+        )
+        self.assertGreater(unseen, repeatedly_tested)
+        self.assertGreaterEqual(unseen, 0)
+        self.assertLessEqual(unseen, 100)
+
+    def test_priority_formula_prefers_confident_testable_hypotheses(self):
+        tasks = [
+            {"endpoint": "https://example.com/a", "class": "cors",
+             "severity": "unrated", "confidence": "low", "adapter": None},
+            {"endpoint": "https://example.com/b", "class": "cors",
+             "severity": "medium", "confidence": "high", "adapter": "cors_preflight",
+             "query_parameter_names": ["origin", "next"]},
+        ]
+        ranked = prioritize_tasks(tasks)
+        self.assertEqual(ranked[0]["endpoint"], "https://example.com/b")
+        self.assertIn("UCB exploration", ranked[0]["research_priority_reason"])
+
     def test_scope_cursor_persists_and_advances_across_restart(self):
+
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
             memory = ResearchMemory(path)
