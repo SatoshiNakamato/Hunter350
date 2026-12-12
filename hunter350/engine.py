@@ -88,7 +88,36 @@ def observe_url(url: str, timeout: int = 10) -> dict:
                 "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
 
     observations = []
+    if status in {429, 503}:
+        raw_retry = str((headers or {}).get("Retry-After", "60"))
+        try:
+            retry_after = max(1, min(int(raw_retry), 86400))
+        except (TypeError, ValueError):
+            retry_after = 60
+        safe_headers = {
+            key: ("[REDACTED]" if key.lower() in {"set-cookie", "authorization", "proxy-authorization"}
+                  else str(value)[:500])
+            for key, value in headers.items()
+        }
+        return {"url": url, "status": status, "headers": safe_headers,
+                "observations": [], "response_body_collected": False,
+                "redirects_followed": False, "rate_limited": True,
+                "retry_after_seconds": retry_after,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "observed_at": datetime.now(timezone.utc).isoformat()}
     cors = probe_cors(url)
+    if cors.get("status") in {429, 503}:
+        raw_retry = str((cors.get("headers") or {}).get("Retry-After", "60"))
+        try:
+            retry_after = max(1, min(int(raw_retry), 86400))
+        except (TypeError, ValueError):
+            retry_after = 60
+        return {"url": url, "status": status, "headers": {},
+                "observations": [], "response_body_collected": False,
+                "redirects_followed": False, "rate_limited": True,
+                "retry_after_seconds": retry_after,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "observed_at": datetime.now(timezone.utc).isoformat()}
     if cors.get("observation"):
         observations.append({"type": "cors_posture", "detail": cors["observation"],
             "evidence": {"allow_origin": cors.get("allow_origin"),
@@ -190,6 +219,20 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     surface_cursors = surface_cursors if isinstance(surface_cursors, dict) else {}
     for index, (asset, url) in enumerate(page):
         result = observe_url(url)
+        if result.get("rate_limited") is True:
+            result["surface_manifest"] = {
+                "inventory_truncated": True, "surface_complete": False,
+                "rate_limited": True, "retry_after_seconds": result.get("retry_after_seconds", 60),
+                "endpoints": [], "external_references": [],
+            }
+            result["terminal_recon"] = {"status": "DEFERRED_SERVER_RATE_LIMIT", "commands": []}
+            result.update({"program": handle, "program_url": program.get("url"),
+                "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "max_severity": asset.max_severity,
+                "scope_instruction": asset.instruction[:1000]})
+            results.append(result)
+            break
         asset_key = hashlib.sha256(
             f"{asset.scope_reference}|{url}".encode("utf-8")
         ).hexdigest()[:24]
