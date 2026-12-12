@@ -109,7 +109,9 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
             feedback: list[dict] | None = None,
             contextual_dependencies: list[dict] | None = None) -> str:
     schema = {"recommendations": [{
-        "endpoint": "exact inventory URL", "priority": "P1|P2|IGNORE",
+        "endpoint": "exact inventory URL",
+        "scope_reference": "exact scope_reference from the matching inventory row",
+        "priority": "P1|P2|IGNORE",
         "class": "any exact key in the Hunter350 class registry; unknown if uncertain",
         "confidence": "low|medium|high", "severity": "low|medium|high|critical|unrated (hypothesis only)", "rationale": "metadata-based reasoning",
         "root_cause_hypothesis": "unverified technical hypothesis",
