@@ -208,6 +208,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "discovered_programs": discovered_count, "sequence_number": sequence_number,
             "selected_program": handle, "policy_status": status, "target_requests": 0,
         })
+        memory.record_program(selected, "PROGRAM_SKIPPED_POLICY", 0)
+        memory.record_checkpoint(handle, "PROGRAM_SKIPPED_POLICY", {
+            "sequence_number": sequence_number, "discovered_programs": discovered_count,
+            "policy_status": status, "target_requests": 0,
+        })
         print(f"Skipped program {sequence_number}/{discovered_count} @{handle}: policy={status}; no target contacted.")
         print(
             f"Approved fixture validation for @{handle}: "
@@ -1330,6 +1335,26 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )}
 
 
+def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[str, int]]:
+    """Keep policy-unclear/prohibited programs out of the active queue.
+
+    Policy is reevaluated from fresh HackerOne discovery every cycle, so a
+    published policy change immediately makes a program eligible again.
+    """
+    allowed = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+    eligible = []
+    blocked: dict[str, int] = {}
+    for program in programs or []:
+        if not isinstance(program, dict) or program.get("research_eligible") is not True:
+            continue
+        status = automation_policy_status(str(program.get("policy") or ""))
+        if status in allowed:
+            eligible.append(program)
+        else:
+            blocked[status] = blocked.get(status, 0) + 1
+    return eligible, blocked
+
+
 def run_autonomous_hunt() -> int:
     """Process several due programs in discovery order; no per-target plans are required."""
     memory = ResearchMemory()
@@ -1353,9 +1378,18 @@ def run_autonomous_hunt() -> int:
         print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
         return 0
 
-    # Every eligible program remains in the fair rotating queue. A clean
-    # result is recorded for learning only; it never delays a future research pass.
-    researchable_programs = [p for p in programs if p.get("research_eligible") is True]
+    # A program is queued for active work only when its current published policy
+    # explicitly permits automated scanning/testing. Re-evaluate every discovery
+    # cycle: policy changes are picked up without a manual reset. Prohibited,
+    # approval-required and unclear programs consume no active queue slots.
+    researchable_programs, policy_blocked = _policy_eligible_programs(programs)
+    if policy_blocked:
+        print(
+            "Policy queue filter: excluded from active queue "
+            + ", ".join(f"{kind}={count}" for kind, count in sorted(policy_blocked.items()))
+            + "; no target requests sent to excluded programs.",
+            flush=True,
+        )
     due = memory.rank_programs(researchable_programs)
     due = rotate_due_programs(due, memory.program_queue_cursor())
     rate_limited_handles = [
@@ -1377,6 +1411,8 @@ def run_autonomous_hunt() -> int:
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
+            "policy_blocked_programs": sum(policy_blocked.values()),
+            "policy_blocked_by_status": policy_blocked,
             "rate_limited_programs": len(rate_limited_handles),
             "target_requests": 0, "hackerone_submissions": 0,
         })
@@ -1413,7 +1449,10 @@ def run_autonomous_hunt() -> int:
 
     summary = {
         "discovered_programs": len(programs),
-        "researchable_programs": len(researchable_programs), "due_programs": len(due),
+        "researchable_programs": len(researchable_programs),
+        "policy_blocked_programs": sum(policy_blocked.values()),
+        "policy_blocked_by_status": policy_blocked,
+        "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
         "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
