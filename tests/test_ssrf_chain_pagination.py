@@ -56,8 +56,8 @@ class SSRFChainPaginationTests(unittest.TestCase):
                                 "evidence_package": {"callback": "owned"}}),
             patch("hunter350.autonomous_validation.time.sleep"),
             patch.dict("os.environ", {
-                "H350_SSRF_CALLBACK_URL_TEMPLATE": "https://callback.example/{token}",
-                "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://callback.example/verify/{token}",
+                "H350_SSRF_CALLBACK_URL_TEMPLATE": "https://callback.example/{{token}}",
+                "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://callback.example/verify/{{token}}",
             }),
         ]
         with patches[0], patches[1], patches[2], patches[3] as runner, patches[4], patches[5]:
