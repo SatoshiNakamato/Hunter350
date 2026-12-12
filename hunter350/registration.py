@@ -282,19 +282,23 @@ class ExplicitRestJsonAdapter:
             body = b""
         if status in {301, 302, 303, 307, 308}:
             raise RegistrationBlocked("Registration redirected; automatic follow-up is disabled.")
+        if status in {202, 204}:
+            return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
+                                      verification_required=True,
+                                      detail="The application accepted registration asynchronously; human or application-specific verification is required.")
+        if status < 200 or status >= 300:
+            return RegistrationResult("REGISTRATION_REJECTED", self.name, account_label,
+                                      detail=f"HTTP {status}; response content not retained.")
         result = _safe_json_response(raw)
         raw = b""
         verification = any(bool(result.get(key)) for key in (
             "verification_required", "email_verification_required", "phone_verification_required",
             "mfa_required", "captcha_required",
         ))
-        if verification or status in {202, 204}:
+        if verification:
             return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
                                       verification_required=True,
                                       detail="Human verification or an application-specific verification adapter is required.")
-        if status < 200 or status >= 300:
-            return RegistrationResult("REGISTRATION_REJECTED", self.name, account_label,
-                                      detail=f"HTTP {status}; response content not retained.")
         token = result.get("access_token") or result.get("token") or ""
         account_id = result.get("account_id") or result.get("user_id") or ""
         if not isinstance(token, str) or not token:
