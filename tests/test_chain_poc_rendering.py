@@ -3,6 +3,7 @@ import unittest
 from types import SimpleNamespace
 
 from hunter350.poc_report import render_poc_report
+from hunter350.class_proof_contracts import validate_class_proof
 
 
 class ChainPoCRenderingTests(unittest.TestCase):
@@ -62,6 +63,32 @@ class ChainPoCRenderingTests(unittest.TestCase):
         self.assertIn("**Edge status:** NOT_PROVEN", report)
         self.assertIn("**Dependency demonstrated:** No", report)
         self.assertIn("**Combined impact reproduced:** No", report)
+
+    def _chain_proof(self, independent_matches=2):
+        return {
+            "callback_event_count": 2,
+            "independent_token_matches": independent_matches,
+            "callback_token_sha256": "a" * 64,
+            "redirector_scope_reference": "scope-redirect",
+            "redirector_dependency_verified": True,
+            "combined_impact_reproduced": True,
+            "researcher_callback_owned": True,
+            "local_file_read": False,
+            "internal_network_access": False,
+            "third_party_data_accessed": False,
+        }
+
+    def test_chain_contract_requires_two_independent_token_matches(self):
+        passed = validate_class_proof(
+            "ssrf_open_redirect_chain", self._chain_proof(2)
+        )
+        self.assertTrue(passed["qualified"], passed)
+
+        partial = validate_class_proof(
+            "ssrf_open_redirect_chain", self._chain_proof(1)
+        )
+        self.assertFalse(partial["qualified"])
+        self.assertIn("independent_token_matches:must_equal_two", partial["invalid"])
 
 
 if __name__ == "__main__":
