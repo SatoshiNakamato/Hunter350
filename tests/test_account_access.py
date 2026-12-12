@@ -13,10 +13,12 @@ from hunter350.research_memory import ResearchMemory
 class AccountAccessTests(unittest.TestCase):
     def test_credentials_are_program_scoped_and_must_be_distinct(self):
         names = account_access.credential_env_names("sample-program")
-        with patch.dict(os.environ, {names["account_a"]: "token-a", names["account_b"]: "token-a"}, clear=False):
+        resource = {names["resource_id"]: "resource-1", names["marker"]: "marker-123456",
+                    names["target_template"]: "https://app.example/api/objects/{{resource_id_b}}"}
+        with patch.dict(os.environ, {names["account_a"]: "token-a", names["account_b"]: "token-a", **resource}, clear=False):
             status = account_access.account_credentials_status("sample-program")
             self.assertFalse(status["program_scoped_two_account_ready"])
-        with patch.dict(os.environ, {names["account_a"]: "token-a", names["account_b"]: "token-b"}, clear=False):
+        with patch.dict(os.environ, {names["account_a"]: "token-a", names["account_b"]: "token-b", **resource}, clear=False):
             status = account_access.account_credentials_status("sample-program")
             self.assertTrue(status["program_scoped_two_account_ready"])
             self.assertEqual(account_access.load_program_bearer_tokens("sample-program"), ("token-a", "token-b"))
