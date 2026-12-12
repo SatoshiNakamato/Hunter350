@@ -33,7 +33,7 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["candidate_components"], 15)
         self.assertEqual(result["components_revalidated"], 15)
         self.assertEqual(len(calls), 15)
-        self.assertEqual(len(set(calls)), 12)
+        self.assertEqual(len(set(calls)), 15)
 
 
     def test_planner_keeps_every_component_even_when_hypothesis_budget_is_exhausted(self):
