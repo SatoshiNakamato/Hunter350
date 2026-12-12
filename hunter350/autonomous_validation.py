@@ -46,10 +46,9 @@ def _current_assets(program: dict) -> list:
         status = asset_automation_policy_status(instruction, str(program.get("policy") or ""))
         # The program must explicitly allow automated testing. Asset instructions
         # may narrow that permission, never broaden it.
-        if status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-                      "AUTOMATED_SCANNING_ALLOWED", "POLICY_PERMISSION_UNCLEAR"}:
-            if instruction:
-                continue
+        # An empty asset note inherits the program policy; it never grants permission.
+        if status != "AUTOMATION_ALLOWED":
+            continue
         assets.append(asset)
     return assets
 
@@ -154,8 +153,12 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     from urllib.parse import quote
     from urllib.parse import urlsplit
     from .validation import run_validation_plan_data
-    account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
-    account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
+    from .account_access import load_program_bearer_tokens
+    account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
+    # Preserve legacy global tokens only for the pre-existing owned-synthetic fixture flow.
+    if not account_a or not account_b:
+        account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
+        account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
     if account_a and account_b:
         if "{{resource_id_b}}" not in template:
             return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
