@@ -44,11 +44,10 @@ class SafeHttpTests(unittest.TestCase):
             opener = safe_https_opener("https://target.example/path")
         pinned = next(handler for handler in opener.handlers
                       if type(handler).__name__ == "_PinnedHTTPSHandler")
-        proxy = next(handler for handler in opener.handlers
-                     if type(handler).__name__ == "ProxyHandler")
         self.assertEqual(pinned._pinned_host, "target.example")
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
-        self.assertEqual(proxy.proxies, {})
+        self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
+                             for handler in opener.handlers))
 
     def test_connection_uses_the_pinned_ip_without_resolving_hostname_again(self):
         context = Mock()
