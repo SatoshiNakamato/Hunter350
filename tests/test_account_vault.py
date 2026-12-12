@@ -9,6 +9,7 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
+from hunter350 import account_access
 from hunter350.account_vault import AccountVault, AccountVaultError
 from hunter350.registration import (
     RegistrationResult, provision_configured_program_accounts,
@@ -36,6 +37,27 @@ class AccountVaultTests(unittest.TestCase):
             second = AccountVault(path=path, key=Fernet.generate_key().decode())
             with self.assertRaises(AccountVaultError):
                 second.get("sample-program", "A")
+
+    def test_vault_credentials_are_detected_without_requesting_tokens_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            vault = AccountVault(path=path, key=key)
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            vault.put("sample-program", "B", {"status": "CREATED", "access_token": "token-b"})
+            with patch.dict(os.environ, {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+            }, clear=False):
+                status = account_access.account_credentials_status("sample-program")
+                request = account_access.account_request_summary(
+                    {"handle": "sample-program", "policy": "Account registration is allowed. Multiple test accounts are allowed."},
+                    [{"class": "idor", "endpoint": "https://app.example/api/object"}])
+        self.assertTrue(status["program_scoped_two_account_credentials_ready"])
+        self.assertFalse(status["owned_synthetic_resource_ready"])
+        self.assertTrue(request["needed"])
+        self.assertTrue(request["credentials_ready"])
+        self.assertEqual(request["reason"], "RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED")
 
     def test_pending_or_single_account_never_returns_two_tokens(self):
         with tempfile.TemporaryDirectory() as directory:
