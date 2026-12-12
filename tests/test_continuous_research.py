@@ -71,6 +71,52 @@ class ContinuousResearchTests(unittest.TestCase):
             memory.set_scope_cursor("sample-program", "scope-b", 30, 30, cycle_complete=True)
             self.assertEqual(ResearchMemory(path).scope_cursor_for("sample-program")["next_offset"], 0)
 
+
+    def test_engine_pages_every_eligible_target_without_starvation(self):
+        from types import SimpleNamespace
+        from unittest.mock import patch
+        from hunter350 import engine
+
+        assets = [
+            SimpleNamespace(
+                scope_reference=f"scope-{index}", identifier=f"asset-{index}",
+                asset_type="URL", eligible_for_submission=True,
+                eligible_for_bounty=True, instruction="", max_severity="high",
+                url=f"https://asset-{index}.example",
+            )
+            for index in range(5)
+        ]
+        raw = list(range(5))
+
+        def make_asset(item, _handle):
+            return assets[item]
+
+        def targets(asset):
+            return [asset.url]
+
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=raw), \
+             patch.object(engine, "scope_asset_from_api", side_effect=make_asset), \
+             patch.object(engine, "_automation_prohibited", return_value=False), \
+             patch.object(engine, "observation_targets", side_effect=targets), \
+             patch.object(engine, "observe_url", side_effect=lambda url: {"url": url, "status": 200}), \
+             patch.object(engine, "discover_surface", return_value={"requests": 0, "endpoints": []}), \
+             patch("hunter350.terminal.run_terminal_recon", return_value={"commands": []}), \
+             patch.object(engine.time, "sleep"):
+            first = engine.scan_program({"handle": "sample-program", "policy": "allowed"},
+                                        max_assets=2)
+            second = engine.scan_program({"handle": "sample-program", "policy": "allowed"},
+                                         max_assets=2, asset_offset=first["scope_coverage"]["next_offset"],
+                                         asset_cursor_digest=first["scope_coverage"]["scope_digest"])
+            third = engine.scan_program({"handle": "sample-program", "policy": "allowed"},
+                                        max_assets=2, asset_offset=second["scope_coverage"]["next_offset"],
+                                        asset_cursor_digest=second["scope_coverage"]["scope_digest"])
+
+        scanned = first["scanned"] + second["scanned"] + third["scanned"]
+        self.assertEqual(scanned, [asset.url for asset in assets])
+        self.assertTrue(third["scope_coverage"]["cycle_complete"])
+        self.assertEqual(third["scope_coverage"]["next_offset"], 0)
+
     def test_legacy_pending_task_remains_readable_and_clearable(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
