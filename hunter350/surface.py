@@ -520,22 +520,26 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     else:
         next_cursor = {"script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0}
 
-    surface_complete = (
-        not endpoint_inventory_truncated
-        and not (openapi_offset + 1 < len(openapi_urls))
-        and not (script_page_end < len(scripts))
-        and not document_truncated
-        and not source_fetch_failed and not rate_limited
-    )
-    if source_fetch_failed or document_truncated or rate_limited:
+    if rate_limited:
         next_cursor = {
             "script_offset": script_offset,
             "openapi_offset": openapi_offset,
             "endpoint_offset": endpoint_offset,
         }
-    inventory_digest = hashlib.sha256(
-        (seed_url + "\n" + "\n".join(scripts)).encode("utf-8")
-    ).hexdigest()
+    next_cursor["source_failures"] = source_failures
+    surface_cycle_complete = (
+        not rate_limited
+        and int(next_cursor.get("script_offset", 0) or 0) == 0
+        and int(next_cursor.get("openapi_offset", 0) or 0) == 0
+        and int(next_cursor.get("endpoint_offset", 0) or 0) == 0
+    )
+    surface_complete = (
+        surface_cycle_complete and not endpoint_inventory_truncated
+        and not (openapi_offset + 1 < len(openapi_urls))
+        and not (script_page_end < len(scripts))
+        and not document_truncated and not source_fetch_failed
+        and not rate_limited and not source_failures
+    )
     return {
         "schema_version": "1.1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -557,6 +561,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "openapi_inventory_truncated": openapi_offset + 1 < len(openapi_urls),
         "inventory_truncated": not surface_complete,
         "surface_complete": surface_complete,
+        "surface_cycle_complete": surface_cycle_complete,
+        "unresolved_source_failures": len(source_failures),
         "document_content_truncated": document_truncated,
         "source_fetch_failures": source_fetch_failures,
         "rate_limited": rate_limited,
