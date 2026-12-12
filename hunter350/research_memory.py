@@ -463,6 +463,14 @@ class ResearchMemory:
             return True
         return (datetime.now(timezone.utc).timestamp() - last) >= max(1, cooldown_hours) * 3600
 
+    def complete_account_setup_request(self, program: str) -> None:
+        """Clear a pending manual request after program-scoped credentials are ready."""
+        handle = str(program or "").strip()
+        requests = self.state.setdefault("account_requests", {})
+        if handle in requests:
+            requests.pop(handle, None)
+            self.save()
+
     def record_account_setup_request(self, request: dict) -> None:
         """Persist non-secret request metadata; credential values are never accepted."""
         handle = str(request.get("program") or "").strip()
