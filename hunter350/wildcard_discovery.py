@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-import time
+from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import Request
@@ -70,6 +70,7 @@ def discover_wildcard_hosts(
     cursor: dict | None = None,
     *,
     timeout: int = DEFAULT_TIMEOUT,
+    api_key: str = "",
 ) -> dict:
     """Fetch exactly one CT page; persist its opaque issuance ID for continuation.
 
@@ -79,6 +80,22 @@ def discover_wildcard_hosts(
     root = _root_domain(wildcard_identifier)
     state = cursor if isinstance(cursor, dict) else {}
     after = str(state.get("after") or "").strip()
+    retry_until = str(state.get("retry_after_until") or "").strip()
+    if retry_until:
+        try:
+            retry_at = datetime.fromisoformat(retry_until.replace("Z", "+00:00"))
+            if retry_at.tzinfo is None:
+                retry_at = retry_at.replace(tzinfo=timezone.utc)
+            remaining = int((retry_at - datetime.now(timezone.utc)).total_seconds())
+            if remaining > 0:
+                return {
+                    "status": "WAITING_RETRY", "hosts": [], "after": after,
+                    "page_complete": state.get("page_complete") is True,
+                    "rate_limited": False, "retry_after_seconds": remaining,
+                    "source": "SSLMATE_CERTSPOTTER_CT",
+                }
+        except (TypeError, ValueError, OverflowError):
+            pass
     if len(after) > 128 or any(ord(char) < 33 or ord(char) > 126 for char in after):
         after = ""
     params = [
@@ -89,10 +106,13 @@ def discover_wildcard_hosts(
     if after:
         params.append(("after", after))
     url = API_URL + "?" + urlencode(params)
-    request = Request(url, headers={
+    headers = {
         "User-Agent": USER_AGENT,
         "Accept": "application/json",
-    })
+    }
+    if str(api_key or "").strip():
+        headers["Authorization"] = "Bearer " + str(api_key).strip()
+    request = Request(url, headers=headers)
     try:
         with safe_https_opener(url).open(request, timeout=max(5, min(int(timeout), 30))) as response:
             status = int(response.status)
