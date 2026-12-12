@@ -130,6 +130,25 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertFalse(result["endpoint_inventory_truncated"])
         self.assertTrue(result["surface_complete"])
 
+
+    def test_javascript_rate_limit_stops_later_source_requests(self):
+        html = "".join(
+            f'<script src="/static/app-{index}.js"></script>'
+            for index in range(4)
+        )
+        calls = []
+        def fetch(url, timeout):
+            calls.append(url)
+            if url.endswith("app-0.js"):
+                return 429, "", "application/javascript; hunter350-rate-limited=90"
+            return 200, "const route = '/api/users';", "application/javascript"
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertTrue(result["rate_limited"])
+        self.assertEqual(result["retry_after_seconds"], 90)
+        self.assertEqual(calls, ["https://example.com/", "https://example.com/static/app-0.js"])
+        self.assertFalse(result["surface_cycle_complete"])
+
     def test_surface_cursor_keeps_stable_inventory_digest_across_script_pages(self):
         html = "".join(f'<script src="/static/app-{i}.js"></script>' for i in range(4))
         def fetch(url, timeout):
