@@ -227,8 +227,131 @@ def test_experiential_connection() -> dict:
                 ("total_tokens", "total_tokens"))}}
 
 
+
+import random
+import threading
+from email.utils import parsedate_to_datetime
+from datetime import datetime, timezone
+
+_AI_STATE_LOCK = threading.RLock()
+_AI_STATE_CACHE = {"providers": {}}
+
+
+def _provider_state_path() -> str:
+    configured = os.getenv("HUNTER350_AI_STATE_PATH", "").strip()
+    if configured:
+        return configured
+    return "/data/ai_provider_state.json" if os.path.isdir("/data") else ""
+
+
+def _load_provider_state() -> dict:
+    with _AI_STATE_LOCK:
+        path = _provider_state_path()
+        if path:
+            try:
+                with open(path, "r", encoding="utf-8") as handle:
+                    data = json.load(handle)
+                if isinstance(data, dict) and isinstance(data.get("providers"), dict):
+                    _AI_STATE_CACHE["providers"] = data["providers"]
+            except (OSError, ValueError, TypeError):
+                pass
+        return _AI_STATE_CACHE
+
+
+def _save_provider_state() -> None:
+    with _AI_STATE_LOCK:
+        path = _provider_state_path()
+        if not path:
+            return
+        try:
+            parent = os.path.dirname(path)
+            if parent:
+                os.makedirs(parent, exist_ok=True)
+            temporary = path + ".tmp"
+            with open(temporary, "w", encoding="utf-8") as handle:
+                json.dump(_AI_STATE_CACHE, handle, separators=(",", ":"))
+            os.replace(temporary, path)
+        except OSError:
+            # Routing must continue even when persistent state is unavailable.
+            pass
+
+
+def _provider_available(name: str, now: float | None = None) -> bool:
+    state = _load_provider_state()["providers"].get(name, {})
+    return float(state.get("retry_at", 0) or 0) <= (time.time() if now is None else now)
+
+
+def _retry_after_seconds(exc: HTTPError) -> int | None:
+    value = exc.headers.get("Retry-After") if exc.headers else None
+    if not value:
+        return None
+    try:
+        return max(1, min(int(float(value)), 86400))
+    except (TypeError, ValueError):
+        try:
+            when = parsedate_to_datetime(value)
+            if when.tzinfo is None:
+                when = when.replace(tzinfo=timezone.utc)
+            return max(1, min(int((when - datetime.now(timezone.utc)).total_seconds()), 86400))
+        except (TypeError, ValueError, OverflowError):
+            return None
+
+
+def _record_provider_failure(name: str, reason: str, exc: Exception | None = None) -> int:
+    with _AI_STATE_LOCK:
+        providers = _load_provider_state()["providers"]
+        previous = providers.get(name, {})
+        failures = min(10, int(previous.get("failures", 0) or 0) + 1)
+        if isinstance(exc, HTTPError) and exc.code == 429:
+            delay = _retry_after_seconds(exc) or min(86400, 900 * (2 ** min(failures - 1, 6)))
+        elif isinstance(exc, HTTPError) and exc.code in {401, 403}:
+            delay = 21600
+        elif isinstance(exc, HTTPError) and exc.code in {400, 404, 405, 422}:
+            delay = 3600
+        elif isinstance(exc, HTTPError) and exc.code >= 500:
+            delay = min(1800, 60 * (2 ** min(failures - 1, 5)))
+        elif isinstance(exc, (URLError, TimeoutError, OSError)):
+            delay = min(900, 120 * (2 ** min(failures - 1, 3)))
+        else:
+            delay = min(900, 300 * (2 ** min(failures - 1, 2)))
+        retry_at = time.time() + delay
+        providers[name] = {"failures": failures, "retry_at": retry_at, "last_error": reason[:80]}
+        _save_provider_state()
+        return delay
+
+
+def _clear_provider_failure(name: str) -> None:
+    with _AI_STATE_LOCK:
+        _load_provider_state()["providers"].pop(name, None)
+        _save_provider_state()
+
+
+def _configured_ai_providers(api_key: str | None, model: str | None,
+                             groq_api_key: str | None, provider: str | None) -> tuple[list[tuple[str, str, str]], str]:
+    mode = (provider or os.getenv("HUNTER350_AI_PROVIDER", "auto")).strip().lower()
+    if mode in {"auto", "experiential", "experiential-labs", "random"}:
+        candidates = []
+        exp_key = os.getenv("EXPLABS_API_KEY", "").strip()
+        gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
+        groq_key = os.getenv("GROQ_API_KEY", "").strip()
+        if exp_key:
+            candidates.append(("experiential", exp_key, EXPERIENTIAL_MODEL))
+        if gemini_key:
+            candidates.append(("gemini", gemini_key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip()))
+        if groq_key:
+            candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()))
+        return candidates, "auto"
+    if mode == "gemini":
+        key = (api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")).strip()
+        return ([("gemini", key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip()] if key else []), mode)
+    if mode == "groq":
+        key = (groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "")).strip()
+        return ([("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()] if key else []), mode)
+    return [], mode
+
+
 def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str) -> tuple[str, int, dict]:
-    """Retry transient provider failures once; do not retry invalid model output."""
+    """Retry one transient outage; quota errors fail over immediately."""
     attempts = 0
     while attempts < PROVIDER_MAX_ATTEMPTS:
         attempts += 1
@@ -241,68 +364,84 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
             raw = _call_gemini(prompt, key, model_name) if name == "gemini" else _call_groq(prompt, key, model_name)
             return raw, attempts, {}
         except HTTPError as exc:
-            transient = exc.code == 429 or exc.code in {500, 502, 503, 504}
+            if exc.code == 429:
+                raise
+            transient = exc.code in {500, 502, 503, 504}
             if not transient or attempts >= PROVIDER_MAX_ATTEMPTS:
                 raise
-            retry_after = exc.headers.get("Retry-After") if exc.headers else None
-            try:
-                delay = float(retry_after) if retry_after else PROVIDER_RETRY_DELAY_SECONDS * attempts
-            except (TypeError, ValueError):
-                delay = PROVIDER_RETRY_DELAY_SECONDS * attempts
-            time.sleep(max(0.0, min(delay, 30.0)))
+            time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
         except (URLError, TimeoutError, OSError):
             if attempts >= PROVIDER_MAX_ATTEMPTS:
                 raise
-            time.sleep(PROVIDER_RETRY_DELAY_SECONDS * attempts)
+            time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
     raise RuntimeError("Provider retry loop exhausted.")
 
 
 def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | None = None,
                     groq_api_key: str | None = None, provider: str | None = None) -> dict:
-    """Use Experiential by default; direct legacy providers require explicit selection."""
+    """Analyze through a randomized three-provider pool with quota-aware failover."""
     endpoints = _endpoint_rows(scan_result)
     if not endpoints:
         return {"status": "SKIPPED_NO_ENDPOINTS", "recommendations": []}
-    mode = (provider or os.getenv("HUNTER350_AI_PROVIDER", "experiential")).strip().lower()
-    if mode in {"auto", "experiential", "experiential-labs"}:
-        key = os.getenv("EXPLABS_API_KEY", "").strip()
-        candidates = [("experiential", key, EXPERIENTIAL_MODEL)] if key else []
-    elif mode == "gemini":
-        key = (api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")).strip()
-        candidates = [("gemini", key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip())] if key else []
-    elif mode == "groq":
-        key = (groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "")).strip()
-        candidates = [("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip())] if key else []
-    else:
-        return {"status": "SKIPPED_UNSUPPORTED_PROVIDER", "recommendations": [], "provider": mode}
+
+    candidates, mode = _configured_ai_providers(api_key, model, groq_api_key, provider)
     if not candidates:
-        return {"status": "SKIPPED_NO_API_KEY", "recommendations": [], "provider": mode,
-                "providers_attempted": []}
+        status = "SKIPPED_UNSUPPORTED_PROVIDER" if mode not in {"auto", "experiential", "experiential-labs", "random", "gemini", "groq"} else "SKIPPED_NO_API_KEY"
+        return {"status": status, "recommendations": [], "provider": mode, "providers_attempted": []}
+
     prompt = _prompt(endpoints, _environment_rows(scan_result),
         scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [])
-    errors, attempts_by_provider = [], {}
-    for name, key, model_name in candidates:
+
+    # Auto mode randomizes the first choice on every request, then visits every
+    # remaining configured provider exactly once. Explicit provider mode stays pinned.
+    if mode == "auto":
+        random.SystemRandom().shuffle(candidates)
+
+    now = time.time()
+    eligible, cooling = [], []
+    for candidate in candidates:
+        if _provider_available(candidate[0], now):
+            eligible.append(candidate)
+        else:
+            state = _load_provider_state()["providers"].get(candidate[0], {})
+            cooling.append({"provider": candidate[0], "retry_in_seconds": max(1, int(float(state.get("retry_at", now)) - now))})
+    if not eligible and cooling:
+        # Do not hammer exhausted keys. Return a clear deferred status; the next
+        # worker cycle automatically retries after the persisted cooldown expires.
+        return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
+                "providers_attempted": [], "providers_skipped_cooldown": cooling,
+                "network_actions_from_model": 0}
+
+    errors, attempts_by_provider, attempted = [], {}, []
+    for name, key, model_name in eligible:
+        attempted.append(name)
         try:
             raw, attempts, usage = _call_provider_with_retry(name, prompt, key, model_name)
-            attempts_by_provider[name] = attempts
             parsed = json.loads(raw)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
                 raise ValueError("response schema invalid")
+            _clear_provider_failure(name)
             return {"status": "ANALYZED", "recommendations": _clean_recommendations(parsed, endpoints),
                     "endpoint_count": len(endpoints), "provider": name, "model": model_name,
                     "base_url": EXPERIENTIAL_BASE_URL if name == "experiential" else None,
-                    "providers_attempted": [name], "provider_attempts": attempts_by_provider,
-                    "provider_errors": errors, "usage": usage, "network_actions_from_model": 0}
+                    "providers_attempted": attempted, "provider_attempts": {**attempts_by_provider, name: attempts},
+                    "provider_errors": errors, "providers_skipped_cooldown": cooling,
+                    "usage": usage, "network_actions_from_model": 0}
         except HTTPError as exc:
-            attempts_by_provider.setdefault(name, PROVIDER_MAX_ATTEMPTS if exc.code in {429, 500, 502, 503, 504} else 1)
-            errors.append(f"{name}:HTTP_{exc.code}")
-        except (URLError, TimeoutError, OSError):
-            attempts_by_provider.setdefault(name, PROVIDER_MAX_ATTEMPTS)
-            errors.append(f"{name}:UNAVAILABLE")
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
-            attempts_by_provider.setdefault(name, 1)
-            errors.append(f"{name}:INVALID_RESPONSE")
+            attempts_by_provider[name] = PROVIDER_MAX_ATTEMPTS if exc.code in {500, 502, 503, 504} else 1
+            reason = f"HTTP_{exc.code}"
+            delay = _record_provider_failure(name, reason, exc)
+            errors.append(f"{name}:{reason}:cooldown_{delay}s")
+        except (URLError, TimeoutError, OSError) as exc:
+            attempts_by_provider[name] = PROVIDER_MAX_ATTEMPTS
+            delay = _record_provider_failure(name, "UNAVAILABLE", exc)
+            errors.append(f"{name}:UNAVAILABLE:cooldown_{delay}s")
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
+            attempts_by_provider[name] = 1
+            delay = _record_provider_failure(name, "INVALID_RESPONSE")
+            errors.append(f"{name}:INVALID_RESPONSE:cooldown_{delay}s")
+
     return {"status": "ALL_PROVIDERS_FAILED", "recommendations": [],
-            "providers_attempted": [x[0] for x in candidates],
-            "provider_attempts": attempts_by_provider, "errors": errors,
+            "providers_attempted": attempted, "provider_attempts": attempts_by_provider,
+            "providers_skipped_cooldown": cooling, "errors": errors,
             "network_actions_from_model": 0}
