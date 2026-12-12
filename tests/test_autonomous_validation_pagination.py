@@ -116,6 +116,26 @@ class LiveValidationPaginationTests(unittest.TestCase):
             for row in result["results"]
         ))
 
+    def test_unsafe_method_only_inventory_is_not_reported_as_empty_clean(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/api/mutate",
+                "methods": ["POST"],
+                "query_parameter_names": [],
+                "class_hints": [],
+            }]},
+        }]}
+        patches = self._patches()
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["status"], "NO_SAFE_METHOD_ENDPOINTS")
+        self.assertEqual(result["deferred_endpoints"], 1)
+
 
 if __name__ == "__main__":
     unittest.main()
