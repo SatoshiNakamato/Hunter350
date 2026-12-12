@@ -373,6 +373,11 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                         for row in redirectors],
         "callback_config_digest": hashlib.sha256((callback + "|" + verifier).encode()).hexdigest(),
     }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if not fetchers:
+        return {"status": "NO_SSRF_FETCHER_CANDIDATES", "checks_run": 0,
+                "results": [], "coverage_complete": True, "cycle_complete": True,
+                "candidate_fetchers": 0, "processed_fetchers": 0,
+                "inventory_digest": inventory_digest, "next_offset": 0}
     if not callback or not verifier:
         return {"status": "SKIPPED_NO_OWNED_SSRF_CALLBACK", "checks_run": 0,
                 "results": [], "coverage_complete": False, "cycle_complete": True,
@@ -401,11 +406,6 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     limit = max(1, min(int(max_checks), 4))
     page = fetchers[offset:offset + limit]
     results, processed, requests = [], 0, 0
-    if not fetchers:
-        return {"status": "NO_SSRF_FETCHER_CANDIDATES", "checks_run": 0,
-                "results": [], "coverage_complete": True, "cycle_complete": True,
-                "candidate_fetchers": 0, "processed_fetchers": 0,
-                "inventory_digest": inventory_digest, "next_offset": 0}
 
     for fetcher in page:
         fetcher_asset = current_asset(fetcher["url"], fetcher["scope_reference"])
@@ -477,7 +477,11 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
     if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [], "reportable_findings": 0}
+        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
+                "reportable_findings": 0, "coverage_complete": False,
+                "cycle_complete": False, "candidate_endpoints": 0,
+                "processed_endpoints": 0, "deferred_endpoints": 0,
+                "next_offset": 0, "inventory_digest": ""}
 
     limit = max(1, min(int(max_checks), MAX_ENDPOINTS))
     has_inventory = any(
