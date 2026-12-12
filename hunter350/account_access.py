@@ -25,11 +25,13 @@ def credential_env_names(program_handle: str) -> dict[str, str]:
 
 def account_credentials_status(program_handle: str) -> dict:
     names = credential_env_names(program_handle)
+    # Loading may migrate a complete runtime pair and remove its process-env copies.
+    vault_a, vault_b = load_program_bearer_tokens(program_handle)
     values = {key: os.getenv(name, "").strip() for key, name in names.items()}
     resource_ready = all(values[key] for key in ("resource_id", "marker", "target_template"))
-    vault_a, vault_b = load_program_bearer_tokens(program_handle)
     vault_ready = bool(vault_a and vault_b and vault_a != vault_b)
-    env_ready = bool(values["account_a"] and values["account_b"]
+    env_ready = bool(not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
+                     and values["account_a"] and values["account_b"]
                      and values["account_a"] != values["account_b"])
     two_credentials_ready = env_ready or vault_ready
     owner_credentials_ready = bool(values["owner"])
