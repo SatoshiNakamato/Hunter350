@@ -17,8 +17,7 @@ from .ai_analysis import test_lebrel_connection
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
     try:
-        pages = max(1, min(10, int(os.getenv("HACKERONE_MAX_PAGES", "5"))))
-        programs = discover_programs(max_pages=pages, page_size=100)
+        programs = discover_programs(page_size=100)
         print(f"HackerOne discovery complete: {len(programs)} open public bounty programs.")
         for index, program in enumerate(programs[:50], 1):
             minimum = program["minimum_bounty"]
