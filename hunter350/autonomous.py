@@ -919,6 +919,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         memory.record_validation_outcomes(handle, chain_component_results)
         memory.record_contextual_outcomes(handle, chain_component_results)
         memory.record_application_context(handle, chain_component_results)
+    # Preserve independent component proof hashes so a chain whose
+    # components were validated on different scope pages can still be correlated.
+    memory.record_component_proofs(handle, combined_live_results)
+    persisted_component_proofs = memory.component_proofs_for(handle)
     edge_cursor = memory.work_cursor_for(handle, "chain_edge_fixtures")
     if memory.program_rate_limited(handle):
         chain_edge_fixture_validation = {
@@ -927,7 +931,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
     else:
         chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
-            selected, chain_plans, combined_live_results,
+            selected, chain_plans, persisted_component_proofs,
             limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
             start_offset=int(edge_cursor.get("next_offset", 0) or 0),
             cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
