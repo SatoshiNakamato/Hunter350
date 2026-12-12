@@ -127,6 +127,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                                 "status": validator_status})
             else:
                 completed += 1
+                processed += 1
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
@@ -141,7 +142,22 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "edge_status": "NOT_EVALUATED",
             })
             if not is_complete:
-                break
+                terminal_skip = validator_status in {
+                    "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
+                    "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                    "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
+                    "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
+                }
+                retryable_incomplete = (
+                    not terminal_skip
+                    or outcome.get("rate_limited") is True
+                    or outcome.get("request_budget_exhausted") is True
+                    or int(outcome.get("deferred_endpoints", 0) or 0) > 0
+                    or outcome.get("response_incomplete") is True
+                )
+                if retryable_incomplete:
+                    break
+                processed += 1
         except Exception as exc:
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "REVALIDATION_ERROR"})
@@ -157,7 +173,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             })
             break
 
-    next_offset = offset + completed
+    next_offset = offset + processed
     cycle_complete = next_offset >= total
     if cycle_complete:
         next_offset = 0
@@ -167,9 +183,10 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                          else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed
                                else "COMPONENTS_REVALIDATION_PENDING"))),
         "components_revalidated": completed,
+        "components_processed": processed,
         "candidate_components": total,
         "pending_components": pending,
-        "coverage_complete": cycle_complete and not rate_limited,
+        "coverage_complete": cycle_complete and completed == total and not rate_limited,
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
         "cycle_complete": cycle_complete,
