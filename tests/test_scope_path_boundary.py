@@ -132,7 +132,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertEqual(result["scanned"], ["https://api.example.com/"])
         self.assertEqual(
             result["scope_coverage"]["wildcard_inventory_updates"]["wildcard-scope-ref-2"],
-            ["api.example.com", "outside.test"],
+            ["api.example.com"],
         )
         self.assertFalse(result["scope_coverage"]["coverage_complete"])
         self.assertEqual(
