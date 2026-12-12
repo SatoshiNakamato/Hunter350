@@ -215,5 +215,54 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(ResearchMemory(str(path)).pending_ai_tasks(), [])
 
 
+    def test_clean_program_recheck_window_defers_only_recent_completed_clean_runs(self):
+        from datetime import datetime, timedelta, timezone
+        from hunter350.adaptive_research import filter_programs_in_recheck_cooldown
+
+        now = datetime(2026, 12, 12, 12, 0, tzinfo=timezone.utc)
+        programs = [{"handle": name} for name in ("clean", "interrupted", "finding", "expired", "bad-date")]
+        state = {"programs": {
+            "clean": {"last_status": "NO_REPORTABLE_FINDING",
+                      "next_review_after": (now + timedelta(hours=4)).isoformat()},
+            "interrupted": {"last_status": "PROGRAM_INTERRUPTED",
+                            "next_review_after": (now + timedelta(hours=4)).isoformat()},
+            "finding": {"last_status": "EVIDENCE_BACKED_FINDING",
+                        "next_review_after": (now + timedelta(hours=4)).isoformat()},
+            "expired": {"last_status": "NO_REPORTABLE_FINDING",
+                        "next_review_after": (now - timedelta(minutes=1)).isoformat()},
+            "bad-date": {"last_status": "NO_REPORTABLE_FINDING",
+                         "next_review_after": "not-a-timestamp"},
+        }}
+        due = filter_programs_in_recheck_cooldown(programs, state, now=now)
+        self.assertEqual([row["handle"] for row in due],
+                         ["interrupted", "finding", "expired", "bad-date"])
+
+    def test_clean_review_schedule_persists_and_expires(self):
+        from datetime import datetime, timedelta, timezone
+        from hunter350.adaptive_research import filter_programs_in_recheck_cooldown
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.record_program({"handle": "clean-program"}, "NO_REPORTABLE_FINDING", 3)
+            next_review = memory.schedule_program_review("clean-program", 2)
+            restarted = ResearchMemory(path)
+            row = restarted.state["programs"]["clean-program"]
+            self.assertEqual(row["last_status"], "NO_REPORTABLE_FINDING")
+            self.assertEqual(row["next_review_after"], next_review)
+            programs = [{"handle": "clean-program"}, {"handle": "new-program"}]
+            before = filter_programs_in_recheck_cooldown(
+                programs, restarted.state,
+                now=datetime.now(timezone.utc),
+            )
+            self.assertEqual([item["handle"] for item in before], ["new-program"])
+            after = filter_programs_in_recheck_cooldown(
+                programs, restarted.state,
+                now=datetime.now(timezone.utc) + timedelta(hours=3),
+            )
+            self.assertEqual([item["handle"] for item in after],
+                             ["clean-program", "new-program"])
+
+
 if __name__ == "__main__":
     unittest.main()
