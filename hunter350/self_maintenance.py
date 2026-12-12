@@ -6,6 +6,7 @@ All proposed changes are syntax-checked and unit-tested before a PR is opened.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -184,6 +185,31 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     return result.stdout.strip()
 
 
+def _snapshot_changed_files(paths: list[str]) -> dict[str, str]:
+    """Fingerprint every approved file before untrusted generated tests execute."""
+    snapshots = {}
+    for relative in paths:
+        try:
+            content = (ROOT / relative).read_bytes()
+        except OSError as exc:
+            raise MaintenanceError(f"Cannot snapshot approved file: {relative}") from exc
+        snapshots[relative] = hashlib.sha256(content).hexdigest()
+    return snapshots
+
+
+def _assert_snapshot_unchanged(snapshots: dict[str, str]) -> None:
+    """Reject test-run mutation of code after it has passed validation."""
+    for relative, expected in snapshots.items():
+        try:
+            actual = hashlib.sha256((ROOT / relative).read_bytes()).hexdigest()
+        except OSError as exc:
+            raise MaintenanceError(f"Validated file disappeared during tests: {relative}") from exc
+        if actual != expected:
+            raise MaintenanceError(
+                f"Validated file changed while tests were running: {relative}"
+            )
+
+
 def _metadata_path() -> Path:
     return ROOT / ".git" / "hunter350-maintenance-proposal.json"
 
@@ -251,9 +277,14 @@ def validate() -> int:
     if expected_branch != "main":
         raise MaintenanceError("Validation must run from main.")
     expected_remote = "https://github.com/" + os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350") + ".git"
+    # Generated tests are untrusted executable code. Fingerprint every file
+    # before running them so a test cannot rewrite an approved source/test file
+    # after the checks and smuggle the altered bytes into the published PR.
+    expected_file_digests = _snapshot_changed_files(changed)
     _run([sys.executable, "-m", "compileall", "-q", "hunter350", "tests"])
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
     _run(["git", "diff", "--check"])
+    _assert_snapshot_unchanged(expected_file_digests)
 
     if _run(["git", "rev-parse", "HEAD"]) != expected_head:
         raise MaintenanceError("Generated tests changed the checked-out Git commit; refusing to publish.")
@@ -306,8 +337,10 @@ def publish() -> int:
     branch = f"bot/self-maintenance-{run_id}"
     _run(["git", "config", "user.name", "Hunter350 Maintenance Bot"])
     _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
-    _run(["git", "checkout", "-b", branch])
-    _run(["git", "add", "--", *changed])
+    # Never execute repository hooks during publication; a test proposal may
+    # have attempted to plant hooks inside .git during its untrusted test run.
+    _run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "-b", branch])
+    _run(["git", "-c", "core.hooksPath=/dev/null", "add", "--", *changed])
     _run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Hunter350: automated maintenance proposal"])
 
     import base64
