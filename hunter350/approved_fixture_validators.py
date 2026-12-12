@@ -79,12 +79,20 @@ def fixture_readiness() -> dict:
         if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                 or parsed.port not in (None, 443) or parsed.query or parsed.fragment):
             blocked[kind] = "FIXTURE_URL_INVALID"
-        elif not str(row.get("fixture_id") or "").strip() or not str(row.get("scope_reference") or "").strip():
-            blocked[kind] = "FIXTURE_ID_OR_SCOPE_REFERENCE_MISSING"
-        elif ack != ACK_VALUE:
-            blocked[kind] = "EXPLICIT_OWNERSHIP_ACK_REQUIRED"
+        elif (not str(row.get("fixture_id") or "").strip()
+              or not str(row.get("scope_reference") or "").strip()
+              or not str(row.get("target_url") or "").strip()):
+            blocked[kind] = "FIXTURE_ID_TARGET_URL_OR_SCOPE_REFERENCE_MISSING"
         else:
-            ready.append(kind)
+            target = urlsplit(str(row.get("target_url") or ""))
+            if (target.scheme not in {"http", "https"} or not target.hostname
+                    or target.username or target.password or target.fragment):
+                blocked[kind] = "IN_SCOPE_TARGET_URL_INVALID"
+            elif ack != ACK_VALUE:
+                blocked[kind] = "EXPLICIT_OWNERSHIP_ACK_REQUIRED"
+            else:
+                ready.append(kind)
+            continue
     return {"adapter": ADAPTER_ID, "ready_classes": ready, "blocked_classes": blocked,
             "configured": bool(ready), "supported_classes": sorted(SUPPORTED_FIXTURES)}
 
@@ -103,7 +111,7 @@ def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = Non
         if (asset and asset.eligible_for_bounty and asset.eligible_for_submission
                 and asset.scope_reference == str(row.get("scope_reference") or "")
                 and asset_automation_policy_status(asset.instruction, policy) == "AUTOMATION_ALLOWED"
-                and url_is_in_scope(str(row.get("url") or ""), asset)):
+                and url_is_in_scope(str(row.get("target_url") or ""), asset)):
             return asset, ""
     return None, "FIXTURE_NOT_IN_CURRENT_ELIGIBLE_SCOPE"
 
@@ -134,6 +142,8 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
         "class": kind, "fixture_id": fixture_id, "case_profile": profile,
         "case_purpose": purpose, "correlation_id": nonce,
         "program_handle": handle[:100], "scope_reference": asset.scope_reference,
+        "target_url": str(row.get("target_url") or ""),
+        "fixture_url": url,
         "safety": {"synthetic_data_only": True, "no_third_party_data": True,
                    "no_host_file_access": True, "no_internal_network_access": True,
                    "no_real_transactions": True, "no_shared_production_cache": True,
@@ -164,7 +174,9 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
         return {"class": kind, "status": "FIXTURE_PROTOCOL_MISMATCH", "proof_status": "NOT_PROVEN"}
     if (result.get("correlation_id") != nonce or result.get("fixture_id") != fixture_id
             or result.get("class") != kind or result.get("program_handle") != handle
-            or result.get("scope_reference") != asset.scope_reference or result.get("target_url") != url):
+            or result.get("scope_reference") != asset.scope_reference
+            or result.get("target_url") != str(row.get("target_url") or "")
+            or result.get("fixture_url") != url):
         return {"class": kind, "status": "FIXTURE_BINDING_MISMATCH", "proof_status": "NOT_PROVEN"}
     proof = result.get("class_proof")
     gate = validate_class_proof(kind, proof)
@@ -191,8 +203,10 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
     package["evidence_artifact"] = (artifact + "\nApproved fixture response SHA-256: " + digest).strip()
     evidence["evidence_artifact"] = package["evidence_artifact"]
     return {"class": kind, "status": "FIXTURE_PROOF_CAPTURED", "proof_status": "EVIDENCE_CAPTURED",
-            "check": "APPROVED_CLASS_FIXTURE_" + kind.upper(), "url": url, "target_url": url,
+            "check": "APPROVED_CLASS_FIXTURE_" + kind.upper(), "url": url,
+            "fixture_url": url, "target_url": str(row.get("target_url") or ""),
             "scope_reference": asset.scope_reference, "proof_adapter": ADAPTER_ID,
+            "fixture_only": True, "proof_origin": "APPROVED_FIXTURE_ONLY",
             "class_proof": proof, "class_proof_gate": gate, "evidence_package": package,
             "response_sha256": digest, "http_status": status, "fixture_id": fixture_id,
             "synthetic_data_only": True, "target_requests": 1,

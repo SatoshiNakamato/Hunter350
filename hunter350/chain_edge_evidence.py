@@ -21,6 +21,7 @@ def _https(value):
 def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict], component_observations: list[dict] | None = None) -> dict:
     handle = str((program or {}).get("handle") or "")
     candidates = []
+    fixture_edges = []
     for row in observations or []:
         if not isinstance(row, dict):
             continue
@@ -60,7 +61,20 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     ],
                 }
         if isinstance(edge, dict):
-            candidates.append(edge)
+            if (row.get("fixture_only") is True
+                    or str(row.get("proof_origin") or edge.get("proof_origin") or "").upper()
+                    == "APPROVED_FIXTURE_ONLY"):
+                fixture_edges.append({
+                    "from_endpoint": str(edge.get("from_endpoint") or ""),
+                    "to_endpoint": str(edge.get("to_endpoint") or ""),
+                    "from_class": str(edge.get("from_class") or ""),
+                    "to_class": str(edge.get("to_class") or ""),
+                    "proof_status": "FIXTURE_EVIDENCE_CAPTURED",
+                    "proof_origin": "APPROVED_FIXTURE_ONLY",
+                    "live_target_proof": False,
+                })
+            else:
+                candidates.append(edge)
     proven, rejected = [], []
     plan_rows = [plan for plan in (plans or [])
                  if isinstance(plan, dict) and plan.get("program") == handle]
@@ -151,8 +165,11 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             else:
                 rejected.append(item)
     return {
-        "status": "CHAIN_EDGE_PROVEN" if proven else "CHAIN_EDGE_NOT_PROVEN",
-        "proven_edges": proven, "rejected_edge_claims": rejected,
+        "status": ("CHAIN_EDGE_PROVEN" if proven else
+                   "FIXTURE_EDGE_ONLY_NOT_LIVE_PROOF" if fixture_edges else
+                   "CHAIN_EDGE_NOT_PROVEN"),
+        "proven_edges": proven, "fixture_edges": fixture_edges,
+        "rejected_edge_claims": rejected,
         "plans_assessed": len(plans or []),
         "note": ("A chain is reportable only when its components and dependency edge are independently "
                  "reproduced. Missing edge evidence remains a hypothesis; AI text and co-occurrence "

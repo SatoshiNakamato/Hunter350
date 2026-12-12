@@ -19,7 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .approved_fixture_validators import ACK_VALUE, _current_asset, _fixture_map
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status
+from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 ADAPTER_ID = "approved_chain_edge_fixture.v1"
@@ -50,7 +50,7 @@ def chain_fixture_readiness() -> dict:
                 or parsed.query or parsed.fragment):
             blocked.append("FIXTURE_URL_INVALID")
         elif not all(str(row.get(key) or "").strip() for key in
-                     ("fixture_id", "scope_reference", "from_class", "to_class")):
+                     ("fixture_id", "from_class", "to_class")):
             blocked.append("FIXTURE_BINDING_INCOMPLETE")
         else:
             ready.append({"from_class": str(row["from_class"]).lower(),
@@ -79,7 +79,9 @@ def _component_proofs(results: list[dict]) -> dict:
         package = row.get("evidence_package")
         if not isinstance(package, dict):
             continue
-        target = str(package.get("target") or row.get("url") or "")
+        # Fixture proof is keyed to its declared subject endpoint for adapter
+        # compatibility checks, never treated as proof that the subject is vulnerable.
+        target = str(row.get("target_url") or package.get("target") or row.get("url") or "")
         kind = str(package.get("validator") or row.get("class") or "").lower()
         scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "")
         if target and kind and scope_ref:
@@ -136,12 +138,14 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                     if key in seen:
                         continue
                     seen.add(key)
-                    fixture_asset, reason = _current_asset(program, fixture, scopes)
-                    if not fixture_asset:
-                        rows.append({"status": reason, "proof_status": "NOT_PROVEN",
-                                     "plan_id": plan.get("id")})
+                    fixture_url = str(fixture.get("url") or "")
+                    host = urlsplit(fixture_url).hostname or ""
+                    if not _public_host(host):
+                        rows.append({"status": "FIXTURE_HOST_NOT_PUBLIC",
+                                     "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
                         continue
-                    # Reconfirm both actual component URLs against the latest scope snapshot.
+                    # Fixture endpoints are researcher-owned infrastructure, not bounty
+                    # assets. Recheck the actual component targets against fresh scope.
                     component_assets = {}
                     for endpoint, kind, scope_ref in (a, b):
                         asset = next((scope_asset_from_api(raw, handle) for raw in scopes
@@ -149,6 +153,10 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                                       and scope_asset_from_api(raw, handle).scope_reference == scope_ref
                                       and scope_asset_from_api(raw, handle).eligible_for_bounty
                                       and scope_asset_from_api(raw, handle).eligible_for_submission
+                                      and asset_automation_policy_status(
+                                          scope_asset_from_api(raw, handle).instruction,
+                                          str(program.get("policy") or "")
+                                      ) == "AUTOMATION_ALLOWED"
                                       and url_is_in_scope(endpoint, scope_asset_from_api(raw, handle))), None)
                         if not asset:
                             component_assets = {}
@@ -158,17 +166,12 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         rows.append({"status": "COMPONENT_SCOPE_RECHECK_FAILED",
                                      "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
                         continue
-                    fixture_url = str(fixture.get("url") or "")
-                    host = urlsplit(fixture_url).hostname or ""
-                    if not _public_host(host):
-                        rows.append({"status": "FIXTURE_HOST_NOT_PUBLIC",
-                                     "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
-                        continue
                     nonce = secrets.token_hex(16)
                     payload = {
                         "protocol": PROTOCOL, "adapter": ADAPTER_ID,
                         "correlation_id": nonce, "fixture_id": str(fixture.get("fixture_id") or ""),
-                        "program_handle": handle, "scope_reference": fixture_asset.scope_reference,
+                        "program_handle": handle,
+                        "from_scope_reference": a[2], "to_scope_reference": b[2],
                         "plan_id": str(plan.get("id") or ""),
                         "components": [
                             {"endpoint": a[0], "class": a[1], "scope_reference": a[2],
@@ -208,7 +211,8 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                             or result.get("correlation_id") != nonce
                             or result.get("fixture_id") != payload["fixture_id"]
                             or result.get("program_handle") != handle
-                            or result.get("scope_reference") != fixture_asset.scope_reference):
+                            or result.get("from_scope_reference") != a[2]
+                            or result.get("to_scope_reference") != b[2]):
                         rows.append({"status": "EDGE_FIXTURE_BINDING_MISMATCH",
                                      "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
                         continue
@@ -240,9 +244,10 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         continue
                     edge["proof_origin"] = "APPROVED_FIXTURE_ONLY"
                     rows.append({
-                        "url": fixture_url, "scope_reference": fixture_asset.scope_reference,
-                        "check": "APPROVED_CHAIN_EDGE_FIXTURE", "status": "EDGE_PROOF_CAPTURED",
-                        "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": ADAPTER_ID,
+                        "url": fixture_url, "scope_reference": a[2],
+                        "check": "APPROVED_CHAIN_EDGE_FIXTURE", "status": "EDGE_FIXTURE_PROOF_CAPTURED",
+                        "proof_status": "FIXTURE_EVIDENCE_CAPTURED", "proof_adapter": ADAPTER_ID,
+                        "proof_origin": "APPROVED_FIXTURE_ONLY",
                         "plan_id": plan.get("id"), "evidence_package": {"chain_edge": edge},
                         "fixture_only": True, "target_requests": 1,
                     })

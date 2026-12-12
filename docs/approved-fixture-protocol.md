@@ -4,20 +4,26 @@ Hunter350 sends active proof requests for advanced classes only to explicitly co
 
 ## Configuration
 
-Use the existing `HUNTER350_APPROVED_FIXTURES` JSON setting and the existing acknowledgement `HUNTER350_APPROVED_FIXTURE_ACK=I_OWN_OR_HAVE_WRITTEN_PERMISSION`. No additional secret or provider key is required. Each class entry has:
+Use the existing `HUNTER350_APPROVED_FIXTURES` JSON setting and the existing acknowledgement `HUNTER350_APPROVED_FIXTURE_ACK=I_OWN_OR_HAVE_WRITTEN_PERMISSION`. No additional secret or provider key is required. Each class entry has a researcher-owned fixture endpoint plus the real subject endpoint and exact current scope reference:
 
 ```json
 {
-  "class_name": {
+  "authorization": {
     "url": "https://your-owned-fixture.example/hunter350/validate",
-    "fixture_id": "stable-fixture-id",
+    "fixture_id": "auth-fixture-v1",
+    "target_url": "https://in-scope-program.example/api/profile",
+    "scope_reference": "exact-current-HackerOne-scope-reference"
+  },
+  "jwt": {
+    "url": "https://your-owned-fixture.example/hunter350/validate",
+    "fixture_id": "jwt-fixture-v1",
+    "target_url": "https://in-scope-program.example/api/session",
     "scope_reference": "exact-current-HackerOne-scope-reference"
   },
   "chain_edges": [
     {
       "url": "https://your-owned-fixture.example/hunter350/chain-edge",
-      "fixture_id": "stable-edge-fixture-id",
-      "scope_reference": "exact-current-HackerOne-scope-reference",
+      "fixture_id": "chain-fixture-v1",
       "from_class": "authorization",
       "to_class": "privilege_escalation"
     }
@@ -25,7 +31,7 @@ Use the existing `HUNTER350_APPROVED_FIXTURES` JSON setting and the existing ack
 }
 ```
 
-The example host is a placeholder. Do not configure it unless you control the service and it is itself eligible in the program's current structured scope. The fixture must be HTTPS, public-routable, have no URL credentials/query/fragment, and must not redirect. The program must explicitly permit automation and the exact asset must permit it.
+The same owned service can expose both routes and dispatch by `case_profile` or protocol. The fixture URL is your own infrastructure and does **not** need to be in HackerOne scope; the separate `target_url` must match the exact current eligible scope reference. Hunter350 never sends the fixture test profile to the production target. It sends the target URL as context only. The fixture host must be HTTPS, publicly routable, have no URL credentials/query/fragment, and must not redirect. Set the existing ownership acknowledgement only if you control or have written permission to use the fixture service. The program must explicitly permit the automation being performed against the subject asset.
 
 ## Class profiles now scheduled
 
@@ -35,19 +41,19 @@ Each request carries a class-specific `case_profile`, synthetic-data safety flag
 
 ## Class response contract
 
-Return HTTP 200 JSON with the same `protocol`, `correlation_id`, `fixture_id`, `class`, `program_handle`, `scope_reference`, and exact `target_url` received in the request. Include:
+Return HTTP 200 JSON with the same `protocol`, `correlation_id`, `fixture_id`, `class`, `program_handle`, `scope_reference`, `fixture_url`, and `target_url` received in the request. Here `fixture_url` is the owned test service and `target_url` is the in-scope subject endpoint. Include:
 
 - `class_proof`: the exact typed fields required for that class in `hunter350/class_proof_contracts.py`, including all required true/false safety assertions.
 - `evidence_package`: a complete report package with matching `proof_adapter=approved_class_fixture.v1`, `program`, `target`, `scope_reference`, `validator`, and identical `class_proof`.
 - `evidence`: reproducibility, actual security failure, researcher-controlled synthetic data, demonstrated impact, and a concise evidence artifact/impact statement.
 
-The worker independently checks response binding, class proof types, package binding, current policy and structured scope, response size, and the downstream impact/report gate. A fixture response cannot override any local check. A passing fixture proves only the configured fixture behavior; it is not evidence that a production target is vulnerable.
+The worker independently checks response binding, class proof types, package binding, current policy and structured scope for the subject endpoint, response size, and the downstream evidence gate. Fixture-only results are explicitly excluded from HackerOne report emails and are not recorded as production findings. A passing fixture proves only the configured fixture behavior; it is not evidence that a production target is vulnerable.
 
 ## Chain-edge fixture response
 
-The optional `chain_edges` list is for class-pair edge validation after both components have independently captured proof. Hunter350 refreshes policy and scope for both component endpoints and the edge fixture before sending a request. The request contains only component identifiers, scope references, and SHA-256 digests of the component evidence artifacts—not credentials or raw response bodies.
+The optional `chain_edges` list is for class-pair edge validation after both components have independently captured proof. Hunter350 refreshes policy and scope for both component endpoints before sending a request to the researcher-owned fixture service. The fixture service itself does not need to be a bounty asset. The request contains only component identifiers, scope references, and SHA-256 digests of the component evidence artifacts—not credentials or raw response bodies.
 
-Return HTTP 200 JSON with matching `protocol=hunter350.approved-chain-edge.v1`, `correlation_id`, `fixture_id`, `program_handle`, and `scope_reference`. Include a `chain_edge` object with exact matching:
+Return HTTP 200 JSON with matching `protocol=hunter350.approved-chain-edge.v1`, `correlation_id`, `fixture_id`, `program_handle`, `from_scope_reference`, and `to_scope_reference`. Include a `chain_edge` object with exact matching:
 
 - `program`, `from_endpoint`, `to_endpoint`, `from_class`, `to_class`
 - `from_scope_reference`, `to_scope_reference`

@@ -151,6 +151,13 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
         package = row.get("evidence_package")
         if not isinstance(package, dict):
             continue
+        # Researcher-owned fixtures validate adapter behavior only. They are never
+        # bounty-target findings and must never enter the email/report pipeline.
+        if (row.get("fixture_only") is True
+                or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
+                or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
+            pending += 1
+            continue
         adapter = str(row.get("proof_adapter") or "")
         if adapter not in trusted_adapters or str(package.get("proof_adapter") or "") != adapter:
             pending += 1
