@@ -333,6 +333,20 @@ class ResearchMemory:
         return {"recorded_attempts": recorded, "total_attempts": stats["_total_attempts"],
                 "classes_observed": len([key for key in stats if not key.startswith("_")])}
 
+    def record_contextual_outcomes(self, handle: str, results: list[dict]) -> dict:
+        """Persist contextual Bayesian outcomes; fixture rewards remain separate from live."""
+        from .contextual_learning import record_contextual_outcomes
+        if not str(handle or "").strip():
+            raise MemoryError("Program handle is required for contextual research statistics.")
+        result = record_contextual_outcomes(self.state, handle, results)
+        if result.get("recorded"):
+            self.save()
+        return result
+
+    def contextual_research_stats(self, handle: str) -> dict:
+        rows = self.state.setdefault("contextual_research_stats", {}).get(str(handle or ""), {})
+        return {str(key): dict(value) for key, value in rows.items() if isinstance(value, dict)}
+
     def scope_cursor_for(self, handle: str) -> dict:
         """Return the durable asset-page cursor for a program, if present."""
         row = self.state.setdefault("scope_cursors", {}).get(str(handle or ""), {})
