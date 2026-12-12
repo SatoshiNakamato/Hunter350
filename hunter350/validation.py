@@ -193,7 +193,7 @@ def load_auth_plan(path: str) -> dict:
 
 def run_auth_plan(path: str) -> int:
     plan = load_auth_plan(path)
-    programs = discover_programs(max_pages=10, page_size=100)
+    programs = discover_programs(page_size=100)
     program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
     if not program or not program.get("policy", "").strip() or automation_policy_status(program["policy"]) != "AUTOMATION_ALLOWED":
         raise ValidationError("Current public program policy does not explicitly permit automated testing; no target contacted.")
@@ -316,7 +316,7 @@ def run_validation_plan(path: str) -> int:
 def run_validation_plan_data(plan: dict) -> int:
     if not isinstance(plan, dict):
         raise ValidationError("Validation plan must be a JSON object.")
-    programs = discover_programs(max_pages=10, page_size=100)
+    programs = discover_programs(page_size=100)
     program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
     if not program:
         raise ValidationError("Program is not currently public, open for submissions, and bounty-eligible.")
