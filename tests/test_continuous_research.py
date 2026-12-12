@@ -34,6 +34,29 @@ class ContinuousResearchTests(unittest.TestCase):
         third = rotate_due_programs(due, "f")[:3]
         self.assertEqual([row["handle"] for row in third], ["a", "b", "c"])
 
+    def test_attempted_programs_rotate_even_when_some_are_policy_skipped(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            programs = [{"handle": name, "name": name} for name in ("a", "b", "c", "d", "e")]
+            first_batch = memory.rank_programs(programs)[:3]
+            self.assertEqual([row["handle"] for row in first_batch], ["a", "b", "c"])
+
+            # Simulate two policy skips and one completed program. All attempts
+            # must move behind untouched programs, regardless of outcome.
+            for row in first_batch:
+                memory.mark_program_attempted(row["handle"])
+            memory.record_program(first_batch[-1], "SCAN_COMPLETED", 1)
+
+            restarted = ResearchMemory(path)
+            second_batch = restarted.rank_programs(programs)[:2]
+            self.assertEqual([row["handle"] for row in second_batch], ["d", "e"])
+
+            for row in second_batch:
+                restarted.mark_program_attempted(row["handle"])
+            next_batch = ResearchMemory(path).rank_programs(programs)[:3]
+            self.assertEqual([row["handle"] for row in next_batch], ["a", "b", "c"])
+
     def test_deferred_ai_task_survives_restart_and_clears_on_success(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
