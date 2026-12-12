@@ -61,6 +61,13 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
         headers, status = exc.headers, exc.code
     except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
         return {"status": None, "error": type(exc).__name__, "observation": None}
+    retry_after_seconds = 60
+    if status in {429, 503}:
+        raw_retry = str(headers.get("Retry-After", "60"))
+        try:
+            retry_after_seconds = max(1, min(int(raw_retry), 86400))
+        except (TypeError, ValueError):
+            retry_after_seconds = 60
     allowed_origin = str(headers.get("Access-Control-Allow-Origin", "")).strip()
     allow_credentials = str(headers.get("Access-Control-Allow-Credentials", "")).strip().lower() == "true"
     detail = None
@@ -69,7 +76,8 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
     elif allowed_origin == "*":
         detail = "Server returned wildcard Access-Control-Allow-Origin; impact depends on response sensitivity and browser credential rules."
     return {"status": status, "allow_origin": allowed_origin[:200],
-            "allow_credentials": allow_credentials, "observation": detail}
+            "allow_credentials": allow_credentials, "observation": detail,
+            "retry_after_seconds": retry_after_seconds}
 
 
 def _safe_response_headers(headers) -> dict:
@@ -120,11 +128,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
                 "observed_at": datetime.now(timezone.utc).isoformat()}
     cors = probe_cors(url)
     if cors.get("status") in {429, 503}:
-        raw_retry = str((cors.get("headers") or {}).get("Retry-After", "60"))
-        try:
-            retry_after = max(1, min(int(raw_retry), 86400))
-        except (TypeError, ValueError):
-            retry_after = 60
+        retry_after = max(1, min(int(cors.get("retry_after_seconds", 60) or 60), 86400))
         return {"url": url, "status": status, "headers": {},
                 "observations": [], "response_body_collected": False,
                 "redirects_followed": False, "rate_limited": True,
