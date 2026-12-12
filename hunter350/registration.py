@@ -227,15 +227,15 @@ class ExplicitRestJsonAdapter:
         parsed = urlsplit(endpoint)
         if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
-        if not scope_check(endpoint):
+        if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
         handle = re.sub(r"[^A-Z0-9]+", "_", program_handle.upper()).strip("_")[:48]
         if not handle or account_label not in {"A", "B"}:
             raise RegistrationBlocked("Invalid program or account label.")
         if os.getenv(f"H350_REG_{handle}_ENABLED", "").lower() != "true":
             raise RegistrationBlocked("Program-specific registration opt-in is not enabled.")
-        if os.getenv(f"H350_REG_{handle}_{account_label}_CONFIRMED", "").lower() != "true":
-            raise RegistrationBlocked("This account's creation has not been explicitly confirmed.")
+        if any(os.getenv(f"H350_REG_{handle}_{label}_CONFIRMED", "").lower() != "true" for label in ("A", "B")):
+            raise RegistrationBlocked("Both distinct test accounts must be explicitly confirmed.")
         field_map_name = f"H350_REG_{handle}_{account_label}_FIELDS_JSON"
         try:
             field_map = json.loads(os.getenv(field_map_name, ""))
@@ -243,15 +243,36 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Registration field map is missing or invalid.")
         if not isinstance(field_map, dict) or not field_map or len(field_map) > 20:
             raise RegistrationBlocked("Registration field map must contain 1–20 fields.")
+        sibling_label = "B" if account_label == "A" else "A"
+        sibling_name = f"H350_REG_{handle}_{sibling_label}_FIELDS_JSON"
+        try:
+            sibling_map = json.loads(os.getenv(sibling_name, ""))
+        except json.JSONDecodeError:
+            raise RegistrationBlocked("Both Account A and B field maps must be configured.")
+        if not isinstance(sibling_map, dict):
+            raise RegistrationBlocked("Both Account A and B field maps must be configured.")
+        identity_fields = {"email", "username", "user_name", "phone"}
+        shared_identity = identity_fields.intersection(str(k).lower() for k in field_map)
+        if not shared_identity:
+            raise RegistrationBlocked("A unique email, username, or phone identity field is required.")
+        distinct_identity = False
+        for identity in shared_identity:
+            own_key = next(k for k in field_map if str(k).lower() == identity)
+            sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
+            own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
+            if (isinstance(own_source, str) and own_source.startswith("$ENV:")
+                    and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")):
+                own_value = os.getenv(own_source[5:], "")
+                sibling_value = os.getenv(sibling_source[5:], "")
+                if own_value and sibling_value and own_value != sibling_value:
+                    distinct_identity = True
+        if not distinct_identity:
+            raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
         payload = {}
-        password_fields = 0
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
-            if source == "$GENERATE_PASSWORD":
-                payload[field_name] = secrets.token_urlsafe(24)
-                password_fields += 1
-            elif isinstance(source, str) and source.startswith("$ENV:"):
+            if isinstance(source, str) and source.startswith("$ENV:"):
                 env_name = source[5:]
                 if not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name):
                     raise RegistrationBlocked("Registration values must reference approved environment variable names.")
@@ -261,8 +282,6 @@ class ExplicitRestJsonAdapter:
                 payload[field_name] = value
             else:
                 raise RegistrationBlocked("Field map values must use $GENERATE_PASSWORD or $ENV:VARIABLE.")
-        if password_fields > 1:
-            raise RegistrationBlocked("Only one generated password field is supported.")
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
