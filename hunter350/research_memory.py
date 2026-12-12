@@ -618,9 +618,13 @@ class ResearchMemory:
             endpoint = str(task.get("endpoint") or "")
             scope_ref = str(task.get("scope_reference") or "").strip()
             kind = str(task.get("class") or "").strip().lower()[:80]
-            parsed = urlsplit(endpoint)
+            try:
+                parsed = urlsplit(endpoint)
+                parsed_port = parsed.port
+            except ValueError:
+                continue
             if (not kind or not scope_ref or parsed.scheme != "https" or not parsed.hostname
-                    or parsed.username or parsed.password or parsed.port not in (None, 443)):
+                    or parsed.username or parsed.password or parsed_port not in (None, 443)):
                 continue
             safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
             if not safe_endpoint:
@@ -714,10 +718,14 @@ class ResearchMemory:
                     or proof_row.get("fixture_only") is True
                     or str(proof_row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
                 return False
-            parsed = urlsplit(target)
+            try:
+                parsed = urlsplit(target)
+                parsed_port = parsed.port
+            except ValueError:
+                return False
             artifact = str(package.get("evidence_artifact_sha256") or package.get("evidence_artifact") or "")
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                    or parsed.port not in (None, 443) or not scope_ref or not kind or not artifact):
+                    or parsed_port not in (None, 443) or not scope_ref or not kind or not artifact):
                 return False
             safe_target = parsed._replace(query="", fragment="").geturl()[:1000]
             artifact_value = artifact.removeprefix("sha256:")
@@ -843,9 +851,13 @@ class ResearchMemory:
             status = str(node.get("scope_status") or "")
             if not host or not scope_ref or status not in {"OUT_OF_SCOPE", "IN_SCOPE_OTHER_ASSET"}:
                 continue
-            parsed = urlsplit("https://" + host)
+            try:
+                parsed = urlsplit("https://" + (f"[{host}]" if ":" in host and not host.startswith("[") else host))
+                parsed_port = parsed.port
+            except ValueError:
+                continue
             if (not parsed.hostname or parsed.username or parsed.password
-                    or parsed.port is not None or parsed.path or parsed.query or parsed.fragment):
+                    or parsed_port is not None or parsed.path or parsed.query or parsed.fragment):
                 continue
             source = str(node.get("source") or "reference")[:40]
             key = hashlib.sha256(
