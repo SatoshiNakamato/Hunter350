@@ -96,43 +96,62 @@ def run_ssrf_plan(path: str) -> int:
         if not redirector_asset or not url_is_in_scope(redirector_candidate, redirector_asset):
             raise ValidationError("Redirector hop is not in current eligible structured scope; no target contacted.")
 
-    token = secrets.token_urlsafe(24)
-    callback_url = plan["callback_url_template"].replace("{{token}}", token)
-    verifier_url = plan["verifier_url_template"].replace("{{token}}", token)
-    if _public_origin(callback_url) != callback_origin:
-        raise ValidationError("Callback URL origin changed after token substitution.")
+    # Require two independent, single-use callback tokens before marking the
+    # observation reproducible. Both requests remain bounded to the same freshly
+    # scope-checked fetcher/redirector and researcher-owned callback service.
+    tokens = []
+    target_statuses = []
+    verified_tokens = []
+    events_by_token = {}
+    target_url = ""
+    delivery_url = ""
+    for repetition in range(2):
+        token = secrets.token_urlsafe(24)
+        tokens.append(token)
+        callback_url = plan["callback_url_template"].replace("{{token}}", token)
+        verifier_url = plan["verifier_url_template"].replace("{{token}}", token)
+        if _public_origin(callback_url) != callback_origin:
+            raise ValidationError("Callback URL origin changed after token substitution.")
 
-    delivery_url = callback_url
-    if redirector_template:
-        delivery_url = redirector_template.replace("{{callback_url}}", quote(callback_url, safe=""))
-        if not url_is_in_scope(delivery_url, redirector_asset):
-            raise ValidationError("Final redirector hop failed its current scope check; no target contacted.")
+        delivery_url = callback_url
+        if redirector_template:
+            delivery_url = redirector_template.replace("{{callback_url}}", quote(callback_url, safe=""))
+            if not url_is_in_scope(delivery_url, redirector_asset):
+                raise ValidationError("Final redirector hop failed its current scope check; no target contacted.")
 
-    target_url = plan["target_url"].replace("{{callback_url}}", quote(delivery_url, safe=""))
-    if not any(url_is_in_scope(target_url, asset) for asset in assets):
-        raise ValidationError("Final target URL failed structured scope check; no target contacted.")
+        target_url = plan["target_url"].replace("{{callback_url}}", quote(delivery_url, safe=""))
+        if not any(url_is_in_scope(target_url, asset) for asset in assets):
+            raise ValidationError("Final target URL failed structured scope check; no target contacted.")
 
-    target_status, _ = _get(target_url)
-    verified = False
-    events_seen = 0
-    for attempt in range(MAX_POLLS):
-        status, body = _get(verifier_url, True)
-        if 200 <= status < 300:
-            try:
-                payload = json.loads(body.decode("utf-8"))
-            except (UnicodeDecodeError, json.JSONDecodeError):
-                payload = {}
-            events = payload.get("events", []) if isinstance(payload, dict) else []
-            if isinstance(events, list):
-                events_seen = sum(
-                    1 for event in events if isinstance(event, dict)
-                    and secrets.compare_digest(str(event.get("token", "")), token)
-                )
-                if events_seen:
-                    verified = True
-                    break
-        if attempt + 1 < MAX_POLLS:
-            time.sleep(1)
+        target_status, _ = _get(target_url)
+        target_statuses.append(target_status)
+        token_verified = False
+        matching_events = 0
+        for attempt in range(MAX_POLLS):
+            status, body = _get(verifier_url, True)
+            if 200 <= status < 300:
+                try:
+                    payload = json.loads(body.decode("utf-8"))
+                except (UnicodeDecodeError, json.JSONDecodeError):
+                    payload = {}
+                events = payload.get("events", []) if isinstance(payload, dict) else []
+                if isinstance(events, list):
+                    matching_events = sum(
+                        1 for event in events if isinstance(event, dict)
+                        and secrets.compare_digest(str(event.get("token", "")), token)
+                    )
+                    if matching_events:
+                        token_verified = True
+                        break
+            if attempt + 1 < MAX_POLLS:
+                time.sleep(1)
+        events_by_token[token] = matching_events
+        if token_verified:
+            verified_tokens.append(token)
+
+    verified = len(verified_tokens) == 2
+    events_seen = sum(events_by_token.values())
+    target_status = target_statuses[-1] if target_statuses else 0
 
     parsed_target = urlparse(target_url)
     safe_target = urlunsplit((parsed_target.scheme, parsed_target.netloc, parsed_target.path, "", ""))
@@ -164,7 +183,7 @@ def run_ssrf_plan(path: str) -> int:
             "The callback token is unique to this run and verified against the researcher's callback event log."
         ),
         "technical_details": (
-            "The validator used one in-scope target request and a researcher-owned public HTTPS callback. "
+            "The validator used two independent in-scope target requests and a researcher-owned public HTTPS callback. "
             "Redirects were not followed by Hunter350; where configured, the in-scope redirector was supplied "
             "as the server-side fetch destination and the callback verifier matched the exact per-run token."
         ),
@@ -200,8 +219,8 @@ def run_ssrf_plan(path: str) -> int:
             "demonstrated_impact": verified, "researcher_controlled_data": True,
             "alternative_explanations_checked": verified,
             "evidence_artifact": (
-                f"one target GET; target-status={target_status}; verifier-polls<=3; "
-                f"exact-token-events={events_seen}; callback-host={callback_origin[1]}; "
+                f"two target GETs; target-statuses={target_statuses}; verifier-polls<=6; "
+                f"exact-token-events={events_seen}; independent-token-matches={len(verified_tokens)}/2; callback-host={callback_origin[1]}; "
                 f"redirect-chain={'yes' if redirector_template else 'no'}; "
                 f"redirector-host={redirector_host or 'none'}"
             ),
@@ -209,14 +228,14 @@ def run_ssrf_plan(path: str) -> int:
             "reproduction_steps": [
                 "Confirm the exact target and (if used) redirector are currently eligible in structured scope.",
                 "Generate a fresh, single-use callback token and substitute it into the researcher-owned HTTPS callback and verifier URLs.",
-                "Issue the single bounded request to the in-scope fetcher; do not follow the target response redirect in the validator.",
-                "Query the researcher-owned verifier and compare the callback token using constant-time equality.",
-                "Repeat with a new token to independently reproduce the interaction; do not probe internal or third-party destinations.",
+                "Issue one bounded request to the in-scope fetcher with the first single-use token; Hunter350 does not follow the target response redirect.",
+                "Query the researcher-owned verifier and compare the first callback token using constant-time equality.",
+                "Repeat once with a second fresh token and require a second exact callback match; do not probe internal or third-party destinations.",
             ],
             "expected_behavior": "The application rejects destinations outside its explicitly approved integration allowlist and does not follow an untrusted redirect.",
             "observed_behavior": impact,
-            "request_count": 1,
-            "repetition_count": 1,
+            "request_count": 2,
+            "repetition_count": 2,
             "policy_checked_at": datetime.now(timezone.utc).isoformat(),
         },
         "class_proof": ({
@@ -224,7 +243,7 @@ def run_ssrf_plan(path: str) -> int:
             "unique_callback_observed": verified,
             "combined_impact_reproduced": bool(verified and redirector_template),
             "callback_event_count": int(events_seen),
-            "callback_token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "redirector_scope_reference": str(plan.get("redirector_scope_reference") or ""),
             "redirector_dependency_verified": bool(verified and redirector_template),
             "researcher_callback_owned": True,
@@ -237,7 +256,7 @@ def run_ssrf_plan(path: str) -> int:
             "callback_event_count": int(events_seen),
             "callback_token_sha256": hashlib.sha256(token.encode()).hexdigest(),
             "callback_host": callback_origin[1],
-            "target_request_count": 1,
+            "target_request_count": 2,
             "researcher_callback_owned": True,
             "local_file_read": False, "internal_network_access": False,
             "third_party_data_accessed": False,
@@ -247,16 +266,43 @@ def run_ssrf_plan(path: str) -> int:
             "type": "sanitized_validation_summary",
             "timestamp": datetime.now(timezone.utc).isoformat(),
             "sha256": hashlib.sha256(
-                f"{target_status}:{events_seen}:{callback_origin[1]}:{bool(redirector_template)}".encode()
+                f"{target_statuses}:{events_seen}:{len(verified_tokens)}:{callback_origin[1]}:{bool(redirector_template)}".encode()
             ).hexdigest(),
             "content": (
-                f"Target HTTP status: {target_status}; matching callback events: {events_seen}; "
+                f"Target HTTP statuses: {target_statuses}; matching callback events: {events_seen}; "
+                f"independent token matches: {len(verified_tokens)}/2; "
                 f"callback host: {callback_origin[1]}; redirector used: {bool(redirector_template)}; "
                 f"redirector host: {redirector_host or 'not used'}; callback token: [WITHHELD]; "
                 "request body and callback secrets were not retained."
             ),
         }],
     }], "dependencies": []}
+    if redirector_template:
+        package["packages"][0]["chain_evidence"] = {
+            "proof_status": (
+                "DEPENDENCY_AND_COMBINED_IMPACT_REPRODUCED"
+                if verified else "NOT_PROVEN"
+            ),
+            "dependency_proven": bool(verified),
+            "dependency": (
+                "The in-scope server-side fetcher requested the separately in-scope "
+                "redirector, which directed that server-side request to the researcher's "
+                "public callback. Hunter350 did not follow redirects itself."
+            ),
+            "components": [
+                {"class": "server_side_request_forgery", "target": safe_target,
+                 "scope_reference": plan["scope_reference"]},
+                {"class": "open_redirect", "target": redirector_safe_target,
+                 "scope_reference": plan["redirector_scope_reference"]},
+            ],
+            "combined_impact_reproduced": bool(verified),
+            "combined_impact": impact,
+            "evidence_artifact": (
+                f"two independent target requests; exact unique callback tokens matched "
+                f"{len(verified_tokens)}/2; matching events={events_seen}; "
+                f"redirector host={redirector_host or 'unknown'}"
+            ),
+        }
     from .evidence_pipeline import process_evidence_package
     with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
         json.dump(package, handle)
@@ -264,5 +310,5 @@ def run_ssrf_plan(path: str) -> int:
         process_evidence_package(handle.name)
     label = "SSRF redirect chain" if redirector_template else "SSRF"
     print(f"{label} validation: " + ("CALLBACK_CONFIRMED" if verified else "NOT_CONFIRMED")
-          + "; one target GET; no HackerOne submission.")
+          + "; two bounded target GETs; no HackerOne submission.")
     return 0
