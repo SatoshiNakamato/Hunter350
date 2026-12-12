@@ -199,7 +199,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
             "accounts_are_distinct_researcher_owned": True,
         }
         try:
-            run_validation_plan_data(plan)
+            run_validation_plan_data(plan, token_a_override=account_a, token_b_override=account_b)
             return {"status": "CROSS_ACCOUNT_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
         except Exception as exc:
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
