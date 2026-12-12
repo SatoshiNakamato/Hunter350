@@ -354,14 +354,18 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # resource fixture that substitutes a real test identifier.
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
-            if (not auth_fixture_attempted and requests + 4 <= request_limit
-                    and _has_auth_fixture_hint(endpoint) and permitted(endpoint)):
-                auth_result = _run_owned_auth_fixture(program, endpoint)
+            if (_has_auth_fixture_hint(endpoint) and permitted(endpoint)):
+                if requests + 4 <= request_limit:
+                    auth_result = _run_owned_auth_fixture(program, endpoint)
+                else:
+                    auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
+                                   "proof_status": "NOT_PROVEN"}
                 if auth_result:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
-                    if auth_result["status"] not in {"FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
-                                                     "BLOCKED_FIXTURE_TEMPLATE"}:
-                        auth_fixture_attempted = True
+                    if auth_result["status"] not in {
+                        "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                        "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                    }:
                         requests += 4
             results.append({
                 "url": url, "check": "OPENAPI_PATH_TEMPLATE",
@@ -560,15 +564,19 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if (not auth_fixture_attempted and requests + 4 <= request_limit
-                and any(h in {"authorization", "authentication", "api_exposure"} for h in endpoint["class_hints"])):
+        if any(h in {"authorization", "authentication", "api_exposure"} for h in endpoint["class_hints"]):
             if permitted(endpoint):
-                auth_result = _run_owned_auth_fixture(program, endpoint)
+                if requests + 4 <= request_limit:
+                    auth_result = _run_owned_auth_fixture(program, endpoint)
+                else:
+                    auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
+                                   "proof_status": "NOT_PROVEN"}
                 if auth_result:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
-                    if auth_result["status"] not in {"FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
-                                                     "BLOCKED_FIXTURE_TEMPLATE"}:
-                        auth_fixture_attempted = True
+                    if auth_result["status"] not in {
+                        "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                        "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                    }:
                         requests += 4
         if any(p.lower() in SSRF_PARAMS for p in endpoint["query_parameter_names"]):
             ssrf_candidates.append(endpoint)
@@ -618,7 +626,11 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     deferred_endpoint_count = max(0, total_endpoints - processed_endpoints - offset)
     request_budget_exhausted = requests >= request_limit and not cycle_complete
     scope_or_budget_skips = any(
-        str(row.get("status") or "").upper() == "SKIPPED_SCOPE_OR_REQUEST_BUDGET"
+        str(row.get("status") or "").upper() in {
+            "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
+            "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+            "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR",
+        } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
     coverage_complete = cycle_complete and not request_budget_exhausted and not scope_or_budget_skips
