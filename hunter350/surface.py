@@ -429,6 +429,16 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                 or not isinstance(spec, dict)):
             source_fetch_failed = True
             source_fetch_failures.append({"source": "openapi", "status": spec_status})
+        spec_failure_key = _source_failure_key("openapi", spec_url)
+        spec_fetch_ok = (
+            spec_status is not None and 200 <= spec_status < 400
+            and isinstance(spec, dict) and "hunter350-truncated" not in spec_type
+        )
+        if not rate_limited:
+            if spec_fetch_ok:
+                source_failures.pop(spec_failure_key, None)
+            else:
+                _mark_source_failure("openapi", spec_url)
         paths = spec.get("paths", {}) if isinstance(spec, dict) else {}
         discovered = 0
         if isinstance(paths, dict):
