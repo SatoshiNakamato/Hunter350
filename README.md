@@ -65,6 +65,13 @@ Optional:
 - H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization fixtures
 - H350_SSRF_CALLBACK_URL_TEMPLATE and H350_SSRF_VERIFIER_URL_TEMPLATE for SSRF validation
 
+Optional approved fixture conformance service:
+- `HUNTER350_APPROVED_FIXTURES=https://YOUR-FIXTURE-SERVICE-DOMAIN` (single HTTPS origin; no JSON required)
+- `HUNTER350_APPROVED_FIXTURE_ACK=I_OWN_OR_HAVE_WRITTEN_PERMISSION`
+- The bundled service is deployed separately from `fixture_service/Dockerfile`; see [deployment guide](docs/fixture-service-deployment.md).
+- The bundled service returns synthetic protocol/contract observations only. It does not test production vulnerabilities or contact the subject target. Fixture results are excluded from production findings and report emails.
+- Legacy per-class JSON fixture mappings remain supported for researcher-owned class-specific sandbox applications.
+
 There is no manual validation batch variable and no per-program validation-plan requirement.
 
 ## Tests

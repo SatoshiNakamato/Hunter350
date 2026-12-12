@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 from .class_proof_contracts import validate_class_proof
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
-from .scope import scope_asset_from_api, url_is_in_scope
+from .scope import scope_asset_from_api, target_url as scope_target_url, url_is_in_scope
 
 ADAPTER_ID = "approved_class_fixture.v1"
 ACK_VALUE = "I_OWN_OR_HAVE_WRITTEN_PERMISSION"
@@ -58,16 +58,53 @@ SUPPORTED_FIXTURES = {
 
 
 def _fixture_map() -> dict:
+    """Accept a single HTTPS service origin or the legacy per-class JSON map."""
+    raw = os.getenv("HUNTER350_APPROVED_FIXTURES", "").strip()
+    if not raw:
+        return {}
+    if raw.startswith("https://"):
+        return {"service_url": raw}
     try:
-        value = json.loads(os.getenv("HUNTER350_APPROVED_FIXTURES", "").strip() or "{}")
+        value = json.loads(raw)
     except (TypeError, json.JSONDecodeError):
         return {}
     return value if isinstance(value, dict) else {}
 
 
+def _valid_service_base(value: str) -> bool:
+    try:
+        parsed = urlsplit(str(value or ""))
+        return bool(parsed.scheme == "https" and parsed.hostname
+                    and not parsed.username and not parsed.password
+                    and parsed.port in (None, 443)
+                    and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
+
+
+def _fixture_endpoint(base: str, route: str) -> str:
+    return str(base).rstrip("/") + route
+
+
 def fixture_readiness() -> dict:
     mapping = _fixture_map()
     ack = os.getenv("HUNTER350_APPROVED_FIXTURE_ACK", "")
+    service_url = str(mapping.get("service_url") or "").strip()
+    if service_url:
+        if not _valid_service_base(service_url):
+            return {"adapter": ADAPTER_ID, "ready_classes": [],
+                    "blocked_classes": {kind: "FIXTURE_SERVICE_ORIGIN_INVALID" for kind in SUPPORTED_FIXTURES},
+                    "configured": False, "auto_configured": True,
+                    "supported_classes": sorted(SUPPORTED_FIXTURES)}
+        if ack != ACK_VALUE:
+            return {"adapter": ADAPTER_ID, "ready_classes": [],
+                    "blocked_classes": {kind: "EXPLICIT_OWNERSHIP_ACK_REQUIRED" for kind in SUPPORTED_FIXTURES},
+                    "configured": False, "auto_configured": True,
+                    "supported_classes": sorted(SUPPORTED_FIXTURES)}
+        return {"adapter": ADAPTER_ID, "ready_classes": sorted(SUPPORTED_FIXTURES),
+                "blocked_classes": {}, "configured": True, "auto_configured": True,
+                "service_url": service_url, "supported_classes": sorted(SUPPORTED_FIXTURES)}
+
     ready, blocked = [], {}
     for kind in SUPPORTED_FIXTURES:
         row = mapping.get(kind)
@@ -92,10 +129,36 @@ def fixture_readiness() -> dict:
                 blocked[kind] = "EXPLICIT_OWNERSHIP_ACK_REQUIRED"
             else:
                 ready.append(kind)
-            continue
     return {"adapter": ADAPTER_ID, "ready_classes": ready, "blocked_classes": blocked,
-            "configured": bool(ready), "supported_classes": sorted(SUPPORTED_FIXTURES)}
+            "configured": bool(ready), "auto_configured": False,
+            "supported_classes": sorted(SUPPORTED_FIXTURES)}
 
+
+def _auto_fixture_row(kind: str, service_url: str, program: dict,
+                      raw_scopes: list[dict]) -> tuple[dict | None, object | None, str]:
+    """Choose one currently eligible in-scope asset as context; never request it."""
+    policy = str(program.get("policy") or "")
+    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
+        return None, None, "PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED"
+    for raw in raw_scopes:
+        asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
+        if (not asset or asset.asset_type == "WILDCARD"
+                or not asset.eligible_for_bounty or not asset.eligible_for_submission
+                or asset_automation_policy_status(asset.instruction, policy) != "AUTOMATION_ALLOWED"):
+            continue
+        try:
+            subject = scope_target_url(asset)
+        except Exception:
+            continue
+        if not url_is_in_scope(subject, asset):
+            continue
+        return ({
+            "url": _fixture_endpoint(service_url, "/hunter350/validate"),
+            "fixture_id": "hunter350-" + kind + "-v1",
+            "target_url": subject,
+            "scope_reference": asset.scope_reference,
+        }, asset, "")
+    return None, None, "NO_CURRENT_ELIGIBLE_SCOPE_TARGET_FOR_FIXTURE_CONTEXT"
 
 def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = None):
     handle, policy = str(program.get("handle") or ""), str(program.get("policy") or "")
@@ -214,20 +277,15 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
 
 
 def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = None, *, limit: int = 12) -> dict:
-    """Sweep every configured class each cycle; AI task generation is not a prerequisite."""
+    """Sweep configured classes; a single service origin can auto-configure all profiles."""
     readiness = fixture_readiness()
     mapping = _fixture_map()
     if not readiness["configured"]:
         return {"status": "NO_APPROVED_FIXTURES_CONFIGURED", "checks_run": 0,
                 "results": [], "readiness": readiness}
     handle = str(program.get("handle") or "")
-    # Queue all configured classes automatically. AI tasks can add prioritization
-    # context but cannot suppress a fixture class from its scheduled proof attempt.
-    scheduled = []
-    for kind in readiness["ready_classes"]:
-        row = mapping.get(kind) or {}
-        scheduled.append({"class": kind, "program": handle,
-                          "scope_reference": str(row.get("scope_reference") or "")})
+    scheduled = [{"class": kind, "program": handle}
+                 for kind in readiness["ready_classes"]]
     results, executed = [], set()
     max_checks = max(1, min(int(limit), len(SUPPORTED_FIXTURES)))
     try:
@@ -236,14 +294,23 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
                 "results": [{"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}],
                 "readiness": readiness}
+    service_url = str(mapping.get("service_url") or "").strip()
     for task in scheduled:
         kind = task["class"]
         if kind in executed or task["program"] != handle:
             continue
-        row = mapping.get(kind)
-        if not isinstance(row, dict):
-            continue
-        asset, reason = _current_asset(program, row, current_scopes)
+        if service_url:
+            row, auto_asset, reason = _auto_fixture_row(kind, service_url, program, current_scopes)
+            if not row or not auto_asset:
+                results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
+                executed.add(kind)
+                continue
+            asset, reason = _current_asset(program, row, current_scopes)
+        else:
+            row = mapping.get(kind)
+            if not isinstance(row, dict):
+                continue
+            asset, reason = _current_asset(program, row, current_scopes)
         if not asset:
             results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
             executed.add(kind)
@@ -260,4 +327,4 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             "classes_proven": [item.get("class") for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED"],
             "classes_not_proven": [item.get("class") for item in results if item.get("proof_status") != "EVIDENCE_CAPTURED"],
             "results": results, "readiness": readiness, "proven_count": proven,
-            "note": "Every configured class is swept independently of AI-generated tasks. Unconfigured classes remain blocked; fixture evidence proves only the configured fixture behavior."}
+            "note": "Auto-configured fixture results are synthetic protocol conformance only. They are never live-target vulnerability proof and remain excluded from production findings and report emails."}
