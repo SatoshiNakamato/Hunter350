@@ -211,6 +211,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     status, html, content_type = _fetch_text(seed_url, timeout)
     requests_made = 1
     document_truncated = "hunter350-truncated" in content_type
+    source_fetch_failed = not (status is not None and 200 <= status < 400)
+    source_fetch_failures = []
+    if source_fetch_failed:
+        source_fetch_failures.append({"source": "seed_html", "status": status})
     parser = _HTMLReferences()
     if html and "html" in content_type:
         parser.feed(html)
@@ -313,6 +317,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         requests_made += 1
         if "hunter350-truncated" in js_type:
             document_truncated = True
+        if (js_status is None or not 200 <= js_status < 400
+                or not any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))):
+            source_fetch_failed = True
+            source_fetch_failures.append({"source": "javascript", "status": js_status})
         fetched_scripts.append({"url": script_url, "status": js_status,
                                 "content_type": js_type[:100],
                                 "content_truncated": "hunter350-truncated" in js_type})
@@ -344,6 +352,12 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             spec = json.loads(spec_text) if spec_text else {}
         except json.JSONDecodeError:
             spec = {}
+            source_fetch_failed = True
+            source_fetch_failures.append({"source": "openapi_json", "status": spec_status})
+        if (spec_status is None or not 200 <= spec_status < 400
+                or not isinstance(spec, dict)):
+            source_fetch_failed = True
+            source_fetch_failures.append({"source": "openapi", "status": spec_status})
         paths = spec.get("paths", {}) if isinstance(spec, dict) else {}
         discovered = 0
         if isinstance(paths, dict):
@@ -430,7 +444,14 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         and not (openapi_offset + 1 < len(openapi_urls))
         and not (script_page_end < len(scripts))
         and not document_truncated
+        and not source_fetch_failed
     )
+    if source_fetch_failed or document_truncated:
+        next_cursor = {
+            "script_offset": script_offset,
+            "openapi_offset": openapi_offset,
+            "endpoint_offset": endpoint_offset,
+        }
     inventory_digest = hashlib.sha256(
         (seed_url + "\n" + "\n".join(scripts)).encode("utf-8")
     ).hexdigest()
@@ -456,6 +477,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "inventory_truncated": not surface_complete,
         "surface_complete": surface_complete,
         "document_content_truncated": document_truncated,
+        "source_fetch_failures": source_fetch_failures,
         "inventory_digest": inventory_digest,
         "next_surface_cursor": next_cursor,
         "external_references": list(external_references.values()),
