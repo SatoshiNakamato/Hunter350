@@ -346,7 +346,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # to the discovered production endpoint in the task.
         approved_fixture_validation = run_approved_fixture_validators(
             selected, list(tasks) + list(adaptive_tasks),
-            limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 12, 1, 12),
+            limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
         )
         adaptive_evidence_results = list(adaptive_validation.get("results", []))
         adaptive_evidence_results.extend(browser_evidence_rows[initial_browser_evidence_count:])
