@@ -292,6 +292,73 @@ class ContinuousResearchTests(unittest.TestCase):
 
 
 
+
+    def test_chain_components_and_context_accumulate_across_scope_pages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.record_chain_candidates("sample-program", [{
+                "program": "sample-program", "endpoint": "https://app.example/api/users?token=secret",
+                "scope_reference": "scope-a", "class": "authorization",
+                "severity": "high", "declared_methods": ["GET"],
+                "query_parameter_names": ["id"],
+            }])
+            memory.record_chain_candidates("sample-program", [{
+                "program": "sample-program", "endpoint": "https://app.example/api/orders",
+                "scope_reference": "scope-b", "class": "business_logic",
+                "severity": "medium", "declared_methods": ["GET", "POST"],
+            }])
+            components = memory.chain_candidates("sample-program")
+            self.assertEqual(len(components), 2)
+            self.assertFalse(any("secret" in row["endpoint"] for row in components))
+            self.assertEqual(
+                {row["scope_reference"] for row in components},
+                {"scope-a", "scope-b"},
+            )
+
+            memory.record_contextual_dependencies("sample-program", [{
+                "host": "identity.vendor.example",
+                "source_scope_reference": "scope-a",
+                "scope_status": "OUT_OF_SCOPE",
+                "context_only": True, "interaction_allowed": False,
+                "source": "javascript_reference",
+            }, {
+                "host": "blocked.vendor.example",
+                "source_scope_reference": "scope-a",
+                "scope_status": "OUT_OF_SCOPE",
+                "context_only": True, "interaction_allowed": True,
+            }])
+            context = memory.contextual_dependencies_for("sample-program")
+            self.assertEqual(len(context), 1)
+            self.assertEqual(context[0]["host"], "identity.vendor.example")
+            self.assertFalse(context[0]["interaction_allowed"])
+
+    def test_component_proof_persistence_stores_hash_not_artifact_reference(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            artifact_reference = "/data/evidence/private-report.json"
+            memory.record_component_proofs("sample-program", [{
+                "class": "authorization",
+                "target_url": "https://app.example/api/resource?access_token=secret",
+                "scope_reference": "scope-a",
+                "proof_status": "EVIDENCE_CAPTURED",
+                "fixture_only": False,
+                "evidence_package": {
+                    "validator": "owned_synthetic_authorization",
+                    "scope_reference": "scope-a",
+                    "target": "https://app.example/api/resource",
+                    "evidence_artifact": artifact_reference,
+                },
+            }])
+            proofs = memory.component_proofs_for("sample-program")
+            self.assertEqual(len(proofs), 1)
+            self.assertNotIn(artifact_reference, str(proofs))
+            self.assertEqual(
+                proofs[0]["evidence_package"]["evidence_artifact_sha256"],
+                hashlib.sha256(artifact_reference.encode()).hexdigest(),
+            )
+            self.assertEqual(proofs[0]["evidence_package"]["validator"], "authorization")
+
     def test_program_rate_limit_gate_prevents_new_scope_requests(self):
         from hunter350.autonomous import _research_program
 
