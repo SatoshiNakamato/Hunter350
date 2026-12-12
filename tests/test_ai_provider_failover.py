@@ -1,0 +1,86 @@
+"""Offline tests for the multi-provider AI router."""
+import json
+import os
+import tempfile
+import unittest
+from unittest.mock import patch
+from urllib.error import HTTPError
+
+from hunter350 import ai_analysis
+
+
+SCAN = {"observations": [{
+    "scope_reference": "approved-program",
+    "surface_manifest": {"endpoints": [{"url": "https://example.test/api", "source": "fixture"}]},
+}]}
+VALID_RESPONSE = json.dumps({"recommendations": []})
+
+
+class AIProviderFailoverTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.env = patch.dict(os.environ, {
+            "EXPLABS_API_KEY": "test-exp",
+            "GEMINI_API_KEY": "test-gemini",
+            "GROQ_API_KEY": "test-groq",
+            "HUNTER350_AI_PROVIDER": "auto",
+            "HUNTER350_AI_STATE_PATH": os.path.join(self.temp.name, "provider-state.json"),
+        }, clear=True)
+        self.env.start()
+        ai_analysis._AI_STATE_CACHE["providers"] = {}
+
+    def tearDown(self):
+        self.env.stop()
+        self.temp.cleanup()
+        ai_analysis._AI_STATE_CACHE["providers"] = {}
+
+    def test_quota_failure_falls_through_to_next_provider(self):
+        calls = []
+
+        def call(name, prompt, key, model):
+            calls.append(name)
+            if name == "experiential":
+                raise HTTPError("https://gateway.test", 429, "quota", {"Retry-After": "60"}, None)
+            return VALID_RESPONSE, 1, {}
+
+        with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
+             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+            result = ai_analysis.analyze_surface(SCAN)
+
+        self.assertEqual(calls[:2], ["experiential", "gemini"])
+        self.assertEqual(result["status"], "ANALYZED")
+        self.assertEqual(result["provider"], "gemini")
+        self.assertIn("experiential", result["providers_attempted"])
+
+    def test_all_providers_are_tried_once_when_each_fails(self):
+        calls = []
+
+        def call(name, prompt, key, model):
+            calls.append(name)
+            raise HTTPError("https://provider.test", 503, "unavailable", {}, None)
+
+        with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
+             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+            result = ai_analysis.analyze_surface(SCAN)
+
+        self.assertEqual(calls, ["experiential", "gemini", "groq"])
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(len(result["providers_attempted"]), 3)
+
+    def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
+        with patch.object(ai_analysis, "_provider_available", return_value=False):
+            result = ai_analysis.analyze_surface(SCAN)
+        self.assertEqual(result["status"], "ALL_PROVIDERS_COOLDOWN")
+        self.assertEqual(result["providers_attempted"], [])
+        self.assertEqual(len(result["providers_skipped_cooldown"]), 3)
+
+    def test_missing_keys_does_not_make_network_calls(self):
+        with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "auto"}, clear=True), \
+             patch.object(ai_analysis, "_call_provider_with_retry") as call:
+            result = ai_analysis.analyze_surface(SCAN)
+        self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
+        call.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()

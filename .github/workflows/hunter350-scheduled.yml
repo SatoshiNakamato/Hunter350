@@ -32,7 +32,8 @@ jobs:
       HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
       HACKERONE_MAX_PAGES: "5"
       EXPLABS_API_KEY: ${{ secrets.EXPLABS_API_KEY }}
-      HUNTER350_AI_PROVIDER: experiential
+      HUNTER350_AI_PROVIDER: auto
+      HUNTER350_AI_STATE_PATH: .hunter350-state/ai_provider_state.json
       GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
       H350_OWNER_TOKEN: ${{ secrets.H350_OWNER_TOKEN }}
