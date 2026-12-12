@@ -4,7 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from hunter350.research_memory import ResearchMemory
+from hunter350.research_memory import MemoryError as ResearchMemoryError, ResearchMemory
 
 
 class WildcardMemoryTests(unittest.TestCase):
@@ -47,7 +47,7 @@ class WildcardMemoryTests(unittest.TestCase):
                 "schema_version": 1, "programs": {}, "findings": {},
                 "runs": [], "wildcard_cursors": [],
             }), encoding="utf-8")
-            with self.assertRaises(Exception):
+            with self.assertRaises(ResearchMemoryError):
                 ResearchMemory(str(path))
 
 
