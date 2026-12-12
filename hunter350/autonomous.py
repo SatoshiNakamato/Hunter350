@@ -15,6 +15,7 @@ from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
 from .chain_edge_evidence import assess_chain_edges
+from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .adaptive_research import sanitize_validation_feedback
 from .evidence_pipeline import process_live_evidence_results
@@ -345,7 +346,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # to the discovered production endpoint in the task.
         approved_fixture_validation = run_approved_fixture_validators(
             selected, list(tasks) + list(adaptive_tasks),
-            limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 12, 1, 12),
+            limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
         )
         adaptive_evidence_results = list(adaptive_validation.get("results", []))
         adaptive_evidence_results.extend(browser_evidence_rows[initial_browser_evidence_count:])
@@ -473,6 +474,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         max_endpoints=_bounded_int("HUNTER350_MAX_CHAIN_ENDPOINTS", 4, 1, 8),
         delay=delay,
     )
+    chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
+        selected, chain_plans, combined_live_results,
+        limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
+    )
+    combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
@@ -480,6 +486,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),
         "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+        "approved_chain_edge_fixture_checks": int(chain_edge_fixture_validation.get("checks_run", 0) or 0),
+        "approved_chain_edges_proven": len(chain_edge_assessment.get("proven_edges", [])),
         "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
     })
     memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
@@ -510,6 +518,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
         "chain_execution_status": chain_execution.get("status"),
         "chain_edge_assessment": chain_edge_assessment,
+        "chain_edge_fixture_validation": chain_edge_fixture_validation,
         "contextual_learning": {
             **(contextual_learning if "contextual_learning" in locals() else {"recorded": 0}),
             "fixture_recorded": fixture_contextual_learning.get("recorded", 0),

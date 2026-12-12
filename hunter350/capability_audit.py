@@ -9,6 +9,7 @@ from collections import Counter
 from typing import Any
 
 from .class_validators import CLASS_SPECS, coverage_catalog
+from .chain_fixture_adapter import chain_fixture_readiness
 
 
 def build_capability_snapshot() -> dict[str, Any]:
@@ -57,9 +58,15 @@ def build_capability_snapshot() -> dict[str, Any]:
                 "proof_requirement": "two independent callback-token matches, current scope for both hops, and reproducible combined impact",
             },
             "other_dependency_edges": {
-                "status": "EVIDENCE_CONTRACT_ONLY_ADAPTER_REQUIRED",
-                "runtime_ready": False,
-                "proof_requirement": "class-specific edge adapter must independently reproduce the dependency and combined impact; component co-occurrence is insufficient",
+                "status": (
+                    "APPROVED_FIXTURE_EDGE_ADAPTER_AVAILABLE"
+                    if chain_fixture_readiness().get("ready") else
+                    "APPROVED_FIXTURE_EDGE_ADAPTER_CONFIG_REQUIRED"
+                ),
+                "runtime_ready": chain_fixture_readiness().get("ready") is True,
+                "live_target_status": "NOT_UNIVERSALLY_AUTOMATED",
+                "proof_requirement": "independently proven components, current scope for both components and the approved edge fixture, explicit dependency, reproducible combined impact, and SHA-256-verified artifact; fixture proof is not live-target proof",
+                "configured_fixture_edges": chain_fixture_readiness().get("configured_edges", 0),
             },
         },
         "meaning": (
