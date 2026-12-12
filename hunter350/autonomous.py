@@ -506,7 +506,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "endpoints_discovered": 0, "pages": [], "xss_proof_packages": 0,
             "allowed_requests": 0, "blocked_requests": 0,
         }
-        if adaptive_xss_urls and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
+        if (adaptive_xss_urls and not memory.program_rate_limited(handle)
+                and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
             adaptive_browser_observations = []
             for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
@@ -534,6 +535,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         "pages": [], "xss_proof_packages": 0,
                         "allowed_requests": 0, "blocked_requests": 0,
                     }
+                if adaptive_browser_result.get("rate_limited") is True:
+                    memory.set_program_rate_limit(
+                        handle, int(adaptive_browser_result.get("retry_after_seconds", 60) or 60),
+                        "HTTP_BROWSER_RATE_LIMIT",
+                    )
                 for page_result in adaptive_browser_result.get("pages", []):
                     if not isinstance(page_result, dict):
                         continue
@@ -584,7 +590,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "status": "NO_UNCHECKED_ADAPTIVE_ENDPOINTS", "checks_run": 0, "results": [],
             "coverage_complete": True,
         }
-        if adaptive_urls:
+        if adaptive_urls and memory.program_rate_limited(handle):
+            adaptive_validation = {
+                "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+                "results": [], "coverage_complete": False, "cycle_complete": False,
+            }
+        elif adaptive_urls:
             adaptive_observations = []
             for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
