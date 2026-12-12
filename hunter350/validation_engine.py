@@ -144,9 +144,6 @@ def build_validation_queue(program: dict, scan_result: dict,
             "evidence_status": "NO_PROOF",
             "proof_status": "NOT_PROVEN",
         })
-        if len(tasks) >= max(1, min(int(max_tasks), 500)):
-            break
-
     # Autonomous fallback: route and browser class hints are enough to enqueue
     # research/fixture tasks even when an AI provider returns no recommendations.
     # Unsupported classes remain explicitly fixture-required; no generic payload
@@ -186,13 +183,11 @@ def build_validation_queue(program: dict, scan_result: dict,
                 "evidence_status": "NO_PROOF",
                 "proof_status": "NOT_PROVEN",
             })
-            if len(tasks) >= max(1, min(int(max_tasks), 500)):
-                break
-        if len(tasks) >= max(1, min(int(max_tasks), 500)):
-            break
     return {
         "status": "READY" if tasks else "EMPTY",
         "tasks": tasks,
+        "task_count": len(tasks),
+        "task_inventory_complete": True,
         "note": "AI recommendations are hypotheses. Live class-specific checks run only through explicitly configured, current-scope approved fixture endpoints; arbitrary discovered endpoints are never used for these active cases.",
         "class_coverage": coverage_catalog(),
     }
