@@ -141,5 +141,57 @@ class ScopePathBoundaryTests(unittest.TestCase):
         )
 
 
+    def test_policy_blocked_scope_entry_never_counts_as_complete_coverage(self):
+        raw_scope = {
+            "id": "blocked-1",
+            "attributes": {
+                "asset_type": "WILDCARD",
+                "asset_identifier": "*.blocked.example",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+                "instruction": "Automated testing is prohibited",
+                "max_severity": "high",
+                "reference": "blocked-wildcard-ref",
+            },
+        }
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch.object(engine, "_automation_prohibited", return_value=True), \
+             patch.object(engine, "discover_wildcard_hosts") as discover:
+            result = engine.scan_program({
+                "handle": "sample-program",
+                "policy": "automated testing is permitted",
+                "research_eligible": True,
+            })
+        discover.assert_not_called()
+        coverage = result["scope_coverage"]
+        self.assertFalse(coverage["coverage_complete"])
+        self.assertFalse(coverage["wildcard_discovery_complete"])
+        self.assertEqual(coverage["scope_inventory_gaps"][0]["reason"],
+                         "ASSET_POLICY_BLOCKS_AUTOMATION")
+
+    def test_unsupported_scope_entry_never_counts_as_complete_coverage(self):
+        raw_scope = {
+            "id": "unsupported-1",
+            "attributes": {
+                "asset_type": "IP",
+                "asset_identifier": "192.0.2.10",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+            },
+        }
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]):
+            result = engine.scan_program({
+                "handle": "sample-program",
+                "policy": "automated testing is permitted",
+                "research_eligible": True,
+            })
+        coverage = result["scope_coverage"]
+        self.assertFalse(coverage["coverage_complete"])
+        self.assertEqual(coverage["scope_inventory_gaps"][0]["reason"],
+                         "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET")
+
+
 if __name__ == "__main__":
     unittest.main()
