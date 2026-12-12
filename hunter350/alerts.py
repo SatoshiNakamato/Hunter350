@@ -70,6 +70,7 @@ def send_account_setup_request(request: dict) -> None:
         *[f"  - {str(origin)[:180]}" for origin in origins],
         "",
         "Relevant classes: " + (", ".join(str(x) for x in classes) or "authorization"),
+        "Signup policy assessment: " + str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR"),
         "",
         "Add these as secrets to the existing Northflank WORKER service (not GitHub repository variables):",
         f"  Account A Bearer token: {names.get('account_a', '')}",
