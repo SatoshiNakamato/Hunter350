@@ -300,6 +300,13 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
             "scope_reference": details.get("scope_reference"),
         }
     except Exception as exc:
+        if getattr(exc, "rate_limited", False):
+            return {
+                "status": "SSRF_RATE_LIMITED",
+                "rate_limited": True,
+                "retry_after_seconds": int(getattr(exc, "retry_after_seconds", 60) or 60),
+                "proof_status": "NOT_PROVEN",
+            }
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
 
@@ -418,6 +425,12 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
             break
         outcome = _run_owned_ssrf_fixture(program, fetcher, redirector)
         requests += 8
+        if outcome and outcome.get("rate_limited") is True:
+            results.append({
+                "url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                "check": "RATE_LIMIT_GUARD", **outcome,
+            })
+            break
         if outcome is None:
             results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
                             "status": "SKIPPED_NO_OWNED_SSRF_CALLBACK",
@@ -438,6 +451,11 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     cycle_complete = next_offset >= len(fetchers)
     if cycle_complete:
         next_offset = 0
+    rate_limited = any(row.get("rate_limited") is True for row in results if isinstance(row, dict))
+    retry_after_seconds = max((
+        int(row.get("retry_after_seconds", 60) or 60)
+        for row in results if isinstance(row, dict) and row.get("rate_limited") is True
+    ), default=0)
     skipped = any(str(row.get("status") or "").upper().startswith(("SKIPPED", "SSRF_VALIDATOR_ERROR"))
                   for row in results)
     return {
@@ -446,7 +464,9 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         "candidate_fetchers": len(fetchers), "processed_fetchers": processed,
         "inventory_digest": inventory_digest, "start_offset": offset,
         "next_offset": next_offset, "cycle_complete": cycle_complete,
-        "coverage_complete": cycle_complete and not skipped,
+        "coverage_complete": cycle_complete and not skipped and not rate_limited,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
         "redirector_candidates": len(redirectors),
         "note": "Callback proof is required; redirects are not followed, out-of-scope assets are never contacted, and fixture results are not automatically reportable.",
     }
