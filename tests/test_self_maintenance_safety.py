@@ -62,6 +62,28 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                 with self.assertRaises(self_maintenance.MaintenanceError):
                     self_maintenance._assert_snapshot_unchanged(snapshot)
 
+    def test_validation_snapshot_rejects_file_mode_and_symlink_changes(self):
+        import tempfile
+        from pathlib import Path
+        import stat
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "hunter350" / "candidate.py"
+            target.parent.mkdir()
+            target.write_text("SAFE = True\n", encoding="utf-8")
+            with patch.object(self_maintenance, "ROOT", root):
+                snapshot = self_maintenance._snapshot_changed_files(["hunter350/candidate.py"])
+                target.chmod(0o755)
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance._assert_snapshot_unchanged(snapshot)
+                target.chmod(0o644)
+                target.unlink()
+                target.symlink_to(root / "alternate.py")
+                (root / "alternate.py").write_text("SAFE = True\n", encoding="utf-8")
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance._assert_snapshot_unchanged(snapshot)
+
     def test_validation_snapshot_accepts_unchanged_files(self):
         import tempfile
         from pathlib import Path
