@@ -32,6 +32,15 @@ class AccountAccessTests(unittest.TestCase):
             "Automated security testing is allowed."),
             "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
 
+    def test_owner_only_token_does_not_satisfy_two_account_idor(self):
+        names = account_access.credential_env_names("sample-program")
+        program = {"handle": "sample-program", "policy": "Automated testing is allowed."}
+        with patch.dict(os.environ, {names["owner"]: "owner-token"}, clear=False):
+            request = account_access.account_request_summary(
+                program, [{"class": "idor", "endpoint": "https://app.example/api/object"}])
+        self.assertTrue(request["needed"])
+        self.assertTrue(request["requires_two_accounts"])
+
     def test_account_request_only_for_authorization_classes_and_never_contains_tokens(self):
         program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
                    "policy": "Automated testing is allowed."}
