@@ -157,6 +157,23 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Ask for program-scoped credentials when authorization research needs them.
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
+        registration_result = {"status": "NOT_ATTEMPTED"}
+        if account_request.get("needed") and account_request.get("requires_two_accounts"):
+            try:
+                from .registration import provision_configured_program_accounts
+                registration_result = provision_configured_program_accounts(selected)
+                if registration_result.get("status") != "REGISTRATION_NOT_ENABLED":
+                    print(
+                        f"Target test-account provisioning @{handle}: "
+                        f"{registration_result.get('status')}; created={registration_result.get('created', 0)}.",
+                        flush=True,
+                    )
+            except Exception as registration_exc:
+                registration_result = {"status": "PROVISIONING_ERROR", "error_type": type(registration_exc).__name__}
+                print(f"Target test-account provisioning @{handle} stopped safely: {type(registration_exc).__name__}.", flush=True)
+            # Re-check the encrypted vault after provisioning; never infer readiness from an HTTP success alone.
+            account_request = account_request_summary(selected, tasks)
+            account_request["registration_status"] = registration_result.get("status")
         if not account_request.get("needed"):
             memory.complete_account_setup_request(handle)
         if account_request.get("needed") and memory.account_setup_request_due(handle):
