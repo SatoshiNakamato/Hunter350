@@ -951,13 +951,27 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if isinstance(result, dict)
     )
     surface_inventory_complete = all(
-        (observation.get("surface_manifest") or {}).get("surface_complete") is True
+        isinstance(observation.get("surface_manifest"), dict)
+        and (observation.get("surface_manifest") or {}).get("surface_complete") is True
+        and not bool((observation.get("surface_manifest") or {}).get("inventory_truncated"))
         for observation in scan_result.get("observations", [])
         if isinstance(observation, dict)
     )
+    surface_work_cycle_complete = all(
+        isinstance(observation.get("surface_manifest"), dict)
+        and (observation.get("surface_manifest") or {}).get("surface_cycle_complete") is True
+        for observation in scan_result.get("observations", [])
+        if isinstance(observation, dict)
+    )
+    adaptive_browser_complete = (
+        not adaptive_xss_urls
+        or adaptive_browser_result.get("coverage_complete") is True
+    )
     browser_inventory_complete = (
         (browser_result or {}).get("coverage_complete") is True
+        and not bool((browser_result or {}).get("page_inventory_truncated"))
         and not bool((browser_result or {}).get("browser_endpoint_inventory_truncated"))
+        and adaptive_browser_complete
     )
     candidate_classes = {
         str(row.get("class") or "").lower()
@@ -995,7 +1009,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         scope_page_traversed,
         ai_triage_complete,
         evidence_gate_complete,
-        surface_inventory_complete,
+        surface_work_cycle_complete,
         browser_inventory_complete,
         all_live_phase_pages_traversed,
         chain_execution.get("cycle_complete") is True,
@@ -1053,6 +1067,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "chain_research_complete": chain_research_complete,
         "live_validation_complete": live_validation_complete,
         "surface_inventory_complete": surface_inventory_complete,
+        "surface_work_cycle_complete": surface_work_cycle_complete,
         "browser_inventory_complete": browser_inventory_complete,
         "adaptive_browser_complete": adaptive_browser_complete,
         "candidate_class_count": len(candidate_classes),
