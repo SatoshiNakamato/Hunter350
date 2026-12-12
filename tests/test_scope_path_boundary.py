@@ -32,6 +32,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
             "https://example.com/app/../admin",
             "https://example.com/app/%2e%2e/admin",
             "https://example.com/app/%252e%252e/admin",
+            "https://example.com/app/%252525252e%252525252e/admin",
             "https://example.com/app/%2f..%2fadmin",
             "https://example.com/app/%5c..%5cadmin",
         )
