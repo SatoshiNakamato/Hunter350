@@ -1,0 +1,62 @@
+"""Regression tests for complete approved class fixture pagination."""
+import unittest
+from unittest.mock import patch
+
+from hunter350.approved_fixture_validators import (
+    SUPPORTED_FIXTURES, run_approved_fixture_validators,
+)
+
+
+class ApprovedFixturePaginationTests(unittest.TestCase):
+    def test_every_configured_class_is_attempted_across_pages(self):
+        ready = {
+            "configured": True,
+            "ready_classes": sorted(SUPPORTED_FIXTURES),
+            "blocked_classes": {},
+        }
+        row = {"url": "https://fixture.example/check", "fixture_id": "fixture",
+               "target_url": "https://example.com/api/resource",
+               "scope_reference": "scope-a"}
+        asset = object()
+
+        patches = [
+            patch("hunter350.approved_fixture_validators.fixture_readiness",
+                  return_value=ready),
+            patch("hunter350.approved_fixture_validators._fixture_map",
+                  return_value={"service_url": "https://fixture.example"}),
+            patch("hunter350.approved_fixture_validators.fetch_structured_scopes",
+                  return_value=[]),
+            patch("hunter350.approved_fixture_validators._auto_fixture_row",
+                  return_value=(row, asset, "")),
+            patch("hunter350.approved_fixture_validators._current_asset",
+                  return_value=(asset, "")),
+            patch("hunter350.approved_fixture_validators._request_fixture",
+                  return_value={"status": "FIXTURE_PROOF_CAPTURED",
+                                "proof_status": "EVIDENCE_CAPTURED"}),
+            patch("hunter350.approved_fixture_validators.time.sleep"),
+        ]
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            first = run_approved_fixture_validators(
+                {"handle": "sample-program"}, limit=10,
+            )
+            second = run_approved_fixture_validators(
+                {"handle": "sample-program"}, limit=10,
+                start_offset=first["next_offset"],
+                cursor_digest=first["inventory_digest"],
+            )
+            third = run_approved_fixture_validators(
+                {"handle": "sample-program"}, limit=10,
+                start_offset=second["next_offset"],
+                cursor_digest=second["inventory_digest"],
+            )
+
+        self.assertEqual(first["processed_classes"], 10)
+        self.assertFalse(first["coverage_complete"])
+        self.assertEqual(second["processed_classes"], 10)
+        self.assertFalse(second["coverage_complete"])
+        self.assertEqual(third["processed_classes"], len(SUPPORTED_FIXTURES) - 20)
+        self.assertTrue(third["coverage_complete"])
+
+
+if __name__ == "__main__":
+    unittest.main()
