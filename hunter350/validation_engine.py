@@ -201,7 +201,7 @@ def build_validation_queue(program: dict, scan_result: dict,
         "task_count": len(tasks),
         "task_inventory_complete": True,
         "note": "AI recommendations are hypotheses. Active validation is independently scope/policy gated; approved fixture profiles use only researcher-owned fixtures and never substitute for production proof.",
-        "class_coverage": coverage_catalog(),
+        "class_coverage": coverage_catalog(str(program.get("handle") or "")),
     }
 
 
