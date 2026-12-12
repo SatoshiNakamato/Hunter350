@@ -172,6 +172,22 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertFalse(node["interaction_allowed"])
         self.assertNotIn("endpoint", node)
 
+    def test_chain_graph_can_generate_more_than_four_semantic_steps(self):
+        from hunter350.chain_planner import build_chain_validation_queue
+
+        classes = [
+            "open_redirect", "oauth", "authentication",
+            "authorization", "idor", "privilege_escalation",
+        ]
+        tasks = [{
+            "id": f"step-{index}", "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/step-{index}",
+            "scope_reference": "scope-a", "class": kind,
+            "severity": "medium",
+        } for index, kind in enumerate(classes)]
+        result = build_chain_validation_queue(tasks, max_plans=250)
+        self.assertTrue(any(len(plan["components"]) >= 6 for plan in result["plans"]))
+
 
 if __name__ == "__main__":
     unittest.main()
