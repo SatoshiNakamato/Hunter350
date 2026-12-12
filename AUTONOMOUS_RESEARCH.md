@@ -4,7 +4,7 @@
 
 1. Discover public HackerOne programs with open submissions and bounty offers.
 2. Process eligible programs sequentially in the discovery list order; the discovery normalizer currently sorts by program name.
-3. Process up to five due programs per worker cycle by default (HUNTER350_MAX_PROGRAMS_PER_CYCLE, range 1–10). Completed or policy-skipped programs enter the 24-hour cooldown; transient failures receive exponential retry.
+3. Process up to five eligible programs per worker cycle by default (HUNTER350_MAX_PROGRAMS_PER_CYCLE, range 1–10). There is no blanket program cooldown: the fair queue prioritizes never-researched and oldest-researched programs. Transient failures record retry metadata, while each new attempt re-discovers current policy and structured scope.
 4. Re-fetch current structured scope and enforce submission/bounty eligibility plus asset-specific restrictions.
 5. Require explicit program-level automated-testing permission for active validation. Scanner-rate limits alone authorize reconnaissance only. An asset instruction can narrow, never broaden, program permission.
 6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
@@ -26,7 +26,7 @@ The worker can automatically perform:
 - Read-only GraphQL __typename queries; no mutations or broad introspection.
 - Researcher-owned synthetic authentication/authorization/API exposure checks when the global synthetic resource and account environment variables are configured.
 - One-shot SSRF callback validation when the researcher-owned public HTTPS callback and verifier environment variables are configured.
-- An end-to-end SSRF-through-in-scope-open-redirect chain when both in-scope components are discovered and the owned callback service is configured.
+- An end-to-end SSRF-through-in-scope-open-redirect chain when both in-scope components are discovered and the owned callback service is configured. It requires two independent unique callback-token matches before the evidence gate marks it reproducible.
 
 Recon inventories OpenAPI methods and HTML form methods. Generic GET canaries are not sent to known write-only routes; the GraphQL adapter is the exception and sends only its read-only query.
 
@@ -45,7 +45,7 @@ A public bounty program does not provide a universal sandbox or test account. Th
 - Deep SQL/NoSQL/command injection proof beyond inert canaries.
 - Arbitrary multi-class chains such as authorization+business logic or injection+privilege escalation.
 
-These are not marked as proven. The worker still runs supported component checks and stores hypotheses, but it does not invent accounts, file IDs, transaction values, test endpoints, or manual plans. The SSRF/open-redirect chain is the current executable end-to-end chain adapter. Other severity combinations remain hypotheses until a safe class-specific chain executor and combined-impact evidence exist.
+These are not marked as proven. The worker still runs supported component checks and stores hypotheses, but it does not invent accounts, file IDs, transaction values, test endpoints, or manual plans. The SSRF/open-redirect chain is the current executable end-to-end chain adapter. It uses two independently tokenized target requests and requires both callback events; the PoC includes both scoped components and explicit dependency evidence. Other severity combinations remain hypotheses until a safe class-specific chain executor and combined-impact evidence exist.
 
 ## Authorization and safety
 
@@ -65,8 +65,7 @@ Required repository/service variables:
 
 Optional queue controls:
 - HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10).
-- HUNTER350_PROGRAM_COOLDOWN_HOURS (default 24, range 1–168).
-- HUNTER350_WORKER_INTERVAL_SECONDS (default 3600, range 60–86400).
+- HUNTER350_WORKER_INTERVAL_SECONDS (default 60, range 60–86400).
 - HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_REQUEST_DELAY.
 - HUNTER350_BROWSER_ENABLED (default true) and HUNTER350_BROWSER_MAX_PAGES (default 2, max 2).
 
