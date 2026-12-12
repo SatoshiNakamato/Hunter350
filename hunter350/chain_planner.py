@@ -200,6 +200,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 "scope_reference": item["scope_reference"],
                 "class": item["class"],
                 "severity": item["severity"],
+                "declared_methods": list(item.get("declared_methods") or ["GET"]),
                 "parameter_names": (
                     [str(item.get("parameter"))[:80]] if item.get("parameter") else
                     [str(value)[:80] for value in item.get("query_parameter_names", [])
@@ -234,6 +235,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         "scope_reference": item["scope_reference"],
         "class": item["class"],
         "severity": item["severity"],
+        "declared_methods": list(item.get("declared_methods") or ["GET"]),
         "parameter_names": (
             [str(item.get("parameter"))[:80]] if item.get("parameter") else
             [str(value)[:80] for value in item.get("query_parameter_names", [])
