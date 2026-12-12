@@ -77,9 +77,6 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
     for row in endpoints:
         if not row or row["url"] in known:
             continue
-        if len(existing) >= MAX_ENDPOINTS:
-            manifest["browser_endpoint_inventory_truncated"] = True
-            continue
         existing.append(row)
         known.add(row["url"])
         added += 1
@@ -87,7 +84,8 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
     return added
 
 
-def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAGES) -> dict:
+def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAGES,
+                      *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
     policy = automation_policy_status(str(program.get("policy") or ""))
     if (program.get("research_eligible") is not True
@@ -112,22 +110,39 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                       and url_is_in_scope(seed, item)), None)
         if asset:
             eligible_pages.append((observation, seed, asset))
+    import hashlib
+    inventory_digest = hashlib.sha256("\\n".join(
+        str(row.get("scope_reference") or "") + "|" + str(row.get("url") or "")
+        for row in observations if isinstance(row, dict)
+    ).encode("utf-8")).hexdigest()
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
     page_limit = max(1, min(int(max_pages), MAX_PAGES))
-    page_inventory_truncated = len(eligible_pages) > page_limit
-    pages = eligible_pages[:page_limit]
+    if eligible_pages:
+        offset %= len(eligible_pages)
+    else:
+        offset = 0
+    pages = eligible_pages[offset:offset + page_limit]
     if not pages:
-        return {"status": "NO_ELIGIBLE_PAGES", "pages_rendered": 0, "endpoints_discovered": 0}
+        return {"status": "NO_ELIGIBLE_PAGES", "pages_rendered": 0,
+                "endpoints_discovered": 0, "coverage_complete": True,
+                "inventory_digest": inventory_digest, "next_offset": 0,
+                "candidate_pages": 0, "processed_pages": 0}
 
     try:
         from playwright.sync_api import sync_playwright
     except ImportError:
-        return {"status": "BROWSER_UNAVAILABLE", "pages_rendered": 0, "endpoints_discovered": 0}
+        return {"status": "BROWSER_UNAVAILABLE", "pages_rendered": 0, "endpoints_discovered": 0,
+                "coverage_complete": False, "inventory_digest": inventory_digest,
+                "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
 
     rendered = 0
     discovered = 0
     blocked_requests = 0
     allowed_requests = 0
     page_results = []
+    processed_pages = 0
     _HOST_CACHE.clear()
     pinned_hosts = {}
     for observation, seed, _asset in pages:
@@ -144,7 +159,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
              if (urlsplit(seed).hostname or "") in pinned_hosts]
     if not pages:
         return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
-                "pages_rendered": 0, "endpoints_discovered": 0}
+                "pages_rendered": 0, "endpoints_discovered": 0,
+                "coverage_complete": False, "inventory_digest": inventory_digest,
+                "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
     resolver_rules += ",EXCLUDE localhost"
@@ -553,21 +570,33 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     page.close()
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
+                    if page_results[-1].get("status") != "BROWSER_NAVIGATION_FAILED":
+                        processed_pages += 1
+                    else:
+                        break
             context.close()
             browser.close()
     except Exception as exc:
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
                 "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
-                "pages": page_results}
+                "pages": page_results, "coverage_complete": False,
+                "inventory_digest": inventory_digest, "next_offset": offset,
+                "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
+    next_offset = offset + processed_pages
+    cycle_complete = next_offset >= len(eligible_pages)
+    if cycle_complete:
+        next_offset = 0
     return {
         "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
         "pages_rendered": rendered, "endpoints_discovered": discovered,
-        "page_inventory_truncated": page_inventory_truncated,
-        "browser_endpoint_inventory_truncated": any(
-            bool(((observation.get("surface_manifest") or {}).get("browser_endpoint_inventory_truncated")))
-            for observation in observations if isinstance(observation, dict)
-        ),
+        "coverage_complete": cycle_complete and rendered == len(pages),
+        "inventory_digest": inventory_digest,
+        "next_offset": next_offset,
+        "candidate_pages": len(eligible_pages),
+        "processed_pages": processed_pages,
+        "page_inventory_truncated": not cycle_complete,
+        "browser_endpoint_inventory_truncated": False,
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
         "pages": page_results,
         "proof_adapters": ["isolated_browser_dom_canary"],
