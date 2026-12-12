@@ -283,12 +283,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 wildcard_cursors=memory.wildcard_cursors_for(handle),
                 wildcard_inventory=memory.wildcard_inventory_for(handle),
             )
-        if scan_result.get("rate_limited") is True:
-            memory.set_work_rate_limit(
-                handle, "surface_discovery",
-                int(scan_result.get("retry_after_seconds", 60) or 60),
-                "HTTP_SURFACE_RATE_LIMIT",
-            )
+        for surface_row in scan_result.get("observations", []):
+            if isinstance(surface_row, dict) and surface_row.get("rate_limited") is True:
+                memory.set_work_rate_limit(
+                    handle, "surface_discovery",
+                    int(surface_row.get("retry_after_seconds", 60) or 60),
+                    "HTTP_SURFACE_RATE_LIMIT",
+                    asset=str(surface_row.get("url") or ""),
+                    scope_reference=str(surface_row.get("scope_reference") or ""),
+                )
         coverage = scan_result.get("scope_coverage") or {}
         for scope_ref, cursor_row in (coverage.get("wildcard_cursor_updates") or {}).items():
             if isinstance(cursor_row, dict):
