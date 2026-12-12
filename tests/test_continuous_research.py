@@ -290,6 +290,25 @@ class ContinuousResearchTests(unittest.TestCase):
 
 
 
+
+    def test_program_rate_limit_gate_prevents_new_scope_requests(self):
+        from hunter350.autonomous import _research_program
+
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {
+                "handle": "sample-program", "name": "Sample",
+                "url": "https://hackerone.com/sample", "policy": "allowed",
+            }
+            memory.set_program_rate_limit("sample-program", 120, "HTTP_429")
+            with patch("hunter350.autonomous.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.autonomous.scan_program") as scan:
+                result = _research_program(memory, program, 1, 1, 1)
+            self.assertEqual(result["status"], "DEFERRED_SERVER_RATE_LIMIT")
+            self.assertEqual(result["target_requests"], 0)
+            scan.assert_not_called()
+
     def test_surface_cursor_persists_source_failure_recovery_state(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
