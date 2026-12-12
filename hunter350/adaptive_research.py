@@ -54,12 +54,14 @@ def rank_due_programs(programs: list[dict], memory_state: dict) -> list[dict]:
     def key(program: dict):
         handle = str(program.get("handle") or "")
         previous = known.get(handle, {}) if isinstance(known.get(handle), dict) else {}
-        checked = str(previous.get("last_checked") or "")
+        # Every attempt, including a policy skip, advances fairness. Fall back to
+        # last_checked for state created before last_attempted was introduced.
+        attempted = str(previous.get("last_attempted") or previous.get("last_checked") or "")
         try:
             failures = max(0, int(previous.get("failure_attempts", 0) or 0))
         except (TypeError, ValueError):
             failures = 0
-        return (bool(checked), checked, failures, handle.casefold())
+        return (bool(attempted), attempted, failures, handle.casefold())
 
     return sorted((row for row in programs if isinstance(row, dict)), key=key)
 
