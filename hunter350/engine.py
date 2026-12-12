@@ -201,12 +201,16 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "retry_after_seconds": discovery.get("retry_after_seconds", 0),
             }
             wildcard_cursor_updates[wildcard_key] = updated_cursor
-            known_hosts = set(
+            candidate_hosts = set(
                 str(host).strip().lower().rstrip(".")
                 for host in wildcard_inventory.get(wildcard_key, [])
                 if isinstance(host, str) and host.strip()
             )
-            known_hosts.update(discovery.get("hosts", []))
+            candidate_hosts.update(discovery.get("hosts", []))
+            known_hosts = {
+                hostname for hostname in candidate_hosts
+                if url_is_in_scope("https://" + hostname + "/", asset)
+            }
             wildcard_hosts_added[wildcard_key] = sorted(known_hosts)
             if discovery.get("page_complete") is not True:
                 unresolved_wildcards.append({
