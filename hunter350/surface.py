@@ -286,7 +286,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
 
     endpoints: dict[str, dict] = {}
     openapi_urls: list[str] = []
-    external_references: dict[tuple[str, str], dict] = []
+    external_references: dict[tuple[str, str], dict] = {}
     code_signals = []
 
     def add_external(raw: str, base: str, source: str):
