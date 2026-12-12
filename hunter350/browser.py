@@ -13,6 +13,7 @@ from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 from .surface import _hints
+from .registration import discover_browser_form_metadata
 
 MAX_PAGES = 2
 MAX_ENDPOINTS = 60
@@ -510,6 +511,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                           "proof_status": "NOT_PROVEN"}
                     page_xss_result = xss_result
                     assets = page_assets
+                    registration_candidates = discover_browser_form_metadata(seed, dom.get("forms", []))
                     for form in dom.get("forms", []):
                         item = _candidate(form.get("action", ""), "browser_form",
                                           form.get("method", "GET"), assets)
@@ -530,6 +532,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     page_results.append({
                         "url": seed, "status": status_code, "endpoints_added": count,
                         "xss_canary": page_xss_result,
+                        "registration_candidates": registration_candidates,
                         "network_requests_allowed": allowed_requests,
                         "xhr_fetch_requests": len(requests),
                         "console_error_count": len(console_errors),
