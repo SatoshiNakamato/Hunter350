@@ -1094,11 +1094,17 @@ def run_autonomous_hunt() -> int:
         and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1
     ))
     if not due:
-        memory.record_run("NO_AUTOMATION_ELIGIBLE_PROGRAMS", {
-            "discovered_programs": len(programs), "researchable_programs": 0,
+        waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
+        memory.record_run(waiting_status, {
+            "discovered_programs": len(programs),
+            "researchable_programs": len(researchable_programs),
+            "rate_limited_programs": len(rate_limited_handles),
             "target_requests": 0, "hackerone_submissions": 0,
         })
-        print("No currently eligible programs; no targets contacted.")
+        if rate_limited_handles:
+            print(f"{len(rate_limited_handles)} eligible program(s) are waiting for their server rate-limit window; no targets contacted.")
+        else:
+            print("No currently eligible programs; no targets contacted.")
         return 0
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
