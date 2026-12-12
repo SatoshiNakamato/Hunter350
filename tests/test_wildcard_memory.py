@@ -40,6 +40,26 @@ class WildcardMemoryTests(unittest.TestCase):
                 ["one.example.com", "two.example.com"],
             )
 
+    def test_retry_deadline_is_absolute_and_does_not_slide_on_worker_wake(self):
+        from datetime import datetime, timedelta, timezone
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            deadline = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+            first = memory.set_wildcard_cursor("program-a", "scope-ref", {
+                "after": "issuance-90", "status": "WAITING_RETRY",
+                "retry_after_seconds": 119, "retry_after_until": deadline,
+            })
+            second = memory.set_wildcard_cursor("program-a", "scope-ref", {
+                "after": "issuance-90", "status": "WAITING_RETRY",
+                "retry_after_seconds": 60, "retry_after_until": first["retry_after_until"],
+            })
+            self.assertEqual(second["retry_after_until"], first["retry_after_until"])
+            reloaded = ResearchMemory(str(Path(directory) / "research.json"))
+            self.assertEqual(
+                reloaded.wildcard_cursors_for("program-a")["scope-ref"]["retry_after_until"],
+                deadline,
+            )
+
     def test_invalid_legacy_wildcard_state_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
