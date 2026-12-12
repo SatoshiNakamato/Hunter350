@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hunter350 import account_access, autonomous_validation, validation_engine
+from hunter350 import account_access, autonomous_validation, validation_engine, engine
 from hunter350.research_memory import ResearchMemory
 
 
@@ -89,6 +89,14 @@ class PolicyGateTests(unittest.TestCase):
                           return_value="AUTOMATION_ALLOWED"):
             self.assertEqual(autonomous_validation._current_assets(
                 {"handle": "sample-program", "policy": "allowed", "research_eligible": True}), [asset])
+
+    def test_scan_program_blocks_closed_program_before_scope_fetch(self):
+        with patch.object(engine, "fetch_structured_scopes") as fetch:
+            result = engine.scan_program({"handle": "closed-program",
+                                          "policy": "Automated testing is allowed.",
+                                          "research_eligible": False})
+        self.assertEqual(result["status"], "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE")
+        fetch.assert_not_called()
 
     def test_task_binding_rechecks_asset_policy(self):
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
