@@ -65,7 +65,7 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
                                   *, phase: str, max_checks: int, delay: float) -> dict:
     """Run one bounded validator page and persist its exact continuation position."""
     handle = str(program.get("handle") or "")
-    if memory.program_rate_limited(handle):
+    if memory.work_rate_limited(handle, phase):
         return {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
             "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -82,8 +82,8 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             row.get("http_status") for row in outcome.get("results", [])
             if isinstance(row, dict) and row.get("status") == "RATE_LIMITED_STOP"
         ), 429)
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_" + str(rate_status),
         )
     digest = str(outcome.get("inventory_digest") or "")
@@ -102,7 +102,7 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
                                   *, max_checks: int, delay: float) -> dict:
     """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""
     handle = str(program.get("handle") or "")
-    if memory.program_rate_limited(handle):
+    if memory.work_rate_limited(handle, "ssrf_chain"):
         return {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
             "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -127,8 +127,8 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, "ssrf_chain", int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_SSRF_RATE_LIMIT",
         )
     digest = str(outcome.get("inventory_digest") or "")
@@ -153,8 +153,8 @@ def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, "approved_class_fixtures", int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_APPROVED_FIXTURE_RATE_LIMIT",
         )
     digest = str(outcome.get("inventory_digest") or "")
@@ -180,8 +180,8 @@ def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_" + str(next((
                 row.get("http_status") for row in outcome.get("pages", [])
                 if isinstance(row, dict) and row.get("status") == "BROWSER_RATE_LIMITED"
@@ -289,7 +289,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "observations": len(scan_result.get("observations", [])),
         })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
-        if memory.program_rate_limited(handle):
+        if memory.work_rate_limited(handle, "browser_recon"):
             browser_result = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                               "pages_rendered": 0, "endpoints_discovered": 0,
                               "coverage_complete": False, "cycle_complete": False}
@@ -303,9 +303,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                   "pages_rendered": 0, "endpoints_discovered": 0}
         if browser_result.get("rate_limited") is True:
-            memory.set_program_rate_limit(
-                handle, int(browser_result.get("retry_after_seconds", 60) or 60),
-                "HTTP_BROWSER_RATE_LIMIT",
+            memory.set_work_rate_limit(
+                handle, "browser_recon", int(browser_result.get("retry_after_seconds", 60) or 60),
+                "HTTP_BROWSER_RATE_LIMIT", 
             )
         memory.record_checkpoint(handle, "BROWSER_RECON_COMPLETED", {
             "status": str(browser_result.get("status") or "UNKNOWN"),
@@ -427,7 +427,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
                                "coverage_complete": True}
-        if memory.program_rate_limited(handle):
+        if memory.work_rate_limited(handle, "followup_validation"):
             followup_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                    "checks_run": 0, "results": [],
                                    "coverage_complete": False, "cycle_complete": False}
@@ -437,7 +437,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 max_checks=_bounded_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 30, 1, 100),
                 delay=delay,
             )
-        if memory.program_rate_limited(handle):
+        if memory.work_rate_limited(handle, "live_validation"):
             live_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                "checks_run": 0, "results": [],
                                "coverage_complete": False, "cycle_complete": False}
@@ -447,7 +447,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
                 delay=delay,
             )
-        if memory.program_rate_limited(handle):
+        if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],
                                      "coverage_complete": False, "cycle_complete": False}
@@ -576,7 +576,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "allowed_requests": 0, "blocked_requests": 0,
             "coverage_complete": True, "cycle_complete": True,
         }
-        if (adaptive_xss_urls and not memory.program_rate_limited(handle)
+        if (adaptive_xss_urls and not memory.work_rate_limited(handle, "adaptive_browser_recon")
                 and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
             adaptive_browser_observations = []
             for observation in research_inventory.get("observations", []):
@@ -606,8 +606,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         "allowed_requests": 0, "blocked_requests": 0,
                     }
                 if adaptive_browser_result.get("rate_limited") is True:
-                    memory.set_program_rate_limit(
-                        handle, int(adaptive_browser_result.get("retry_after_seconds", 60) or 60),
+                    memory.set_work_rate_limit(
+                        handle, "adaptive_browser_recon", int(adaptive_browser_result.get("retry_after_seconds", 60) or 60),
                         "HTTP_BROWSER_RATE_LIMIT",
                     )
                 for page_result in adaptive_browser_result.get("pages", []):
@@ -660,7 +660,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "status": "NO_UNCHECKED_ADAPTIVE_ENDPOINTS", "checks_run": 0, "results": [],
             "coverage_complete": True,
         }
-        if adaptive_urls and memory.program_rate_limited(handle):
+        if adaptive_urls and memory.work_rate_limited(handle, "adaptive_validation"): 
             adaptive_validation = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
                 "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -723,7 +723,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
-        if memory.program_rate_limited(handle):
+        if memory.work_rate_limited(handle, "approved_class_fixtures"):
             approved_fixture_validation = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
                 "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -910,7 +910,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         component_cursor.get("cycle_complete") is True
         and str(component_cursor.get("inventory_digest") or "") == component_digest
     )
-    if memory.program_rate_limited(handle):
+    if memory.work_rate_limited(handle, "chain_components"):
         chain_execution = {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
             "components_revalidated": 0,
@@ -949,8 +949,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
         )
     if chain_execution.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(chain_execution.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, "chain_components", int(chain_execution.get("retry_after_seconds", 60) or 60),
             "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
         )
     memory.set_work_cursor(
@@ -979,7 +979,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     memory.record_component_proofs(handle, chain_execution.get("results", []))
     persisted_component_proofs = memory.component_proofs_for(handle)
     edge_cursor = memory.work_cursor_for(handle, "chain_edge_fixtures")
-    if memory.program_rate_limited(handle):
+    if memory.work_rate_limited(handle, "chain_edge_fixtures"):
         chain_edge_fixture_validation = {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
             "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -998,8 +998,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
         )
     if chain_edge_fixture_validation.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(chain_edge_fixture_validation.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, "chain_edge_fixtures", int(chain_edge_fixture_validation.get("retry_after_seconds", 60) or 60),
             "HTTP_CHAIN_EDGE_FIXTURE_RATE_LIMIT",
         )
     edge_digest = str(chain_edge_fixture_validation.get("inventory_digest") or "")

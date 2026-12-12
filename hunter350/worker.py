@@ -17,12 +17,12 @@ from .browser import browser_runtime_healthcheck
 
 
 def _interval_seconds() -> int:
-    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "60")
+    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "1")
     try:
         value = int(raw)
     except (TypeError, ValueError) as exc:
         raise ValueError("HUNTER350_WORKER_INTERVAL_SECONDS must be an integer.") from exc
-    return max(60, min(value, 86400))
+    return max(1, min(value, 86400))
 
 
 def _quota_backoff(previous: int) -> int:
@@ -143,7 +143,7 @@ def run_worker(
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
 ) -> int:
     """Run continuously; quota exhaustion pauses work and retries, not exits."""
-    interval = _interval_seconds() if interval_seconds is None else max(60, min(int(interval_seconds), 86400))
+    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 86400))
     stop = threading.Event()
     quota_delay = 0
 
@@ -182,12 +182,15 @@ def run_worker(
             if max_cycles is not None and cycles >= max_cycles:
                 break
             if quota_limited:
-                quota_delay = _quota_backoff(quota_delay)
-                wait_for = quota_delay
-                print(f"Provider/API quota appears exhausted; worker remains alive and retries in {wait_for}s.", flush=True)
+                # Provider quota exhaustion must not pause unrelated research for an hour.
+                # Keep pending AI tasks and let the scheduler continue other eligible work.
+                quota_delay = 0
+                wait_for = 1
+                print("Provider/API quota exhausted; retaining pending AI work and continuing eligible research.", flush=True)
             else:
                 quota_delay = 0
                 wait_for = interval
+            # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
     finally:
         for sig, handler in previous.items():
