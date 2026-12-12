@@ -2,7 +2,7 @@
 import os
 import unittest
 from types import SimpleNamespace
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from hunter350 import self_maintenance
 
@@ -65,7 +65,7 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                     }]
                 }).encode()
 
-        opener = unittest.mock.Mock()
+        opener = Mock()
         opener.open.return_value = Response()
         with patch("hunter350.self_maintenance.safe_https_opener", return_value=opener) as safe_opener:
             result = self_maintenance._ask_gemini("private-api-key", "safe context")
