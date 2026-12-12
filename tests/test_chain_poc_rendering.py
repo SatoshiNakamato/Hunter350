@@ -51,17 +51,17 @@ class ChainPoCRenderingTests(unittest.TestCase):
     def test_proven_chain_report_contains_both_components_and_dependency_artifact(self):
         report = render_poc_report(self._package(), self.result)
         self.assertIn("Chained impact and dependency proof", report)
-        self.assertIn("Dependency demonstrated: Yes", report)
-        self.assertIn("Combined impact reproduced: Yes", report)
+        self.assertIn("**Dependency demonstrated:** Yes", report)
+        self.assertIn("**Combined impact reproduced:** Yes", report)
         self.assertIn("scope-fetcher", report)
         self.assertIn("scope-redirect", report)
         self.assertIn("Two independent tokens matched", report)
 
     def test_unproven_chain_is_never_rendered_as_proven(self):
         report = render_poc_report(self._package(proven=False), self.result)
-        self.assertIn("Edge status: NOT_PROVEN", report)
-        self.assertIn("Dependency demonstrated: No", report)
-        self.assertIn("Combined impact reproduced: No", report)
+        self.assertIn("**Edge status:** NOT_PROVEN", report)
+        self.assertIn("**Dependency demonstrated:** No", report)
+        self.assertIn("**Combined impact reproduced:** No", report)
 
 
 if __name__ == "__main__":
