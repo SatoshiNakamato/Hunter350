@@ -56,8 +56,9 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
             })
     seen, unique = set(), []
     for row in rows:
-        if row["url"] and row["url"] not in seen:
-            seen.add(row["url"]); unique.append(row)
+        key = (row["url"], row["scope_reference"])
+        if row["url"] and key not in seen:
+            seen.add(key); unique.append(row)
     return unique
 
 
@@ -149,21 +150,30 @@ def _call_groq(prompt: str, key: str, model: str) -> str:
 def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
         return []
-    allowed_urls = {row["url"] for row in endpoints}
+    allowed_bindings = {(row["url"], row["scope_reference"]) for row in endpoints}
+    scopes_by_url: dict[str, set[str]] = {}
+    for endpoint, scope_ref in allowed_bindings:
+        scopes_by_url.setdefault(endpoint, set()).add(scope_ref)
     clean = []
     for item in parsed["recommendations"][:MAX_RECOMMENDATIONS]:
         if not isinstance(item, dict): continue
         url = str(item.get("endpoint") or "")
+        scope_ref = str(item.get("scope_reference") or "")
+        if not scope_ref and len(scopes_by_url.get(url, set())) == 1:
+            scope_ref = next(iter(scopes_by_url[url]))
+        if (url, scope_ref) not in allowed_bindings:
+            continue
         priority = str(item.get("priority") or "IGNORE").upper()
         kind = str(item.get("class") or "unknown").lower()
         confidence = str(item.get("confidence") or "low").lower()
-        if url not in allowed_urls or priority not in ALLOWED_PRIORITIES or kind not in ALLOWED_CLASSES: continue
+        if priority not in ALLOWED_PRIORITIES or kind not in ALLOWED_CLASSES: continue
         if confidence not in {"low", "medium", "high"}: confidence = "low"
         severity = str(item.get("severity") or "unrated").strip().lower()
         if severity not in {"low", "medium", "high", "critical"}: severity = "unrated"
         steps, evidence, tests = item.get("validation_steps", []), item.get("evidence_needed", []), item.get("regression_tests", [])
         clean.append({
-            "endpoint": url, "priority": priority, "class": kind, "confidence": confidence, "severity": severity,
+            "endpoint": url, "scope_reference": scope_ref,
+            "priority": priority, "class": kind, "confidence": confidence, "severity": severity,
             "rationale": str(item.get("rationale") or "")[:700],
             "root_cause_hypothesis": str(item.get("root_cause_hypothesis") or "")[:1200],
             "impact_hypothesis": str(item.get("impact_hypothesis") or "")[:1200],
