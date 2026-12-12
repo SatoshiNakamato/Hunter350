@@ -132,27 +132,31 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
 
     def test_blocks_until_program_opt_in_enabled(self):
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("H350_REG_SAMPLE_PROGRAM_ENABLED", None)
+            os.environ.pop("H350_REG_${SAMPLE_PREFIX}_ENABLED", None)
             with self.assertRaises(RegistrationBlocked):
                 self._call()
 
     def test_blocks_missing_or_invalid_field_map(self):
-        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
-               "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
-               "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": "not-json"}
+        env = {"H350_REG_${SAMPLE_PREFIX}_ENABLED": "true",
+               "H350_REG_${SAMPLE_PREFIX}_A_CONFIRMED": "true",
+               "H350_REG_${SAMPLE_PREFIX}_A_FIELDS_JSON": "not-json"}
         with patch.dict(os.environ, env, clear=False):
             with self.assertRaises(RegistrationBlocked):
                 self._call()
 
+    def test_registration_env_prefix_is_collision_resistant(self):
+        self.assertNotEqual(_program_env_handle("foo-bar"), _program_env_handle("foo_bar"))
+        self.assertEqual(_program_env_handle("foo-bar"), _program_env_handle("foo-bar"))
+
     def test_field_map_only_accepts_secret_env_references_or_generated_password(self):
-        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
-               "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
-               "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
-               "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
+        env = {"H350_REG_${SAMPLE_PREFIX}_ENABLED": "true",
+               "H350_REG_${SAMPLE_PREFIX}_A_CONFIRMED": "true",
+               "H350_REG_${SAMPLE_PREFIX}_B_CONFIRMED": "true",
+               "H350_REG_${SAMPLE_PREFIX}_A_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_${SAMPLE_PREFIX}_A_EMAIL",
                                                                        "nickname": "literal-value"}),
-               "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL"}),
-               "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "a@example.com",
-               "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "b@example.com"}
+               "H350_REG_${SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_${SAMPLE_PREFIX}_B_EMAIL"}),
+               "H350_REG_${SAMPLE_PREFIX}_A_EMAIL": "a@example.com",
+               "H350_REG_${SAMPLE_PREFIX}_B_EMAIL": "b@example.com"}
         with patch.dict(os.environ, env, clear=False):
             with self.assertRaises(RegistrationBlocked):
                 self._call()
@@ -166,19 +170,19 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                 def __exit__(self, *args): return False
                 def read(self, size): return json.dumps(response).encode()
             opener.return_value.open.return_value = FakeResponse()
-            env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
-                   "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
-                   "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
-                   "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({
-                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
-                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}),
-                   "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({
-                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL",
-                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}),
-                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+a@example.com",
-                   "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "researcher+b@example.com",
-                   "H350_REG_SAMPLE_PROGRAM_A_PASSWORD": "test-password-a",
-                   "H350_REG_SAMPLE_PROGRAM_B_PASSWORD": "test-password-b"}
+            env = {"H350_REG_${SAMPLE_PREFIX}_ENABLED": "true",
+                   "H350_REG_${SAMPLE_PREFIX}_A_CONFIRMED": "true",
+                   "H350_REG_${SAMPLE_PREFIX}_B_CONFIRMED": "true",
+                   "H350_REG_${SAMPLE_PREFIX}_A_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_${SAMPLE_PREFIX}_A_EMAIL",
+                       "password": "$ENV:H350_REG_${SAMPLE_PREFIX}_A_PASSWORD"}),
+                   "H350_REG_${SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_${SAMPLE_PREFIX}_B_EMAIL",
+                       "password": "$ENV:H350_REG_${SAMPLE_PREFIX}_B_PASSWORD"}),
+                   "H350_REG_${SAMPLE_PREFIX}_A_EMAIL": "researcher+a@example.com",
+                   "H350_REG_${SAMPLE_PREFIX}_B_EMAIL": "researcher+b@example.com",
+                   "H350_REG_${SAMPLE_PREFIX}_A_PASSWORD": "test-password-a",
+                   "H350_REG_${SAMPLE_PREFIX}_B_PASSWORD": "test-password-b"}
             with patch.dict(os.environ, env, clear=False):
                 result = self._call()
         self.assertEqual(result.status, "CREATED_EPHEMERAL")
@@ -195,19 +199,19 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                 def __exit__(self, *args): return False
                 def read(self, size): return json.dumps(response).encode()
             opener.return_value.open.return_value = FakeResponse()
-            env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
-                   "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
-                   "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
-                   "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({
-                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
-                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}),
-                   "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({
-                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL",
-                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}),
-                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+a@example.com",
-                   "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "researcher+b@example.com",
-                   "H350_REG_SAMPLE_PROGRAM_A_PASSWORD": "test-password-a",
-                   "H350_REG_SAMPLE_PROGRAM_B_PASSWORD": "test-password-b"}
+            env = {"H350_REG_${SAMPLE_PREFIX}_ENABLED": "true",
+                   "H350_REG_${SAMPLE_PREFIX}_A_CONFIRMED": "true",
+                   "H350_REG_${SAMPLE_PREFIX}_B_CONFIRMED": "true",
+                   "H350_REG_${SAMPLE_PREFIX}_A_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_${SAMPLE_PREFIX}_A_EMAIL",
+                       "password": "$ENV:H350_REG_${SAMPLE_PREFIX}_A_PASSWORD"}),
+                   "H350_REG_${SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_${SAMPLE_PREFIX}_B_EMAIL",
+                       "password": "$ENV:H350_REG_${SAMPLE_PREFIX}_B_PASSWORD"}),
+                   "H350_REG_${SAMPLE_PREFIX}_A_EMAIL": "researcher+a@example.com",
+                   "H350_REG_${SAMPLE_PREFIX}_B_EMAIL": "researcher+b@example.com",
+                   "H350_REG_${SAMPLE_PREFIX}_A_PASSWORD": "test-password-a",
+                   "H350_REG_${SAMPLE_PREFIX}_B_PASSWORD": "test-password-b"}
             with patch.dict(os.environ, env, clear=False):
                 result = self._call()
         self.assertEqual(result.status, "VERIFICATION_REQUIRED")
