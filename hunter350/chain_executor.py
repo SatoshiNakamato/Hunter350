@@ -157,6 +157,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                     "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                     "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
                     "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
+                    "DEFERRED_ORIGIN_ASSET_RATE_LIMIT",
                 }
                 retryable_incomplete = (
                     not terminal_skip
