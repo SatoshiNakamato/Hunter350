@@ -33,16 +33,10 @@ class LiveChainEdgeProofTests(unittest.TestCase):
             "components": [
                 {"endpoint": "https://app.example.test/fetch", "class": "ssrf",
                  "scope_reference": "scope-a"},
-                {"endpoint": "https://app.example.test/redirect", "class": "open_redirect",
+                {"endpoint": "https://app.example.test/redirect", "class": "xss",
                  "scope_reference": "scope-b"},
             ],
         }]
-        # The second component uses the currently registered XSS adapter only
-        # as a stand-in class proof for registry isolation tests; edge class is
-        # set to xss below when that adapter is used.
-        target_class = "xss" if source_adapter == "isolated_browser_dom_canary.v1" else "ssrf"
-        if target_class == "xss":
-            plans[0]["components"][1]["class"] = "xss"
         observations = [{
             "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": source_adapter,
             "scope_reference": source_scope, "target_url": "https://app.example.test/fetch",
