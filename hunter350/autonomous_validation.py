@@ -111,16 +111,16 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
         for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", []):
             url = str(endpoint.get("url") or "")
             parsed = urlsplit(url)
+            binding = (url, scope_ref)
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                    or parsed.query or parsed.fragment or url in seen):
+                    or parsed.query or parsed.fragment or binding in seen):
                 continue
-            # OpenAPI can identify write-only routes. Never send generic GET
-            # canaries to endpoints whose declared methods exclude read methods.
+            # Only declared read methods are eligible for generic live probes.
+            # Write-only and unknown-method OpenAPI routes remain incomplete.
             methods = endpoint.get("declared_methods")
-            if isinstance(methods, list) and methods:
+            if isinstance(methods, list):
                 normalized_methods = {str(method).upper() for method in methods}
-                graphql_read_only = "graphql" in parsed.path.lower() or parsed.path.lower().endswith("/gql")
-                if not normalized_methods.intersection({"GET", "HEAD"}) and not graphql_read_only:
+                if not normalized_methods.intersection({"GET", "HEAD"}):
                     continue
             asset = next((a for a in assets if a.scope_reference == scope_ref
                           and url_is_in_scope(url, a)), None)
@@ -128,8 +128,13 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                 continue
             params = endpoint.get("query_parameter_names", [])
             params = [str(p).strip()[:80] for p in params if str(p).strip()] if isinstance(params, list) else []
+            declared_methods = endpoint.get("declared_methods")
             rows.append({"url": url, "scope_reference": scope_ref, "asset": asset,
                          "query_parameter_names": sorted(set(params))[:20],
+                         "declared_methods": (
+                             sorted({str(method).upper() for method in declared_methods})
+                             if isinstance(declared_methods, list) else ["GET"]
+                         ),
                          "class_hints": endpoint.get("class_hints", [])})
             seen.add(binding)
             if len(rows) >= limit:
