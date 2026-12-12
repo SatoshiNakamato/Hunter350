@@ -322,10 +322,6 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 "coverage_complete": False, "cycle_complete": False}
     callback = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
     verifier = os.getenv("H350_SSRF_VERIFIER_URL_TEMPLATE", "").strip()
-    if not callback or not verifier:
-        return {"status": "SKIPPED_NO_OWNED_SSRF_CALLBACK", "checks_run": 0,
-                "results": [], "coverage_complete": False, "cycle_complete": True,
-                "candidate_fetchers": 0, "next_offset": 0}
 
     try:
         assets = _current_assets(program)
@@ -370,6 +366,12 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                         for row in redirectors],
         "callback_config_digest": hashlib.sha256((callback + "|" + verifier).encode()).hexdigest(),
     }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if not callback or not verifier:
+        return {"status": "SKIPPED_NO_OWNED_SSRF_CALLBACK", "checks_run": 0,
+                "results": [], "coverage_complete": False, "cycle_complete": True,
+                "candidate_fetchers": len(fetchers), "processed_fetchers": 0,
+                "inventory_digest": inventory_digest, "next_offset": 0,
+                "redirector_candidates": len(redirectors)}
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
