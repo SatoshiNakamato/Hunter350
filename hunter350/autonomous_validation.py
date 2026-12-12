@@ -83,9 +83,10 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
                     for k in ("Allow", "Location", "Content-Type", "Content-Disposition",
                               "Cache-Control", "Vary", "Age", "X-Cache", "X-Cache-Hits",
                               "X-Frame-Options", "Content-Security-Policy",
-                              "Strict-Transport-Security", "Access-Control-Allow-Origin",
+                              "Strict-Transport-Security", "Server", "X-Powered-By", "X-Generator", "Via", "Content-Type", "Access-Control-Allow-Origin",
                               "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods")
                     if response_headers.get(k)},
+        "has_set_cookie": bool(response_headers.get("Set-Cookie")),
         "body": payload.decode("utf-8", errors="replace"),
         "body_bytes": len(payload),
         "body_truncated": truncated,
@@ -327,6 +328,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "cache_indicator": headers.get("X-Cache") or headers.get("X-Cache-Hits"),
                 "frame_protection_observed": bool(frame_policy or "frame-ancestors" in csp.lower()),
                 "content_disposition_observed": bool(disposition),
+                "response_headers": {k: headers.get(k) for k in ("Server", "X-Powered-By", "X-Generator", "Via", "Content-Type") if headers.get(k)},
+                "has_set_cookie": bool(head.get("has_set_cookie")),
                 "signals": passive_signals,
                 "response_body_collected": False,
                 "proof_status": "NOT_PROVEN",
@@ -521,6 +524,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     requests += 8
                     results.append({"url": fetcher["url"], "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
 
+    from .application_intelligence import enrich_results
+    results = enrich_results(results)
     return {
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
         "checks_run": requests, "results": results[:request_limit],
