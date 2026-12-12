@@ -211,6 +211,19 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         endpoint_offset = max(0, int(cursor.get("endpoint_offset", 0) or 0))
     except (TypeError, ValueError):
         script_offset = openapi_offset = endpoint_offset = 0
+    source_failures = (
+        dict(cursor.get("source_failures", {}))
+        if isinstance(cursor.get("source_failures"), dict) else {}
+    )
+
+    def _source_failure_key(kind: str, url: str) -> str:
+        return hashlib.sha256((kind + "|" + url).encode("utf-8")).hexdigest()
+
+    def _mark_source_failure(kind: str, url: str) -> None:
+        key = _source_failure_key(kind, url)
+        previous = source_failures.get(key, {})
+        attempts = int(previous.get("attempts", 0) or 0) + 1 if isinstance(previous, dict) else 1
+        source_failures[key] = {"kind": kind, "attempts": attempts}
 
     status, html, content_type = _fetch_text(seed_url, timeout)
     requests_made = 1
@@ -228,6 +241,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     source_fetch_failures = []
     if source_fetch_failed:
         source_fetch_failures.append({"source": "seed_html", "status": status})
+        if not rate_limited:
+            _mark_source_failure("seed_html", seed_url)
+    else:
+        source_failures.pop(_source_failure_key("seed_html", seed_url), None)
     parser = _HTMLReferences()
     if html and "html" in content_type:
         parser.feed(html)
@@ -256,6 +273,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     ).hexdigest()
     if cursor_row.get("inventory_digest") and str(cursor_row.get("inventory_digest")) != inventory_digest:
         script_offset = openapi_offset = endpoint_offset = 0
+        source_failures = {}
     script_cap = max(1, min(int(max_scripts), MAX_SCRIPT_FETCHES))
     script_page = scripts[script_offset:script_offset + script_cap]
     script_page_end = script_offset + len(script_page)
