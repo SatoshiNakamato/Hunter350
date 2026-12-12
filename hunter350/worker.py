@@ -18,6 +18,18 @@ from .browser import browser_runtime_healthcheck
 from .alerts import smtp_healthcheck
 
 
+def _heartbeat_loop(stop_event: threading.Event) -> None:
+    """Refresh a persistent worker heartbeat until shutdown; never kill the worker on I/O errors."""
+    heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    while not stop_event.is_set():
+        try:
+            heartbeat.parent.mkdir(parents=True, exist_ok=True)
+            heartbeat.touch()
+        except OSError as exc:
+            print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+        stop_event.wait(30)
+
+
 def _interval_seconds() -> int:
     """Use a fixed one-second cooperative yield; deployment env cannot add long idle gaps.
 
