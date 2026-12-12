@@ -576,11 +576,22 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         for result in (followup_validation, live_validation, adaptive_validation)
         if isinstance(result, dict)
     )
+    surface_inventory_complete = all(
+        not bool((observation.get("surface_manifest") or {}).get("inventory_truncated"))
+        for observation in scan_result.get("observations", [])
+        if isinstance(observation, dict)
+    )
+    browser_inventory_complete = (
+        str((browser_result or {}).get("status") or "").upper() == "COMPLETED"
+        and not bool((browser_result or {}).get("page_inventory_truncated"))
+        and not bool((browser_result or {}).get("browser_endpoint_inventory_truncated"))
+    )
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
             and evidence_gate_complete and chain_research_complete
-            and live_validation_complete
+            and live_validation_complete and surface_inventory_complete
+            and browser_inventory_complete
         ) else "IN_SCOPE_COVERAGE_INCOMPLETE"
     )
     research_disposition = (
@@ -610,6 +621,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_triage_complete": ai_triage_complete,
         "chain_research_complete": chain_research_complete,
         "live_validation_complete": live_validation_complete,
+        "surface_inventory_complete": surface_inventory_complete,
+        "browser_inventory_complete": browser_inventory_complete,
         "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
