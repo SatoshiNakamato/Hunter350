@@ -29,6 +29,8 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
             self.assertIn(kind, contracts, kind)
         self.assertTrue(set(CLASS_REQUIREMENTS).issubset(AUTOMATED_ADAPTERS))
         self.assertTrue(set(CLASS_SPECS).issubset(AUTOMATED_ADAPTERS))
+        for kind, spec in CLASS_SPECS.items():
+            self.assertTrue(set(spec.evidence).issubset(set(contracts[kind])), kind)
 
 
 if __name__ == "__main__":
