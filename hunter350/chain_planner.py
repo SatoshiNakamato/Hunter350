@@ -8,7 +8,6 @@ from __future__ import annotations
 from itertools import combinations
 from urllib.parse import urlsplit
 
-MAX_CHAIN_DEPTH = 4
 MAX_CHAIN_PLANS = 250
 
 
@@ -180,40 +179,6 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
             (item["program"], item["scope_reference"], item["endpoint"])
             for item in group
         )
-
-    # Component-only rows preserve every candidate independently of the
-    # paginated combination frontier. They are never treated as chain proof.
-    for item in candidates:
-        key = (item["program"], item["scope_reference"], item["endpoint"])
-        if key in represented:
-            continue
-        plans.append({
-            "id": "component-" + hashlib.sha256("|".join(key).encode()).hexdigest()[:16],
-            "program": item["program"],
-            "scope_references": [item["scope_reference"]],
-            "component_task_ids": [str(item.get("id") or "")],
-            "component_classes": [item["class"]],
-            "component_severities": [item["severity"]],
-            "components": [{
-                "task_id": str(item.get("id") or ""),
-                "endpoint": item["endpoint"],
-                "scope_reference": item["scope_reference"],
-                "class": item["class"],
-                "severity": item["severity"],
-                "parameter_names": (
-                    [str(item.get("parameter"))[:80]] if item.get("parameter") else
-                    [str(value)[:80] for value in item.get("query_parameter_names", [])
-                     if str(value).strip()][:10]
-                ),
-            }],
-            "endpoints": [item["endpoint"]],
-            "contextual_dependencies": context_by_scope.get(
-                item["program"] + "::" + item["scope_reference"], []
-            ),
-            "status": "COMPONENT_REVALIDATION_ONLY",
-            "proof_status": "NOT_PROVEN",
-        })
-        represented.add(key)
 
     component_inventory = [{
         "program": item["program"],
