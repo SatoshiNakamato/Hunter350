@@ -243,6 +243,7 @@ def run_ssrf_plan(path: str) -> int:
             "unique_callback_observed": verified,
             "combined_impact_reproduced": bool(verified and redirector_template),
             "callback_event_count": int(events_seen),
+            "independent_token_matches": len(verified_tokens),
             "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "redirector_scope_reference": str(plan.get("redirector_scope_reference") or ""),
             "redirector_dependency_verified": bool(verified and redirector_template),
