@@ -74,9 +74,9 @@ The REST adapter is a library capability, not a universal auto-signup switch. A 
 3. Researcher consent and multiple-account authorization are true.
 4. Program-specific `H350_REG_<HANDLE>_ENABLED=true`.
 5. Per-account `H350_REG_<HANDLE>_<A|B>_CONFIRMED=true`.
-6. `H350_REG_<HANDLE>_<A|B>_FIELDS_JSON` is a JSON mapping of target field names to either `$GENERATE_PASSWORD` or `$ENV:H350_REG_...` secret references.
+6. `H350_REG_<HANDLE>_<A|B>_FIELDS_JSON` is a JSON mapping of target field names to either `$ENV:H350_REG_...` secret references. Both Account A and B must have confirmed, distinct email/username/phone identities and configured password secrets.
 7. The configured endpoint is HTTPS and confirmed in current eligible structured scope.
 
-The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Generated passwords and returned access tokens are kept in process memory only and are not written to research state, logs, or email.
+The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Configured passwords are read only from runtime secrets; returned access tokens are kept in process memory only and are not written to research state, logs, or email.
 
 **Important limitation:** automatic provisioning is not yet wired into the autonomous worker's validation lifecycle. The current integration discovers and records registration candidates; it does not create accounts automatically during normal worker cycles. The REST adapter can be invoked only by an explicitly authorized caller. Before enabling unattended provisioning, Hunter350 still needs encrypted credential-vault integration, duplicate-account/idempotency tracking, and a target-specific authentication handoff into live validators. This prevents creating accounts whose credentials cannot safely be retained or used.
