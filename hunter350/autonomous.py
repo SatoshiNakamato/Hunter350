@@ -273,7 +273,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"Scope pagination @{handle}: page={coverage.get('page_start', 0)}:"
             f"{coverage.get('page_end_exclusive', 0)}/"
             f"{coverage.get('total_eligible_targets', 0)} eligible targets; "
-            f"cycle_complete={coverage.get('cycle_complete', False)}.",
+            f"cycle_complete={coverage.get('cycle_complete', False)}; "
+            f"wildcard_ct_caught_up={coverage.get('wildcard_discovery_complete', True)}; "
+            f"wildcard_coverage={coverage.get('wildcard_coverage_status', 'NOT_APPLICABLE')}.",
             flush=True,
         )
         memory.record_checkpoint(handle, "SURFACE_DISCOVERED", {
