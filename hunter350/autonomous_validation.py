@@ -512,7 +512,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "reportable_findings": 0, "coverage_complete": False,
                 "candidate_endpoints": inventory_endpoint_count,
                 "processed_endpoints": 0, "deferred_endpoints": inventory_endpoint_count,
-                "next_offset": 0, "inventory_digest": "", "cycle_complete": False}
+                "next_offset": 0, "inventory_digest": "",
+                "cycle_complete": complete_empty_inventory or inventory_endpoint_count > 0}
 
     inventory_digest = hashlib.sha256("\\n".join(
         str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
