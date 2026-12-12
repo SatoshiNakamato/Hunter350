@@ -10,6 +10,7 @@ from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
 from .reporting import redact
 from .poc_report import render_poc_report
+from .live_proof_registry import trusted_live_adapter
 
 class EvidencePackageError(ValueError):
     pass
@@ -162,7 +163,6 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
     seen = set()
     # Researcher-owned approved fixtures are deliberately not report sources.
     # Only adapters that can capture production-target evidence are trusted here.
-    trusted_adapters = {"isolated_browser_dom_canary.v1", "owned_callback_ssrf.v1"}
     for row in results or []:
         if not isinstance(row, dict):
             continue
@@ -177,7 +177,21 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             pending += 1
             continue
         adapter = str(row.get("proof_adapter") or "")
-        if adapter not in trusted_adapters or str(package.get("proof_adapter") or "") != adapter:
+        if str(package.get("proof_adapter") or "") != adapter:
+            pending += 1
+            continue
+        vulnerability_class = str(
+            package.get("vulnerability_class") or package.get("class")
+            or package.get("validator") or ""
+        ).strip().lower()
+        aliases = {
+            "server_side_request_forgery": "ssrf",
+            "cross_site_scripting": "xss",
+            "isolated_browser_dom_canary": "xss",
+            "owned_callback_ssrf": "ssrf",
+        }
+        vulnerability_class = aliases.get(vulnerability_class, vulnerability_class)
+        if not trusted_live_adapter(adapter, vulnerability_class):
             pending += 1
             continue
         if str(package.get("program") or "") != str(program_handle or ""):
