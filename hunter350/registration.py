@@ -7,6 +7,7 @@ when the caller supplies current policy, scope, and consent checks.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -181,8 +182,17 @@ def discover_registration_workflows(kind: str, **kwargs) -> list[RegistrationWor
     return adapter.discover(**kwargs)
 
 
+def _program_env_handle(program_handle: str) -> str:
+    raw_handle = str(program_handle or "").strip()
+    normalized = re.sub(r"[^A-Z0-9]+", "_", raw_handle.upper()).strip("_")[:36]
+    if not normalized:
+        raise RegistrationBlocked("Invalid program handle.")
+    suffix = hashlib.sha256(raw_handle.lower().encode("utf-8")).hexdigest()[:10].upper()
+    return normalized + "_" + suffix
+
+
 def _secret_env(program_handle: str, account_label: str, field_name: str) -> str:
-    handle = re.sub(r"[^A-Z0-9]+", "_", program_handle.upper()).strip("_")[:48]
+    handle = _program_env_handle(program_handle)
     label = re.sub(r"[^A-Z0-9]+", "_", account_label.upper()).strip("_")
     field = re.sub(r"[^A-Z0-9]+", "_", field_name.upper()).strip("_")
     if not handle or label not in {"A", "B"} or not field:
@@ -232,7 +242,7 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
         if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
-        handle = re.sub(r"[^A-Z0-9]+", "_", program_handle.upper()).strip("_")[:48]
+        handle = _program_env_handle(program_handle)
         if not handle or account_label not in {"A", "B"}:
             raise RegistrationBlocked("Invalid program or account label.")
         if os.getenv(f"H350_REG_{handle}_ENABLED", "").lower() != "true":
@@ -388,7 +398,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
     handle = str(program.get("handle") or "").strip()
     if not handle:
         return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
-    env_handle = re.sub(r"[^A-Z0-9]+", "_", handle.upper()).strip("_")[:48]
+    env_handle = _program_env_handle(handle)
     from .account_access import credential_env_names, load_program_bearer_tokens
     token_names = credential_env_names(handle)
     env_a = os.getenv(token_names["account_a"], "").strip()
