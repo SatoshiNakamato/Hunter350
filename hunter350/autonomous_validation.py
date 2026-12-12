@@ -513,6 +513,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         return any(a.scope_reference == endpoint["scope_reference"]
                    and url_is_in_scope(endpoint["url"], a) for a in current)
 
+    rate_limited = False
+    retry_after_seconds = 0
     for endpoint_index, endpoint in enumerate(endpoints):
         if requests >= request_limit:
             break
@@ -562,6 +564,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if requests < request_limit and permitted(endpoint):
             head = _request(url, method="HEAD", timeout=6)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(head)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": head.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             headers = head.get("headers") or {}
             cache_control = str(headers.get("Cache-Control") or "")
             vary = str(headers.get("Vary") or "")
@@ -598,6 +607,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if requests < request_limit and permitted(endpoint):
             cors = probe_cors(url, timeout=8)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(cors)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": cors.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "CORS_PREFLIGHT", "http_status": cors.get("status"),
@@ -627,6 +643,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
             observed = _request(test_url)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(observed)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             body = observed.pop("body", "")
             reflected = marker in body
             results.append({
@@ -640,6 +663,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "note": "No browser execution was attempted; reflection is not XSS proof.",
             })
             time.sleep(pause)
+        if rate_limited:
+            break
 
         # 2b. SQL syntax-error canary: one inert quote perturbation per
         # discovered query parameter. No boolean extraction, time delay, stacked
@@ -654,6 +679,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                        urlencode({param: marker + "'"}), ""))
                 observed = _request(test_url)
                 requests += 1
+                retry_after_seconds = _retry_after_seconds(observed)
+                if retry_after_seconds:
+                    rate_limited = True
+                    results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                    "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                    "retry_after_seconds": retry_after_seconds})
+                    break
                 body = observed.pop("body", "")
                 lowered = body.lower()
                 signatures = ("sql syntax", "syntax error", "mysql_", "postgresql", "sqlite error",
@@ -669,6 +701,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "note": "Single quote canary only; no boolean/time-based extraction or mutation.",
                 })
                 time.sleep(pause)
+        if rate_limited:
+            break
 
         # 2c. Server-side template arithmetic canary. One inert expression is
         # sent only to an observed parameter; no file, object, environment,
@@ -682,6 +716,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                        urlencode({param: expression}), ""))
                 observed = _request(test_url)
                 requests += 1
+                retry_after_seconds = _retry_after_seconds(observed)
+                if retry_after_seconds:
+                    rate_limited = True
+                    results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                    "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                    "retry_after_seconds": retry_after_seconds})
+                    break
                 body = observed.pop("body", "")
                 evaluated = expected in body and expression not in body
                 results.append({
@@ -695,6 +736,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "note": "Inert arithmetic only; no server objects, files, environment, or commands accessed.",
                 })
                 time.sleep(pause)
+        if rate_limited:
+            break
 
         # 3. Redirect parameter check. Prefer a unique researcher-owned callback
         # destination so only this verified signal can feed the SSRF chain.
@@ -723,6 +766,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                    urlencode({param: destination}), ""))
             observed = _request(test_url)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(observed)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             location = str((observed.get("headers") or {}).get("Location") or "")
             resolved_location = urlsplit(urljoin(url, location)) if location else None
             external = bool(
@@ -751,6 +801,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 ),
             })
             time.sleep(pause)
+        if rate_limited:
+            break
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
@@ -759,6 +811,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             observed = _request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
             requests += 1
+            retry_after_seconds = _retry_after_seconds(observed)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             body = observed.pop("body", "")
             try:
                 parsed_body = json.loads(body) if body else {}
@@ -812,7 +871,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         str(row.get("status") or "").upper() in {
             "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
             "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
-            "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR",
+            "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
@@ -823,7 +882,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     )
     coverage_complete = (
         cycle_complete and not request_budget_exhausted
-        and not scope_or_budget_skips and not response_incomplete
+        and not scope_or_budget_skips and not response_incomplete and not rate_limited
     )
     if deferred_endpoint_count:
         results.append({
@@ -854,6 +913,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "request_budget": request_limit,
         "request_budget_exhausted": request_budget_exhausted,
         "response_incomplete": response_incomplete,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
