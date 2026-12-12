@@ -118,6 +118,18 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertEqual(result["retry_after_seconds"], 120)
         self.assertFalse(result["surface_complete"])
 
+    def test_exact_endpoint_page_capacity_is_not_reported_as_truncated(self):
+        links = "".join(
+            f'<a href="/api/exact-{index}?id={index}">item</a>'
+            for index in range(50)
+        )
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, links, "text/html")):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertEqual(len(result["endpoints"]), 50)
+        self.assertFalse(result["endpoint_inventory_truncated"])
+        self.assertTrue(result["surface_complete"])
+
 
 if __name__ == "__main__":
     unittest.main()
