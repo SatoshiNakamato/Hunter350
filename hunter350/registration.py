@@ -305,6 +305,41 @@ class ExplicitRestJsonAdapter:
                                   detail="Credential returned in memory only; not persisted.")
 
 
+
+def discover_browser_form_metadata(page_url: str, forms: list[dict]) -> list[dict]:
+    """Sanitize browser-observed forms into registration candidates; no submissions."""
+    page = urlsplit(str(page_url or ""))
+    if page.scheme != "https" or not page.hostname or not isinstance(forms, list):
+        return []
+    output = []
+    for form in forms[:50]:
+        if not isinstance(form, dict):
+            continue
+        fields = form.get("fields", [])
+        if not isinstance(fields, list):
+            fields = []
+        names = [str(x.get("name") or "")[:80] for x in fields[:50] if isinstance(x, dict)]
+        lowered = {name.lower() for name in names}
+        if not lowered.intersection({"email", "username", "user_name", "password"}):
+            continue
+        action = urljoin(page_url, str(form.get("action") or page_url))
+        parsed = urlsplit(action)
+        same_origin = (parsed.scheme == "https" and parsed.hostname == page.hostname
+                       and parsed.port in (None, 443) and not parsed.username and not parsed.password)
+        output.append({
+            "kind": "browser_form",
+            "action_url": action if same_origin else "",
+            "method": str(form.get("method") or "GET").upper()[:10],
+            "field_names": names,
+            "requires_verification": bool(lowered.intersection(
+                {"captcha", "captcha_response", "otp", "verification_code", "phone_code"})),
+            "confidence": "MEDIUM" if same_origin else "LOW",
+            "status": "DISCOVERED_REVIEW_REQUIRED" if same_origin else "BLOCKED_CROSS_ORIGIN",
+            "submissions": 0,
+        })
+    return output
+
+
 def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> dict:
     kinds = sorted({w.kind for w in workflows if isinstance(w, RegistrationWorkflow)})
     return {
