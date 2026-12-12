@@ -145,6 +145,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     processed_pages = 0
     _HOST_CACHE.clear()
     pinned_hosts = {}
+    dns_failed = False
     for observation, seed, _asset in pages:
         host = urlsplit(seed).hostname or ""
         if host not in pinned_hosts:
@@ -153,8 +154,15 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                 ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
                 if ips and all(ipaddress.ip_address(value).is_global for value in ips):
                     pinned_hosts[host] = ips[0]
+                else:
+                    dns_failed = True
             except (OSError, ValueError):
-                continue
+                dns_failed = True
+    if dns_failed:
+        return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
+                "pages_rendered": 0, "endpoints_discovered": 0,
+                "coverage_complete": False, "inventory_digest": inventory_digest,
+                "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
     pages = [(obs, seed, asset) for obs, seed, asset in pages
              if (urlsplit(seed).hostname or "") in pinned_hosts]
     if not pages:
