@@ -29,6 +29,31 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(vault.tokens("sample-program"), ("secret-token-a", "secret-token-b"))
             self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
 
+    def test_health_status_reports_empty_and_initialized_vault_without_secret_data(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=path, key=key)
+            empty = vault.health_status()
+            self.assertEqual(empty["status"], "READY_FOR_FIRST_IMPORT")
+            self.assertTrue(empty["key_valid"])
+            self.assertFalse(empty["vault_file_exists"])
+            self.assertIsNone(empty["decryptable"])
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
+            ready = vault.health_status()
+            self.assertEqual(ready["status"], "READY")
+            self.assertTrue(ready["decryptable"])
+            self.assertEqual(ready["file_mode"], 0o600)
+            self.assertNotIn("private-token", str(ready))
+
+    def test_health_status_rejects_wrong_key_for_existing_vault(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            AccountVault(path=path, key=Fernet.generate_key().decode()).put(
+                "sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
+            wrong = AccountVault(path=path, key=Fernet.generate_key().decode())
+            with self.assertRaises(AccountVaultError):
+                wrong.health_status()
     def test_wrong_key_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
