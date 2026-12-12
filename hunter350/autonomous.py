@@ -185,7 +185,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             except Exception as account_alert_exc:
                 print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry next cycle.", flush=True)
         # The validator refreshes structured scope and policy before every follow-up probe.
-        followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
+        followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
+                               "coverage_complete": True}
         if followup_inventory.get("observations"):
             followup_validation = run_autonomous_live_checks(
                 selected, followup_inventory,
@@ -359,6 +360,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         adaptive_validation = {
             "status": "NO_UNCHECKED_ADAPTIVE_ENDPOINTS", "checks_run": 0, "results": [],
+            "coverage_complete": True,
         }
         if adaptive_urls:
             adaptive_observations = []
@@ -559,18 +561,26 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     evidence_gate_complete = not bool(evidence_report.get("error_type"))
     chain_rows = [row for row in (chain_execution.get("results") or []) if isinstance(row, dict)]
+    chain_candidate_count = int(chain_execution.get("candidate_components", 0) or 0)
     chain_research_complete = (
-        str(chain_execution.get("status") or "").upper()
-        not in {"ERROR", "FAILED", "EXCEPTION"}
+        (chain_candidate_count == 0 or chain_execution.get("coverage_complete") is True)
         and int(chain_execution.get("components_revalidated", 0) or 0)
-            == int(chain_execution.get("candidate_components", 0) or 0)
+            == chain_candidate_count
+        and not bool((chain_queue or {}).get("hypothesis_combinations_truncated"))
         and not any(str(row.get("status") or "").upper()
-                    in {"REVALIDATION_ERROR", "ERROR", "FAILED"} for row in chain_rows)
+                    in {"REVALIDATION_ERROR", "COMPONENT_REVALIDATION_INCOMPLETE",
+                        "ERROR", "FAILED"} for row in chain_rows)
+    )
+    live_validation_complete = all(
+        result.get("coverage_complete") is True
+        for result in (followup_validation, live_validation, adaptive_validation)
+        if isinstance(result, dict)
     )
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
             and evidence_gate_complete and chain_research_complete
+            and live_validation_complete
         ) else "IN_SCOPE_COVERAGE_INCOMPLETE"
     )
     research_disposition = (
@@ -599,6 +609,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "scope_cycle_complete": scope_cycle_complete,
         "ai_triage_complete": ai_triage_complete,
         "chain_research_complete": chain_research_complete,
+        "live_validation_complete": live_validation_complete,
+        "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
