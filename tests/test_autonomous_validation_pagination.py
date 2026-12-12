@@ -151,6 +151,24 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertTrue(result["response_incomplete"])
 
+    def test_http_429_stops_all_further_probes_and_preserves_retry_after(self):
+        patches = list(self._patches())
+        patches[2] = patch(
+            "hunter350.autonomous_validation._request",
+            return_value={"status": 429, "headers": {"Retry-After": "120"},
+                          "body": "", "body_bytes": 0, "body_truncated": False,
+                          "has_set_cookie": False},
+        )
+        with patches[0], patches[1], patches[2] as request, patches[3], patches[4]:
+            result = run_autonomous_live_checks(
+                self.program, self.scan, max_checks=3, delay=0,
+            )
+        self.assertTrue(result["rate_limited"])
+        self.assertEqual(result["retry_after_seconds"], 120)
+        self.assertEqual(request.call_count, 1)
+        self.assertFalse(result["cycle_complete"])
+        self.assertFalse(result["coverage_complete"])
+
 
 if __name__ == "__main__":
     unittest.main()
