@@ -139,7 +139,17 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     or (
                         edge.get("class_proof_verified") is True
                         and int(edge.get("independent_reproduction_count", 0) or 0) >= 2
-                        and edge.get("chain_contract") == "ssrf_open_redirect_chain"
+                        and edge.get("chain_contract") == "hunter350.chain-edge.v1"
+                        and isinstance(edge.get("component_manifest"), list)
+                        and len(edge.get("component_manifest")) >= 2
+                        and {
+                            (str(item.get("endpoint") or ""), str(item.get("class") or "").lower(),
+                             str(item.get("scope_reference") or ""))
+                            for item in edge.get("component_manifest") if isinstance(item, dict)
+                        } >= {
+                            (source, source_class, str(edge.get("from_scope_reference") or "")),
+                            (target, target_class, str(edge.get("to_scope_reference") or "")),
+                        }
                     )
                 ),
                 "source_scope_match": bool(a and edge.get("from_scope_reference") == a.get("scope_reference")),

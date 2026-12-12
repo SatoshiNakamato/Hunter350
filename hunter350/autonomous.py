@@ -62,8 +62,8 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
 
 
 def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory: dict,
-                                  *, phase: str, max_checks: int, delay: float) -> dict:
-    """Run one bounded validator page and persist its exact continuation position."""
+                                   *, phase: str, max_checks: int, delay: float) -> dict:
+    """Run a resumable validator page while isolating server backoffs by origin/asset/phase."""
     handle = str(program.get("handle") or "")
     if memory.work_rate_limited(handle, phase):
         return {
@@ -71,21 +71,89 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             "results": [], "coverage_complete": False, "cycle_complete": False,
             "candidate_endpoints": 0, "processed_endpoints": 0,
         }
+
+    # Exclude only the origin/asset currently subject to a server Retry-After.
+    # Other eligible hosts and assets in this same phase remain researchable.
+    filtered = dict(inventory or {})
+    filtered_observations = []
+    skipped_by_limit = 0
+    for observation in (inventory or {}).get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        scope_ref = str(observation.get("scope_reference") or "")
+        manifest = observation.get("surface_manifest") or {}
+        endpoints = manifest.get("endpoints", []) if isinstance(manifest, dict) else []
+        allowed, blocked = [], []
+        for endpoint in endpoints if isinstance(endpoints, list) else []:
+            if not isinstance(endpoint, dict):
+                continue
+            url = str(endpoint.get("url") or observation.get("url") or "")
+            origin = ""
+            try:
+                from urllib.parse import urlsplit
+                parsed = urlsplit(url)
+                if parsed.scheme == "https" and parsed.hostname:
+                    origin = parsed.hostname
+            except ValueError:
+                origin = ""
+            info = memory.origin_rate_limit_info(handle, phase, origin, scope_ref) if origin else {
+                "rate_limited": False
+            }
+            if info.get("rate_limited") is True:
+                blocked.append(endpoint)
+                skipped_by_limit += 1
+            else:
+                allowed.append(endpoint)
+        # An observation without endpoint rows can still be handled by the validator.
+        if not endpoints or allowed:
+            filtered_observations.append({
+                **observation,
+                "surface_manifest": {**manifest, "endpoints": allowed},
+            })
+    filtered["observations"] = filtered_observations
+    if not filtered_observations and skipped_by_limit:
+        return {
+            "status": "DEFERRED_ORIGIN_ASSET_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+            "candidate_endpoints": skipped_by_limit, "processed_endpoints": 0,
+            "rate_limited_origins": skipped_by_limit,
+        }
+
     cursor = memory.work_cursor_for(handle, phase)
     outcome = run_autonomous_live_checks(
-        program, inventory, max_checks=max_checks, delay=delay,
+        program, filtered, max_checks=max_checks, delay=delay,
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        rate_status = next((
-            row.get("http_status") for row in outcome.get("results", [])
+        rate_row = next((
+            row for row in outcome.get("results", [])
             if isinstance(row, dict) and row.get("status") == "RATE_LIMITED_STOP"
-        ), 429)
-        memory.set_work_rate_limit(
-            handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
-            "HTTP_" + str(rate_status),
-        )
+        ), {})
+        limited_url = str(rate_row.get("url") or rate_row.get("target_url") or "")
+        scope_ref = str(rate_row.get("scope_reference") or "")
+        if not scope_ref:
+            scope_ref = next((
+                str(obs.get("scope_reference") or "")
+                for obs in filtered_observations
+                if any(str(ep.get("url") or "") == limited_url
+                       for ep in ((obs.get("surface_manifest") or {}).get("endpoints") or [])
+                       if isinstance(ep, dict))
+            ), "")
+        try:
+            from urllib.parse import urlsplit
+            host = urlsplit(limited_url).hostname or ""
+        except ValueError:
+            host = ""
+        retry_after = int(outcome.get("retry_after_seconds", 60) or 60)
+        if host:
+            memory.set_origin_rate_limit(
+                handle, phase, host, scope_ref or "*", retry_after,
+                "HTTP_" + str(rate_row.get("http_status") or 429),
+            )
+        else:
+            # A response without a trustworthy endpoint is conservatively phase-scoped.
+            memory.set_work_rate_limit(handle, phase, retry_after, "HTTP_RATE_LIMIT_ORIGIN_UNKNOWN")
     digest = str(outcome.get("inventory_digest") or "")
     if digest:
         memory.set_work_cursor(
@@ -94,8 +162,12 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             int(outcome.get("candidate_endpoints", 0) or 0),
             cycle_complete=outcome.get("coverage_complete") is True,
         )
+    if skipped_by_limit:
+        outcome["origin_asset_rate_limited_skipped"] = skipped_by_limit
+        if outcome.get("coverage_complete") is True:
+            outcome["coverage_complete"] = False
+            outcome["cycle_complete"] = False
     return outcome
-
 
 def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
                                   scan_result: dict, redirector_results: list[dict],

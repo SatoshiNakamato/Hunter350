@@ -299,6 +299,110 @@ class ResearchMemory:
     def work_rate_limited(self, program: str, phase: str) -> bool:
         return self.work_rate_limit_info(program, phase).get("rate_limited") is True
 
+    def set_origin_rate_limit(self, program: str, phase: str, origin: str, asset_key: str,
+                              retry_after_seconds: int, reason: str = "HTTP_RATE_LIMIT") -> dict:
+        """Persist a server backoff for one program, phase, origin and asset.
+
+        Host-level entries use asset_key='*'; an asset-specific entry is narrower.
+        These entries never authorize retries before the server's Retry-After expires.
+        """
+        from urllib.parse import urlsplit
+        handle = str(program or "").strip()
+        phase_key = str(phase or "").strip()[:100]
+        parsed = urlsplit(str(origin or "") if "://" in str(origin or "") else "https://" + str(origin or ""))
+        host = (parsed.hostname or "").lower().rstrip(".")
+        if not handle or not phase_key or parsed.scheme != "https" or not host or parsed.username or parsed.password:
+            raise MemoryError("Valid program, phase and origin are required for an origin rate limit.")
+        try:
+            if parsed.port not in (None, 443):
+                raise MemoryError("Rate-limit origin must use HTTPS on the default port.")
+        except ValueError as exc:
+            raise MemoryError("Rate-limit origin is invalid.") from exc
+        asset = str(asset_key or "*").strip()[:160] or "*"
+        seconds = max(1, min(int(retry_after_seconds), 86400))
+        until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        root = self.state.setdefault("origin_rate_limits", {}).setdefault(handle, {})
+        phase_rows = root.setdefault(phase_key, {})
+        host_rows = phase_rows.setdefault(host, {})
+        previous = host_rows.get(asset, {})
+        # Never shorten an already active server-imposed backoff.
+        try:
+            previous_until = datetime.fromisoformat(str(previous.get("until") or ""))
+            if previous_until.tzinfo is None:
+                previous_until = previous_until.replace(tzinfo=timezone.utc)
+            if previous_until > datetime.now(timezone.utc) and previous_until.isoformat() > until:
+                until = previous_until.isoformat()
+        except (TypeError, ValueError):
+            pass
+        host_rows[asset] = {"until": until, "reason": str(reason or "HTTP_RATE_LIMIT")[:80]}
+        self.save()
+        remaining = max(1, int((datetime.fromisoformat(until) - datetime.now(timezone.utc)).total_seconds()))
+        return {"rate_limited": True, "program": handle, "phase": phase_key,
+                "origin": host, "asset_key": asset, "retry_after_seconds": remaining, "until": until}
+
+    def origin_rate_limit_info(self, program: str, phase: str, origin: str,
+                               asset_key: str = "") -> dict:
+        from urllib.parse import urlsplit
+        parsed = urlsplit(str(origin or "") if "://" in str(origin or "") else "https://" + str(origin or ""))
+        host = (parsed.hostname or "").lower().rstrip(".")
+        root = self.state.setdefault("origin_rate_limits", {}).get(str(program or ""), {})
+        phase_rows = root.get(str(phase or "")[:100], {}) if isinstance(root, dict) else {}
+        host_rows = phase_rows.get(host, {}) if isinstance(phase_rows, dict) else {}
+        asset = str(asset_key or "").strip()[:160]
+        rows = [host_rows.get("*", {})]
+        if asset:
+            rows.append(host_rows.get(asset, {}))
+        active = []
+        now = datetime.now(timezone.utc)
+        for row in rows:
+            if not isinstance(row, dict):
+                continue
+            try:
+                until = datetime.fromisoformat(str(row.get("until") or ""))
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                remaining = int((until - now).total_seconds())
+            except (TypeError, ValueError):
+                continue
+            if remaining > 0:
+                active.append((remaining, str(row.get("reason") or "")))
+        if not active:
+            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
+        remaining, reason = max(active)
+        return {"rate_limited": True, "retry_after_seconds": remaining, "reason": reason,
+                "origin": host, "asset_key": asset or "*"}
+
+    def origin_rate_limited(self, program: str, phase: str, origin: str,
+                            asset_key: str = "") -> bool:
+        return self.origin_rate_limit_info(program, phase, origin, asset_key).get("rate_limited") is True
+
+    def active_origin_rate_limits(self, program: str, phase: str) -> dict:
+        """Return active host-to-asset backoffs for one program and phase."""
+        root = self.state.setdefault("origin_rate_limits", {}).get(str(program or ""), {})
+        phase_rows = root.get(str(phase or "")[:100], {}) if isinstance(root, dict) else {}
+        now = datetime.now(timezone.utc)
+        active = {}
+        if not isinstance(phase_rows, dict):
+            return active
+        for host, asset_rows in phase_rows.items():
+            if not isinstance(asset_rows, dict):
+                continue
+            keys = set()
+            for asset, row in asset_rows.items():
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    until = datetime.fromisoformat(str(row.get("until") or ""))
+                    if until.tzinfo is None:
+                        until = until.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    continue
+                if until > now:
+                    keys.add(str(asset))
+            if keys:
+                active[str(host)] = sorted(keys)
+        return active
+
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
         handle = str(program or "").strip()
