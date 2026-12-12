@@ -15,6 +15,7 @@ from .approved_fixture_validators import fixture_readiness
 from .chain_fixture_adapter import chain_fixture_readiness
 from .account_vault import AccountVault, AccountVaultError
 from .browser import browser_runtime_healthcheck
+from .alerts import smtp_healthcheck
 
 
 def _interval_seconds() -> int:
@@ -116,36 +117,22 @@ def _startup_browser_healthcheck() -> None:
 
 
 def _startup_notification_healthcheck() -> None:
-    """Report SMTP configuration only; never send an unsolicited test message."""
+    """Verify SMTP auth at startup without sending an unsolicited message."""
     required = ("SMTP_HOST", "SMTP_USER", "SMTP_APP_PASSWORD")
     missing = [name for name in required if not os.getenv(name, "").strip()]
+    if missing:
+        print("Email configuration: NOT_READY; missing=" + ",".join(missing) +
+              "; delivery=NOT_TESTED.", flush=True)
+        return
     try:
-        port = int(os.getenv("SMTP_PORT", "587"))
-        valid_port = 1 <= port <= 65535
-    except (TypeError, ValueError):
-        valid_port = False
-        port = 0
-    recipient_ready = bool(os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com").strip())
-    configured = not missing and valid_port and recipient_ready
-    print(
-        "Email configuration: "
-        f"configured={configured}; missing={','.join(missing) if missing else 'none'}; "
-        f"port_valid={valid_port}; recipient_configured={recipient_ready}; "
-        "delivery=NOT_TESTED (no startup email sent).",
-        flush=True,
-    )
+        result = smtp_healthcheck()
+        print("Email transport: status=" + str(result.get("status")) +
+              "; message_sent=false; delivery_receipt=NOT_VERIFIED.", flush=True)
+    except Exception as exc:
+        print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
+              "; message_sent=false.", flush=True)
 
 
-def _heartbeat_loop(stop: threading.Event) -> None:
-    """Keep a liveness timestamp fresh even during long research cycles."""
-    path = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
-    while not stop.is_set():
-        try:
-            path.parent.mkdir(parents=True, exist_ok=True)
-            path.touch()
-        except OSError as exc:
-            print(f"Worker heartbeat write failed: {type(exc).__name__}.", flush=True)
-        stop.wait(30)
 
 
 def run_worker(
