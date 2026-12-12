@@ -982,16 +982,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         component_cursor.get("cycle_complete") is True
         and str(component_cursor.get("inventory_digest") or "") == component_digest
     )
-    if memory.work_rate_limited(handle, "chain_components"):
-        chain_execution = {
-            "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
-            "components_revalidated": 0,
-            "candidate_components": len(component_inventory),
-            "pending_components": component_inventory,
-            "next_offset": int(component_cursor.get("next_offset", 0) or 0),
-            "cycle_complete": False, "coverage_complete": False,
-        }
-    elif same_completed_component_cycle:
+    if same_completed_component_cycle:
         prior_state = component_cursor.get("cursor_state") or {}
         prior_coverage = prior_state.get("coverage_complete") is True
         chain_execution = {
@@ -1014,17 +1005,19 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             else 0
         )
         chain_execution = execute_chain_revalidation(
-            selected, chain_plans, run_autonomous_live_checks,
+            selected, chain_plans,
+            lambda p, inv, **kwargs: _run_resumable_live_checks(
+                memory, p, inv, phase="chain_components",
+                max_checks=int(kwargs.get("max_checks", 1) or 1),
+                delay=float(kwargs.get("delay", delay) or delay),
+            ),
             delay=delay,
             component_inventory=component_inventory,
             start_offset=component_start_offset,
             max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
         )
-    if chain_execution.get("rate_limited") is True:
-        memory.set_work_rate_limit(
-            handle, "chain_components", int(chain_execution.get("retry_after_seconds", 60) or 60),
-            "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
-        )
+    # Per-origin/asset 429s are persisted by the shared live-validator wrapper;
+    # never convert one component's server backoff into a whole-phase pause.
     memory.set_work_cursor(
         handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
         int(chain_execution.get("next_offset", 0) or 0),
