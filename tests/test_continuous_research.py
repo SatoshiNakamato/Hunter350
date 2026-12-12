@@ -288,6 +288,23 @@ class ContinuousResearchTests(unittest.TestCase):
                 )
             self.assertEqual(len(memory.state["programs"]), 2005)
 
+    def test_server_rate_limit_survives_program_status_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.record_program(
+                {"handle": "sample-program", "name": "Sample"},
+                "DISCOVERED", 0,
+            )
+            memory.set_program_rate_limit("sample-program", 120, "HTTP_429")
+            self.assertTrue(memory.program_rate_limited("sample-program"))
+            memory.record_program(
+                {"handle": "sample-program", "name": "Sample"},
+                "RESEARCH_INCOMPLETE_NO_CONCLUSION", 1,
+            )
+            self.assertTrue(memory.program_rate_limited("sample-program"))
+            row = memory.state["programs"]["sample-program"]
+            self.assertEqual(row["rate_limit_reason"], "HTTP_429")
+
 
 if __name__ == "__main__":
     unittest.main()
