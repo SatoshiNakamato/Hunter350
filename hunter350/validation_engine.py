@@ -86,20 +86,26 @@ def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
                 continue
             url = str(endpoint.get("url") or "")
             if url.startswith("https://") and scope_ref:
-                known[(url, scope_ref)] = {
+                row = known.setdefault((url, scope_ref), {
                     "scope_reference": scope_ref,
                     "source": str(endpoint.get("source") or "recon"),
-                    "declared_methods": (
-                        [str(value).upper() for value in endpoint.get("declared_methods", [])]
-                        if isinstance(endpoint.get("declared_methods"), list) else ["GET"]
-                    ),
-                    "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else [],
-                    "query_parameter_names": (
-                        [str(value).strip()[:80] for value in endpoint.get("query_parameter_names", [])
-                         if str(value).strip()][:20]
-                        if isinstance(endpoint.get("query_parameter_names", []), list) else []
-                    ),
-                }
+                    "declared_methods": [],
+                    "class_hints": [],
+                    "query_parameter_names": [],
+                })
+                for field, values in (
+                    ("declared_methods", endpoint.get("declared_methods", [])),
+                    ("class_hints", endpoint.get("class_hints", [])),
+                    ("query_parameter_names", endpoint.get("query_parameter_names", [])),
+                ):
+                    if not isinstance(values, list):
+                        continue
+                    for value in values:
+                        normalized = str(value).strip().upper() if field == "declared_methods" else str(value).strip()
+                        if normalized and normalized not in row[field]:
+                            row[field].append(normalized[:80])
+                if row["source"] != str(endpoint.get("source") or "recon"):
+                    row["source"] = "merged_inventory"
     return known
 
 
