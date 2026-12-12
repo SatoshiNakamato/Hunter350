@@ -17,7 +17,7 @@ from .chain_executor import execute_chain_revalidation
 from .chain_edge_evidence import assess_chain_edges
 from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .adaptive_research import sanitize_validation_feedback, rotate_due_programs
+from .adaptive_research import (sanitize_validation_feedback, rotate_due_programs,\n                                filter_programs_in_recheck_cooldown)
 from .evidence_pipeline import process_live_evidence_results
 from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
@@ -552,8 +552,41 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
-    memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
-                           len(scan_result.get("scanned", [])))
+    validated_report_count = int(evidence_report.get("validated", 0) or 0)
+    research_disposition = (
+        "EVIDENCE_BACKED_FINDING" if validated_report_count
+        else "NO_REPORTABLE_FINDING"
+    )
+    scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("cycle_complete") is True
+    ai_triage_complete = (
+        str((ai_result or {}).get("status") or "").upper() == "ANALYZED"
+        and str((feedback_ai_result or {}).get("status") or "").upper() == "ANALYZED"
+    )
+    evidence_gate_complete = not bool(evidence_report.get("error_type"))
+    chain_research_complete = str(chain_execution.get("status") or "").upper() not in {
+        "ERROR", "FAILED", "EXCEPTION",
+    }
+    coverage_status = (
+        "BOUNDED_RESEARCH_COMPLETE" if (
+            scope_cycle_complete and ai_triage_complete
+            and evidence_gate_complete and chain_research_complete
+        ) else "PARTIAL_COVERAGE"
+    )
+    next_review_after = None
+    if (research_disposition == "NO_REPORTABLE_FINDING"
+            and coverage_status == "BOUNDED_RESEARCH_COMPLETE"):
+        next_review_after = memory.schedule_program_review(
+            handle, _bounded_int("HUNTER350_CLEAN_RECHECK_HOURS", 24, 1, 168)
+        )
+    memory.record_program(
+        selected, research_disposition, len(scan_result.get("scanned", []))
+    )
+    # record_program updates the status; reapply the cooldown after that metadata
+    # write so the scheduler never loses the persisted next-review timestamp.
+    if next_review_after:
+        next_review_after = memory.schedule_program_review(
+            handle, _bounded_int("HUNTER350_CLEAN_RECHECK_HOURS", 24, 1, 168)
+        )
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),
         "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
@@ -565,8 +598,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "scan_status": final_status,
         "target_requests": recon_requests + browser_requests + live_requests,
         "scope_coverage": scan_result.get("scope_coverage", {}),
-        "validated_reports": int(evidence_report.get("validated", 0) or 0),
+        "validated_reports": validated_report_count,
         "chains_candidate_count": len(chain_plans),
+        "research_disposition": research_disposition,
+        "coverage_status": coverage_status,
+        "scope_cycle_complete": scope_cycle_complete,
+        "ai_triage_complete": ai_triage_complete,
+        "chain_research_complete": chain_research_complete,
+        "next_review_after": next_review_after,
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
@@ -578,6 +617,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                                    "feedback_ai_status": (feedback_ai_result or {}).get("status", "NOT_RUN"),
                                    "evidence_summary": evidence_summary},
         "evidence_report_gate": evidence_report,
+        "research_disposition": research_disposition,
+        "coverage_status": coverage_status,
+        "next_review_after": next_review_after,
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
         "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
         "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
@@ -635,10 +677,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"({browser_result.get('pages_rendered', 0)} pages); terminal assets="
         f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
         f"validation tasks={len(tasks)}; live checks={live_requests}; "
-        f"chain hypotheses={len(chain_plans)}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
+        f"chain hypotheses={len(chain_plans)}; disposition={research_disposition}; "
+        f"coverage={coverage_status}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
+        "No reportable finding means no issue was proven by this bounded pass, not that the platform is vulnerability-free. "
         "Only independently evidenced impact findings are emailed; no HackerOne submission."
     )
-    return {"status": "PROCESSED", "target_requests": (
+    return {"status": "PROCESSED", "disposition": research_disposition,
+            "coverage_status": coverage_status, "next_review_after": next_review_after,
+            "target_requests": (
         recon_requests + browser_requests + live_requests
         + int(followup_validation.get("checks_run", 0) or 0)
         + sum(int(row.get("checks_run", 0) or 0)
@@ -669,11 +715,30 @@ def run_autonomous_hunt() -> int:
         print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
         return 0
 
-    # No program-level cooldown: every currently eligible program remains in
-    # the rotating queue. Fair ranking and per-check deduplication prevent waste.
+    # Completed clean investigations receive a short recheck window. This
+    # never suppresses a new program, a policy skip, an interrupted run, or a
+    # program with evidence-backed findings; malformed state fails open.
     researchable_programs = [p for p in programs if p.get("research_eligible") is True]
-    due = memory.rank_programs(researchable_programs)
+    ranked = memory.rank_programs(researchable_programs)
+    due = filter_programs_in_recheck_cooldown(ranked, memory.state)
+    recheck_deferred = max(0, len(ranked) - len(due))
     due = rotate_due_programs(due, memory.program_queue_cursor())
+    if not researchable_programs:
+        memory.record_run("NO_AUTOMATION_ELIGIBLE_PROGRAMS", {
+            "discovered_programs": len(programs), "researchable_programs": 0,
+            "target_requests": 0, "hackerone_submissions": 0,
+        })
+        print("No currently eligible programs; no targets contacted.")
+        return 0
+    if not due:
+        memory.record_run("ALL_PROGRAMS_IN_RECHECK_COOLDOWN", {
+            "discovered_programs": len(programs),
+            "researchable_programs": len(researchable_programs),
+            "recheck_deferred": recheck_deferred, "target_requests": 0,
+            "hackerone_submissions": 0,
+        })
+        print(f"All {recheck_deferred} eligible programs have a recent completed clean investigation; the worker will recheck them after their review window.")
+        return 0
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
         print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
@@ -699,7 +764,9 @@ def run_autonomous_hunt() -> int:
         "discovered_programs": len(programs),
         "researchable_programs": len(researchable_programs), "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
+        "recheck_deferred": recheck_deferred,
         "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
+        "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
     }
