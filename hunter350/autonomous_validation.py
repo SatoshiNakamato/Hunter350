@@ -273,6 +273,152 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
 
+def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
+                                     redirector_results: list[dict] | None = None,
+                                     retained_redirectors: list[dict] | None = None,
+                                     *, max_checks: int = 2, delay: float = MIN_DELAY,
+                                     start_offset: int = 0, cursor_digest: str = "") -> dict:
+    """Resume safe callback-verified SSRF checks across all observed fetcher endpoints.
+
+    A redirector is eligible only after an external Location signal was observed
+    independently or retained from a prior run. Both active components are
+    refreshed against current structured scope immediately before use.
+    """
+    import hashlib
+    import json
+
+    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
+                "coverage_complete": False, "cycle_complete": False}
+    callback = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
+    verifier = os.getenv("H350_SSRF_VERIFIER_URL_TEMPLATE", "").strip()
+    if not callback or not verifier:
+        return {"status": "SKIPPED_NO_OWNED_SSRF_CALLBACK", "checks_run": 0,
+                "results": [], "coverage_complete": False, "cycle_complete": True,
+                "candidate_fetchers": 0, "next_offset": 0}
+
+    try:
+        assets = _current_assets(program)
+    except Exception as exc:
+        return {"status": "SCOPE_REFRESH_FAILED", "checks_run": 0, "results": [],
+                "coverage_complete": False, "cycle_complete": False,
+                "error_type": type(exc).__name__}
+
+    inventory_count = sum(
+        len((observation.get("surface_manifest") or {}).get("endpoints", []))
+        for observation in scan_result.get("observations", [])
+        if isinstance(observation, dict)
+        and isinstance((observation.get("surface_manifest") or {}).get("endpoints", []), list)
+    )
+    endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_count))
+    fetchers = [
+        row for row in endpoints
+        if any(str(param).lower() in SSRF_PARAMS for param in row.get("query_parameter_names", []))
+    ]
+    fetchers.sort(key=lambda row: (row["url"], row["scope_reference"]))
+    redirectors, redirect_seen = [], set()
+    for row in list(redirector_results or []) + list(retained_redirectors or []):
+        if not isinstance(row, dict):
+            continue
+        if row.get("external_location") is not True and str(row.get("latest_status") or "").upper() != "REDIRECT_SIGNAL":
+            continue
+        url = str(row.get("url") or row.get("target_url") or "")
+        scope_ref = str(row.get("scope_reference") or "")
+        parameter = str(row.get("parameter") or "")
+        if not url or not scope_ref or parameter.lower() not in REDIRECT_PARAMS:
+            continue
+        key = (url, scope_ref, parameter)
+        if key not in redirect_seen:
+            redirect_seen.add(key)
+            redirectors.append({"url": url, "scope_reference": scope_ref, "parameter": parameter})
+    redirectors.sort(key=lambda row: (row["url"], row["scope_reference"], row["parameter"]))
+
+    inventory_digest = hashlib.sha256(json.dumps({
+        "fetchers": [[row["url"], row["scope_reference"],
+                      sorted(row.get("query_parameter_names", []))] for row in fetchers],
+        "redirectors": [[row["url"], row["scope_reference"], row["parameter"]]
+                        for row in redirectors],
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if fetchers and offset >= len(fetchers):
+        offset = 0
+    else:
+        offset = 0 if not fetchers else offset
+
+    def current_asset(url: str, scope_ref: str):
+        return next((
+            asset for asset in assets
+            if asset.scope_reference == scope_ref
+            and asset.eligible_for_bounty and asset.eligible_for_submission
+            and asset_automation_policy_status(
+                asset.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+            and url_is_in_scope(url, asset)
+        ), None)
+
+    limit = max(1, min(int(max_checks), 4))
+    page = fetchers[offset:offset + limit]
+    results, processed, requests = [], 0, 0
+    if not fetchers:
+        return {"status": "NO_SSRF_FETCHER_CANDIDATES", "checks_run": 0,
+                "results": [], "coverage_complete": True, "cycle_complete": True,
+                "candidate_fetchers": 0, "processed_fetchers": 0,
+                "inventory_digest": inventory_digest, "next_offset": 0}
+
+    for fetcher in page:
+        fetcher_asset = current_asset(fetcher["url"], fetcher["scope_reference"])
+        if not fetcher_asset:
+            results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                            "status": "BLOCKED_SCOPE_RECHECK", "proof_status": "NOT_PROVEN"})
+            processed += 1
+            continue
+        redirector = next((
+            row for row in redirectors
+            if row["url"] != fetcher["url"]
+            and current_asset(row["url"], row["scope_reference"])
+        ), None)
+        if requests + 8 > limit * 8:
+            results.append({"url": fetcher["url"], "status": "SKIPPED_REQUEST_BUDGET",
+                            "proof_status": "NOT_PROVEN"})
+            break
+        outcome = _run_owned_ssrf_fixture(program, fetcher, redirector)
+        requests += 8
+        if outcome is None:
+            results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                            "status": "SKIPPED_NO_OWNED_SSRF_CALLBACK",
+                            "proof_status": "NOT_PROVEN"})
+        else:
+            results.append({
+                "url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                "check": ("OWNED_SSRF_OPEN_REDIRECT_CHAIN" if redirector
+                          else "OWNED_CALLBACK_SSRF"),
+                "redirector": redirector["url"] if redirector else "",
+                **outcome,
+            })
+        processed += 1
+        if delay:
+            time.sleep(max(1.0, min(float(delay), 10.0)))
+
+    next_offset = offset + processed
+    cycle_complete = next_offset >= len(fetchers)
+    if cycle_complete:
+        next_offset = 0
+    skipped = any(str(row.get("status") or "").upper().startswith(("SKIPPED", "SSRF_VALIDATOR_ERROR"))
+                  for row in results)
+    return {
+        "status": "COMPLETED" if results else "PENDING",
+        "checks_run": requests, "results": results,
+        "candidate_fetchers": len(fetchers), "processed_fetchers": processed,
+        "inventory_digest": inventory_digest, "start_offset": offset,
+        "next_offset": next_offset, "cycle_complete": cycle_complete,
+        "coverage_complete": cycle_complete and not skipped,
+        "redirector_candidates": len(redirectors),
+        "note": "Callback proof is required; redirects are not followed, out-of-scope assets are never contacted, and fixture results are not automatically reportable.",
+    }
+
+
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = MAX_ENDPOINTS,
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
