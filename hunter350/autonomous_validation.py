@@ -179,7 +179,9 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         except Exception as exc:
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
-    owner_token = os.getenv("H350_OWNER_TOKEN", "").strip()
+    from .account_access import credential_env_names
+    owner_name = credential_env_names(str(program.get("handle") or ""))["owner"]
+    owner_token = os.getenv(owner_name, "").strip() or os.getenv("H350_OWNER_TOKEN", "").strip()
     if owner_token and "{{resource_id}}" in template:
         resolved = template.replace("{{resource_id}}", quote(resource_id, safe=""))
         if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
