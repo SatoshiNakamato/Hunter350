@@ -918,6 +918,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delay=delay,
             component_inventory=component_inventory,
             start_offset=int(component_cursor.get("next_offset", 0) or 0),
+            cursor_digest=str(component_cursor.get("inventory_digest") or ""),
             max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
         )
     if chain_execution.get("rate_limited") is True:
