@@ -213,6 +213,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
             surface_cursors=memory.surface_cursors_for(handle),
         )
+        if scan_result.get("rate_limited") is True:
+            memory.set_program_rate_limit(
+                handle, int(scan_result.get("retry_after_seconds", 60) or 60),
+                "HTTP_SURFACE_RATE_LIMIT",
+            )
         coverage = scan_result.get("scope_coverage") or {}
         print(
             f"Scope pagination @{handle}: page={coverage.get('page_start', 0)}:"
@@ -227,7 +232,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "observations": len(scan_result.get("observations", [])),
         })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
-        if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
+        if memory.program_rate_limited(handle):
+            browser_result = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                              "pages_rendered": 0, "endpoints_discovered": 0,
+                              "coverage_complete": False, "cycle_complete": False}
+        elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             try:
                 browser_result = _run_resumable_browser_recon(
                     memory, selected, scan_result,
@@ -318,7 +327,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
-        if (account_request.get("needed") and account_request.get("requires_two_accounts")
+        if (memory.program_rate_limited(handle):
+            registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
+        elif (account_request.get("needed") and account_request.get("requires_two_accounts")
                 and not account_request.get("credentials_ready")):
             try:
                 from .registration import provision_configured_program_accounts
@@ -347,24 +358,38 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
                                "coverage_complete": True}
-        if followup_inventory.get("observations"):
+        if memory.program_rate_limited(handle):
+            followup_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                                   "checks_run": 0, "results": [],
+                                   "coverage_complete": False, "cycle_complete": False}
+        elif followup_inventory.get("observations"):
             followup_validation = _run_resumable_live_checks(
                 memory, selected, followup_inventory, phase="followup_validation",
                 max_checks=_bounded_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 30, 1, 100),
                 delay=delay,
             )
-        live_validation = _run_resumable_live_checks(
-            memory, selected, scan_result, phase="live_validation",
-            max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
-            delay=delay,
-        )
-        ssrf_chain_validation = _run_resumable_ssrf_checks(
-            memory, selected, scan_result,
-            list(followup_validation.get("results", []))
-            + list(live_validation.get("results", [])),
-            max_checks=_bounded_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 2, 1, 4),
-            delay=delay,
-        )
+        if memory.program_rate_limited(handle):
+            live_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                               "checks_run": 0, "results": [],
+                               "coverage_complete": False, "cycle_complete": False}
+        else:
+            live_validation = _run_resumable_live_checks(
+                memory, selected, scan_result, phase="live_validation",
+                max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
+                delay=delay,
+            )
+        if memory.program_rate_limited(handle):
+            ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                                     "checks_run": 0, "results:": [],
+                                     "coverage_complete": False, "cycle_complete": False}
+        else:
+            ssrf_chain_validation = _run_resumable_ssrf_checks(
+                memory, selected, scan_result,
+                list(followup_validation.get("results", []))
+                + list(live_validation.get("results", [])),
+                max_checks=_bounded_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 2, 1, 4),
+                delay=delay,
+            )
         retained_lead_count = 0
         browser_evidence_rows = []
         for page_result in (browser_result or {}).get("pages", []):
