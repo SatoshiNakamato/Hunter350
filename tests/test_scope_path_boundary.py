@@ -56,6 +56,21 @@ class ScopePathBoundaryTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assertFalse(url_is_in_scope(candidate, self.asset))
 
+    def test_url_scope_query_and_fragment_are_not_retained_or_requested(self):
+        asset = engine.scope_asset_from_api({
+            "id": "url-query",
+            "attributes": {
+                "asset_type": "URL",
+                "asset_identifier": "https://example.com/app?access_token=private-value#fragment",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+            },
+        }, "sample-program")
+        self.assertIsNotNone(asset)
+        self.assertNotIn("private-value", asset.identifier)
+        self.assertEqual(asset.identifier, "https://example.com/app")
+        from hunter350.scope import target_url
+        self.assertEqual(target_url(asset), "https://example.com/app")
+
     def test_http_or_nonstandard_port_domain_scope_is_not_promoted_to_https(self):
         self.assertIsNone(engine.scope_asset_from_api({
             "id": "http-domain",
