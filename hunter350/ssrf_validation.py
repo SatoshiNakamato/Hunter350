@@ -166,7 +166,7 @@ def run_ssrf_plan(path: str) -> int:
     title = "SSRF" + chain_label + " to researcher-owned callback endpoint"
     impact = (
         "The in-scope server followed an in-scope open-redirect hop and made an outbound request "
-        "to the researcher's public callback endpoint, verified by an exact unique token."
+        "to the researcher's public callback endpoint, verified by two independent exact unique tokens."
         if verified and redirector_template else
         "The in-scope server made an outbound request to the researcher's public callback endpoint, "
         "verified by an exact unique token."
@@ -180,12 +180,12 @@ def run_ssrf_plan(path: str) -> int:
         "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
         "root_cause_explanation": (
             "A server-side URL fetch accepted a researcher-controlled destination. "
-            "The callback token is unique to this run and verified against the researcher's callback event log."
+            "Two distinct callback tokens are generated and independently verified against the researcher's callback event log."
         ),
         "technical_details": (
             "The validator used two independent in-scope target requests and a researcher-owned public HTTPS callback. "
             "Redirects were not followed by Hunter350; where configured, the in-scope redirector was supplied "
-            "as the server-side fetch destination and the callback verifier matched the exact per-run token."
+            "as the server-side fetch destination and the callback verifier matched both exact per-run tokens."
         ),
         "request_examples": [
             "GET $IN_SCOPE_FETCHER?url=[URL-ENCODED RESEARCHER-OWNED PUBLIC HTTPS CALLBACK WITH SINGLE-USE TOKEN].",
@@ -254,7 +254,7 @@ def run_ssrf_plan(path: str) -> int:
             "unique_correlation_token": verified, "unique_callback_observed": verified,
             "callback_token_match": verified, "scope_rechecked": True,
             "callback_event_count": int(events_seen),
-            "callback_token_sha256": hashlib.sha256(token.encode()).hexdigest(),
+            "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "callback_host": callback_origin[1],
             "target_request_count": 2,
             "researcher_callback_owned": True,
