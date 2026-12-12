@@ -114,6 +114,33 @@ def filter_programs_in_recheck_cooldown(programs: list[dict], memory_state: dict
     return due
 
 
+
+def bounded_research_complete(*, scope_cycle_complete: bool, ai_status: str,
+                              feedback_ai_status: str, evidence_gate_complete: bool,
+                              phase_statuses: list[str], chain_execution: dict) -> bool:
+    """Return true only when every bounded phase and planned chain component finished."""
+    if (scope_cycle_complete is not True or evidence_gate_complete is not True
+            or str(ai_status or "").upper() != "ANALYZED"
+            or str(feedback_ai_status or "").upper() != "ANALYZED"):
+        return False
+    if any("ERROR" in str(status or "").upper()
+           or "FAILED" in str(status or "").upper() for status in phase_statuses or []):
+        return False
+    chain = chain_execution if isinstance(chain_execution, dict) else {}
+    if str(chain.get("status") or "").upper() in {"ERROR", "FAILED", "EXCEPTION"}:
+        return False
+    results = [row for row in (chain.get("results") or []) if isinstance(row, dict)]
+    if any(str(row.get("status") or "").upper()
+           in {"REVALIDATION_ERROR", "ERROR", "FAILED"} for row in results):
+        return False
+    try:
+        candidates = max(0, int(chain.get("candidate_components", 0) or 0))
+        revalidated = max(0, int(chain.get("components_revalidated", 0) or 0))
+    except (TypeError, ValueError):
+        return False
+    return candidates <= revalidated
+
+
 def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set[str],
                           already_queued: set[tuple[str, str]] | None = None,
                           limit: int = 40) -> list[dict]:
