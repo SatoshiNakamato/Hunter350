@@ -225,8 +225,21 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         if item and (urlsplit(item).path.lower().endswith(".js") or "/_next/" in urlsplit(item).path):
             if item not in scripts:
                 scripts.append(item)
+    inventory_material = {
+        "seed": seed_url,
+        "scripts": sorted(scripts),
+        "references": sorted(
+            (urljoin(seed_url, str(raw or "").strip()), str(source or ""))
+            for raw, source in parser.references
+        ),
+        "forms": sorted(
+            (str(row.get("action") or ""), str(row.get("method") or ""),
+             tuple(sorted(str(value) for value in row.get("field_names", []))))
+            for row in parser.forms
+        ),
+    }
     inventory_digest = hashlib.sha256(
-        (seed_url + "\\n" + "\\n".join(scripts)).encode("utf-8")
+        json.dumps(inventory_material, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     if cursor_row.get("inventory_digest") and str(cursor_row.get("inventory_digest")) != inventory_digest:
         script_offset = openapi_offset = endpoint_offset = 0
