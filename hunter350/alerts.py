@@ -56,13 +56,13 @@ def send_scan_digest(body: str) -> None:
     print("Low-confidence posture digest suppressed; no email sent and no HackerOne report created.")
 
 def send_account_setup_request(request: dict) -> None:
-    """Ask the researcher for target-app test credentials; never email secrets."""
+    """Ask the researcher for target-app setup; never email credentials."""
     program = str(request.get("program") or "unknown")
     origins = request.get("origins") or []
     classes = request.get("classes") or []
     names = request.get("secret_names") or {}
     lines = [
-        "Hunter-350 needs researcher-owned target-application test credentials for authorization research.",
+        "Hunter-350 needs researcher-owned target-application setup for authorization research.",
         "",
         f"HackerOne program: {program}",
         f"Program page: {str(request.get('program_url') or '')}",
@@ -72,22 +72,29 @@ def send_account_setup_request(request: dict) -> None:
         "Relevant classes: " + (", ".join(str(x) for x in classes) or "authorization"),
         "Signup policy assessment: " + str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR"),
         "",
-        "Add these as secrets to the existing Northflank WORKER service (not GitHub repository variables):",
-        f"  Account A Bearer token: {names.get('account_a', '')}",
-        f"  Account B Bearer token: {names.get('account_b', '')}",
-        f"  Optional owner-only Bearer token: {names.get('owner', '')}",
+    ]
+    if request.get("credentials_ready") is True:
+        lines.append("Two distinct target-application account credentials are already available in the encrypted account vault.")
+    else:
+        lines.extend([
+            "Add these as secrets to the existing Northflank WORKER service (not GitHub repository variables):",
+            f"  Account A Bearer token: {names.get('account_a', '')}",
+            f"  Account B Bearer token: {names.get('account_b', '')}",
+            f"  Optional owner-only Bearer token: {names.get('owner', '')}",
+        ])
+    lines.extend([
         f"  Researcher-owned synthetic resource ID: {names.get('resource_id', '')}",
         f"  Unique harmless marker stored in that resource: {names.get('marker', '')}",
         f"  Exact in-scope API path template: {names.get('target_template', '')}",
         "",
-        "Create a private synthetic object under Account B (or the owner account), store a unique harmless marker in it, and provide its resource ID and exact API path template. For two-account checks the template must contain {{resource_id_b}}; for owner-only anonymous checks it must contain {{resource_id}}.",
-        "Use distinct accounts you own or are explicitly authorized to use. This adapter accepts API Bearer tokens only; it does not accept passwords or browser cookies.",
-        "Automatic signup is disabled unless the program explicitly permits registration AND multiple accounts AND a compatible application-specific adapter exists. CAPTCHA, MFA, email/phone verification, rate limits and terms are never bypassed.",
-        "If multiple accounts are prohibited, an owner-only token can support an anonymous-versus-owner check on a private synthetic resource; it cannot prove cross-account IDOR.",
+        "Create a private synthetic object under Account B (or the owner account), store a unique harmless marker in it, and configure its resource ID and exact API path template. For two-account checks the template must contain {{resource_id_b}}; for owner-only anonymous checks it must contain {{resource_id}}.",
+        "The registration adapter supports only explicitly configured REST JSON signup endpoints that return an access token. Browser forms, OAuth discovery, and OpenAPI discovery do not submit registrations.",
+        "CAPTCHA, MFA, email/phone verification, rate limits and program restrictions are never bypassed. Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
         "",
-        "Never email credentials or put them in GitHub source, research.json, logs or report content. Credentials are read only from runtime environment secrets.",
+        "Never email credentials or put them in GitHub source, research.json, logs or report content. Credentials are read only from runtime secrets or the encrypted vault.",
         "These are accounts on the target application, NOT additional HackerOne accounts.",
-    ]
+    ])
+
     msg = EmailMessage()
     msg["Subject"] = f"[Hunter-350] Target test-account setup required — @{program}"[:180]
     msg.set_content("\n".join(lines))
