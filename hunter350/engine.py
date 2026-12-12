@@ -8,8 +8,9 @@ import ssl
 import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
+from .network_safety import build_public_opener
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
@@ -50,7 +51,7 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
         "Access-Control-Request-Method": "GET",
         "Access-Control-Request-Headers": "content-type",
     })
-    opener = build_opener(_NoRedirect)
+    opener = build_public_opener(_NoRedirect)
     try:
         with opener.open(request, timeout=timeout) as response:
             headers, status = response.headers, response.status
