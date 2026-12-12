@@ -219,6 +219,8 @@ class ResearchMemory:
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
             "last_attempted": str(previous.get("last_attempted") or ""),
+            "rate_limit_until": str(previous.get("rate_limit_until") or ""),
+            "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
         }
