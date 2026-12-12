@@ -19,16 +19,22 @@ def credential_env_names(program_handle: str) -> dict[str, str]:
         raise ValueError("A program handle is required.")
     prefix = "H350_ACCT_" + handle
     return {"account_a": prefix + "_A_TOKEN", "account_b": prefix + "_B_TOKEN",
-            "owner": prefix + "_OWNER_TOKEN"}
+            "owner": prefix + "_OWNER_TOKEN", "resource_id": prefix + "_RESOURCE_ID",
+            "marker": prefix + "_MARKER", "target_template": prefix + "_TARGET_TEMPLATE"}
 
 def account_credentials_status(program_handle: str) -> dict:
     names = credential_env_names(program_handle)
-    a, b, owner = (os.getenv(names[key], "").strip() for key in ("account_a", "account_b", "owner"))
-    return {"program_scoped_two_account_ready": bool(a and b and a != b),
-            "program_scoped_one_account_ready": bool(owner),
-            "distinct_accounts": bool(a and b and a != b),
-            "configured_secret_names": [names[key] for key, value in
-                (("account_a", a), ("account_b", b), ("owner", owner)) if value],
+    values = {key: os.getenv(name, "").strip() for key, name in names.items()}
+    resource_ready = all(values[key] for key in ("resource_id", "marker", "target_template"))
+    two_ready = bool(values["account_a"] and values["account_b"]
+                     and values["account_a"] != values["account_b"] and resource_ready)
+    owner_ready = bool(values["owner"] and resource_ready)
+    return {"program_scoped_two_account_ready": two_ready,
+            "program_scoped_one_account_ready": owner_ready,
+            "distinct_accounts": bool(values["account_a"] and values["account_b"]
+                                      and values["account_a"] != values["account_b"]),
+            "owned_synthetic_resource_ready": resource_ready,
+            "configured_secret_names": [names[key] for key, value in values.items() if value],
             "required_secret_names": names}
 
 def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
