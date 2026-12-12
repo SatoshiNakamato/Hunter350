@@ -49,7 +49,7 @@ CLASS_SPECS: dict[str, ClassSpec] = {
         ("shell_expansion_on_live_target", "command_output_exfiltration")),
     "template_injection": ClassSpec("template_expression_canary", "signal_only",
         ("inert_expression_evaluated", "controlled_template_context_proof")),
-    "xss": ClassSpec("reflected_input_canary", "signal_only",
+    "xss": ClassSpec("isolated_browser_dom_canary", "bounded_live_proof",
         ("browser_execution_in_isolated_context", "unique_dom_canary_executed")),
     "dom_xss": ClassSpec("approved_class_fixture", "approved_fixture",
         ("source_to_sink_trace", "unique_dom_canary_executed", "isolated_context")),
