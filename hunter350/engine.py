@@ -189,11 +189,24 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         if asset.asset_type == "WILDCARD":
             wildcard_key = asset.scope_reference or asset.identifier
             saved_cursor = wildcard_cursors.get(wildcard_key, {})
-            discovery = discover_wildcard_hosts(
-                asset.identifier,
-                saved_cursor if isinstance(saved_cursor, dict) else {},
-                api_key=os.getenv("HUNTER350_CERTSPOTTER_API_KEY") or os.getenv("CERTSPOTTER_API_KEY") or "",
-            )
+            if not isinstance(saved_cursor, dict):
+                saved_cursor = {}
+            try:
+                discovery = discover_wildcard_hosts(
+                    asset.identifier,
+                    saved_cursor,
+                    api_key=os.getenv("HUNTER350_CERTSPOTTER_API_KEY") or os.getenv("CERTSPOTTER_API_KEY") or "",
+                )
+            except (TypeError, ValueError) as exc:
+                discovery = {
+                    "status": "INVALID_WILDCARD_SCOPE",
+                    "hosts": [],
+                    "after": saved_cursor.get("after", ""),
+                    "page_complete": False,
+                    "rate_limited": False,
+                    "error_type": type(exc).__name__,
+                    "source": "SSLMATE_CERTSPOTTER_CT",
+                }
             updated_cursor = {
                 "after": discovery.get("after", (saved_cursor or {}).get("after", "")),
                 "page_complete": discovery.get("page_complete") is True,
