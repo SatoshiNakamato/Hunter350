@@ -1,6 +1,7 @@
 """Program-scoped researcher test-account readiness and safe provisioning policy.
 
-Credentials are deployment secrets only. This module never stores or logs values.
+Credentials are program-scoped runtime secrets and, when a vault key is configured,
+are imported once into the encrypted persistent vault. This module never logs values.
 Generic signup automation is intentionally not attempted: applications require
 site-specific adapters and may require human verification or prohibit duplicates.
 """
@@ -46,11 +47,37 @@ def account_credentials_status(program_handle: str) -> dict:
 
 def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
     names = credential_env_names(program_handle)
-    a, b = os.getenv(names["account_a"], "").strip(), os.getenv(names["account_b"], "").strip()
+    a = os.getenv(names["account_a"], "").strip()
+    b = os.getenv(names["account_b"], "").strip()
+    vault_key = os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
+
+    # With a vault key configured, migrate a complete manual token pair into the
+    # persistent encrypted vault exactly once. Never mix partial env/vault pairs.
+    if vault_key:
+        try:
+            from .account_vault import AccountVault, AccountVaultError
+            vault = AccountVault()
+            existing_a, existing_b = vault.tokens(program_handle)
+            if existing_a and existing_b:
+                os.environ.pop(names["account_a"], None)
+                os.environ.pop(names["account_b"], None)
+                return existing_a, existing_b
+            if a and b and a != b:
+                vault.import_manual_pair(program_handle, a, b)
+                imported_a, imported_b = vault.tokens(program_handle)
+                if imported_a and imported_b:
+                    os.environ.pop(names["account_a"], None)
+                    os.environ.pop(names["account_b"], None)
+                    return imported_a, imported_b
+            # A malformed key, partial vault record, or incomplete pair fails closed.
+            return "", ""
+        except Exception:
+            return "", ""
+
+    # Backward-compatible runtime-secret fallback when encrypted vault setup is
+    # not enabled. Never mix one environment token with one vault token.
     if a and b and a != b:
         return a, b
-    # Encrypted vault is an optional fallback; it never mixes one env token with
-    # one vault token and never falls back across different program handles.
     if not a and not b:
         try:
             from .account_vault import load_vault_tokens
