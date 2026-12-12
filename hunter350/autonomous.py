@@ -795,7 +795,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     candidate_classes = {
         str(row.get("class") or "").lower()
-        for row in list(tasks) + list(adaptive_tasks) + list(feedback_tasks)
+        for row in list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks)
         if isinstance(row, dict) and row.get("class")
     }
     class_coverage = (validation_queue or {}).get("class_coverage", {})
