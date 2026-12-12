@@ -60,7 +60,8 @@ CHAIN_CLASS_COMPATIBILITY = {
 
 def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAIN_PLANS,
                                  start_offset: int = 0,
-                                 cursor_digest: str = "", context_nodes: list[dict] | None = None) -> dict:
+                                 cursor_digest: str = "", cursor_state: dict | None = None,
+                                 context_nodes: list[dict] | None = None) -> dict:
     """Page every semantically compatible simple chain path; no fixed depth ceiling.
 
     The per-call plan count is a throughput budget, not a total search ceiling.
@@ -164,16 +165,84 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 yield [candidates[index] for index in next_path]
                 stack.append((next_index, next_path, iter(adjacency[next_index])))
 
-    # Stream the DFS instead of counting every possible path up front.
-    # Counting the full path space can be exponential for dense compatibility
-    # graphs and would stall a small worker before its first useful page.
-    offset = max(0, int(start_offset or 0))
+    # Persist the explicit DFS frontier. This avoids recounting or replaying
+    # every earlier path on each worker restart, while keeping memory bounded by
+    # the active path depth (duplicate classes are prohibited within a path).
+    fresh_state = {"next_start": 0, "stack": []}
+    state = dict(cursor_state) if isinstance(cursor_state, dict) else fresh_state
     if cursor_digest and cursor_digest != candidate_digest:
-        offset = 0
+        state = fresh_state
+    try:
+        next_start = int(state.get("next_start", 0))
+        raw_stack = state.get("stack", [])
+        if next_start < 0 or next_start > len(candidates) or not isinstance(raw_stack, list):
+            raise ValueError("invalid DFS cursor")
+        stack = []
+        for frame in raw_stack:
+            if not isinstance(frame, dict):
+                raise ValueError("invalid DFS frame")
+            node = int(frame.get("node"))
+            path = [int(value) for value in frame.get("path", [])]
+            child_offset = int(frame.get("child_offset", 0))
+            if (node < 0 or node >= len(candidates) or not path
+                    or path[-1] != node or any(value < 0 or value >= len(candidates) for value in path)
+                    or len(path) > len(candidates)
+                    or child_offset < 0 or child_offset > len(adjacency[node])):
+                raise ValueError("invalid DFS frame values")
+            stack.append({"node": node, "path": path, "child_offset": child_offset})
+        if len(stack) > len(candidates):
+            raise ValueError("invalid DFS stack depth")
+    except (TypeError, ValueError):
+        next_start, stack = 0, []
+
+    def next_path():
+        nonlocal next_start
+        while True:
+            if not stack:
+                if next_start >= len(candidates):
+                    return None
+                root = next_start
+                next_start += 1
+                stack.append({"node": root, "path": [root], "child_offset": 0})
+            frame = stack[-1]
+            children = adjacency[frame["node"]]
+            if frame["child_offset"] >= len(children):
+                stack.pop()
+                continue
+            child = children[frame["child_offset"]]
+            frame["child_offset"] += 1
+            if child in frame["path"]:
+                continue
+            classes_in_path = {str(candidates[index]["class"]) for index in frame["path"]}
+            if str(candidates[child]["class"]) in classes_in_path:
+                continue
+            path = frame["path"] + [child]
+            stack.append({"node": child, "path": path, "child_offset": 0})
+            return [candidates[index] for index in path]
+
+    offset = max(0, int(start_offset or 0))
+    # Legacy offset-only cursors are supported for a one-time safe migration.
+    if not isinstance(cursor_state, dict):
+        for _ in range(offset):
+            if next_path() is None:
+                break
     limit = max(1, min(int(max_plans), MAX_CHAIN_PLANS))
-    page_with_sentinel = list(islice(path_generator(), offset, offset + limit + 1))
-    has_more_hypotheses = len(page_with_sentinel) > limit
-    selected_groups = page_with_sentinel[:limit]
+    selected_groups = []
+    for _ in range(limit):
+        group = next_path()
+        if group is None:
+            break
+        selected_groups.append(group)
+    state_after_page = json.loads(json.dumps({
+        "next_start": next_start, "stack": stack,
+    }))
+    has_more_hypotheses = next_path() is not None
+    if has_more_hypotheses:
+        next_start = state_after_page["next_start"]
+        stack = state_after_page["stack"]
+    else:
+        next_start, stack = 0, []
+    next_cursor_state = {"next_start": next_start, "stack": stack}
     next_offset = offset + len(selected_groups) if has_more_hypotheses else 0
     cycle_complete = not has_more_hypotheses
 
@@ -272,6 +341,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         "next_hypothesis_offset": next_offset,
         "total_hypotheses": None,
         "total_hypotheses_known": False,
+        "next_cursor_state": next_cursor_state,
 
         "hypotheses_processed": len(selected_groups),
         "hypothesis_cycle_complete": cycle_complete,
