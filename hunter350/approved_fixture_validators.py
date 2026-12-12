@@ -72,11 +72,14 @@ def _fixture_map() -> dict:
 
 
 def _valid_service_base(value: str) -> bool:
-    parsed = urlsplit(str(value or ""))
-    return bool(parsed.scheme == "https" and parsed.hostname
-                and not parsed.username and not parsed.password
-                and parsed.port in (None, 443)
-                and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment)
+    try:
+        parsed = urlsplit(str(value or ""))
+        return bool(parsed.scheme == "https" and parsed.hostname
+                    and not parsed.username and not parsed.password
+                    and parsed.port in (None, 443)
+                    and parsed.path in {"", "/"} and not parsed.query and not parsed.fragment)
+    except ValueError:
+        return False
 
 
 def _fixture_endpoint(base: str, route: str) -> str:
