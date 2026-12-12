@@ -25,7 +25,7 @@ def _valid_component(row: dict, program_handle: str) -> bool:
 
 
 def execute_chain_revalidation(program: dict, plans: list[dict], validator,
-                               *, max_endpoints: int = 4, delay: float = 3.0) -> dict:
+                               *, delay: float = 3.0) -> dict:
     """Revisit unique chain components using the existing scope-gated validators.
 
     The caller supplies the validator to avoid a dependency cycle. Each synthetic
@@ -55,16 +55,15 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             seen.add(key)
             components.append(dict(row))
 
-    # Higher severity and then deterministic endpoint order; no severity is
-    # treated as proof. A small cap keeps this follow-up from starving discovery.
+    # Revalidate every distinct in-scope component retained in the chain inventory.
+    # The existing validator enforces current program policy, scope, and request limits.
     rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
     components.sort(key=lambda row: (
         -rank.get(str(row.get("severity") or "").lower(), 0),
         str(row.get("endpoint") or ""),
     ))
-    limit = max(1, min(int(max_endpoints), 8))
     results = []
-    for component in components[:limit]:
+    for component in components:
         endpoint = str(component["endpoint"])
         scope_ref = str(component["scope_reference"])
         parameter_names = [

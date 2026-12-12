@@ -13,7 +13,7 @@ The Northflank background worker runs continuously:
 - Uses persistent state at /data/research.json when the /data volume is mounted.\n- Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
 - Repeats after the configured worker interval (default 60 seconds; minimum 60, maximum 24 hours).
 
-There is no blanket program-level cooldown: eligible programs remain in the fair rotating queue, ordered by research history. Transient failures are recorded with retry metadata; scope and policy are rediscovered before each new attempt.
+Eligible programs remain in the fair rotating queue. A clean result is research history only; it never delays another pass. Scope pagination resumes until all currently eligible in-scope assets have been inventoried, and unresolved leads remain available for further correlation and chain research.
 
 ## Autonomous coverage
 
@@ -35,7 +35,7 @@ Other vulnerability-chain combinations remain hypotheses until a class-specific 
 
 The approved fixture sweep now includes authentication, authorization/IDOR, API exposure, JWT, OAuth, privilege escalation, information disclosure, prototype pollution, deserialization, WebSocket, CSRF, HTTP Host-header sinks, generic/SQL/NoSQL/command/template injection, XXE, traversal, business logic, race conditions, cache, file handling, and protocol fixture profiles. Each configured class uses a researcher-owned fixture URL plus a separate in-scope `target_url` and current `scope_reference`; the fixture host itself does not need to be a bounty asset. The worker sends only the fixture profile to the owned fixture service, not to the production target. Fixture-only results are excluded from report emails and production findings. The complete sweep is configurable up to all registered profiles; classes without a configured fixture and current eligible subject endpoint remain blocked. See [the approved fixture protocol](docs/approved-fixture-protocol.md) for request/response contracts and chain-edge configuration.
 
-## Eight engineering pillars\n\n1. Program discovery and current structured-scope enforcement.\n2. Surface discovery across HTTP, browser routes, forms, JavaScript indicators, and OpenAPI metadata.\n3. Bounded live-target validation using class-specific, non-destructive adapters where policy explicitly permits it.\n4. Researcher-owned account, callback, and sandbox workflows for classes that cannot be safely proven on arbitrary production assets.\n5. Cross-endpoint chain hypothesis generation and independent component revalidation; a chain is proven only with a demonstrated dependency and combined impact.\n6. Reproducible evidence qualification, duplicate review, impact gating, and professional PoC/report preparation.\n7. Durable research state, phase checkpoints, retry queues, provider fallback, and privacy-minimized AI triage.\n8. Capability telemetry and regression tests that distinguish implemented, configured, executed, and evidence-proven states.\n\nThese pillars make the system autonomous within program authorization and technical limits; they do not imply universal vulnerability-class or arbitrary-chain coverage.\n\n## Safety and evidence
+## Eight engineering pillars\n\n1. Program discovery and current structured-scope enforcement.\n2. Surface discovery across HTTP, browser routes, forms, JavaScript indicators, and OpenAPI metadata.\n3. Policy-compliant live-target validation using class-specific, non-destructive adapters across all eligible in-scope assets.\n4. Researcher-owned account, callback, and sandbox workflows for classes that cannot be safely proven on arbitrary production assets.\n5. Cross-endpoint chain hypothesis generation and independent component revalidation; a chain is proven only with a demonstrated dependency and combined impact.\n6. Reproducible evidence qualification, duplicate review, impact gating, and professional PoC/report preparation.\n7. Durable research state, phase checkpoints, retry queues, provider fallback, and privacy-minimized AI triage.\n8. Capability telemetry and regression tests that distinguish implemented, configured, executed, and evidence-proven states.\n\nThese pillars make the system autonomous within program authorization and technical limits; they do not imply universal vulnerability-class or arbitrary-chain coverage.\n\n## Safety and evidence
 
 - Explicit automated-testing permission at program level is mandatory for active validation.
 - Current structured scope, bounty eligibility, submission eligibility and asset-specific restrictions are rechecked.
@@ -58,7 +58,7 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)\n- HUNTER350_MAX_ASSETS (default 20 per program per cycle, max 100; remaining eligible assets are resumed on subsequent cycles)
+- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)\n- Scope pagination cursor is persistent; all eligible in-scope assets are inventoried without a fixed total-asset ceiling.
 - HUNTER350_WORKER_INTERVAL_SECONDS (default 60; minimum 60)
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)

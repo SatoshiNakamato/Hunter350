@@ -520,6 +520,7 @@ class ResearchMemory:
         row["last_attempted"] = _now()
         self.save()
 
+
     def record_finding(self, finding: dict) -> dict:
         key = fingerprint_finding(finding)
         existing = self.state["findings"].get(key)
