@@ -50,11 +50,15 @@ class HackerOneDiscoveryTests(unittest.TestCase):
         )
 
     def test_explicit_page_limit_is_available_for_diagnostics(self):
-        payload = {"data": [api_program("one")], "links": {"next": "next-page"}}
-        with patch.object(hackerone, "_get_json", return_value=payload) as fetch, \
+        def page_payload(url):
+            page = int(parse_qs(urlsplit(url).query)["page[number]"][0])
+            return {"data": [api_program(f"program-{page}")],
+                    "links": {"next": "next-page"}}
+
+        with patch.object(hackerone, "_get_json", side_effect=page_payload) as fetch, \
              patch.object(hackerone.time, "sleep"):
             rows = hackerone.discover_programs(max_pages=2, page_size=1)
-        self.assertEqual(len(rows), 1)
+        self.assertEqual(len(rows), 2)
         self.assertEqual(fetch.call_count, 2)
 
     def test_repeated_page_fails_instead_of_claiming_complete_inventory(self):
