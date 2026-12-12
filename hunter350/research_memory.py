@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "application_context": {}, "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -74,6 +74,9 @@ class ResearchMemory:
         state.setdefault("application_context", {})
         if not isinstance(state["application_context"], dict):
             raise MemoryError("Research application context is invalid; refusing to overwrite it.")
+        state.setdefault("program_queue_cursor", "")
+        if not isinstance(state["program_queue_cursor"], str):
+            raise MemoryError("Research program queue cursor is invalid; refusing to overwrite it.")
         state.setdefault("account_requests", {})
         if not isinstance(state["account_requests"], dict):
             raise MemoryError("Account request ledger is invalid; refusing to overwrite it.")
@@ -493,6 +496,17 @@ class ResearchMemory:
         """Fair scheduling independent of bounty size; resume oldest/new programs first."""
         from .adaptive_research import rank_due_programs
         return rank_due_programs(programs, self.state)
+
+    def program_queue_cursor(self) -> str:
+        """Return the last attempted program so skipped entries cannot starve the queue."""
+        return str(self.state.get("program_queue_cursor") or "")
+
+    def set_program_queue_cursor(self, handle: str) -> None:
+        handle = str(handle or "").strip()[:120]
+        if not handle:
+            raise MemoryError("Program queue cursor handle is required.")
+        self.state["program_queue_cursor"] = handle
+        self.save()
 
     def record_finding(self, finding: dict) -> dict:
         key = fingerprint_finding(finding)
