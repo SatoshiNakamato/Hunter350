@@ -28,6 +28,19 @@ SCANNING_PERMISSION = (
     r"(?:permitted|allowed) to use automated scanning",
     r"automated scanners? (?:are )?(?:permitted|allowed)",
 )
+# A broad permission sentence can be narrowed by a later qualifier. These
+# clauses reduce automation to passive/scanner-only work; they never authorize
+# exploit validation merely because a broad phrase appeared elsewhere.
+SCANNER_ONLY_RESTRICTIONS = (
+    r"\\b(?:passive|non[- ]intrusive|reconnaissance) (?:checks|testing|scanning) only\\b",
+    r"\\b(?:passive|non[- ]intrusive|reconnaissance) only\\b",
+    r"\\bno (?:automated )?(?:active|intrusive|exploit(?:ation)?)(?: security)? testing\\b",
+    r"\\b(?:active|intrusive|exploit(?:ation)?) testing (?:is )?(?:prohibited|not allowed|not permitted|forbidden)\\b",
+    r"\\bno automated exploitation\\b",
+    r"\\bautomated exploitation (?:is )?(?:prohibited|not allowed|not permitted|forbidden)\\b",
+    r"\\bdo not (?:perform|conduct|run) (?:automated )?(?:active|intrusive|exploit(?:ation)?) testing\\b",
+    r"(?:prior approval|permission required).{0,120}(?:active|exploit|intrusive) testing",
+)
 # A numeric scanner rate limit is permission for rate-limited reconnaissance only.
 # It must never be promoted to permission for active exploit validation.
 SCANNER_LIMIT_PERMISSION = (
@@ -48,6 +61,8 @@ def automation_policy_status(policy: str) -> str:
     if any(re.search(p, text) for p in PRIOR_APPROVAL):
         return "PRIOR_APPROVAL_REQUIRED"
     if any(re.search(p, text) for p in EXPLICIT_PERMISSION):
+        if any(re.search(p, text) for p in SCANNER_ONLY_RESTRICTIONS):
+            return "AUTOMATED_SCANNING_ALLOWED"
         return "AUTOMATION_ALLOWED"
     if (any(re.search(p, text) for p in SCANNING_PERMISSION)
             or any(re.search(p, text) for p in SCANNER_LIMIT_PERMISSION)):
