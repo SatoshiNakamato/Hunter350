@@ -62,7 +62,7 @@ def allowed_change(path_text: str, action: str) -> Path:
         if action == "update" and candidate.name not in UPDATABLE_MODULES:
             raise MaintenanceError("Updates are restricted to explicitly allowlisted presentation-only modules.")
     elif candidate.parts[0] == "tests":
-        if not re.fullmatch(r"test_[a-zA-Z0-9_]+\\.py", candidate.name):
+        if not re.fullmatch(r"test_[a-zA-Z0-9_]+\.py", candidate.name):
             raise MaintenanceError("New tests must use the test_*.py naming convention.")
         if action != "create":
             raise MaintenanceError("Existing tests cannot be modified by the agent.")
