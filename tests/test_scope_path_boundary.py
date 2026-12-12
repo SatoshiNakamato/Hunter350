@@ -69,8 +69,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
 
         coverage = result["scope_coverage"]
         self.assertTrue(coverage["cycle_complete"])
-        self.assertTrue(coverage["coverage_complete"])
+        self.assertFalse(coverage["coverage_complete"])
         self.assertTrue(coverage["wildcard_discovery_complete"])
+        self.assertFalse(coverage["wildcard_coverage_complete"])
+        self.assertEqual(coverage["wildcard_coverage_status"], "PASSIVE_INDEX_CAUGHT_UP_NOT_EXHAUSTIVE")
         self.assertEqual(coverage["unresolved_wildcard_assets"], [])
         self.assertEqual(result["scanned"], [])
 
