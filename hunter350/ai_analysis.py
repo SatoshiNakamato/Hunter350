@@ -258,6 +258,19 @@ def _call_lebrel(messages: list[dict], key: str, model: str = LEBREL_MODEL) -> t
     return content, usage
 
 
+
+def test_lebrel_connection() -> dict:
+    """Perform exactly one explicit Lebrel test request; never retry a possibly billed call."""
+    key = os.getenv("LEBREL_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("LEBREL_API_KEY is not configured.")
+    content, usage = _call_lebrel([
+        {"role": "system", "content": "You are a connectivity test. Reply in one short sentence."},
+        {"role": "user", "content": "Reply exactly: Lebrel connection confirmed."},
+    ], key, os.getenv("LEBREL_MODEL", LEBREL_MODEL).strip())
+    return {"provider": "lebrel", "model": os.getenv("LEBREL_MODEL", LEBREL_MODEL).strip(),
+            "base_url": LEBREL_BASE_URL, "reply": content, "usage": usage}
+
 def configured_ai_provider_status() -> dict:
     """Report configured provider names only; never make a billable startup ping."""
     return {
