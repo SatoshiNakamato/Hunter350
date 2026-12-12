@@ -38,9 +38,11 @@ def _class_ucb_score(kind: str, class_stats: dict | None = None) -> float:
     """Upper-confidence score: exploit classes with validated signals, explore under-tested classes."""
     stats = class_stats if isinstance(class_stats, dict) else {}
     row = stats.get(_class(kind), {}) if isinstance(stats.get(_class(kind), {}), dict) else {}
-    attempts = max(0, int(row.get("attempts", 0) or 0))
-    total = max(0, int(stats.get("_total_attempts", 0) or 0))
-    reward_sum = max(0.0, float(row.get("reward_sum", 0.0) or 0.0))
+    # Use the live channel only. Legacy aggregate rows without channel fields are
+    # treated as unproven historical context rather than assumed-live evidence.
+    attempts = max(0, int(row.get("live_attempts", 0) or 0))
+    total = max(0, int(stats.get("_total_live_attempts", 0) or 0))
+    reward_sum = max(0.0, float(row.get("live_reward_sum", 0.0) or 0.0))
     mean_reward = min(1.0, reward_sum / attempts) if attempts else 0.0
     exploration = math.sqrt(2.0 * math.log(total + 2.0) / (attempts + 1.0))
     exploration = min(1.0, exploration / 2.0)
@@ -118,7 +120,7 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
             "research_contextual_score": chosen["contextual_score"],
             "research_priority_reason": (
                 "weighted impact prior + severity hypothesis + confidence + adapter readiness "
-                "+ class UCB + contextual Bayesian live-evidence score + corroboration "
+                "+ UCB exploration (live-only class history) + contextual Bayesian live-evidence score + corroboration "
                 "+ endpoint parameter richness; "
                 "diversity-adjusted; selection score only, not proof or authorization"
             ),
