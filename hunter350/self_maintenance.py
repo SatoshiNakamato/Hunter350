@@ -18,13 +18,23 @@ from urllib.request import Request, urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
+# Self-maintenance is deny-by-default. Only the read-only status presentation
+# module may be updated; new modules and tests remain subject to human PR review.
 PROTECTED = {
-    "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
-    "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
-    "findings.py", "correlation.py", "research_memory.py", "validators.py",
-    "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
-    "operations.py", "policy.py", "self_maintenance.py",
+    "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py",
+    "impact_gate.py", "validation.py", "validation_engine.py", "validators.py",
+    "research_memory.py", "hackerone.py", "reporting.py", "alerts.py", "findings.py",
+    "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py",
+    "autonomous.py", "operations.py", "policy.py", "self_maintenance.py",
+    "worker.py", "account_access.py", "account_vault.py", "registration.py",
+    "class_validators.py", "class_proof_contracts.py", "autonomous_validation.py",
+    "approved_fixture_validators.py", "chain_planner.py", "chain_executor.py",
+    "chain_edge_evidence.py", "chain_fixture_adapter.py", "ssrf_validation.py",
+    "browser.py", "capability_audit.py", "adaptive_research.py",
+    "application_intelligence.py", "contextual_learning.py", "lead_research.py",
+    "research_intelligence.py", "status_dashboard.py", "terminal.py",
 }
+UPDATABLE_MODULES = {"status_dashboard.py"}
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
 MAX_CONTEXT_CHARS = 100_000
@@ -49,21 +59,27 @@ def allowed_change(path_text: str, action: str) -> Path:
             raise MaintenanceError(f"Protected security-critical module: {candidate.name}")
         if action not in ("create", "update"):
             raise MaintenanceError("Unsupported source change action.")
+        if action == "update" and candidate.name not in UPDATABLE_MODULES:
+            raise MaintenanceError("Updates are restricted to explicitly allowlisted presentation-only modules.")
     elif candidate.parts[0] == "tests":
-        if not re.fullmatch(r"test_[a-zA-Z0-9_]+\.py", candidate.name):
+        if not re.fullmatch(r"test_[a-zA-Z0-9_]+\\.py", candidate.name):
             raise MaintenanceError("New tests must use the test_*.py naming convention.")
         if action != "create":
             raise MaintenanceError("Existing tests cannot be modified by the agent.")
     else:
         raise MaintenanceError("Changes are restricted to hunter350/*.py and new tests/*.py.")
-    full = (ROOT / candidate).resolve()
+    lexical = ROOT / candidate
+    full = lexical.resolve()
     if ROOT not in full.parents:
-        raise MaintenanceError("Output path escapes repository root.")
+        raise MaintenanceError("Path traversal or absolute paths are not allowed.")
+    # Reject symlink aliases, including aliases to protected files inside ROOT.
+    if full != lexical.absolute():
+        raise MaintenanceError("Symlinked output paths are not allowed.")
     exists = full.exists()
     if action == "create" and exists:
         raise MaintenanceError("Create action cannot overwrite an existing file.")
     if action == "update" and (not exists or candidate.parts[0] != "hunter350"):
-        raise MaintenanceError("Update is permitted only for an existing allowed package module.")
+        raise MaintenanceError("Update is permitted only for an existing allowlisted package module.")
     return full
 
 
@@ -96,7 +112,7 @@ Rules:
 - Do not add arbitrary scanning, subdomain/path enumeration, credential attacks, brute force, destructive actions, unauthorized access, or automatic HackerOne submissions.
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use only researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, README, or existing tests.
-- You may update only existing non-protected top-level hunter350/*.py modules or create new top-level hunter350/*.py modules.
+- You may update only hunter350/status_dashboard.py; create new top-level hunter350/*.py modules; or create new tests/test_*.py files.
 - You may add new tests/test_*.py files, but never modify existing tests.
 - Do not include secrets, tokens, private URLs, or user data.
 - Prefer small, testable changes over broad rewrites. If no safe useful improvement is justified, return an empty changes array.
