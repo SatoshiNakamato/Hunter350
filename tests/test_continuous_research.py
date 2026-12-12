@@ -258,6 +258,36 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(restarted.surface_cursor_for(
                 "sample-program", "asset-key", "digest-b"), {})
 
+    def test_ai_hypotheses_survive_restart_for_later_chain_research(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.record_ai_hypotheses("sample-program", [{
+                "endpoint": "https://example.com/api/users",
+                "scope_reference": "scope-a",
+                "class": "idor",
+                "severity": "high",
+                "priority": "P1",
+                "query_parameter_names": ["user_id"],
+                "proof_status": "EVIDENCE_CAPTURED",
+            }])
+            restarted = ResearchMemory(path)
+            hypotheses = restarted.ai_hypothesis_tasks("sample-program")
+            self.assertEqual(len(hypotheses), 1)
+            self.assertEqual(hypotheses[0]["scope_reference"], "scope-a")
+            self.assertEqual(hypotheses[0]["class"], "idor")
+            self.assertEqual(hypotheses[0]["proof_status"], "NOT_PROVEN")
+
+    def test_program_inventory_is_not_evicted_at_a_fixed_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            for index in range(2005):
+                memory.record_program(
+                    {"handle": f"program-{index}", "name": f"Program {index}"},
+                    "DISCOVERED", 0,
+                )
+            self.assertEqual(len(memory.state["programs"]), 2005)
+
 
 if __name__ == "__main__":
     unittest.main()
