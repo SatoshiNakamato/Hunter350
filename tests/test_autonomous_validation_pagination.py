@@ -80,15 +80,17 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["start_offset"], 0)
 
     def test_complete_empty_surface_is_not_mistaken_for_pending_work(self):
-        result = run_autonomous_live_checks(
-            self.program,
-            {"observations": [{
-                "url": "https://example.com/",
-                "scope_reference": "scope-a",
-                "surface_manifest": {"endpoints": [], "inventory_truncated": False},
-            }]},
-            max_checks=1, delay=0,
-        )
+        with patch("hunter350.autonomous_validation.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"):
+            result = run_autonomous_live_checks(
+                self.program,
+                {"observations": [{
+                    "url": "https://example.com/",
+                    "scope_reference": "scope-a",
+                    "surface_manifest": {"endpoints": [], "inventory_truncated": False},
+                }]},
+                max_checks=1, delay=0,
+            )
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["candidate_endpoints"], 0)
 
