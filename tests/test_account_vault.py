@@ -12,8 +12,10 @@ from cryptography.fernet import Fernet
 from hunter350 import account_access, autonomous_validation
 from hunter350.account_vault import AccountVault, AccountVaultError
 from hunter350.registration import (
-    RegistrationResult, provision_configured_program_accounts,
+    RegistrationResult, provision_configured_program_accounts, _program_env_handle,
 )
+
+SAMPLE_REG_PREFIX = _program_env_handle("sample-program")
 
 
 class AccountVaultTests(unittest.TestCase):
@@ -155,7 +157,7 @@ class AccountVaultTests(unittest.TestCase):
 class AutomaticProvisioningTests(unittest.TestCase):
     def test_disabled_registration_does_not_fetch_scope_or_contact_target(self):
         with patch.dict(os.environ, {}, clear=False):
-            os.environ.pop("H350_REG_SAMPLE_PROGRAM_ENABLED", None)
+            os.environ.pop(f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED", None)
             with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
                 result = provision_configured_program_accounts({
                     "handle": "sample-program", "research_eligible": True,
@@ -165,7 +167,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
         scopes.assert_not_called()
 
     def test_ineligible_program_is_blocked_before_scope_fetch(self):
-        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true"}
+        env = {f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true"}
         with patch.dict(os.environ, env, clear=False):
             with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
                 result = provision_configured_program_accounts({"handle": "sample-program",
@@ -182,9 +184,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
             env = {
                 "HUNTER350_ACCOUNT_VAULT_KEY": key,
                 "HUNTER350_ACCOUNT_VAULT_PATH": path,
-                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
-                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
-                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://app.example/api/register",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_CONSENT": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_ENDPOINT": "https://app.example/api/register",
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
@@ -202,7 +204,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
 
 
     def test_unclear_signup_permission_blocks_before_scope_fetch(self):
-        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true"}
+        env = {f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true"}
         program = {"handle": "sample-program", "research_eligible": True,
                    "policy": "Automated testing is allowed."}
         with patch.dict(os.environ, env, clear=False):
@@ -216,9 +218,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
             env = {
                 "HUNTER350_ACCOUNT_VAULT_KEY": Fernet.generate_key().decode(),
                 "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin"),
-                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
-                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
-                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://outside.example/register",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_CONSENT": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_ENDPOINT": "https://outside.example/register",
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
@@ -240,19 +242,19 @@ class AutomaticProvisioningTests(unittest.TestCase):
             env = {
                 "HUNTER350_ACCOUNT_VAULT_KEY": key,
                 "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin"),
-                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
-                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
-                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://app.example/api/register",
-                "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
-                "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
-                "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
-                                                                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}),
-                "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL",
-                                                                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}),
-                "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+a@example.com",
-                "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "researcher+b@example.com",
-                "H350_REG_SAMPLE_PROGRAM_A_PASSWORD": "test-password-a",
-                "H350_REG_SAMPLE_PROGRAM_B_PASSWORD": "test-password-b",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_CONSENT": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_ENDPOINT": "https://app.example/api/register",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_A_CONFIRMED": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_B_CONFIRMED": "true",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_A_FIELDS_JSON": json.dumps({"email": f"$ENV:H350_REG_{SAMPLE_REG_PREFIX}_A_EMAIL",
+                                                                       "password": f"$ENV:H350_REG_{SAMPLE_REG_PREFIX}_A_PASSWORD"}),
+                f"H350_REG_{SAMPLE_REG_PREFIX}_B_FIELDS_JSON": json.dumps({"email": f"$ENV:H350_REG_{SAMPLE_REG_PREFIX}_B_EMAIL",
+                                                                       "password": f"$ENV:H350_REG_{SAMPLE_REG_PREFIX}_B_PASSWORD"}),
+                f"H350_REG_{SAMPLE_REG_PREFIX}_A_EMAIL": "researcher+a@example.com",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_B_EMAIL": "researcher+b@example.com",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_A_PASSWORD": "test-password-a",
+                f"H350_REG_{SAMPLE_REG_PREFIX}_B_PASSWORD": "test-password-b",
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
