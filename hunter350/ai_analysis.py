@@ -8,7 +8,8 @@ import hashlib
 import json, os, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
-from urllib.request import Request, urlopen
+from urllib.request import HTTPRedirectHandler, Request
+from .safe_http import safe_https_opener
 from .class_validators import CLASS_SPECS
 
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
@@ -17,6 +18,11 @@ MAX_ENDPOINTS = 30
 MAX_RECOMMENDATIONS = 30
 PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _endpoint_rows(scan_result: dict) -> list[dict]:
@@ -162,7 +168,7 @@ def _call_gemini(prompt: str, key: str, model: str) -> str:
     }
     url = "https://generativelanguage.googleapis.com/v1beta/models/" + quote(model, safe="") + ":generateContent"
     req = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json", "x-goog-api-key": key}, method="POST")
-    with urlopen(req, timeout=60) as response:
+    with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=60) as response:
         raw = response.read(1_000_000).decode()
     return json.loads(raw)["candidates"][0]["content"]["parts"][0]["text"]
 
@@ -181,7 +187,7 @@ def _call_groq(prompt: str, key: str, model: str) -> str:
                   data=json.dumps(payload).encode(),
                   headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
                   method="POST")
-    with urlopen(req, timeout=60) as response:
+    with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=60) as response:
         raw = response.read(1_000_000).decode()
     return json.loads(raw)["choices"][0]["message"]["content"]
 
@@ -244,7 +250,7 @@ def _call_lebrel(messages: list[dict], key: str, model: str = LEBREL_MODEL) -> t
                   data=json.dumps(payload).encode(),
                   headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
                   method="POST")
-    with urlopen(req, timeout=90) as response:
+    with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=90) as response:
         envelope = json.loads(response.read(1_000_000).decode())
     choices = envelope.get("choices") or []
     if not choices or not isinstance(choices[0].get("message"), dict):
