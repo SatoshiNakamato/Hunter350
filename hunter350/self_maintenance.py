@@ -10,6 +10,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 from pathlib import Path
@@ -185,26 +186,34 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     return result.stdout.strip()
 
 
-def _snapshot_changed_files(paths: list[str]) -> dict[str, str]:
-    """Fingerprint every approved file before untrusted generated tests execute."""
+def _snapshot_changed_files(paths: list[str]) -> dict[str, tuple[str, int]]:
+    """Fingerprint file bytes and mode before untrusted generated tests execute."""
     snapshots = {}
     for relative in paths:
+        target = ROOT / relative
         try:
-            content = (ROOT / relative).read_bytes()
+            if target.is_symlink() or not target.is_file():
+                raise MaintenanceError(f"Approved path is not a regular file: {relative}")
+            content = target.read_bytes()
+            mode = stat.S_IMODE(target.stat().st_mode)
         except OSError as exc:
             raise MaintenanceError(f"Cannot snapshot approved file: {relative}") from exc
-        snapshots[relative] = hashlib.sha256(content).hexdigest()
+        snapshots[relative] = (hashlib.sha256(content).hexdigest(), mode)
     return snapshots
 
 
-def _assert_snapshot_unchanged(snapshots: dict[str, str]) -> None:
-    """Reject test-run mutation of code after it has passed validation."""
+def _assert_snapshot_unchanged(snapshots: dict[str, tuple[str, int]]) -> None:
+    """Reject test-run mutation of bytes, file type, or executable mode."""
     for relative, expected in snapshots.items():
+        target = ROOT / relative
         try:
-            actual = hashlib.sha256((ROOT / relative).read_bytes()).hexdigest()
+            if target.is_symlink() or not target.is_file():
+                raise MaintenanceError(f"Validated path is no longer a regular file: {relative}")
+            actual = hashlib.sha256(target.read_bytes()).hexdigest()
+            mode = stat.S_IMODE(target.stat().st_mode)
         except OSError as exc:
             raise MaintenanceError(f"Validated file disappeared during tests: {relative}") from exc
-        if actual != expected:
+        if (actual, mode) != expected:
             raise MaintenanceError(
                 f"Validated file changed while tests were running: {relative}"
             )
