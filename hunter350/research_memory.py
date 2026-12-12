@@ -560,8 +560,28 @@ class ResearchMemory:
                 safe_cursor[name] = max(0, int(raw.get(name, 0) or 0))
             except (TypeError, ValueError):
                 safe_cursor[name] = 0
+        raw_failures = raw.get("source_failures", {})
+        safe_failures = {}
+        if isinstance(raw_failures, dict):
+            for failure_key, failure in raw_failures.items():
+                key_text = str(failure_key)
+                if (len(key_text) != 64 or not isinstance(failure, dict)
+                        or not all(char in "0123456789abcdef" for char in key_text.lower())):
+                    continue
+                try:
+                    attempts = max(1, int(failure.get("attempts", 1) or 1))
+                except (TypeError, ValueError):
+                    attempts = 1
+                safe_failures[key_text.lower()] = {
+                    "kind": str(failure.get("kind") or "unknown")[:40],
+                    "attempts": attempts,
+                }
+        if safe_failures:
+            safe_cursor["source_failures"] = safe_failures
         if complete:
-            safe_cursor = {"script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0}
+            safe_cursor.update({
+                "script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0,
+            })
         key = program + "::" + asset
         row = {
             "inventory_digest": digest[:64],
