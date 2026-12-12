@@ -174,11 +174,12 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     from .validation import run_validation_plan_data
     from .account_access import credential_env_names, load_program_bearer_tokens
     token_names = credential_env_names(str(program.get("handle") or ""))
+    account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
     has_program_token_config = bool(
         os.getenv(token_names["account_a"], "").strip()
         or os.getenv(token_names["account_b"], "").strip()
+        or (account_a and account_b)
     )
-    account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
     # Use legacy global tokens only when no program-specific token was supplied;
     # never mix credentials from different target applications.
     if not has_program_token_config:
