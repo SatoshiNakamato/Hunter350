@@ -10,7 +10,7 @@ from .engine import scan_program
 from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
-from .autonomous_validation import run_autonomous_live_checks
+from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
@@ -78,6 +78,40 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_endpoints", 0) or 0),
             cycle_complete=outcome.get("coverage_complete") is True,
+        )
+    return outcome
+
+
+def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
+                                  scan_result: dict, redirector_results: list[dict],
+                                  *, max_checks: int, delay: float) -> dict:
+    """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""
+    handle = str(program.get("handle") or "")
+    cursor = memory.work_cursor_for(handle, "ssrf_chain")
+    retained_redirectors = [
+        {
+            "url": str(row.get("target_url") or ""),
+            "scope_reference": str(row.get("scope_reference") or ""),
+            "parameter": str(row.get("parameter") or ""),
+            "latest_status": str(row.get("latest_status") or ""),
+        }
+        for row in memory.open_leads(handle)
+        if str(row.get("check") or row.get("class") or "").lower() == "open_redirect_canary"
+        and str(row.get("latest_status") or "").upper() == "REDIRECT_SIGNAL"
+    ]
+    outcome = run_autonomous_ssrf_chain_checks(
+        program, scan_result, redirector_results, retained_redirectors,
+        max_checks=max_checks, delay=delay,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, "ssrf_chain", digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_fetchers", 0) or 0),
+            cycle_complete=outcome.get("cycle_complete") is True,
         )
     return outcome
 
@@ -286,6 +320,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
             delay=delay,
         )
+        ssrf_chain_validation = _run_resumable_ssrf_checks(
+            memory, selected, scan_result,
+            list(followup_validation.get("results", []))
+            + list(live_validation.get("results", [])),
+            max_checks=_bounded_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 2, 1, 4),
+            delay=delay,
+        )
         retained_lead_count = 0
         browser_evidence_rows = []
         for page_result in (browser_result or {}).get("pages", []):
@@ -305,6 +346,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         combined_live_results = (
             list(followup_validation.get("results", []))
             + list(live_validation.get("results", []))
+            + list(ssrf_chain_validation.get("results", []))
             + browser_evidence_rows
         )
         memory.record_application_context(handle, combined_live_results)
@@ -492,7 +534,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     and int(result.get("candidate_endpoints", 0) or 0) == 0
                 )
             )
-            for result in (followup_validation, live_validation, adaptive_validation)
+            for result in (followup_validation, live_validation, adaptive_validation, ssrf_chain_validation)
             if isinstance(result, dict)
         )
         for observation in scan_result.get("observations", []):
@@ -787,7 +829,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     live_validation_complete = all(
         result.get("coverage_complete") is True
-        for result in (followup_validation, live_validation, adaptive_validation)
+        for result in (followup_validation, live_validation, adaptive_validation, ssrf_chain_validation)
         if isinstance(result, dict)
     )
     surface_inventory_complete = all(
@@ -856,7 +898,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     })
     memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
         "scan_status": final_status,
-        "target_requests": recon_requests + browser_requests + live_requests,
+        "target_requests": recon_requests + browser_requests + live_requests
+            + int(ssrf_chain_validation.get("checks_run", 0) or 0),
         "scope_coverage": scan_result.get("scope_coverage", {}),
         "validated_reports": validated_report_count,
         "chains_candidate_count": len(chain_plans),
@@ -877,6 +920,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "chain_component_cursor_complete": chain_execution.get("cycle_complete") is True,
         "chain_component_inventory_count": int(chain_execution.get("candidate_components", 0) or 0),
         "chain_edge_fixture_complete": chain_edge_fixture_complete,
+        "ssrf_chain_validation_complete": ssrf_chain_validation.get("coverage_complete") is True,
+        "ssrf_fetcher_candidates": int(ssrf_chain_validation.get("candidate_fetchers", 0) or 0),
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
