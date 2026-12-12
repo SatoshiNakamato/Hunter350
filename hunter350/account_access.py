@@ -11,6 +11,7 @@ from urllib.parse import urlsplit
 
 AUTH_CLASSES = {"authorization", "authentication", "api_exposure", "idor",
                 "privilege_escalation", "oauth", "websocket", "csrf"}
+TWO_ACCOUNT_CLASSES = {"authorization", "api_exposure", "idor", "privilege_escalation", "oauth", "websocket"}
 
 def credential_env_names(program_handle: str) -> dict[str, str]:
     handle = re.sub(r"[^A-Z0-9]+", "_", str(program_handle or "").upper()).strip("_")[:48].strip("_")
@@ -66,11 +67,16 @@ def account_request_summary(program: dict, tasks: list[dict]) -> dict:
                       for row in relevant if urlsplit(str(row.get("endpoint") or "")).scheme == "https"
                       and urlsplit(str(row.get("endpoint") or "")).netloc})[:10]
     status = account_credentials_status(handle)
-    if status["program_scoped_two_account_ready"] or status["program_scoped_one_account_ready"]:
+    classes = sorted({str(row.get("class") or "").lower() for row in relevant})[:20]
+    needs_two = bool(TWO_ACCOUNT_CLASSES.intersection(classes))
+    ready = status["program_scoped_two_account_ready"] if needs_two else (
+        status["program_scoped_two_account_ready"] or status["program_scoped_one_account_ready"]
+    )
+    if ready:
         return {"needed": False, "reason": "PROGRAM_CREDENTIALS_CONFIGURED",
                 "credentials": status, "origins": origins}
     return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
-            "origins": origins, "classes": sorted({str(row.get("class")) for row in relevant})[:20],
+            "origins": origins, "classes": classes, "requires_two_accounts": needs_two,
             "signup_permission": signup_permission_status(str(program.get("policy") or "")),
             "secret_names": status["required_secret_names"], "credentials": status,
             "reason": "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED"}
