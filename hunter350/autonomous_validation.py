@@ -131,7 +131,7 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             rows.append({"url": url, "scope_reference": scope_ref, "asset": asset,
                          "query_parameter_names": sorted(set(params))[:20],
                          "class_hints": endpoint.get("class_hints", [])})
-            seen.add(url)
+            seen.add(binding)
             if len(rows) >= limit:
                 return rows
     return rows
