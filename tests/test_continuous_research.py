@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from hunter350.research_memory import ResearchMemory
 from hunter350.research_intelligence import _class_ucb_score, prioritize_tasks
