@@ -60,11 +60,15 @@ AUTOMATED_ADAPTERS = {
     "template_injection": "template_expression_canary",
     "idor": "owned_synthetic_authorization",
     "sql_injection": "approved_class_fixture", "nosql_injection": "approved_class_fixture", "command_injection": "approved_class_fixture",
-    "dom_xss": "approved_class_fixture", "xxe": "approved_class_fixture", "path_traversal": "approved_class_fixture", "csrf": None,
-    "oauth": None, "jwt": None, "websocket": None, "race_condition": "approved_class_fixture",
-    "cache_poisoning": "approved_class_fixture", "request_smuggling": "approved_class_fixture", "prototype_pollution": None,
-    "deserialization": None, "clickjacking": None, "privilege_escalation": None,
-    "information_disclosure": None, "http_host_header": None, "cache_deception": "approved_class_fixture",
+    "dom_xss": "approved_class_fixture", "xxe": "approved_class_fixture",
+    "path_traversal": "approved_class_fixture", "csrf": "approved_class_fixture",
+    "oauth": "approved_class_fixture", "jwt": "approved_class_fixture",
+    "websocket": "approved_class_fixture", "race_condition": "approved_class_fixture",
+    "cache_poisoning": "approved_class_fixture", "request_smuggling": "approved_class_fixture",
+    "prototype_pollution": "approved_class_fixture", "deserialization": "approved_class_fixture",
+    "clickjacking": "approved_class_fixture", "privilege_escalation": "approved_class_fixture",
+    "information_disclosure": "approved_class_fixture", "http_host_header": "approved_class_fixture",
+    "cache_deception": "approved_class_fixture",
 }
 
 
