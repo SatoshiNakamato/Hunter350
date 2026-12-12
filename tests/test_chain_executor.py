@@ -20,7 +20,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": []}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [], "coverage_complete": True}
 
         result = execute_chain_revalidation(
             {"handle": "sample-program"},
@@ -94,6 +94,35 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_CHAIN_COMPONENTS")
         self.assertEqual(result["candidate_components"], 0)
         self.assertEqual(calls, [])
+
+    def test_incomplete_validator_result_is_not_counted_as_revalidated(self):
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "PARTIAL_DEFERRED",
+                "checks_run": 0,
+                "results": [],
+                "coverage_complete": False,
+                "deferred_endpoints": 1,
+            }
+
+        plans = [{
+            "program": "sample-program",
+            "components": [{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a",
+                "class": "authorization",
+                "severity": "medium",
+            }],
+        }]
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, plans, validator, delay=0,
+        )
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["candidate_components"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["status"], "NO_CHAIN_COMPONENTS")
+        self.assertEqual(len(result["pending_components"]), 1)
+        self.assertEqual(result["results"][0]["status"], "COMPONENT_REVALIDATION_INCOMPLETE")
 
 
 if __name__ == "__main__":
