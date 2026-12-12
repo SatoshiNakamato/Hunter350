@@ -28,6 +28,14 @@ MAX_BODY = 65536
 MIN_DELAY = 2.0
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
+AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "graphql_or_api"}
+
+
+def _has_auth_fixture_hint(endpoint: dict) -> bool:
+    hints = endpoint.get("class_hints", [])
+    return isinstance(hints, list) and bool(AUTH_FIXTURE_HINTS.intersection(
+        str(value).strip().lower() for value in hints
+    ))
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -311,8 +319,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
             if (not auth_fixture_attempted and requests + 4 <= request_limit
-                    and any(h in {"authorization", "authentication", "api_exposure"}
-                            for h in endpoint["class_hints"]) and permitted(endpoint)):
+                    and _has_auth_fixture_hint(endpoint) and permitted(endpoint)):
                 auth_result = _run_owned_auth_fixture(program, endpoint)
                 if auth_result:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
