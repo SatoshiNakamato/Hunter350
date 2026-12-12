@@ -304,25 +304,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "previous_phase": previous_phase,
             "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY" if previous_phase and previous_phase != "PROGRAM_COMPLETED" else "NEW_INVESTIGATION",
         })
-        rate_limit = memory.program_rate_limit_info(handle)
-        if rate_limit.get("rate_limited") is True:
-            memory.record_program(selected, "DEFERRED_SERVER_RATE_LIMIT", 0)
-            memory.record_checkpoint(handle, "PROGRAM_DEFERRED_RATE_LIMIT", {
-                "reason": rate_limit.get("reason") or "HTTP_RATE_LIMIT",
-                "retry_after_seconds": rate_limit.get("retry_after_seconds", 0),
-                "target_requests": 0,
-            })
-            print(
-                f"Deferred @{handle}: server backoff active for "
-                f"{rate_limit.get('retry_after_seconds', 0)}s; no target or fixture requests sent.",
-                flush=True,
-            )
-            return {
-                "status": "DEFERRED_SERVER_RATE_LIMIT",
-                "coverage_status": "IN_SCOPE_COVERAGE_INCOMPLETE",
-                "research_disposition": "RESEARCH_INCOMPLETE_NO_CONCLUSION",
-                "target_requests": 0,
-            }
+        # A surface 429 now blocks only its origin/asset; unrelated program phases
+        # continue. Legacy program-wide backoffs remain readable but do not stop
+        # independent authorized research phases.
         asset_cursor = memory.scope_cursor_for(handle)
         scan_result = scan_program(
             selected,
@@ -333,12 +317,28 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             surface_cursors=memory.surface_cursors_for(handle),
             wildcard_cursors=memory.wildcard_cursors_for(handle),
             wildcard_inventory=memory.wildcard_inventory_for(handle),
+            origin_rate_limits=memory.active_origin_rate_limits(handle, "surface_discovery"),
         )
         if scan_result.get("rate_limited") is True:
-            memory.set_program_rate_limit(
-                handle, int(scan_result.get("retry_after_seconds", 60) or 60),
-                "HTTP_SURFACE_RATE_LIMIT",
-            )
+            limited_observation = next((
+                row for row in scan_result.get("observations", [])
+                if isinstance(row, dict)
+                and (row.get("surface_manifest") or {}).get("rate_limited") is True
+            ), {})
+            limited_url = str(limited_observation.get("url") or "")
+            scope_ref = str(limited_observation.get("scope_reference") or "")
+            if limited_url:
+                memory.set_origin_rate_limit(
+                    handle, "surface_discovery", limited_url, scope_ref or "*",
+                    int(scan_result.get("retry_after_seconds", 60) or 60),
+                    "HTTP_SURFACE_RATE_LIMIT",
+                )
+            else:
+                memory.set_work_rate_limit(
+                    handle, "surface_discovery",
+                    int(scan_result.get("retry_after_seconds", 60) or 60),
+                    "HTTP_SURFACE_RATE_LIMIT_ORIGIN_UNKNOWN",
+                )
         coverage = scan_result.get("scope_coverage") or {}
         for scope_ref, cursor_row in (coverage.get("wildcard_cursor_updates") or {}).items():
             if isinstance(cursor_row, dict):
