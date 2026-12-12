@@ -49,6 +49,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "selected_program": handle, "policy_status": status, "target_requests": 0,
         })
         print(f"Skipped program {sequence_number}/{discovered_count} @{handle}: policy={status}; no target contacted.")
+        print(
+            f"Approved fixture validation for @{handle}: "
+            f"skipped=PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED; "
+            "fixture_requests=0; no fixture endpoint contacted.",
+            flush=True,
+        )
         return {"status": "SKIPPED_POLICY", "target_requests": 0}
 
     delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
