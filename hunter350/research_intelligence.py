@@ -48,7 +48,8 @@ def _class_ucb_score(kind: str, class_stats: dict | None = None) -> float:
 
 
 def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None,
-                     class_stats: dict | None = None) -> list[dict]:
+                     class_stats: dict | None = None,
+                     contextual_stats: dict | None = None) -> list[dict]:
     """Rank by impact, evidence readiness, contextual confidence, and UCB exploration.
 
     The score orders research only. It cannot authorize probes, establish a bug,
@@ -59,6 +60,7 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
         (_class(row.get("class") or row.get("check")), str(row.get("target") or ""))
         for row in (retained_leads or []) if isinstance(row, dict)
     )
+    from .contextual_learning import contextual_score
     candidates = []
     for index, task in enumerate(tasks or []):
         if not isinstance(task, dict) or not _url_ok(task.get("endpoint", "")):
@@ -82,17 +84,19 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
         parameter_count += int(bool(task.get("parameter")))
         surface_richness = min(100, parameter_count * 20)
         exploration = _class_ucb_score(kind, class_stats)
+        context_score = contextual_score(task, contextual_stats)
         base_score = round(
-            0.25 * impact + 0.12 * severity_score + 0.15 * confidence
-            + 0.15 * adapter_ready + 0.20 * exploration
-            + 0.08 * corroboration + 0.05 * surface_richness, 3
+            0.22 * impact + 0.10 * severity_score + 0.13 * confidence
+            + 0.13 * adapter_ready + 0.17 * exploration
+            + 0.07 * corroboration + 0.04 * surface_richness
+            + 0.14 * context_score, 3
         )
         parsed = urlsplit(str(task.get("endpoint") or ""))
         origin = (parsed.scheme + "://" + parsed.netloc).lower()
         candidates.append({
             "index": index, "kind": kind, "origin": origin,
             "base_score": base_score, "task": dict(task),
-            "exploration_score": exploration,
+            "exploration_score": exploration, "contextual_score": context_score,
         })
 
     ranked = []
@@ -111,9 +115,11 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
             "research_priority_score": round(effective, 3),
             "research_priority_base_score": chosen["base_score"],
             "research_exploration_score": chosen["exploration_score"],
+            "research_contextual_score": chosen["contextual_score"],
             "research_priority_reason": (
                 "weighted impact prior + severity hypothesis + confidence + adapter readiness "
-                "+ UCB exploration + retained corroboration + endpoint parameter richness; "
+                "+ class UCB + contextual Bayesian live-evidence score + corroboration "
+                "+ endpoint parameter richness; "
                 "diversity-adjusted; selection score only, not proof or authorization"
             ),
         })
