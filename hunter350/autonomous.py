@@ -19,7 +19,7 @@ from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .adaptive_research import sanitize_validation_feedback
 from .evidence_pipeline import process_live_evidence_results
-from .approved_fixture_validators import run_approved_fixture_validators
+from .approved_fixture_validators import run_approved_fixture_validators\nfrom .account_access import account_request_summary\nfrom .alerts import send_account_setup_request
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -146,6 +146,16 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
+        # Ask for program-scoped credentials when authorization research needs them.
+        # Secrets are never persisted in research memory or included in the email.
+        account_request = account_request_summary(selected, tasks)
+        if account_request.get("needed") and memory.account_setup_request_due(handle):
+            try:
+                send_account_setup_request(account_request)
+                memory.record_account_setup_request(account_request)
+                print(f"Researcher test-account credentials requested for @{handle}; unauthenticated research continues.", flush=True)
+            except Exception as account_alert_exc:
+                print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry next cycle.", flush=True)
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
         if followup_inventory.get("observations"):
