@@ -136,6 +136,21 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_SAFE_METHOD_ENDPOINTS")
         self.assertEqual(result["deferred_endpoints"], 1)
 
+    def test_truncated_http_response_cannot_count_as_complete(self):
+        patches = list(self._patches())
+        patches[2] = patch(
+            "hunter350.autonomous_validation._request",
+            return_value={"status": 200, "headers": {}, "body": "x" * 10,
+                          "body_bytes": 10, "body_truncated": True,
+                          "has_set_cookie": False},
+        )
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            result = run_autonomous_live_checks(
+                self.program, self.scan, max_checks=1, delay=0,
+            )
+        self.assertFalse(result["coverage_complete"])
+        self.assertTrue(result["response_incomplete"])
+
 
 if __name__ == "__main__":
     unittest.main()
