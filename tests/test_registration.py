@@ -4,11 +4,34 @@ import os
 import unittest
 from unittest.mock import patch
 
+from hunter350 import account_access, autonomous_validation
 from hunter350.registration import (
     ExplicitRestJsonAdapter, RegistrationBlocked, RegistrationResult,
     discover_browser_form_metadata, discover_registration_workflows,
     registration_capability_summary,
 )
+
+
+class ProgramScopedValidatorHandoffTests(unittest.TestCase):
+    def test_live_auth_plan_uses_program_scoped_tokens_not_global_fallback(self):
+        names = account_access.credential_env_names("sample-program")
+        env = {
+            names["account_a"]: "program-token-a",
+            names["account_b"]: "program-token-b",
+            names["resource_id"]: "synthetic-object-1",
+            names["marker"]: "marker-123456",
+            names["target_template"]: "https://app.example/api/items/{{resource_id_b}}",
+        }
+        endpoint = {"url": "https://app.example/api/items/{id}",
+                    "scope_reference": "scope-1"}
+        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
+        with patch.dict(os.environ, env, clear=False), \\
+             patch("hunter350.validation.run_validation_plan_data") as run_plan:
+            result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
+        self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
+        plan = run_plan.call_args.args[0]
+        self.assertEqual(plan["account_a_token_env"], names["account_a"])
+        self.assertEqual(plan["account_b_token_env"], names["account_b"])
 
 
 class RegistrationDiscoveryTests(unittest.TestCase):
