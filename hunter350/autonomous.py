@@ -163,6 +163,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "observations": list(scan_result.get("observations", []))
                 + list(followup_inventory.get("observations", [])),
         }
+        research_inventory["contextual_dependencies"] = [
+            {**node, "program": handle}
+            for observation in research_inventory.get("observations", [])
+            if isinstance(observation, dict)
+            for node in ((observation.get("surface_manifest") or {}).get("external_references") or [])
+            if isinstance(node, dict)
+        ]
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
         ai_result = analyze_surface(research_inventory)
         if str((ai_result or {}).get("status", "")).upper() == "ANALYZED":
@@ -588,14 +595,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     # Passive external references are contextual graph nodes only. They are
     # never added to the active component inventory or dispatched to validators.
-    contextual_dependencies = []
-    for observation in scan_result.get("observations", []):
-        if not isinstance(observation, dict):
-            continue
-        manifest = observation.get("surface_manifest") or {}
-        for node in manifest.get("external_references", []):
-            if isinstance(node, dict):
-                contextual_dependencies.append({**node, "program": handle})
+    contextual_dependencies = list(research_inventory.get("contextual_dependencies", []))
 
     # Page the complete chain-combination frontier and the component inventory
     # independently. Neither per-cycle budget is a total research cutoff.
