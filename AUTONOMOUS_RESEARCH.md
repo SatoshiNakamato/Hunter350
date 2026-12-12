@@ -4,7 +4,7 @@
 
 1. Discover public HackerOne programs with open submissions and bounty offers.
 2. Rank eligible programs using persistent attempt history: never-attempted programs first, then the oldest attempted programs. Policy skips and interrupted attempts are recorded before processing, so they advance the queue across worker restarts.
-3. Process up to five eligible programs per worker cycle by default (HUNTER350_MAX_PROGRAMS_PER_CYCLE, range 1–10). There is no blanket program cooldown: the fair queue prioritizes never-attempted and oldest-attempted programs. Transient failures record retry metadata, while each new attempt re-discovers current policy and structured scope.
+3. Process up to five eligible programs per worker cycle by default (HUNTER350_MAX_PROGRAMS_PER_CYCLE, range 1–10). After a completed bounded investigation with no reportable finding, a program receives a temporary recheck window (HUNTER350_CLEAN_RECHECK_HOURS, default 24; range 1–168). The worker immediately continues to the next program; it does not claim the target is vulnerability-free. Interrupted runs, policy skips, incomplete scope pagination, failed AI triage, and evidence-gate errors are not placed in the clean-result cooldown. Findings are never suppressed by this cooldown. Transient failures record retry metadata, while each new attempt re-discovers current policy and structured scope.
 4. Re-fetch current structured scope and enforce submission/bounty eligibility plus asset-specific restrictions.
 5. Require explicit program-level automated-testing permission for active validation. Scanner-rate limits alone authorize reconnaissance only. An asset instruction can narrow, never broaden, program permission.
 6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
@@ -13,7 +13,7 @@
 9. Send sanitized inventory, browser-discovered endpoints and redacted code indicators to Gemini/Groq for vulnerability hypotheses and remediation guidance.
 10. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
 11. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
-12. Continue to the next due program automatically. Hunter350 never submits reports to HackerOne.
+12. When bounded validation and available chain checks finish without reportable evidence, record `NO_REPORTABLE_FINDING`, persist coverage completeness and the next review time, then continue to the next due program automatically. The status means no finding was proven by that pass, not that the platform is bug-free. Hunter350 never submits reports to HackerOne.
 
 ## Automated validation coverage
 
