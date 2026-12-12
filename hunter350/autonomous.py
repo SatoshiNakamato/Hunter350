@@ -151,6 +151,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Ask for program-scoped credentials when authorization research needs them.
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
+        if not account_request.get("needed"):
+            memory.complete_account_setup_request(handle)
         if account_request.get("needed") and memory.account_setup_request_due(handle):
             try:
                 send_account_setup_request(account_request)
