@@ -238,18 +238,27 @@ class ResearchMemory:
         self.save()
         return {"rate_limited": True, "retry_after_seconds": seconds, "until": until}
 
-    def program_rate_limited(self, program: str) -> bool:
+    def program_rate_limit_info(self, program: str) -> dict:
         row = self.state.setdefault("programs", {}).get(str(program or ""), {})
         value = str(row.get("rate_limit_until") or "") if isinstance(row, dict) else ""
+        reason = str(row.get("rate_limit_reason") or "") if isinstance(row, dict) else ""
         if not value:
-            return False
+            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
         try:
             until = datetime.fromisoformat(value)
             if until.tzinfo is None:
                 until = until.replace(tzinfo=timezone.utc)
-            return datetime.now(timezone.utc) < until
+            remaining = int((until - datetime.now(timezone.utc)).total_seconds())
+            return {
+                "rate_limited": remaining > 0,
+                "retry_after_seconds": max(0, remaining),
+                "reason": reason,
+            }
         except (TypeError, ValueError):
-            return False
+            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
+
+    def program_rate_limited(self, program: str) -> bool:
+        return self.program_rate_limit_info(program).get("rate_limited") is True
 
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
