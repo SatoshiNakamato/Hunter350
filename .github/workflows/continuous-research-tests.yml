@@ -20,3 +20,5 @@ jobs:
         run: python -m unittest discover -s tests -p "test_continuous_research.py" -v
       - name: Run AI provider quota and failover tests
         run: python -m unittest discover -s tests -p "test_ai_provider_failover.py" -v
+      - name: Run account access and policy gate regression tests
+        run: python -m unittest discover -s tests -p "test_account_access.py" -v
