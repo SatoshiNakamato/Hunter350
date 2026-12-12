@@ -403,13 +403,19 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         return candidates, "auto"
     if mode == "lebrel":
         key = os.getenv("LEBREL_API_KEY", "").strip()
-        if key:\n            return [("lebrel", key, os.getenv("LEBREL_MODEL", LEBREL_MODEL).strip())], mode\n        return [], mode
+        if key:
+            return [("lebrel", key, os.getenv("LEBREL_MODEL", LEBREL_MODEL).strip())], mode
+        return [], mode
     if mode == "gemini":
         key = (api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")).strip()
-        if key:\n            return [("gemini", key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip())], mode\n        return [], mode
+        if key:
+            return [("gemini", key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip())], mode
+        return [], mode
     if mode == "groq":
         key = (groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "")).strip()
-        if key:\n            return [("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip())], mode\n        return [], mode
+        if key:
+            return [("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip())], mode
+        return [], mode
     return [], mode
 
 
