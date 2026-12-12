@@ -8,11 +8,12 @@ import ssl
 import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
+from .safe_http import safe_https_opener
 from .scope import observation_targets, scope_asset_from_api
 from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
@@ -50,7 +51,7 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
         "Access-Control-Request-Method": "GET",
         "Access-Control-Request-Headers": "content-type",
     })
-    opener = build_opener(_NoRedirect)
+    opener = safe_https_opener(url, _NoRedirect())
     try:
         with opener.open(request, timeout=timeout) as response:
             headers, status = response.headers, response.status
@@ -77,7 +78,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         "Range": "bytes=0-0",
     })
     started = time.monotonic()
-    opener = build_opener(_NoRedirect)
+    opener = safe_https_opener(url, _NoRedirect())
     try:
         with opener.open(request, timeout=timeout) as response:
             status, headers = response.status, response.headers
