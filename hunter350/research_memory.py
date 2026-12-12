@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -68,6 +68,9 @@ class ResearchMemory:
         state.setdefault("scope_cursors", {})
         if not isinstance(state["scope_cursors"], dict):
             raise MemoryError("Research scope cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("work_cursors", {})
+        if not isinstance(state["work_cursors"], dict):
+            raise MemoryError("Research work cursor ledger is invalid; refusing to overwrite it.")
         state.setdefault("class_research_stats", {})
         if not isinstance(state["class_research_stats"], dict):
             raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
@@ -445,7 +448,7 @@ class ResearchMemory:
             "scope_digest": digest[:64],
             "next_offset": offset,
             "total_assets": total,
-            "cycle_complete": bool(cycle_complete or total == 0 or offset == 0),
+            "cycle_complete": bool(cycle_complete or total == 0),
             "updated_at": _now(),
         }
         cursors = self.state.setdefault("scope_cursors", {})
@@ -455,6 +458,47 @@ class ResearchMemory:
                              key=lambda item: str((item[1] or {}).get("updated_at", "")),
                              reverse=True)
             self.state["scope_cursors"] = dict(ordered[:MAX_PROGRAMS])
+        self.save()
+        return dict(row)
+
+    def work_cursor_for(self, handle: str, phase: str, inventory_digest: str = "") -> dict:
+        """Read a resumable phase cursor; changed inventories safely restart that phase."""
+        key = str(handle or "").strip() + "::" + str(phase or "").strip()[:120]
+        row = self.state.setdefault("work_cursors", {}).get(key, {})
+        if not isinstance(row, dict):
+            return {}
+        if inventory_digest and str(row.get("inventory_digest") or "") != str(inventory_digest):
+            return {}
+        return dict(row)
+
+    def set_work_cursor(self, handle: str, phase: str, inventory_digest: str,
+                        next_offset: int, total_items: int, *, cycle_complete: bool = False) -> dict:
+        """Persist bounded, restart-safe pagination for validators and discovery phases."""
+        program = str(handle or "").strip()
+        phase_name = str(phase or "").strip()[:120]
+        digest = str(inventory_digest or "").strip()
+        if not program or not phase_name or not digest:
+            raise MemoryError("Program, phase, and inventory digest are required for work cursors.")
+        total = max(0, int(total_items))
+        offset = max(0, int(next_offset))
+        complete = bool(cycle_complete or total == 0 or offset >= total)
+        if complete:
+            offset = 0
+        key = program + "::" + phase_name
+        row = {
+            "inventory_digest": digest[:64],
+            "next_offset": offset,
+            "total_items": total,
+            "cycle_complete": complete,
+            "updated_at": _now(),
+        }
+        cursors = self.state.setdefault("work_cursors", {})
+        cursors[key] = row
+        if len(cursors) > 20000:
+            ordered = sorted(cursors.items(),
+                             key=lambda item: str((item[1] or {}).get("updated_at", "")),
+                             reverse=True)
+            self.state["work_cursors"] = dict(ordered[:20000])
         self.save()
         return dict(row)
 
