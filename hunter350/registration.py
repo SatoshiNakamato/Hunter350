@@ -387,6 +387,17 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if not handle:
         return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
     env_handle = re.sub(r"[^A-Z0-9]+", "_", handle.upper()).strip("_")[:48]
+    from .account_access import credential_env_names, load_program_bearer_tokens
+    token_names = credential_env_names(handle)
+    env_a = os.getenv(token_names["account_a"], "").strip()
+    env_b = os.getenv(token_names["account_b"], "").strip()
+    if env_a or env_b:
+        if env_a and env_b and env_a != env_b:
+            return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0}
+        return {"status": "BLOCKED_PARTIAL_ACCOUNT_CREDENTIALS", "created": 0}
+    vault_a, vault_b = load_program_bearer_tokens(handle)
+    if vault_a and vault_b:
+        return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0}
     if os.getenv(f"H350_REG_{env_handle}_ENABLED", "").lower() != "true":
         return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
     if program.get("research_eligible") is not True:
