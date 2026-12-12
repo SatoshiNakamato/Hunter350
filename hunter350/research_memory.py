@@ -521,8 +521,7 @@ class ResearchMemory:
         self.save()
 
 
-    def sc
-cord_finding(self, finding: dict) -> dict:
+    def record_finding(self, finding: dict) -> dict:
         key = fingerprint_finding(finding)
         existing = self.state["findings"].get(key)
         now = _now()
