@@ -33,6 +33,9 @@ class AccountAccessTests(unittest.TestCase):
         self.assertEqual(account_access.signup_permission_status(
             "Automated security testing is allowed."),
             "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+        self.assertEqual(account_access.signup_permission_status(
+            "No account creation. Multiple accounts are not permitted."),
+            "ACCOUNT_CREATION_PROHIBITED")
 
     def test_owner_only_token_does_not_satisfy_two_account_idor(self):
         names = account_access.credential_env_names("sample-program")
