@@ -43,7 +43,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -71,6 +71,12 @@ class ResearchMemory:
         state.setdefault("surface_cursors", {})
         if not isinstance(state["surface_cursors"], dict):
             raise MemoryError("Research surface cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("wildcard_cursors", {})
+        if not isinstance(state["wildcard_cursors"], dict):
+            raise MemoryError("Wildcard discovery cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("wildcard_inventory", {})
+        if not isinstance(state["wildcard_inventory"], dict):
+            raise MemoryError("Wildcard host inventory is invalid; refusing to overwrite it.")
         state.setdefault("ai_hypotheses", {})
         if not isinstance(state["ai_hypotheses"], dict):
             raise MemoryError("AI hypothesis ledger is invalid; refusing to overwrite it.")
@@ -491,6 +497,74 @@ class ResearchMemory:
         cursors[handle] = row
         self.save()
         return dict(row)
+
+    def wildcard_cursors_for(self, handle: str) -> dict:
+        prefix = str(handle or "").strip() + "::"
+        return {
+            key[len(prefix):]: dict(row)
+            for key, row in self.state.setdefault("wildcard_cursors", {}).items()
+            if key.startswith(prefix) and isinstance(row, dict)
+        }
+
+    def set_wildcard_cursor(self, handle: str, scope_reference: str, cursor: dict) -> dict:
+        program = str(handle or "").strip()
+        scope_ref = str(scope_reference or "").strip()[:160]
+        if not program or not scope_ref:
+            raise MemoryError("Program and scope reference are required for wildcard cursors.")
+        raw = cursor if isinstance(cursor, dict) else {}
+        after = str(raw.get("after") or "").strip()
+        if len(after) > 128 or any(ord(char) < 33 or ord(char) > 126 for char in after):
+            after = ""
+        try:
+            retry_after = max(0, min(int(raw.get("retry_after_seconds", 0) or 0), 86400))
+        except (TypeError, ValueError):
+            retry_after = 0
+        row = {
+            "after": after,
+            "page_complete": raw.get("page_complete") is True,
+            "status": str(raw.get("status") or "UNKNOWN")[:60],
+            "retry_after_seconds": retry_after,
+            "source": "SSLMATE_CERTSPOTTER_CT",
+            "updated_at": _now(),
+        }
+        key = program + "::" + scope_ref
+        self.state.setdefault("wildcard_cursors", {})[key] = row
+        self.save()
+        return dict(row)
+
+    def wildcard_inventory_for(self, handle: str) -> dict:
+        root = self.state.setdefault("wildcard_inventory", {}).get(str(handle or "").strip(), {})
+        if not isinstance(root, dict):
+            return {}
+        return {
+            str(scope_ref): sorted({
+                str(host).strip().lower().rstrip(".")
+                for host in hosts if isinstance(host, str) and host.strip()
+            })
+            for scope_ref, hosts in root.items() if isinstance(hosts, list)
+        }
+
+    def merge_wildcard_inventory(self, handle: str, scope_reference: str,
+                                 hostnames: list[str] | None) -> int:
+        program = str(handle or "").strip()
+        scope_ref = str(scope_reference or "").strip()[:160]
+        if not program or not scope_ref:
+            raise MemoryError("Program and scope reference are required for wildcard inventory.")
+        inventory = self.state.setdefault("wildcard_inventory", {}).setdefault(program, {})
+        if not isinstance(inventory, dict):
+            raise MemoryError("Wildcard host inventory is invalid.")
+        existing = inventory.get(scope_ref, [])
+        if not isinstance(existing, list):
+            existing = []
+        merged = {str(host).strip().lower().rstrip(".") for host in existing if str(host).strip()}
+        before = len(merged)
+        merged.update(
+            str(host).strip().lower().rstrip(".")
+            for host in (hostnames or []) if isinstance(host, str) and str(host).strip()
+        )
+        inventory[scope_ref] = sorted(merged)
+        self.save()
+        return len(merged) - before
 
     def work_cursor_for(self, handle: str, phase: str, inventory_digest: str = "") -> dict:
         """Read a resumable phase cursor; changed inventories safely restart that phase."""
