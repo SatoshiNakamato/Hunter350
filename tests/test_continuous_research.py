@@ -146,7 +146,7 @@ class ContinuousResearchTests(unittest.TestCase):
              patch.object(engine, "discover_surface", return_value={"requests": 0, "endpoints": []}), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"commands": []}), \
              patch.object(engine.time, "sleep"):
-            first = engine.scan_program({"handle": "sample-program", "policy": "allowed"},
+            first = engine.scan_program({"handle": "sample-program", "policy": "allowed", "research_eligible": True},
                                         max_assets=2)
             second = engine.scan_program({"handle": "sample-program", "policy": "allowed"},
                                          max_assets=2, asset_offset=first["scope_coverage"]["next_offset"],
