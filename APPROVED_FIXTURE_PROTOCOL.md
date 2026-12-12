@@ -1,111 +1,31 @@
 # Hunter350 approved fixture protocol v1
 
-This protocol enables live, class-specific validation only against an exact fixture URL
-that is both explicitly configured and present in the program's current eligible
-structured scope. The worker never substitutes a discovered production endpoint.
+## Recommended configuration: one service URL
 
-## Operator configuration
+Deploy the bundled service using [the Northflank guide](docs/fixture-service-deployment.md). Then set these variables on the existing Hunter350 worker:
 
-Set these Northflank environment variables:
-
-- `HUNTER350_APPROVED_FIXTURE_ACK=I_OWN_OR_HAVE_WRITTEN_PERMISSION`
-- `HUNTER350_APPROVED_FIXTURES` = JSON object keyed by vulnerability class.
-
-Example shape (replace every placeholder with a real approved in-scope fixture route):
-
-```json
-{
-  "sql_injection": {
-    "url": "https://approved.example/__hunter350__/fixture/sql",
-    "fixture_id": "researcher-sql-fixture-v1",
-    "scope_reference": "EXACT_HACKERONE_SCOPE_REFERENCE"
-  },
-  "race_condition": {
-    "url": "https://approved.example/__hunter350__/fixture/race",
-    "fixture_id": "researcher-race-fixture-v1",
-    "scope_reference": "EXACT_HACKERONE_SCOPE_REFERENCE"
-  }
-}
+```text
+HUNTER350_APPROVED_FIXTURES=https://YOUR-FIXTURE-SERVICE-DOMAIN
+HUNTER350_APPROVED_FIXTURE_ACK=I_OWN_OR_HAVE_WRITTEN_PERMISSION
 ```
 
-Add entries for any of: `sql_injection`, `nosql_injection`, `xxe`,
-`path_traversal`, `command_injection`, `dom_xss`, `race_condition`,
-`request_smuggling`, `cache_poisoning`, `cache_deception`,
-`file_handling`, `business_logic`.
+`HUNTER350_APPROVED_FIXTURES` accepts a plain HTTPS origin; JSON is not required. The worker automatically builds the class-validation and chain-edge routes, selects a current eligible in-scope subject asset as context, and rechecks its scope reference. The fixture service never contacts that subject asset.
 
-Do not point this configuration at an ordinary production route. Each route must
-be a dedicated fixture endpoint, explicitly owned by the researcher or covered by
-written program approval, and listed as eligible in the current HackerOne scope.
-The worker fails closed if the acknowledgement, exact scope reference, fixture ID,
-policy permission, or HTTPS URL is missing.
+The acknowledgement must be set only when you own the fixture service or have written permission to use it.
 
-## Request
+## Legacy configuration
 
-The worker sends one bounded HTTPS POST to the configured fixture URL for a queued
-class. It sends a fixed case profile name, fixture ID, random correlation ID, scope
-reference, and safety constraints. It does not send the discovered target URL,
-credentials, user data, arbitrary SQL, shell commands, file paths, raw XML entities,
-ambiguous HTTP framing, or cache-poisoning headers. The fixture service implements
-the class-specific test internally against synthetic resources and must reset any
-mutable fixture state.
+A per-class JSON map remains supported for researchers who operate separate class-specific fixture applications. Each class row uses `url`, `fixture_id`, `target_url`, and `scope_reference`; optional `chain_edges` rows describe class-pair fixtures. The fixture service itself need not be in HackerOne scope, but each subject target must be in current eligible scope and automation must be explicitly allowed.
 
-The endpoint must return JSON with this envelope:
+## Bundled service behavior and limits
 
-```json
-{
-  "protocol": "hunter350.approved-fixture.v1",
-  "correlation_id": "exact-request-correlation-id",
-  "fixture_id": "exact-configured-fixture-id",
-  "program_handle": "exact-program-handle",
-  "scope_reference": "exact-configured-scope-reference",
-  "target_url": "exact-configured-fixture-url",
-  "class_proof": {
-    "fixture_id": "exact-configured-fixture-id"
-  },
-  "evidence": {},
-  "evidence_package": {
-    "proof_adapter": "approved_class_fixture.v1",
-    "program": "exact-program-handle",
-    "target": "exact-configured-fixture-url",
-    "scope_reference": "exact-configured-scope-reference",
-    "validator": "sql_injection",
-    "class_proof": {},
-    "evidence": {}
-  }
-}
-```
+The bundled `fixture_service/` application is a protocol and typed-contract conformance harness. It checks bounded JSON requests, validates the declared class profile and safety flags, and returns synthetic typed observations bound to the request correlation ID and fixture ID. It implements both:
 
-The `class_proof` object must satisfy the exact fields and safety invariants in
-`hunter350/class_proof_contracts.py`. The package's class proof must exactly equal
-the top-level proof. The package must also satisfy the common impact gate and
-class-specific gate in `hunter350/validators.py`. A generic `success: true` is
-not accepted. The worker binds the response to the random correlation ID, fixture
-ID, program, target URL, scope reference, and class, then hashes the bounded response.
+- `POST /hunter350/validate`
+- `POST /hunter350/chain-edge`
 
-## Class profiles
+It also exposes `GET /healthz`. The service has no HackerOne or SMTP credentials, performs no outbound network requests, and never contacts `target_url`.
 
-| Class | Required fixture behavior |
-|---|---|
-| SQLi | deterministic true/false differential over synthetic rows |
-| NoSQLi | operator-semantics differential over synthetic documents |
-| XXE | synthetic entity resolution with unique controlled callback; no file/network entity |
-| Path traversal | synthetic boundary marker only; no host file access |
-| Command injection | fixed non-sensitive fixture marker; no caller-supplied command/output |
-| DOM XSS | source-to-sink trace plus isolated inert DOM marker |
-| Race condition | bounded concurrency, synthetic invariant, repeatable reset |
-| Request smuggling | front/back parser disagreement inside isolated protocol fixture |
-| Cache poisoning | unique cache key and two controlled fixture clients |
-| Cache deception | synthetic private resource in disposable cache |
-| File handling | generated synthetic file in approved upload/retrieval flow |
-| Business logic | synthetic state invariant, pre/post snapshots and reset |
+**This service does not reproduce real vulnerabilities in production applications.** Its synthetic responses only verify protocol integration and class-proof contract handling. They are marked `fixture_only` and must never be treated as live bounty evidence. Researcher-owned class-specific sandbox applications are still required to validate actual vulnerability behavior in controlled environments.
 
-## Evidence and limitations
-
-A fixture result proves only the behavior of the configured fixture endpoint. It is
-not evidence that another production endpoint is vulnerable. The fixture endpoint
-itself must be the in-scope asset under test, or the program must explicitly approve
-the test route as representative. Findings remain subject to the existing evidence
-gate and manual report review. HackerOne submission is never automated.
-
-No fixture endpoints are bundled or fabricated by this repository. Missing fixture
-configuration is reported as `NO_APPROVED_FIXTURES_CONFIGURED`, not as a clean scan.
+All fixture results remain excluded from production findings and report emails. HackerOne submission is always manual.
