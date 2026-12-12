@@ -258,8 +258,14 @@ class ResearchMemory:
         """Return per-program class trial/reward counts for adaptive task selection."""
         rows = self.state.setdefault("class_research_stats", {}).get(str(handle or ""), {})
         result = {str(kind): dict(row) for kind, row in rows.items() if isinstance(row, dict)}
+        for row in result.values():
+            row.setdefault("live_attempts", 0)
+            row.setdefault("live_reward_sum", 0.0)
         result["_total_attempts"] = sum(
             max(0, int(row.get("attempts", 0) or 0)) for row in result.values()
+        )
+        result["_total_live_attempts"] = sum(
+            max(0, int(row.get("live_attempts", 0) or 0)) for row in result.values() if isinstance(row, dict)
         )
         return result
 
@@ -305,6 +311,10 @@ class ResearchMemory:
                 "BLOCKED_SCOPE_RECHECK", "OPENAPI_PATH_TEMPLATE", "NO_RETAINED_ENDPOINTS",
             }:
                 continue
+            is_fixture = (
+                "fixture" in str(result.get("proof_adapter") or "").lower()
+                or status.startswith("FIXTURE_")
+            )
             signals = result.get("signals")
             signal_seen = bool(isinstance(signals, list) and signals)
             signal_seen = signal_seen or any(result.get(field) is True for field in (
@@ -320,11 +330,17 @@ class ResearchMemory:
                 reward = 0.0
             row = program_rows.setdefault(kind, {
                 "attempts": 0, "signal_count": 0, "proof_count": 0, "reward_sum": 0.0,
+                "live_attempts": 0, "live_reward_sum": 0.0, "live_proof_count": 0,
+                "fixture_attempts": 0, "fixture_reward_sum": 0.0, "fixture_proof_count": 0,
             })
             row["attempts"] = max(0, int(row.get("attempts", 0) or 0)) + 1
             row["signal_count"] = max(0, int(row.get("signal_count", 0) or 0)) + int(signal_seen)
             row["proof_count"] = max(0, int(row.get("proof_count", 0) or 0)) + int(proof_seen)
             row["reward_sum"] = round(float(row.get("reward_sum", 0.0) or 0.0) + reward, 4)
+            channel = "fixture" if is_fixture else "live"
+            row[channel + "_attempts"] = max(0, int(row.get(channel + "_attempts", 0) or 0)) + 1
+            row[channel + "_proof_count"] = max(0, int(row.get(channel + "_proof_count", 0) or 0)) + int(proof_seen)
+            row[channel + "_reward_sum"] = round(float(row.get(channel + "_reward_sum", 0.0) or 0.0) + reward, 4)
             row["updated_at"] = _now()
             recorded += 1
         if recorded:
@@ -332,6 +348,20 @@ class ResearchMemory:
         stats = self.class_research_stats(handle)
         return {"recorded_attempts": recorded, "total_attempts": stats["_total_attempts"],
                 "classes_observed": len([key for key in stats if not key.startswith("_")])}
+
+    def record_contextual_outcomes(self, handle: str, results: list[dict]) -> dict:
+        """Persist contextual Bayesian outcomes; fixture rewards remain separate from live."""
+        from .contextual_learning import record_contextual_outcomes
+        if not str(handle or "").strip():
+            raise MemoryError("Program handle is required for contextual research statistics.")
+        result = record_contextual_outcomes(self.state, handle, results)
+        if result.get("recorded"):
+            self.save()
+        return result
+
+    def contextual_research_stats(self, handle: str) -> dict:
+        rows = self.state.setdefault("contextual_research_stats", {}).get(str(handle or ""), {})
+        return {str(key): dict(value) for key, value in rows.items() if isinstance(value, dict)}
 
     def scope_cursor_for(self, handle: str) -> dict:
         """Return the durable asset-page cursor for a program, if present."""

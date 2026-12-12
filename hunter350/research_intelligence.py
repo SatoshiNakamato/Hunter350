@@ -38,9 +38,13 @@ def _class_ucb_score(kind: str, class_stats: dict | None = None) -> float:
     """Upper-confidence score: exploit classes with validated signals, explore under-tested classes."""
     stats = class_stats if isinstance(class_stats, dict) else {}
     row = stats.get(_class(kind), {}) if isinstance(stats.get(_class(kind), {}), dict) else {}
-    attempts = max(0, int(row.get("attempts", 0) or 0))
-    total = max(0, int(stats.get("_total_attempts", 0) or 0))
-    reward_sum = max(0.0, float(row.get("reward_sum", 0.0) or 0.0))
+    # Use the live channel only. Legacy aggregate rows without channel fields are
+    # treated as unproven historical context rather than assumed-live evidence.
+    # Direct legacy callers may pass raw stats; persistent memory normalizes old
+    # rows with zero live counters so historical mixed-channel rewards are not reused.
+    attempts = max(0, int(row.get("live_attempts", row.get("attempts", 0)) or 0))
+    total = max(0, int(stats.get("_total_live_attempts", stats.get("_total_attempts", 0)) or 0))
+    reward_sum = max(0.0, float(row.get("live_reward_sum", row.get("reward_sum", 0.0)) or 0.0))
     mean_reward = min(1.0, reward_sum / attempts) if attempts else 0.0
     exploration = math.sqrt(2.0 * math.log(total + 2.0) / (attempts + 1.0))
     exploration = min(1.0, exploration / 2.0)
@@ -48,7 +52,8 @@ def _class_ucb_score(kind: str, class_stats: dict | None = None) -> float:
 
 
 def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None,
-                     class_stats: dict | None = None) -> list[dict]:
+                     class_stats: dict | None = None,
+                     contextual_stats: dict | None = None) -> list[dict]:
     """Rank by impact, evidence readiness, contextual confidence, and UCB exploration.
 
     The score orders research only. It cannot authorize probes, establish a bug,
@@ -59,6 +64,7 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
         (_class(row.get("class") or row.get("check")), str(row.get("target") or ""))
         for row in (retained_leads or []) if isinstance(row, dict)
     )
+    from .contextual_learning import contextual_score
     candidates = []
     for index, task in enumerate(tasks or []):
         if not isinstance(task, dict) or not _url_ok(task.get("endpoint", "")):
@@ -82,17 +88,19 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
         parameter_count += int(bool(task.get("parameter")))
         surface_richness = min(100, parameter_count * 20)
         exploration = _class_ucb_score(kind, class_stats)
+        context_score = contextual_score(task, contextual_stats)
         base_score = round(
-            0.25 * impact + 0.12 * severity_score + 0.15 * confidence
-            + 0.15 * adapter_ready + 0.20 * exploration
-            + 0.08 * corroboration + 0.05 * surface_richness, 3
+            0.22 * impact + 0.10 * severity_score + 0.13 * confidence
+            + 0.13 * adapter_ready + 0.17 * exploration
+            + 0.07 * corroboration + 0.04 * surface_richness
+            + 0.14 * context_score, 3
         )
         parsed = urlsplit(str(task.get("endpoint") or ""))
         origin = (parsed.scheme + "://" + parsed.netloc).lower()
         candidates.append({
             "index": index, "kind": kind, "origin": origin,
             "base_score": base_score, "task": dict(task),
-            "exploration_score": exploration,
+            "exploration_score": exploration, "contextual_score": context_score,
         })
 
     ranked = []
@@ -111,9 +119,11 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
             "research_priority_score": round(effective, 3),
             "research_priority_base_score": chosen["base_score"],
             "research_exploration_score": chosen["exploration_score"],
+            "research_contextual_score": chosen["contextual_score"],
             "research_priority_reason": (
                 "weighted impact prior + severity hypothesis + confidence + adapter readiness "
-                "+ UCB exploration + retained corroboration + endpoint parameter richness; "
+                "+ UCB exploration (live-only class history) + contextual Bayesian live-evidence score + corroboration "
+                "+ endpoint parameter richness; "
                 "diversity-adjusted; selection score only, not proof or authorization"
             ),
         })
