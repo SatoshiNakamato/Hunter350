@@ -348,6 +348,22 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             selected, list(tasks) + list(adaptive_tasks),
             limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
         )
+        fixture_readiness = approved_fixture_validation.get("readiness", {})
+        fixture_status_counts = {}
+        for fixture_row in approved_fixture_validation.get("results", []):
+            fixture_status = str(fixture_row.get("status") or "UNKNOWN")
+            fixture_status_counts[fixture_status] = fixture_status_counts.get(fixture_status, 0) + 1
+        print(
+            f"Approved fixture validation for @{handle}: "
+            f"status={approved_fixture_validation.get('status')}; "
+            f"configured={fixture_readiness.get('configured') is True}; "
+            f"ready_classes={len(fixture_readiness.get('ready_classes', []))}; "
+            f"classes_attempted={len(approved_fixture_validation.get('classes_attempted', []))}; "
+            f"fixture_requests={approved_fixture_validation.get('fixture_requests', 0)}; "
+            f"evidence_captured={approved_fixture_validation.get('proven_count', 0)}; "
+            f"result_statuses={fixture_status_counts or 'none'}; "
+            f"blocked_reasons={approved_fixture_validation.get('reason_counts', {}) or 'none'}."
+        , flush=True)
         adaptive_evidence_results = list(adaptive_validation.get("results", []))
         adaptive_evidence_results.extend(browser_evidence_rows[initial_browser_evidence_count:])
         if adaptive_evidence_results:
@@ -478,6 +494,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         selected, chain_plans, combined_live_results,
         limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
     )
+    chain_fixture_status_counts = {}
+    for edge_row in chain_edge_fixture_validation.get("results", []):
+        edge_status = str(edge_row.get("status") or "UNKNOWN")
+        chain_fixture_status_counts[edge_status] = chain_fixture_status_counts.get(edge_status, 0) + 1
+    print(
+        f"Approved chain-edge fixture validation for @{handle}: "
+        f"status={chain_edge_fixture_validation.get('status')}; "
+        f"ready={chain_edge_fixture_validation.get('readiness', {}).get('ready') is True}; "
+        f"fixture_requests={chain_edge_fixture_validation.get('checks_run', 0)}; "
+        f"result_statuses={chain_fixture_status_counts or 'none'}."
+    , flush=True)
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
