@@ -56,6 +56,37 @@ class ScopePathBoundaryTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assertFalse(url_is_in_scope(candidate, self.asset))
 
+    def test_http_or_nonstandard_port_domain_scope_is_not_promoted_to_https(self):
+        self.assertIsNone(engine.scope_asset_from_api({
+            "id": "http-domain",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "http://example.com",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+            },
+        }, "sample-program"))
+        self.assertIsNone(engine.scope_asset_from_api({
+            "id": "port-domain",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "example.com:80",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+            },
+        }, "sample-program"))
+
+    def test_unscannable_declared_asset_remains_a_coverage_gap(self):
+        raw_scope = {"id": "unsafe-url", "attributes": {
+            "asset_type": "URL", "asset_identifier": "https://example.com/app/../admin",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "max_severity": "high", "reference": "unsafe-url-ref"}}
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch.object(engine, "observe_url") as observe:
+            result = engine.scan_program({"handle": "sample-program",
+                "policy": "automated testing is permitted", "research_eligible": True})
+        observe.assert_not_called()
+        self.assertFalse(result["scope_coverage"]["coverage_complete"])
+        self.assertEqual(result["scope_coverage"]["scope_inventory_gaps"][0]["reason"],
+                         "UNSCANNABLE_SCOPE_ASSET")
+
     def test_wildcard_scope_normalizes_idn_and_rejects_suffix_confusion(self):
         asset = ScopedAsset(
             identifier="*.xn--bcher-kva.de", asset_type="WILDCARD",
