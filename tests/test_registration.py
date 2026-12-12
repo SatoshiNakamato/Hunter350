@@ -122,7 +122,12 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
     def test_field_map_only_accepts_secret_env_references_or_generated_password(self):
         env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
                "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
-               "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "literal@example.com"})}
+               "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
+               "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
+                                                                       "nickname": "literal-value"}),
+               "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL"}),
+               "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "a@example.com",
+               "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "b@example.com"}
         with patch.dict(os.environ, env, clear=False):
             with self.assertRaises(RegistrationBlocked):
                 self._call()
@@ -138,10 +143,17 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             opener.return_value.open.return_value = FakeResponse()
             env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
                    "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
+                   "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
                    "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({
                        "email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
-                       "password": "$GENERATE_PASSWORD"}),
-                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+test@example.com"}
+                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}),
+                   "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL",
+                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}),
+                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+a@example.com",
+                   "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "researcher+b@example.com",
+                   "H350_REG_SAMPLE_PROGRAM_A_PASSWORD": "test-password-a",
+                   "H350_REG_SAMPLE_PROGRAM_B_PASSWORD": "test-password-b"}
             with patch.dict(os.environ, env, clear=False):
                 result = self._call()
         self.assertEqual(result.status, "CREATED_EPHEMERAL")
@@ -160,9 +172,17 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             opener.return_value.open.return_value = FakeResponse()
             env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
                    "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
-                   "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
-                                                                          "password": "$GENERATE_PASSWORD"}),
-                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+test@example.com"}
+                   "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
+                   "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
+                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}),
+                   "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL",
+                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}),
+                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+a@example.com",
+                   "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "researcher+b@example.com",
+                   "H350_REG_SAMPLE_PROGRAM_A_PASSWORD": "test-password-a",
+                   "H350_REG_SAMPLE_PROGRAM_B_PASSWORD": "test-password-b"}
             with patch.dict(os.environ, env, clear=False):
                 result = self._call()
         self.assertEqual(result.status, "VERIFICATION_REQUIRED")
