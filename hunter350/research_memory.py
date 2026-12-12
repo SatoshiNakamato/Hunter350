@@ -5,7 +5,7 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 """
 from __future__ import annotations
 import hashlib, json, os, tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -200,6 +200,8 @@ class ResearchMemory:
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
             "last_attempted": str(previous.get("last_attempted") or ""),
+            "rate_limit_until": str(previous.get("rate_limit_until") or ""),
+            "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
             "last_status": f"RESEARCH_ERROR_{str(error_type)[:60]}",
             "scope_count": max(0, int(previous.get("scope_count", 0))),
             "failure_attempts": attempts,
@@ -220,6 +222,32 @@ class ResearchMemory:
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
         }
+
+    def set_program_rate_limit(self, program: str, retry_after_seconds: int,
+                               reason: str = "HTTP_RATE_LIMIT") -> dict:
+        handle = str(program or "").strip()
+        if not handle:
+            raise MemoryError("Rate-limit program handle is required.")
+        seconds = max(1, min(int(retry_after_seconds), 86400))
+        row = self.state.setdefault("programs", {}).setdefault(handle, {"name": handle})
+        until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        row["rate_limit_until"] = until
+        row["rate_limit_reason"] = str(reason or "HTTP_RATE_LIMIT")[:80]
+        self.save()
+        return {"rate_limited": True, "retry_after_seconds": seconds, "until": until}
+
+    def program_rate_limited(self, program: str) -> bool:
+        row = self.state.setdefault("programs", {}).get(str(program or ""), {})
+        value = str(row.get("rate_limit_until") or "") if isinstance(row, dict) else ""
+        if not value:
+            return False
+        try:
+            until = datetime.fromisoformat(value)
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            return datetime.now(timezone.utc) < until
+        except (TypeError, ValueError):
+            return False
 
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
