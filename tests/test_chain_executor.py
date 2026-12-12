@@ -188,6 +188,39 @@ class ChainExecutorTests(unittest.TestCase):
         result = build_chain_validation_queue(tasks, max_plans=250)
         self.assertTrue(any(len(plan["components"]) >= 6 for plan in result["plans"]))
 
+    def test_terminal_unsupported_component_advances_without_claiming_coverage(self):
+        components = [{
+            "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a",
+            "class": "authorization",
+            "severity": "medium",
+        } for index in range(2)]
+
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "NO_SAFE_METHOD_ENDPOINTS",
+                "checks_run": 0, "coverage_complete": False,
+                "cycle_complete": True, "deferred_endpoints": 1,
+                "results": [],
+            }
+
+        first = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, start_offset=0, max_components=1,
+        )
+        self.assertEqual(first["components_processed"], 1)
+        self.assertFalse(first["coverage_complete"])
+        self.assertFalse(first["cycle_complete"])
+        second = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, start_offset=first["next_offset"],
+            max_components=1,
+        )
+        self.assertTrue(second["cycle_complete"])
+        self.assertFalse(second["coverage_complete"])
+        self.assertEqual(second["components_revalidated"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
