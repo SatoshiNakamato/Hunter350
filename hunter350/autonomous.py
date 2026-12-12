@@ -18,7 +18,7 @@ from .chain_edge_evidence import assess_chain_edges
 from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .adaptive_research import (sanitize_validation_feedback, rotate_due_programs,
-                                filter_programs_in_recheck_cooldown)
+                                filter_programs_in_recheck_cooldown, bounded_research_complete)
 from .evidence_pipeline import process_live_evidence_results
 from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
@@ -564,32 +564,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         and str((feedback_ai_result or {}).get("status") or "").upper() == "ANALYZED"
     )
     evidence_gate_complete = not bool(evidence_report.get("error_type"))
-    chain_component_results = [
-        row for row in (chain_execution.get("results") or []) if isinstance(row, dict)
-    ]
-    chain_component_errors = any(
-        str(row.get("status") or "").upper() in {"REVALIDATION_ERROR", "ERROR", "FAILED"}
-        for row in chain_component_results
-    )
-    chain_budget_complete = (
-        int(chain_execution.get("candidate_components", 0) or 0)
-        <= int(chain_execution.get("components_revalidated", 0) or 0)
-    )
-    phase_statuses = [
-        browser_result.get("status"), followup_validation.get("status"),
-        live_validation.get("status"), adaptive_validation.get("status"),
-        approved_fixture_validation.get("status"),
-        chain_edge_fixture_validation.get("status"),
-    ]
-    phase_errors = any(
-        "ERROR" in str(value or "").upper()
-        or "FAILED" in str(value or "").upper()
-        for value in phase_statuses
-    )
-    chain_research_complete = (
-        str(chain_execution.get("status") or "").upper()
-        not in {"ERROR", "FAILED", "EXCEPTION"}
-        and not chain_component_errors and chain_budget_complete and not phase_errors
+    chain_research_complete = bounded_research_complete(
+        scope_cycle_complete=scope_cycle_complete,
+        ai_status=str((ai_result or {}).get("status") or ""),
+        feedback_ai_status=str((feedback_ai_result or {}).get("status") or ""),
+        evidence_gate_complete=evidence_gate_complete,
+        phase_statuses=[
+            browser_result.get("status"), followup_validation.get("status"),
+            live_validation.get("status"), adaptive_validation.get("status"),
+            approved_fixture_validation.get("status"),
+            chain_edge_fixture_validation.get("status"),
+        ],
+        chain_execution=chain_execution,
     )
     coverage_status = (
         "BOUNDED_RESEARCH_COMPLETE" if (
