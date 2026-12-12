@@ -23,6 +23,13 @@ class AccountAccessTests(unittest.TestCase):
             self.assertTrue(status["program_scoped_two_account_ready"])
             self.assertEqual(account_access.load_program_bearer_tokens("sample-program"), ("token-a", "token-b"))
 
+    def test_program_secret_names_do_not_collide_after_slug_normalization(self):
+        left = account_access.credential_env_names("foo-bar")
+        right = account_access.credential_env_names("foo_bar")
+        self.assertNotEqual(left["account_a"], right["account_a"])
+        self.assertNotEqual(left["account_b"], right["account_b"])
+        self.assertEqual(left, account_access.credential_env_names("foo-bar"))
+
     def test_signup_requires_explicit_permission_for_registration_and_multiple_accounts(self):
         self.assertEqual(account_access.signup_permission_status(
             "Account registration is allowed. Multiple test accounts are allowed."),
@@ -63,7 +70,8 @@ class AccountAccessTests(unittest.TestCase):
             path = str(Path(directory) / "research.json")
             memory = ResearchMemory(path)
             request = {"program": "sample-program", "origins": ["app.example"],
-                       "classes": ["idor"], "secret_names": {"account_a": "H350_ACCT_SAMPLE_A_TOKEN"},
+                       "classes": ["idor"],
+                       "secret_names": {"account_a": account_access.credential_env_names("sample-program")["account_a"]},
                        "signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR"}
             self.assertTrue(memory.account_setup_request_due("sample-program"))
             memory.record_account_setup_request(request)
@@ -71,7 +79,7 @@ class AccountAccessTests(unittest.TestCase):
             self.assertFalse(restarted.account_setup_request_due("sample-program"))
             serialized = Path(path).read_text()
             self.assertNotIn("token-value", serialized)
-            self.assertIn("H350_ACCT_SAMPLE_A_TOKEN", serialized)
+            self.assertIn(account_access.credential_env_names("sample-program")["account_a"], serialized)
             restarted.complete_account_setup_request("sample-program")
             self.assertTrue(ResearchMemory(path).account_setup_request_due("sample-program"))
 
