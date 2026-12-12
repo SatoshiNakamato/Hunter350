@@ -1,0 +1,140 @@
+"""Program-scoped researcher test-account readiness and safe provisioning policy.
+
+Credentials are program-scoped runtime secrets and, when a vault key is configured,
+are imported once into the encrypted persistent vault. This module never logs values.
+Generic signup automation is intentionally not attempted: applications require
+site-specific adapters and may require human verification or prohibit duplicates.
+"""
+from __future__ import annotations
+import os
+import re
+from urllib.parse import urlsplit
+
+AUTH_CLASSES = {"authorization", "authentication", "api_exposure", "idor",
+                "privilege_escalation", "oauth", "websocket", "csrf"}
+TWO_ACCOUNT_CLASSES = {"authorization", "authentication", "idor", "privilege_escalation", "oauth", "websocket"}
+
+def credential_env_names(program_handle: str) -> dict[str, str]:
+    handle = re.sub(r"[^A-Z0-9]+", "_", str(program_handle or "").upper()).strip("_")[:48].strip("_")
+    if not handle:
+        raise ValueError("A program handle is required.")
+    prefix = "H350_ACCT_" + handle
+    return {"account_a": prefix + "_A_TOKEN", "account_b": prefix + "_B_TOKEN",
+            "owner": prefix + "_OWNER_TOKEN", "resource_id": prefix + "_RESOURCE_ID",
+            "marker": prefix + "_MARKER", "target_template": prefix + "_TARGET_TEMPLATE"}
+
+def account_credentials_status(program_handle: str) -> dict:
+    names = credential_env_names(program_handle)
+    # Loading may migrate a complete runtime pair and remove its process-env copies.
+    vault_a, vault_b = load_program_bearer_tokens(program_handle)
+    values = {key: os.getenv(name, "").strip() for key, name in names.items()}
+    resource_ready = all(values[key] for key in ("resource_id", "marker", "target_template"))
+    vault_ready = bool(vault_a and vault_b and vault_a != vault_b)
+    env_ready = bool(not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
+                     and values["account_a"] and values["account_b"]
+                     and values["account_a"] != values["account_b"])
+    two_credentials_ready = env_ready or vault_ready
+    owner_credentials_ready = bool(values["owner"])
+    two_ready = bool(two_credentials_ready and resource_ready)
+    owner_ready = bool(owner_credentials_ready and resource_ready)
+    return {"program_scoped_two_account_ready": two_ready,
+            "program_scoped_one_account_ready": owner_ready,
+            "program_scoped_two_account_credentials_ready": two_credentials_ready,
+            "program_scoped_one_account_credentials_ready": owner_credentials_ready,
+            "distinct_accounts": env_ready or vault_ready,
+            "encrypted_vault_ready": vault_ready,
+            "owned_synthetic_resource_ready": resource_ready,
+            "configured_secret_names": [names[key] for key, value in values.items() if value],
+            "required_secret_names": names}
+
+def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
+    names = credential_env_names(program_handle)
+    a = os.getenv(names["account_a"], "").strip()
+    b = os.getenv(names["account_b"], "").strip()
+    vault_key = os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
+
+    # With a vault key configured, migrate a complete manual token pair into the
+    # persistent encrypted vault exactly once. Never mix partial env/vault pairs.
+    if vault_key:
+        try:
+            from .account_vault import AccountVault, AccountVaultError
+            vault = AccountVault()
+            existing_a, existing_b = vault.tokens(program_handle)
+            if existing_a and existing_b:
+                os.environ.pop(names["account_a"], None)
+                os.environ.pop(names["account_b"], None)
+                return existing_a, existing_b
+            if a and b and a != b:
+                vault.import_manual_pair(program_handle, a, b)
+                imported_a, imported_b = vault.tokens(program_handle)
+                if imported_a and imported_b:
+                    os.environ.pop(names["account_a"], None)
+                    os.environ.pop(names["account_b"], None)
+                    return imported_a, imported_b
+            # A malformed key, partial vault record, or incomplete pair fails closed.
+            return "", ""
+        except Exception:
+            return "", ""
+
+    # Backward-compatible runtime-secret fallback when encrypted vault setup is
+    # not enabled. Never mix one environment token with one vault token.
+    if a and b and a != b:
+        return a, b
+    if not a and not b:
+        try:
+            from .account_vault import load_vault_tokens
+            return load_vault_tokens(program_handle)
+        except Exception:
+            return "", ""
+    return "", ""
+
+def signup_permission_status(program_policy: str, asset_instruction: str = "") -> str:
+    """Only explicit permission for signup AND multiple accounts enables provisioning."""
+    text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
+    text = re.sub(r"\s+", " ", text)
+    prohibited = (
+        r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden)",
+        r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
+        r"one account per (?:person|researcher|user)",
+        r"(?:no|do not|must not|cannot) (?:create|register) (?:multiple )?accounts?",
+        r"no account (?:creation|registration|sign.?up)",
+        r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
+        r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
+    )
+    if any(re.search(p, text) for p in prohibited):
+        return "ACCOUNT_CREATION_PROHIBITED"
+    signup = re.search(r"(?:account )?(?:registration|sign.?up) (?:is )?(?:permitted|allowed)", text)
+    multiple = re.search(r"(?:multiple|two|2) (?:test )?accounts? (?:are )?(?:permitted|allowed)", text)
+    if signup and multiple:
+        return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+    return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
+
+def account_request_summary(program: dict, tasks: list[dict]) -> dict:
+    handle = str(program.get("handle") or "").strip()
+    if not handle:
+        return {"needed": False, "reason": "PROGRAM_HANDLE_MISSING"}
+    relevant = [row for row in (tasks or []) if isinstance(row, dict)
+                and str(row.get("class") or "").lower() in AUTH_CLASSES]
+    if not relevant:
+        return {"needed": False, "reason": "NO_AUTHORIZATION_TASKS"}
+    origins = sorted({urlsplit(str(row.get("endpoint") or "")).netloc.lower()
+                      for row in relevant if urlsplit(str(row.get("endpoint") or "")).scheme == "https"
+                      and urlsplit(str(row.get("endpoint") or "")).netloc})[:10]
+    status = account_credentials_status(handle)
+    classes = sorted({str(row.get("class") or "").lower() for row in relevant})[:20]
+    needs_two = bool(TWO_ACCOUNT_CLASSES.intersection(classes))
+    credentials_ready = status["program_scoped_two_account_credentials_ready"] if needs_two else (
+        status["program_scoped_two_account_credentials_ready"]
+        or status["program_scoped_one_account_credentials_ready"]
+    )
+    resource_ready = status["owned_synthetic_resource_ready"]
+    if credentials_ready and resource_ready:
+        return {"needed": False, "reason": "PROGRAM_CREDENTIALS_AND_RESOURCE_CONFIGURED",
+                "credentials": status, "origins": origins}
+    return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
+            "origins": origins, "classes": classes, "requires_two_accounts": needs_two,
+            "credentials_ready": credentials_ready, "resource_ready": resource_ready,
+            "signup_permission": signup_permission_status(str(program.get("policy") or "")),
+            "secret_names": status["required_secret_names"], "credentials": status,
+            "reason": ("RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED" if credentials_ready
+                       else "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED")}

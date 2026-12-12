@@ -1,0 +1,491 @@
+"""Policy-gated registration discovery and explicitly configured adapters.
+
+This module deliberately separates workflow discovery from account creation.
+It never guesses a signup endpoint or submits a form discovered from page HTML.
+Only an explicitly configured REST endpoint can provision accounts, and only
+when the caller supplies current policy, scope, and consent checks.
+"""
+from __future__ import annotations
+
+import json
+import os
+import re
+import secrets
+from datetime import datetime, timezone
+from dataclasses import dataclass, field
+from html.parser import HTMLParser
+from typing import Callable, Protocol
+from urllib.error import HTTPError, URLError
+from urllib.parse import urljoin, urlsplit
+from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+
+class RegistrationBlocked(RuntimeError):
+    """Raised when registration cannot be performed safely."""
+
+
+@dataclass(frozen=True)
+class RegistrationWorkflow:
+    kind: str
+    action_url: str = ""
+    method: str = ""
+    fields: tuple[str, ...] = ()
+    requires_verification: bool = False
+    confidence: str = "LOW"
+    notes: tuple[str, ...] = ()
+
+
+@dataclass
+class RegistrationResult:
+    status: str
+    adapter: str
+    account_label: str = ""
+    token: str = field(default="", repr=False)
+    account_id: str = ""
+    verification_required: bool = False
+    detail: str = ""
+
+
+class Adapter(Protocol):
+    name: str
+    def discover(self, **kwargs) -> list[RegistrationWorkflow]: ...
+
+
+class _FormParser(HTMLParser):
+    def __init__(self):
+        super().__init__()
+        self.forms: list[dict] = []
+        self.current: dict | None = None
+
+    def handle_starttag(self, tag, attrs):
+        values = dict(attrs)
+        if tag.lower() == "form":
+            if self.current:
+                self.forms.append(self.current)
+            self.current = {"action": values.get("action", ""), "method": values.get("method", "get").lower(), "fields": []}
+        elif self.current and tag.lower() in {"input", "select", "textarea"}:
+            name = values.get("name")
+            if name:
+                self.current["fields"].append({"name": name, "type": values.get("type", "text").lower()})
+
+    def handle_endtag(self, tag):
+        if tag.lower() == "form" and self.current:
+            self.forms.append(self.current)
+            self.current = None
+
+    def close(self):
+        super().close()
+        if self.current:
+            self.forms.append(self.current)
+            self.current = None
+
+
+def discover_html_registration_forms(page_url: str, html: str) -> list[RegistrationWorkflow]:
+    """Identify likely same-origin registration forms; discovery only, never submits."""
+    page = urlsplit(page_url)
+    if page.scheme != "https" or not page.hostname or page.username or page.password:
+        return []
+    parser = _FormParser()
+    parser.feed(str(html or "")[:1_000_000])
+    parser.close()
+    workflows = []
+    for form in parser.forms:
+        fields = tuple(str(x["name"]) for x in form["fields"])
+        names = {x["name"].lower() for x in form["fields"]}
+        types = {x["type"] for x in form["fields"]}
+        signals = bool(names.intersection({"email", "username", "user_name", "password", "password_confirmation"}))
+        if not signals:
+            continue
+        action = urljoin(page_url, form["action"] or page_url)
+        parsed = urlsplit(action)
+        same_origin = (parsed.scheme == "https" and parsed.hostname == page.hostname
+                       and parsed.port in (None, 443) and not parsed.username and not parsed.password)
+        if not same_origin:
+            workflows.append(RegistrationWorkflow("html_form", "", form["method"], fields,
+                "captcha" in names or "verification_code" in names, "LOW",
+                ("cross_origin_action_blocked",)))
+            continue
+        verification = bool(names.intersection({"captcha", "captcha_response", "otp", "verification_code", "phone_code"}))
+        workflows.append(RegistrationWorkflow(
+            "html_form", action, form["method"].upper(), fields, verification,
+            "MEDIUM" if "password" in types or "password" in names else "LOW",
+            ("discovery_only", "manual review required before any submission"),
+        ))
+    return workflows
+
+
+class HtmlFormDiscoveryAdapter:
+    name = "html_form_discovery"
+    def discover(self, *, page_url: str, html: str, **kwargs) -> list[RegistrationWorkflow]:
+        return discover_html_registration_forms(page_url, html)
+
+
+class OpenApiRegistrationDiscoveryAdapter:
+    """Recognize explicitly documented registration operations; never invokes them."""
+    name = "openapi_discovery"
+    def discover(self, *, document: dict, base_url: str = "", **kwargs) -> list[RegistrationWorkflow]:
+        if not isinstance(document, dict):
+            return []
+        paths = document.get("paths", {})
+        if not isinstance(paths, dict):
+            return []
+        found = []
+        for path, operations in paths.items():
+            if not isinstance(operations, dict):
+                continue
+            for method, operation in operations.items():
+                if method.lower() not in {"post"} or not isinstance(operation, dict):
+                    continue
+                text = " ".join([str(path)] + [str(x) for x in operation.get("tags", [])]
+                                + [str(operation.get("summary", "")), str(operation.get("operationId", ""))]).lower()
+                if not any(word in text for word in ("register", "signup", "sign-up", "createaccount", "create-account")):
+                    continue
+                url = urljoin(base_url.rstrip("/") + "/", str(path).lstrip("/")) if base_url else str(path)
+                found.append(RegistrationWorkflow("openapi_post", url, "POST", (), False, "MEDIUM",
+                                                  ("documented_endpoint_only", "discovery_only")))
+        return found
+
+
+class OAuthDiscoveryAdapter:
+    name = "oauth_oidc_discovery"
+    def discover(self, *, metadata: dict, **kwargs) -> list[RegistrationWorkflow]:
+        if not isinstance(metadata, dict):
+            return []
+        issuer = str(metadata.get("issuer") or "")
+        if not issuer.startswith("https://"):
+            return []
+        return [RegistrationWorkflow("oauth_oidc", issuer, "DISCOVERY", (), False, "LOW",
+                                     ("authorization_server_discovered", "does_not_create_accounts"))]
+
+
+class BrowserDiscoveryAdapter(HtmlFormDiscoveryAdapter):
+    name = "browser_form_discovery"
+    # Browser-rendered HTML is passed in by the existing isolated browser layer.
+    # No browser signup, click automation, or verification bypass is implemented.
+
+
+ADAPTERS: dict[str, Adapter] = {
+    "html": HtmlFormDiscoveryAdapter(),
+    "openapi": OpenApiRegistrationDiscoveryAdapter(),
+    "oauth": OAuthDiscoveryAdapter(),
+    "browser": BrowserDiscoveryAdapter(),
+}
+
+
+def discover_registration_workflows(kind: str, **kwargs) -> list[RegistrationWorkflow]:
+    adapter = ADAPTERS.get(str(kind or "").lower())
+    if not adapter:
+        return []
+    return adapter.discover(**kwargs)
+
+
+def _secret_env(program_handle: str, account_label: str, field_name: str) -> str:
+    handle = re.sub(r"[^A-Z0-9]+", "_", program_handle.upper()).strip("_")[:48]
+    label = re.sub(r"[^A-Z0-9]+", "_", account_label.upper()).strip("_")
+    field = re.sub(r"[^A-Z0-9]+", "_", field_name.upper()).strip("_")
+    if not handle or label not in {"A", "B"} or not field:
+        raise RegistrationBlocked("Invalid program/account/field identifier.")
+    return f"H350_REG_{handle}_{label}_{field}"
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _safe_json_response(response_body: bytes) -> dict:
+    if len(response_body) > 65536:
+        raise RegistrationBlocked("Registration response exceeded the 64 KiB safety limit.")
+    try:
+        value = json.loads(response_body.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise RegistrationBlocked("Registration response was not valid JSON.")
+    if not isinstance(value, dict):
+        raise RegistrationBlocked("Registration response must be a JSON object.")
+    return value
+
+
+class ExplicitRestJsonAdapter:
+    """POST to a researcher-configured, current in-scope JSON signup endpoint.
+
+    Field names and values are supplied by deployment configuration. The adapter
+    generates passwords locally, but does not solve or bypass verification.
+    Returned bearer tokens remain in memory only and are never logged or persisted.
+    """
+    name = "explicit_rest_json"
+
+    def provision(self, *, program_handle: str, account_label: str,
+                  endpoint: str, policy_status: str, signup_permission: str,
+                  multiple_accounts_allowed: bool, consent: bool,
+                  scope_check: Callable[[str], bool], timeout: int = 10,
+                  idempotency_key: str = "") -> RegistrationResult:
+        if policy_status != "AUTOMATION_ALLOWED":
+            raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
+        if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+            raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
+        if multiple_accounts_allowed is not True or consent is not True:
+            raise RegistrationBlocked("Explicit multiple-account authorization and researcher consent are required.")
+        parsed = urlsplit(endpoint)
+        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+            raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
+        if not callable(scope_check) or not scope_check(endpoint):
+            raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
+        handle = re.sub(r"[^A-Z0-9]+", "_", program_handle.upper()).strip("_")[:48]
+        if not handle or account_label not in {"A", "B"}:
+            raise RegistrationBlocked("Invalid program or account label.")
+        if os.getenv(f"H350_REG_{handle}_ENABLED", "").lower() != "true":
+            raise RegistrationBlocked("Program-specific registration opt-in is not enabled.")
+        if any(os.getenv(f"H350_REG_{handle}_{label}_CONFIRMED", "").lower() != "true" for label in ("A", "B")):
+            raise RegistrationBlocked("Both distinct test accounts must be explicitly confirmed.")
+        field_map_name = f"H350_REG_{handle}_{account_label}_FIELDS_JSON"
+        try:
+            field_map = json.loads(os.getenv(field_map_name, ""))
+        except json.JSONDecodeError:
+            raise RegistrationBlocked("Registration field map is missing or invalid.")
+        if not isinstance(field_map, dict) or not field_map or len(field_map) > 20:
+            raise RegistrationBlocked("Registration field map must contain 1–20 fields.")
+        sibling_label = "B" if account_label == "A" else "A"
+        sibling_name = f"H350_REG_{handle}_{sibling_label}_FIELDS_JSON"
+        try:
+            sibling_map = json.loads(os.getenv(sibling_name, ""))
+        except json.JSONDecodeError:
+            raise RegistrationBlocked("Both Account A and B field maps must be configured.")
+        if not isinstance(sibling_map, dict):
+            raise RegistrationBlocked("Both Account A and B field maps must be configured.")
+        identity_fields = {"email", "username", "user_name", "phone"}
+        shared_identity = identity_fields.intersection(str(k).lower() for k in field_map)
+        if not shared_identity:
+            raise RegistrationBlocked("A unique email, username, or phone identity field is required.")
+        distinct_identity = False
+        for identity in shared_identity:
+            own_key = next(k for k in field_map if str(k).lower() == identity)
+            sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
+            own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
+            if (isinstance(own_source, str) and own_source.startswith("$ENV:")
+                    and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")):
+                own_value = os.getenv(own_source[5:], "")
+                sibling_value = os.getenv(sibling_source[5:], "")
+                if own_value and sibling_value and own_value != sibling_value:
+                    distinct_identity = True
+        if not distinct_identity:
+            raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
+        payload = {}
+        for field_name, source in field_map.items():
+            if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
+                raise RegistrationBlocked("Unsafe registration field name.")
+            if isinstance(source, str) and source.startswith("$ENV:"):
+                env_name = source[5:]
+                if not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name):
+                    raise RegistrationBlocked("Registration values must reference approved environment variable names.")
+                value = os.getenv(env_name, "")
+                if not value:
+                    raise RegistrationBlocked(f"Required registration input is missing: {env_name}")
+                payload[field_name] = value
+            else:
+                raise RegistrationBlocked("Field map values must reference configured $ENV:VARIABLE secrets.")
+        body = json.dumps(payload).encode("utf-8")
+        request = Request(endpoint, data=body, method="POST", headers={
+            "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "Cache-Control": "no-store",
+            **({"Idempotency-Key": idempotency_key} if idempotency_key else {}),
+        })
+        try:
+            with build_opener(_NoRedirect).open(request, timeout=max(3, min(int(timeout), 15))) as response:
+                status, raw = response.status, response.read(65537)
+        except HTTPError as exc:
+            status, raw = exc.code, exc.read(65537)
+        except (URLError, TimeoutError, OSError) as exc:
+            raise RegistrationBlocked(f"Registration request failed: {type(exc).__name__}") from exc
+        finally:
+            payload.clear()
+            body = b""
+        if status in {301, 302, 303, 307, 308}:
+            raise RegistrationBlocked("Registration redirected; automatic follow-up is disabled.")
+        if status in {202, 204}:
+            return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
+                                      verification_required=True,
+                                      detail="The application accepted registration asynchronously; human or application-specific verification is required.")
+        if status < 200 or status >= 300:
+            return RegistrationResult("REGISTRATION_REJECTED", self.name, account_label,
+                                      detail=f"HTTP {status}; response content not retained.")
+        result = _safe_json_response(raw)
+        raw = b""
+        verification = any(bool(result.get(key)) for key in (
+            "verification_required", "email_verification_required", "phone_verification_required",
+            "mfa_required", "captcha_required",
+        ))
+        if verification:
+            return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
+                                      verification_required=True,
+                                      detail="Human verification or an application-specific verification adapter is required.")
+        token = result.get("access_token") or result.get("token") or ""
+        account_id = result.get("account_id") or result.get("user_id") or ""
+        if not isinstance(token, str) or not token:
+            return RegistrationResult("CREATED_NO_TOKEN", self.name, account_label,
+                                      detail="Registration response did not contain a recognized access token.")
+        return RegistrationResult("CREATED_EPHEMERAL", self.name, account_label,
+                                  token=token, account_id=str(account_id)[:128],
+                                  detail="Credential returned in memory only; not persisted.")
+
+
+
+def discover_browser_form_metadata(page_url: str, forms: list[dict]) -> list[dict]:
+    """Sanitize browser-observed forms into registration candidates; no submissions."""
+    page = urlsplit(str(page_url or ""))
+    if page.scheme != "https" or not page.hostname or not isinstance(forms, list):
+        return []
+    output = []
+    for form in forms[:50]:
+        if not isinstance(form, dict):
+            continue
+        fields = form.get("fields", [])
+        if not isinstance(fields, list):
+            fields = []
+        names = [str(x.get("name") or "")[:80] for x in fields[:50] if isinstance(x, dict)]
+        lowered = {name.lower() for name in names}
+        if not lowered.intersection({"email", "username", "user_name", "password"}):
+            continue
+        action = urljoin(page_url, str(form.get("action") or page_url))
+        parsed = urlsplit(action)
+        same_origin = (parsed.scheme == "https" and parsed.hostname == page.hostname
+                       and parsed.port in (None, 443) and not parsed.username and not parsed.password)
+        output.append({
+            "kind": "browser_form",
+            "action_url": action if same_origin else "",
+            "method": str(form.get("method") or "GET").upper()[:10],
+            "field_names": names,
+            "requires_verification": bool(lowered.intersection(
+                {"captcha", "captcha_response", "otp", "verification_code", "phone_code"})),
+            "confidence": "MEDIUM" if same_origin else "LOW",
+            "status": "DISCOVERED_REVIEW_REQUIRED" if same_origin else "BLOCKED_CROSS_ORIGIN",
+            "submissions": 0,
+        })
+    return output
+
+
+def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> dict:
+    kinds = sorted({w.kind for w in workflows if isinstance(w, RegistrationWorkflow)})
+    return {
+        "workflows_discovered": len(workflows),
+        "workflow_kinds": kinds,
+        "automatic_registration_available": False,
+        "reason": "EXPLICIT_REST_CONFIGURATION_REQUIRED" if workflows else "NO_REGISTRATION_WORKFLOW_DISCOVERED",
+        "verification_bypass": False,
+        "discovery_submits_forms": False,
+    }
+
+
+def provision_configured_program_accounts(program: dict) -> dict:
+    """Create explicitly authorized REST accounts once and store tokens encrypted.
+
+    PENDING states are never retried automatically because a network interruption
+    may have happened after the remote application created an account.
+    """
+    handle = str(program.get("handle") or "").strip()
+    if not handle:
+        return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
+    env_handle = re.sub(r"[^A-Z0-9]+", "_", handle.upper()).strip("_")[:48]
+    from .account_access import credential_env_names, load_program_bearer_tokens
+    token_names = credential_env_names(handle)
+    env_a = os.getenv(token_names["account_a"], "").strip()
+    env_b = os.getenv(token_names["account_b"], "").strip()
+    if env_a or env_b:
+        if env_a and env_b and env_a != env_b:
+            return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0}
+        return {"status": "BLOCKED_PARTIAL_ACCOUNT_CREDENTIALS", "created": 0}
+    vault_a, vault_b = load_program_bearer_tokens(handle)
+    if vault_a and vault_b:
+        return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0}
+    if os.getenv(f"H350_REG_{env_handle}_ENABLED", "").lower() != "true":
+        return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
+    if program.get("research_eligible") is not True:
+        return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
+    from .account_vault import AccountVault, AccountVaultError
+    from .account_access import signup_permission_status
+    from .hackerone import fetch_structured_scopes
+    from .policy import automation_policy_status, asset_automation_policy_status
+    from .scope import scope_asset_from_api, url_is_in_scope
+
+    policy = str(program.get("policy") or "")
+    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_PROGRAM_POLICY", "created": 0}
+    if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
+    if os.getenv(f"H350_REG_{env_handle}_CONSENT", "").lower() != "true":
+        return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
+    endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
+    if not endpoint:
+        return {"status": "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED", "created": 0}
+    try:
+        vault = AccountVault()
+    except AccountVaultError:
+        return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
+    try:
+        raw_scopes = fetch_structured_scopes(handle)
+    except Exception as exc:
+        return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
+    eligible_assets = []
+    for raw in raw_scopes:
+        asset = scope_asset_from_api(raw, handle)
+        if not asset or not asset.eligible_for_submission or not asset.eligible_for_bounty:
+            continue
+        if asset_automation_policy_status(str(asset.instruction or ""), policy) != "AUTOMATION_ALLOWED":
+            continue
+        if not url_is_in_scope(endpoint, asset):
+            continue
+        if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+            continue
+        eligible_assets.append(asset)
+    if not eligible_assets:
+        return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
+
+    adapter = ExplicitRestJsonAdapter()
+    created = 0
+    outcomes = {}
+    for label in ("A", "B"):
+        previous = vault.get(handle, label)
+        if previous.get("status") == "CREATED" and previous.get("access_token"):
+            outcomes[label] = "ALREADY_CREATED"
+            continue
+        if previous:
+            outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
+            return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
+        idempotency_key = secrets.token_urlsafe(24)
+        vault.put(handle, label, {
+            "status": "PENDING", "created_at": datetime.now(timezone.utc).isoformat(),
+            "idempotency_key": idempotency_key,
+        })
+        try:
+            result = adapter.provision(
+                program_handle=handle, account_label=label, endpoint=endpoint,
+                policy_status="AUTOMATION_ALLOWED",
+                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                multiple_accounts_allowed=True, consent=True,
+                scope_check=lambda candidate: candidate == endpoint and any(
+                    url_is_in_scope(candidate, asset) for asset in eligible_assets
+                ),
+                idempotency_key=idempotency_key,
+            )
+        except Exception as exc:
+            outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
+            return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
+                    "accounts": outcomes, "error_type": type(exc).__name__}
+        if result.status == "CREATED_EPHEMERAL" and result.token:
+            vault.put(handle, label, {
+                "status": "CREATED", "access_token": result.token,
+                "account_id": result.account_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "idempotency_key": idempotency_key,
+            })
+            outcomes[label] = "CREATED"
+            created += 1
+            continue
+        vault.put(handle, label, {
+            "status": result.status, "created_at": datetime.now(timezone.utc).isoformat(),
+            "detail": result.detail[:300], "idempotency_key": idempotency_key,
+        })
+        outcomes[label] = result.status
+        return {"status": result.status, "created": created, "accounts": outcomes}
+    return {"status": "ACCOUNTS_READY", "created": created, "accounts": outcomes}

@@ -1,0 +1,132 @@
+"""Regression tests for program-scoped credentials and fail-closed policy gates."""
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from hunter350 import account_access, autonomous_validation, validation_engine, engine
+from hunter350.research_memory import ResearchMemory
+
+
+class AccountAccessTests(unittest.TestCase):
+    def test_credentials_are_program_scoped_and_must_be_distinct(self):
+        names = account_access.credential_env_names("sample-program")
+        resource = {names["resource_id"]: "resource-1", names["marker"]: "marker-123456",
+                    names["target_template"]: "https://app.example/api/objects/{{resource_id_b}}"}
+        with patch.dict(os.environ, {names["account_a"]: "token-a", names["account_b"]: "token-a", **resource}, clear=False):
+            status = account_access.account_credentials_status("sample-program")
+            self.assertFalse(status["program_scoped_two_account_ready"])
+        with patch.dict(os.environ, {names["account_a"]: "token-a", names["account_b"]: "token-b", **resource}, clear=False):
+            status = account_access.account_credentials_status("sample-program")
+            self.assertTrue(status["program_scoped_two_account_ready"])
+            self.assertEqual(account_access.load_program_bearer_tokens("sample-program"), ("token-a", "token-b"))
+
+    def test_signup_requires_explicit_permission_for_registration_and_multiple_accounts(self):
+        self.assertEqual(account_access.signup_permission_status(
+            "Account registration is allowed. Multiple test accounts are allowed."),
+            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED")
+        self.assertEqual(account_access.signup_permission_status(
+            "Account registration is allowed. Multiple accounts are not allowed."),
+            "ACCOUNT_CREATION_PROHIBITED")
+        self.assertEqual(account_access.signup_permission_status(
+            "Automated security testing is allowed."),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+        self.assertEqual(account_access.signup_permission_status(
+            "No account creation. Multiple accounts are not permitted."),
+            "ACCOUNT_CREATION_PROHIBITED")
+
+    def test_owner_only_token_does_not_satisfy_two_account_idor(self):
+        names = account_access.credential_env_names("sample-program")
+        program = {"handle": "sample-program", "policy": "Automated testing is allowed.",
+                   "research_eligible": True}
+        with patch.dict(os.environ, {names["owner"]: "owner-token"}, clear=False):
+            request = account_access.account_request_summary(
+                program, [{"class": "idor", "endpoint": "https://app.example/api/object"}])
+        self.assertTrue(request["needed"])
+        self.assertTrue(request["requires_two_accounts"])
+
+    def test_account_request_only_for_authorization_classes_and_never_contains_tokens(self):
+        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
+                   "policy": "Automated testing is allowed.", "research_eligible": True}
+        tasks = [{"class": "idor", "endpoint": "https://app.example/api/object"}]
+        request = account_access.account_request_summary(program, tasks)
+        self.assertTrue(request["needed"])
+        self.assertEqual(request["origins"], ["app.example"])
+        self.assertNotIn("token-value", str(request).lower())
+        self.assertFalse(account_access.account_request_summary(
+            program, [{"class": "cors", "endpoint": "https://app.example/api"}])["needed"])
+
+    def test_pending_account_request_persists_only_non_secret_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            request = {"program": "sample-program", "origins": ["app.example"],
+                       "classes": ["idor"], "secret_names": {"account_a": "H350_ACCT_SAMPLE_A_TOKEN"},
+                       "signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR"}
+            self.assertTrue(memory.account_setup_request_due("sample-program"))
+            memory.record_account_setup_request(request)
+            restarted = ResearchMemory(path)
+            self.assertFalse(restarted.account_setup_request_due("sample-program"))
+            serialized = Path(path).read_text()
+            self.assertNotIn("token-value", serialized)
+            self.assertIn("H350_ACCT_SAMPLE_A_TOKEN", serialized)
+            restarted.complete_account_setup_request("sample-program")
+            self.assertTrue(ResearchMemory(path).account_setup_request_due("sample-program"))
+
+
+class PolicyGateTests(unittest.TestCase):
+    def test_current_assets_rejects_unclear_asset_policy_even_without_local_instruction(self):
+        asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
+                                instruction="", scope_reference="scope-a")
+        with patch.object(autonomous_validation, "fetch_structured_scopes", return_value=[{}]), \
+             patch.object(autonomous_validation, "scope_asset_from_api", return_value=asset), \
+             patch.object(autonomous_validation, "asset_automation_policy_status",
+                          return_value="POLICY_PERMISSION_UNCLEAR"):
+            self.assertEqual(autonomous_validation._current_assets(
+                {"handle": "sample-program", "policy": "", "research_eligible": True}), [])
+
+    def test_current_assets_keeps_explicitly_authorized_asset(self):
+        asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
+                                instruction="", scope_reference="scope-a")
+        with patch.object(autonomous_validation, "fetch_structured_scopes", return_value=[{}]), \
+             patch.object(autonomous_validation, "scope_asset_from_api", return_value=asset), \
+             patch.object(autonomous_validation, "asset_automation_policy_status",
+                          return_value="AUTOMATION_ALLOWED"):
+            self.assertEqual(autonomous_validation._current_assets(
+                {"handle": "sample-program", "policy": "allowed", "research_eligible": True}), [asset])
+
+    def test_auth_fixture_dispatch_includes_generic_api_path_templates(self):
+        self.assertTrue(autonomous_validation._has_auth_fixture_hint(
+            {"class_hints": ["graphql_or_api"]}))
+        self.assertTrue(autonomous_validation._has_auth_fixture_hint(
+            {"class_hints": ["authorization"]}))
+        self.assertFalse(autonomous_validation._has_auth_fixture_hint(
+            {"class_hints": ["business_workflow"]}))
+
+    def test_scan_program_blocks_closed_program_before_scope_fetch(self):
+        with patch.object(engine, "fetch_structured_scopes") as fetch:
+            result = engine.scan_program({"handle": "closed-program",
+                                          "policy": "Automated testing is allowed.",
+                                          "research_eligible": False})
+        self.assertEqual(result["status"], "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE")
+        fetch.assert_not_called()
+
+    def test_task_binding_rechecks_asset_policy(self):
+        asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
+                                instruction="", scope_reference="scope-a")
+        task = {"program": "sample-program", "endpoint": "https://app.example/api",
+                "scope_reference": "scope-a"}
+        program = {"handle": "sample-program", "policy": "Automated testing is allowed.",
+                   "research_eligible": True}
+        with patch.object(validation_engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(validation_engine, "scope_asset_from_api", return_value=asset), \
+             patch.object(validation_engine, "asset_automation_policy_status",
+                          return_value="POLICY_PERMISSION_UNCLEAR"), \
+             patch.object(validation_engine, "url_is_in_scope", return_value=True):
+            self.assertFalse(validation_engine.validate_task_binding(task, program, [{}]))
+
+
+if __name__ == "__main__":
+    unittest.main()

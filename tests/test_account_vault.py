@@ -1,0 +1,251 @@
+"""Encrypted account vault and one-shot registration lifecycle tests."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+
+from hunter350 import account_access, autonomous_validation
+from hunter350.account_vault import AccountVault, AccountVaultError
+from hunter350.registration import (
+    RegistrationResult, provision_configured_program_accounts,
+)
+
+
+class AccountVaultTests(unittest.TestCase):
+    def test_credentials_are_encrypted_and_round_trip(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=path, key=key)
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "secret-token-a"})
+            vault.put("sample-program", "B", {"status": "CREATED", "access_token": "secret-token-b"})
+            encrypted = Path(path).read_bytes()
+            self.assertNotIn(b"secret-token-a", encrypted)
+            self.assertEqual(vault.tokens("sample-program"), ("secret-token-a", "secret-token-b"))
+            self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
+
+    def test_wrong_key_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            first = AccountVault(path=path, key=Fernet.generate_key().decode())
+            first.put("sample-program", "A", {"status": "CREATED", "access_token": "secret"})
+            second = AccountVault(path=path, key=Fernet.generate_key().decode())
+            with self.assertRaises(AccountVaultError):
+                second.get("sample-program", "A")
+
+    def test_encrypted_vault_tokens_reach_live_validator_without_env_copy(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            vault = AccountVault(path=path, key=key)
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "vault-token-a"})
+            vault.put("sample-program", "B", {"status": "CREATED", "access_token": "vault-token-b"})
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+                "H350_ACCT_SAMPLE_PROGRAM_RESOURCE_ID": "synthetic-object-1",
+                "H350_ACCT_SAMPLE_PROGRAM_MARKER": "marker-123456",
+                "H350_ACCT_SAMPLE_PROGRAM_TARGET_TEMPLATE": "https://app.example/api/items/{{resource_id_b}}",
+            }
+            endpoint = {"url": "https://app.example/api/items/{id}", "scope_reference": "scope-1"}
+            program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
+            with patch.dict(os.environ, env, clear=False):
+                with patch("hunter350.validation.run_validation_plan_data") as run_plan:
+                    result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
+            self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
+            self.assertEqual(run_plan.call_args.kwargs["token_a_override"], "vault-token-a")
+            self.assertEqual(run_plan.call_args.kwargs["token_b_override"], "vault-token-b")
+            self.assertNotIn("vault-token-a", str(run_plan.call_args.args[0]))
+
+    def test_vault_credentials_are_detected_without_requesting_tokens_again(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            vault = AccountVault(path=path, key=key)
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            vault.put("sample-program", "B", {"status": "CREATED", "access_token": "token-b"})
+            with patch.dict(os.environ, {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+            }, clear=False):
+                status = account_access.account_credentials_status("sample-program")
+                request = account_access.account_request_summary(
+                    {"handle": "sample-program", "policy": "Account registration is allowed. Multiple test accounts are allowed."},
+                    [{"class": "idor", "endpoint": "https://app.example/api/object"}])
+        self.assertTrue(status["program_scoped_two_account_credentials_ready"])
+        self.assertFalse(status["owned_synthetic_resource_ready"])
+        self.assertTrue(request["needed"])
+        self.assertTrue(request["credentials_ready"])
+        self.assertEqual(request["reason"], "RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED")
+
+    def test_manual_runtime_pair_is_imported_once_and_removed_from_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            names = account_access.credential_env_names("sample-program")
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+                names["account_a"]: "manual-token-a",
+                names["account_b"]: "manual-token-b",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                self.assertEqual(account_access.load_program_bearer_tokens("sample-program"),
+                                 ("manual-token-a", "manual-token-b"))
+                self.assertNotIn(names["account_a"], os.environ)
+                self.assertNotIn(names["account_b"], os.environ)
+                encrypted = Path(path).read_bytes()
+                self.assertNotIn(b"manual-token-a", encrypted)
+                self.assertNotIn(b"manual-token-b", encrypted)
+                self.assertEqual(account_access.load_program_bearer_tokens("sample-program"),
+                                 ("manual-token-a", "manual-token-b"))
+            vault = AccountVault(path=path, key=key)
+            self.assertEqual(vault.get("sample-program", "A")["source"], "RESEARCHER_MANUAL_IMPORT")
+            self.assertEqual(vault.get("sample-program", "B")["source"], "RESEARCHER_MANUAL_IMPORT")
+
+    def test_pending_or_single_account_never_returns_two_tokens(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = AccountVault(path=str(Path(directory) / "vault.bin"),
+                                 key=Fernet.generate_key().decode())
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            self.assertEqual(vault.tokens("sample-program"), ("", ""))
+            vault.put("sample-program", "B", {"status": "PENDING"})
+            self.assertEqual(vault.tokens("sample-program"), ("", ""))
+
+
+class AutomaticProvisioningTests(unittest.TestCase):
+    def test_disabled_registration_does_not_fetch_scope_or_contact_target(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("H350_REG_SAMPLE_PROGRAM_ENABLED", None)
+            with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
+                result = provision_configured_program_accounts({
+                    "handle": "sample-program", "research_eligible": True,
+                    "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed.",
+                })
+        self.assertEqual(result["status"], "REGISTRATION_NOT_ENABLED")
+        scopes.assert_not_called()
+
+    def test_ineligible_program_is_blocked_before_scope_fetch(self):
+        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true"}
+        with patch.dict(os.environ, env, clear=False):
+            with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
+                result = provision_configured_program_accounts({"handle": "sample-program",
+                                                                 "research_eligible": False})
+        self.assertEqual(result["status"], "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE")
+        scopes.assert_not_called()
+
+    def test_pending_registration_is_not_retried_automatically(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            AccountVault(path=path, key=key).put("sample-program", "A", {
+                "status": "PENDING", "idempotency_key": "prior-request-key"})
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
+                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://app.example/api/register",
+            }
+            program = {"handle": "sample-program", "research_eligible": True,
+                       "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
+            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            with patch.dict(os.environ, env, clear=False):
+                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
+                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
+                        with patch("hunter350.scope.url_is_in_scope", return_value=True):
+                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                with patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                    with patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
+                                        result = provision_configured_program_accounts(program)
+            self.assertEqual(result["status"], "MANUAL_RECONCILIATION_REQUIRED")
+            provision.assert_not_called()
+
+
+    def test_unclear_signup_permission_blocks_before_scope_fetch(self):
+        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true"}
+        program = {"handle": "sample-program", "research_eligible": True,
+                   "policy": "Automated testing is allowed."}
+        with patch.dict(os.environ, env, clear=False):
+            with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
+                result = provision_configured_program_accounts(program)
+        self.assertEqual(result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED")
+        scopes.assert_not_called()
+
+    def test_out_of_scope_registration_endpoint_never_submits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": Fernet.generate_key().decode(),
+                "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin"),
+                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
+                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://outside.example/register",
+            }
+            program = {"handle": "sample-program", "research_eligible": True,
+                       "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
+            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            with patch.dict(os.environ, env, clear=False):
+                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
+                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
+                        with patch("hunter350.scope.url_is_in_scope", return_value=False):
+                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                with patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                    with patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
+                                        result = provision_configured_program_accounts(program)
+            self.assertEqual(result["status"], "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE")
+            provision.assert_not_called()
+
+    def test_two_accounts_created_once_and_tokens_stored_encrypted(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin"),
+                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
+                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://app.example/api/register",
+                "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
+                "H350_REG_SAMPLE_PROGRAM_B_CONFIRMED": "true",
+                "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
+                                                                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}),
+                "H350_REG_SAMPLE_PROGRAM_B_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL",
+                                                                       "password": "$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}),
+                "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+a@example.com",
+                "H350_REG_SAMPLE_PROGRAM_B_EMAIL": "researcher+b@example.com",
+                "H350_REG_SAMPLE_PROGRAM_A_PASSWORD": "test-password-a",
+                "H350_REG_SAMPLE_PROGRAM_B_PASSWORD": "test-password-b",
+            }
+            program = {"handle": "sample-program", "research_eligible": True,
+                       "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
+            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]), \
+                 patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
+                 patch("hunter350.scope.url_is_in_scope", return_value=True), \
+                 patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.registration.ExplicitRestJsonAdapter.provision",
+                       side_effect=[
+                           RegistrationResult("CREATED_EPHEMERAL", "rest", "A", token="token-a", account_id="id-a"),
+                           RegistrationResult("CREATED_EPHEMERAL", "rest", "B", token="token-b", account_id="id-b"),
+                       ]) as provision:
+                first = provision_configured_program_accounts(program)
+                second = provision_configured_program_accounts(program)
+            self.assertEqual(first["status"], "ACCOUNTS_READY")
+            self.assertEqual(first["created"], 2)
+            self.assertEqual(second["status"], "ACCOUNTS_ALREADY_CONFIGURED")
+            self.assertEqual(provision.call_count, 2)
+            vault_bytes = Path(env["HUNTER350_ACCOUNT_VAULT_PATH"]).read_bytes()
+            self.assertNotIn(b"token-a", vault_bytes)
+            self.assertNotIn(b"token-b", vault_bytes)
+            vault = AccountVault(path=env["HUNTER350_ACCOUNT_VAULT_PATH"], key=key)
+            self.assertEqual(vault.tokens("sample-program"), ("token-a", "token-b"))
+
+
+if __name__ == "__main__":
+    unittest.main()

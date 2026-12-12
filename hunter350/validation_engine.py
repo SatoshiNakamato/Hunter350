@@ -4,7 +4,7 @@ This module converts AI/recon leads into automatic adapter-dispatch metadata.
 It never treats AI output as evidence or permission.
 """
 from __future__ import annotations
-from .policy import automation_policy_status
+from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 from .class_validators import CLASS_SPECS, coverage_catalog
 
@@ -200,12 +200,16 @@ def validate_task_binding(task: dict, program: dict, raw_scopes: list[dict]) -> 
         return False
     if str(task.get("program") or "") != str(program.get("handle") or ""):
         return False
+    if program.get("research_eligible") is not True:
+        return False
     if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
         return False
     target = str(task.get("endpoint") or "")
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
         if (asset and asset.eligible_for_submission and asset.eligible_for_bounty
+                and asset_automation_policy_status(str(asset.instruction or ""),
+                                                  str(program.get("policy") or "")) == "AUTOMATION_ALLOWED"
                 and asset.scope_reference == str(task.get("scope_reference") or "")
                 and url_is_in_scope(target, asset)):
             return True

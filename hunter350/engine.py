@@ -127,6 +127,9 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
+    if program.get("research_eligible") is not True:
+        return {"program": program, "status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "scanned": [], "skipped": [], "observations": []}
     policy_status = automation_policy_status(policy)
     if policy_status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
@@ -266,10 +269,11 @@ def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
     """Choose a program without bounty ranking, correlate leads, and email the digest."""
     import random
     from .hackerone import discover_programs
-    programs = discover_programs(max_pages=int(os.getenv("HACKERONE_MAX_PAGES", "5")), page_size=100)
-    if not programs:
-        raise RuntimeError("No public, open-submission bounty programs matched discovery filters.")
-    selected = random.SystemRandom().choice(programs)
+    programs = discover_programs(page_size=100)
+    eligible = [program for program in programs if program.get("research_eligible") is True]
+    if not eligible:
+        raise RuntimeError("No API-visible HackerOne programs are currently open for submissions.")
+    selected = random.SystemRandom().choice(eligible)
     result = scan_program(selected, max_assets=max_assets)
     digest = format_scan_digest(result)
     try:

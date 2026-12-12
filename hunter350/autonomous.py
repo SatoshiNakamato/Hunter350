@@ -20,6 +20,8 @@ from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .adaptive_research import sanitize_validation_feedback
 from .evidence_pipeline import process_live_evidence_results
 from .approved_fixture_validators import run_approved_fixture_validators
+from .account_access import account_request_summary
+from .alerts import send_account_setup_request
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -110,6 +112,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "status": str(browser_result.get("status") or "UNKNOWN"),
             "pages_rendered": int(browser_result.get("pages_rendered", 0) or 0),
             "endpoints_discovered": int(browser_result.get("endpoints_discovered", 0) or 0),
+            "registration_candidates": sum(
+                len(row.get("registration_candidates", []))
+                for row in (browser_result.get("pages", []) or [])
+                if isinstance(row, dict) and isinstance(row.get("registration_candidates", []), list)
+            ),
+            "registration_submissions": 0,
         })
         # Feed retained leads back into reasoning so previous discoveries influence
         # new hypotheses, rather than being stored and forgotten.
@@ -146,6 +154,36 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
+        # Ask for program-scoped credentials when authorization research needs them.
+        # Secrets are never persisted in research memory or included in the email.
+        account_request = account_request_summary(selected, tasks)
+        registration_result = {"status": "NOT_ATTEMPTED"}
+        if (account_request.get("needed") and account_request.get("requires_two_accounts")
+                and not account_request.get("credentials_ready")):
+            try:
+                from .registration import provision_configured_program_accounts
+                registration_result = provision_configured_program_accounts(selected)
+                if registration_result.get("status") != "REGISTRATION_NOT_ENABLED":
+                    print(
+                        f"Target test-account provisioning @{handle}: "
+                        f"{registration_result.get('status')}; created={registration_result.get('created', 0)}.",
+                        flush=True,
+                    )
+            except Exception as registration_exc:
+                registration_result = {"status": "PROVISIONING_ERROR", "error_type": type(registration_exc).__name__}
+                print(f"Target test-account provisioning @{handle} stopped safely: {type(registration_exc).__name__}.", flush=True)
+            # Re-check the encrypted vault after provisioning; never infer readiness from an HTTP success alone.
+            account_request = account_request_summary(selected, tasks)
+            account_request["registration_status"] = registration_result.get("status")
+        if not account_request.get("needed"):
+            memory.complete_account_setup_request(handle)
+        if account_request.get("needed") and memory.account_setup_request_due(handle):
+            try:
+                send_account_setup_request(account_request)
+                memory.record_account_setup_request(account_request)
+                print(f"Researcher test-account credentials requested for @{handle}; unauthenticated research continues.", flush=True)
+            except Exception as account_alert_exc:
+                print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry next cycle.", flush=True)
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
         if followup_inventory.get("observations"):

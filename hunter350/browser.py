@@ -13,6 +13,7 @@ from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 from .surface import _hints
+from .registration import discover_browser_form_metadata
 
 MAX_PAGES = 2
 MAX_ENDPOINTS = 60
@@ -85,7 +86,8 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAGES) -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
     policy = automation_policy_status(str(program.get("policy") or ""))
-    if policy not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
+    if (program.get("research_eligible") is not True
+            or policy not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
         return {"status": "BLOCKED_POLICY", "pages_rendered": 0, "endpoints_discovered": 0}
 
     observations = scan_result.get("observations", [])
@@ -509,6 +511,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                           "proof_status": "NOT_PROVEN"}
                     page_xss_result = xss_result
                     assets = page_assets
+                    registration_candidates = discover_browser_form_metadata(seed, dom.get("forms", []))
                     for form in dom.get("forms", []):
                         item = _candidate(form.get("action", ""), "browser_form",
                                           form.get("method", "GET"), assets)
@@ -529,6 +532,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     page_results.append({
                         "url": seed, "status": status_code, "endpoints_added": count,
                         "xss_canary": page_xss_result,
+                        "registration_candidates": registration_candidates,
                         "network_requests_allowed": allowed_requests,
                         "xhr_fetch_requests": len(requests),
                         "console_error_count": len(console_errors),

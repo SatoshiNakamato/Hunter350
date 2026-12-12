@@ -15,7 +15,7 @@ def _smtp_settings():
 def _send(msg: EmailMessage) -> None:
     host, port, user, password = _smtp_settings()
     msg["From"] = user
-    msg["To"] = "Ineed2pnaga@gmail.com"
+    msg["To"] = os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com")
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.starttls()
         server.login(user, password)
@@ -54,3 +54,53 @@ def send_detailed_report(body: str, subject: str = "[Hunter-350] Validated vulne
 def send_scan_digest(body: str) -> None:
     """Suppress low-confidence posture-only digests; these are not report candidates."""
     print("Low-confidence posture digest suppressed; no email sent and no HackerOne report created.")
+
+def send_account_setup_request(request: dict) -> None:
+    """Ask the researcher for target-app setup; never email credentials."""
+    program = str(request.get("program") or "unknown")
+    origins = request.get("origins") or []
+    classes = request.get("classes") or []
+    names = request.get("secret_names") or {}
+    lines = [
+        "Hunter-350 needs researcher-owned target-application setup for authorization research.",
+        "",
+        f"HackerOne program: {program}",
+        f"Program page: {str(request.get('program_url') or '')}",
+        "In-scope application origins observed:",
+        *[f"  - {str(origin)[:180]}" for origin in origins],
+        "",
+        "Relevant classes: " + (", ".join(str(x) for x in classes) or "authorization"),
+        "Signup policy assessment: " + str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR"),
+        "",
+    ]
+    if request.get("registration_status"):
+        lines.append("Automatic registration status: " + str(request.get("registration_status"))[:100])
+    if request.get("credentials_ready") is True:
+        lines.append("Two distinct target-application account credentials are already available in the encrypted account vault.")
+    else:
+        lines.extend([
+            "One-time secure import: add the two program-scoped Bearer tokens as secrets to the existing Northflank WORKER service (not GitHub variables):",
+            f"  Account A bootstrap token: {names.get('account_a', '')}",
+            f"  Account B bootstrap token: {names.get('account_b', '')}",
+            "With HUNTER350_ACCOUNT_VAULT_KEY configured, Hunter350 imports a complete distinct A/B pair into the encrypted persistent vault on its next research cycle and removes the values from its process environment.",
+            "After the email/log confirms encrypted-vault readiness, remove the two bootstrap token variables from Northflank; the persistent /data vault is then the credential source.",
+            f"  Optional owner-only token (not part of the two-account vault import): {names.get('owner', '')}",
+        ])
+    lines.extend([
+        f"  Researcher-owned synthetic resource ID: {names.get('resource_id', '')}",
+        f"  Unique harmless marker stored in that resource: {names.get('marker', '')}",
+        f"  Exact in-scope API path template: {names.get('target_template', '')}",
+        "",
+        "Create a private synthetic object under Account B (or the owner account), store a unique harmless marker in it, and configure its resource ID and exact API path template. For two-account checks the template must contain {{resource_id_b}}; for owner-only anonymous checks it must contain {{resource_id}}.",
+        "The registration adapter supports only explicitly configured REST JSON signup endpoints that return an access token. Browser forms, OAuth discovery, and OpenAPI discovery do not submit registrations.",
+        "CAPTCHA, MFA, email/phone verification, rate limits and program restrictions are never bypassed. Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
+        "",
+        "Never email credentials or put them in GitHub source, research.json, logs or report content. Runtime token variables are bootstrap inputs only; when the vault key is configured, the worker imports the complete pair into the encrypted persistent vault. Remove bootstrap variables after confirming import.",
+        "These are accounts on the target application, NOT additional HackerOne accounts.",
+    ])
+
+    msg = EmailMessage()
+    msg["Subject"] = f"[Hunter-350] Target test-account setup required — @{program}"[:180]
+    msg.set_content("\n".join(lines))
+    _send(msg)
+    print("Researcher test-account setup request emailed; no credentials included.")

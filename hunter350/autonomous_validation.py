@@ -28,6 +28,14 @@ MAX_BODY = 65536
 MIN_DELAY = 2.0
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
+AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "graphql_or_api"}
+
+
+def _has_auth_fixture_hint(endpoint: dict) -> bool:
+    hints = endpoint.get("class_hints", [])
+    return isinstance(hints, list) and bool(AUTH_FIXTURE_HINTS.intersection(
+        str(value).strip().lower() for value in hints
+    ))
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -36,6 +44,8 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _current_assets(program: dict) -> list:
+    if program.get("research_eligible") is not True:
+        return []
     handle = str(program.get("handle") or "")
     assets = []
     for raw in fetch_structured_scopes(handle):
@@ -46,10 +56,9 @@ def _current_assets(program: dict) -> list:
         status = asset_automation_policy_status(instruction, str(program.get("policy") or ""))
         # The program must explicitly allow automated testing. Asset instructions
         # may narrow that permission, never broaden it.
-        if status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-                      "AUTOMATED_SCANNING_ALLOWED", "POLICY_PERMISSION_UNCLEAR"}:
-            if instruction:
-                continue
+        # An empty asset note inherits the program policy; it never grants permission.
+        if status != "AUTOMATION_ALLOWED":
+            continue
         assets.append(asset)
     return assets
 
@@ -146,16 +155,36 @@ def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
 
 def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     """Use researcher-owned synthetic fixture secrets when supplied; never invent records."""
-    resource_id = os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
-    marker = os.getenv("H350_SYNTHETIC_MARKER", "").strip()
-    template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
+    from .account_access import credential_env_names
+    names = credential_env_names(str(program.get("handle") or ""))
+    program_config = {key: os.getenv(names[key], "").strip()
+                      for key in ("resource_id", "marker", "target_template")}
+    if any(program_config.values()):
+        resource_id, marker, template = (
+            program_config["resource_id"], program_config["marker"], program_config["target_template"]
+        )
+    else:
+        resource_id = os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
+        marker = os.getenv("H350_SYNTHETIC_MARKER", "").strip()
+        template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
     if not all((resource_id, marker, template)):
         return None
     from urllib.parse import quote
     from urllib.parse import urlsplit
     from .validation import run_validation_plan_data
-    account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
-    account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
+    from .account_access import credential_env_names, load_program_bearer_tokens
+    token_names = credential_env_names(str(program.get("handle") or ""))
+    account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
+    has_program_token_config = bool(
+        os.getenv(token_names["account_a"], "").strip()
+        or os.getenv(token_names["account_b"], "").strip()
+        or (account_a and account_b)
+    )
+    # Use legacy global tokens only when no program-specific token was supplied;
+    # never mix credentials from different target applications.
+    if not has_program_token_config:
+        account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
+        account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
     if account_a and account_b:
         if "{{resource_id_b}}" not in template:
             return {"status": "BLOCKED_FIXTURE_TEMPLATE", "proof_status": "NOT_PROVEN"}
@@ -166,17 +195,19 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
             "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
             "scope_url": program.get("url", ""), "target_url": template,
             "resource_id_b": resource_id, "expected_synthetic_marker": marker,
-            "account_a_token_env": "H350_ACCOUNT_A_TOKEN",
-            "account_b_token_env": "H350_ACCOUNT_B_TOKEN",
+            "account_a_token_env": token_names["account_a"] if has_program_token_config else "H350_ACCOUNT_A_TOKEN",
+            "account_b_token_env": token_names["account_b"] if has_program_token_config else "H350_ACCOUNT_B_TOKEN",
             "accounts_are_distinct_researcher_owned": True,
         }
         try:
-            run_validation_plan_data(plan)
+            run_validation_plan_data(plan, token_a_override=account_a, token_b_override=account_b)
             return {"status": "CROSS_ACCOUNT_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
         except Exception as exc:
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
-    owner_token = os.getenv("H350_OWNER_TOKEN", "").strip()
+    from .account_access import credential_env_names
+    owner_name = credential_env_names(str(program.get("handle") or ""))["owner"]
+    owner_token = os.getenv(owner_name, "").strip() or os.getenv("H350_OWNER_TOKEN", "").strip()
     if owner_token and "{{resource_id}}" in template:
         resolved = template.replace("{{resource_id}}", quote(resource_id, safe=""))
         if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
@@ -289,8 +320,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
             if (not auth_fixture_attempted and requests + 4 <= request_limit
-                    and any(h in {"authorization", "authentication", "api_exposure"}
-                            for h in endpoint["class_hints"]) and permitted(endpoint)):
+                    and _has_auth_fixture_hint(endpoint) and permitted(endpoint)):
                 auth_result = _run_owned_auth_fixture(program, endpoint)
                 if auth_result:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})

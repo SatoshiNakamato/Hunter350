@@ -17,6 +17,8 @@ jobs:
         uses: actions/setup-python@v5
         with:
           python-version: "3.12"
+      - name: Install encrypted-vault test dependency
+        run: python -m pip install "cryptography>=42.0.0"
       - name: Compile production Python modules (syntax only)
         run: |
           python -m compileall -q hunter350 fixture_service tests

@@ -138,6 +138,8 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
                       raw_scopes: list[dict]) -> tuple[dict | None, object | None, str]:
     """Choose one currently eligible in-scope asset as context; never request it."""
     policy = str(program.get("policy") or "")
+    if program.get("research_eligible") is not True:
+        return None, None, "PROGRAM_NOT_RESEARCH_ELIGIBLE"
     if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
         return None, None, "PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED"
     for raw in raw_scopes:
@@ -162,6 +164,8 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
 
 def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = None):
     handle, policy = str(program.get("handle") or ""), str(program.get("policy") or "")
+    if program.get("research_eligible") is not True:
+        return None, "PROGRAM_NOT_RESEARCH_ELIGIBLE"
     if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
         return None, "PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED"
     if raw_scopes is None:
