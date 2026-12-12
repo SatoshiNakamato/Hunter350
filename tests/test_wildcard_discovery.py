@@ -123,6 +123,18 @@ class WildcardDiscoveryTests(unittest.TestCase):
         self.assertEqual(result["after"], "90")
         self.assertFalse(result["page_complete"])
 
+    def test_waiting_retry_returns_the_original_absolute_deadline(self):
+        from datetime import datetime, timedelta, timezone
+        deadline = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+        with patch("hunter350.wildcard_discovery.safe_https_opener") as opener:
+            result = discover_wildcard_hosts(
+                "*.example.com",
+                {"after": "90", "page_complete": False, "retry_after_until": deadline},
+            )
+        opener.assert_not_called()
+        self.assertEqual(result["retry_after_until"], deadline)
+        self.assertGreater(result["retry_after_seconds"], 0)
+
     def test_rejects_invalid_wildcard_and_outside_names(self):
         with self.assertRaises(ValueError):
             discover_wildcard_hosts("example.com")
