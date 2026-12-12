@@ -26,13 +26,16 @@ def account_credentials_status(program_handle: str) -> dict:
     names = credential_env_names(program_handle)
     values = {key: os.getenv(name, "").strip() for key, name in names.items()}
     resource_ready = all(values[key] for key in ("resource_id", "marker", "target_template"))
-    two_ready = bool(values["account_a"] and values["account_b"]
-                     and values["account_a"] != values["account_b"] and resource_ready)
+    vault_a, vault_b = load_program_bearer_tokens(program_handle)
+    vault_ready = bool(vault_a and vault_b and vault_a != vault_b)
+    env_ready = bool(values["account_a"] and values["account_b"]
+                     and values["account_a"] != values["account_b"])
+    two_ready = bool((env_ready or vault_ready) and resource_ready)
     owner_ready = bool(values["owner"] and resource_ready)
     return {"program_scoped_two_account_ready": two_ready,
             "program_scoped_one_account_ready": owner_ready,
-            "distinct_accounts": bool(values["account_a"] and values["account_b"]
-                                      and values["account_a"] != values["account_b"]),
+            "distinct_accounts": env_ready or vault_ready,
+            "encrypted_vault_ready": vault_ready,
             "owned_synthetic_resource_ready": resource_ready,
             "configured_secret_names": [names[key] for key, value in values.items() if value],
             "required_secret_names": names}
@@ -40,9 +43,17 @@ def account_credentials_status(program_handle: str) -> dict:
 def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
     names = credential_env_names(program_handle)
     a, b = os.getenv(names["account_a"], "").strip(), os.getenv(names["account_b"], "").strip()
-    if not a or not b or a == b:
-        return "", ""
-    return a, b
+    if a and b and a != b:
+        return a, b
+    # Encrypted vault is an optional fallback; it never mixes one env token with
+    # one vault token and never falls back across different program handles.
+    if not a and not b:
+        try:
+            from .account_vault import load_vault_tokens
+            return load_vault_tokens(program_handle)
+        except Exception:
+            return "", ""
+    return "", ""
 
 def signup_permission_status(program_policy: str, asset_instruction: str = "") -> str:
     """Only explicit permission for signup AND multiple accounts enables provisioning."""
