@@ -29,6 +29,25 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         self.assertEqual(_proof_artifact_digest(package), digest)
         self.assertNotIn("evidence_artifact", package)
 
+    def test_generic_vulnerability_class_is_retained_for_dynamic_edge_contract(self):
+        rows = [{
+            "target_url": "https://example.com/api/import",
+            "class": "deserialization",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "fixture_only": False,
+            "evidence_package": {
+                "vulnerability_class": "deserialization",
+                "scope_reference": "scope-a",
+                "evidence_artifact_sha256": "b" * 64,
+            },
+        }]
+        proofs = _component_proofs(rows)
+        self.assertIn(
+            ("https://example.com/api/import", "deserialization", "scope-a"),
+            proofs,
+        )
+
     def test_all_candidate_edges_resume_across_fixture_pages(self):
         program = {"handle": "sample-program", "policy": "allowed"}
         components = [{
