@@ -26,7 +26,11 @@ def _interval_seconds() -> int:
 
 def _quota_backoff(previous: int) -> int:
     """Back off on provider/API exhaustion without terminating the 24/7 worker."""
-    maximum = max(3600, min(int(os.getenv("HUNTER350_QUOTA_MAX_BACKOFF_SECONDS", "86400")), 172800))
+    try:
+        configured_maximum = int(os.getenv("HUNTER350_QUOTA_MAX_BACKOFF_SECONDS", "86400"))
+    except (TypeError, ValueError):
+        configured_maximum = 86400
+    maximum = max(3600, min(configured_maximum, 172800))
     return min(maximum, max(3600, previous * 2 if previous else 3600))
 
 
