@@ -287,10 +287,19 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     if not has_inventory:
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
     assets = _current_assets(program)
-    endpoints = _safe_endpoints(scan_result, assets, limit)
-    if not endpoints:
-        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
+    inventory_endpoint_count = sum(
+        len((observation.get("surface_manifest") or {}).get("endpoints", []))
+        for observation in scan_result.get("observations", [])
+        if isinstance((observation.get("surface_manifest") or {}).get("endpoints", []), list)
+    )
+    all_endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_endpoint_count))
+    if not all_endpoints:
+        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
+                "reportable_findings": 0, "coverage_complete": True,
+                "candidate_endpoints": 0, "deferred_endpoints": 0}
 
+    endpoints = all_endpoints[:limit]
+    deferred_endpoint_count = max(0, len(all_endpoints) - len(endpoints))
     results, requests = [], 0
     # Scale the total request budget to the selected endpoint count. This keeps
     # one-endpoint chain revalidation from inheriting the full-cycle request cap.
@@ -565,9 +574,41 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     from .application_intelligence import enrich_results
     results = enrich_results(results)
+    request_budget_exhausted = requests >= request_limit
+    scope_or_budget_skips = any(
+        str(row.get("status") or "").upper() in {
+            "BLOCKED_SCOPE_RECHECK", "SKIPPED_SCOPE_OR_REQUEST_BUDGET"
+        } for row in results
+    )
+    coverage_complete = (
+        deferred_endpoint_count == 0
+        and not request_budget_exhausted
+        and not scope_or_budget_skips
+    )
+    if deferred_endpoint_count:
+        results.append({
+            "check": "VALIDATION_CONTINUATION_REQUIRED",
+            "status": "DEFERRED_ENDPOINT_BUDGET",
+            "deferred_endpoints": deferred_endpoint_count,
+            "proof_status": "NOT_PROVEN",
+        })
+    if request_budget_exhausted:
+        results.append({
+            "check": "VALIDATION_CONTINUATION_REQUIRED",
+            "status": "DEFERRED_REQUEST_BUDGET",
+            "request_budget": request_limit,
+            "proof_status": "NOT_PROVEN",
+        })
     return {
-        "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
-        "checks_run": requests, "results": results[:request_limit],
+        "status": ("COMPLETED" if coverage_complete and results
+                   else ("PARTIAL_DEFERRED" if results else "NO_ELIGIBLE_ENDPOINTS")),
+        "checks_run": requests, "results": results,
+        "coverage_complete": coverage_complete,
+        "candidate_endpoints": len(all_endpoints),
+        "processed_endpoints": len(endpoints),
+        "deferred_endpoints": deferred_endpoint_count,
+        "request_budget": request_limit,
+        "request_budget_exhausted": request_budget_exhausted,
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
