@@ -63,6 +63,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         str(row.get("endpoint") or ""),
     ))
     results = []
+    completed = 0
+    pending = []
     for component in components:
         endpoint = str(component["endpoint"])
         scope_ref = str(component["scope_reference"])
@@ -89,31 +91,45 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         }
         try:
             outcome = validator(program, inventory, max_checks=1, delay=delay)
+            checks_run = int(outcome.get("checks_run", 0) or 0)
+            is_complete = outcome.get("coverage_complete") is True and checks_run > 0
+            if is_complete:
+                completed += 1
+            else:
+                pending.append({"endpoint": endpoint, "scope_reference": scope_ref})
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
                 "class": str(component.get("class") or ""),
-                "status": outcome.get("status", "UNKNOWN"),
-                "checks_run": int(outcome.get("checks_run", 0) or 0),
+                "status": ("COMPONENT_REVALIDATION_COMPLETE" if is_complete
+                           else "COMPONENT_REVALIDATION_INCOMPLETE"),
+                "validator_status": outcome.get("status", "UNKNOWN"),
+                "checks_run": checks_run,
+                "coverage_complete": is_complete,
                 "results": outcome.get("results", [])[:12],
                 "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
         except Exception as exc:
+            pending.append({"endpoint": endpoint, "scope_reference": scope_ref})
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
                 "class": str(component.get("class") or ""),
                 "status": "REVALIDATION_ERROR",
+                "coverage_complete": False,
                 "error_type": type(exc).__name__,
                 "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
 
     return {
-        "status": "COMPONENTS_REVALIDATED" if results else "NO_CHAIN_COMPONENTS",
-        "components_revalidated": len(results),
+        "status": ("COMPONENTS_REVALIDATED" if components and completed == len(components)
+                   else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed else "NO_CHAIN_COMPONENTS")),
+        "components_revalidated": completed,
         "candidate_components": len(components),
+        "pending_components": pending,
+        "coverage_complete": bool(components) and completed == len(components),
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "
