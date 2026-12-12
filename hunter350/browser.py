@@ -85,7 +85,8 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAGES) -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
     policy = automation_policy_status(str(program.get("policy") or ""))
-    if policy not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
+    if (program.get("research_eligible") is not True
+            or policy not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
         return {"status": "BLOCKED_POLICY", "pages_rendered": 0, "endpoints_discovered": 0}
 
     observations = scan_result.get("observations", [])
