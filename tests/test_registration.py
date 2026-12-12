@@ -5,7 +5,8 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.registration import (
-    ExplicitRestJsonAdapter, RegistrationBlocked, discover_registration_workflows,
+    ExplicitRestJsonAdapter, RegistrationBlocked, RegistrationResult,
+    discover_browser_form_metadata, discover_registration_workflows,
     registration_capability_summary,
 )
 
@@ -54,6 +55,16 @@ class RegistrationDiscoveryTests(unittest.TestCase):
         summary = registration_capability_summary(rows)
         self.assertFalse(summary["automatic_registration_available"])
         self.assertFalse(summary["discovery_submits_forms"])
+
+    def test_browser_form_metadata_is_sanitized_and_never_submits(self):
+        rows = discover_browser_form_metadata("https://app.example/signup", [
+            {"action": "/register", "method": "POST", "fields": [{"name": "email"}, {"name": "password"}]},
+            {"action": "https://other.example/register", "method": "POST", "fields": [{"name": "email"}]},
+        ])
+        self.assertEqual(rows[0]["status"], "DISCOVERED_REVIEW_REQUIRED")
+        self.assertEqual(rows[0]["submissions"], 0)
+        self.assertEqual(rows[1]["status"], "BLOCKED_CROSS_ORIGIN")
+        self.assertEqual(rows[1]["action_url"], "")
 
 
 class ExplicitRestProvisioningTests(unittest.TestCase):
@@ -137,9 +148,9 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         self.assertTrue(result.verification_required)
         self.assertFalse(result.token)
 
-    def test_no_token_or_password_is_in_result_repr(self):
-        result = self.adapter.__class__.__name__
-        self.assertNotIn("password", repr(result).lower())
+    def test_registration_token_is_not_in_result_repr(self):
+        result = RegistrationResult("CREATED_EPHEMERAL", "test", "A", token="secret-token")
+        self.assertNotIn("secret-token", repr(result))
 
 
 if __name__ == "__main__":
