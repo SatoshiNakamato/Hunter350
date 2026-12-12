@@ -287,6 +287,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     scheduled = [{"class": kind, "program": handle}
                  for kind in readiness["ready_classes"]]
     results, executed = [], set()
+    fixture_requests = 0
     max_checks = max(1, min(int(limit), len(SUPPORTED_FIXTURES)))
     try:
         current_scopes = fetch_structured_scopes(handle)
@@ -315,16 +316,30 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
             executed.add(kind)
             continue
-        results.append(_request_fixture(kind, row, program, asset))
+        fixture_result = _request_fixture(kind, row, program, asset)
+        # Count outbound fixture POST attempts even when the service times out,
+        # returns invalid JSON, or rejects the protocol. DNS/private-host blocks
+        # are not counted as network requests.
+        if fixture_result.get("status") != "FIXTURE_HOST_NOT_PUBLIC":
+            fixture_requests += 1
+            fixture_result["fixture_request_attempted"] = True
+        else:
+            fixture_result["fixture_request_attempted"] = False
+        results.append(fixture_result)
         executed.add(kind)
-        if sum(1 for item in results if item.get("target_requests") == 1) >= max_checks:
+        if fixture_requests >= max_checks:
             break
         time.sleep(2.0)
     proven = sum(1 for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED")
+    reason_counts = {}
+    for item in results:
+        reason = str(item.get("status") or "UNKNOWN")
+        reason_counts[reason] = reason_counts.get(reason, 0) + 1
     return {"status": "COMPLETED" if results else "NO_CONFIGURED_CLASSES",
-            "checks_run": sum(int(item.get("target_requests", 0) or 0) for item in results),
+            "checks_run": fixture_requests, "fixture_requests": fixture_requests,
             "classes_attempted": [item.get("class") for item in results],
             "classes_proven": [item.get("class") for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED"],
             "classes_not_proven": [item.get("class") for item in results if item.get("proof_status") != "EVIDENCE_CAPTURED"],
+            "reason_counts": reason_counts,
             "results": results, "readiness": readiness, "proven_count": proven,
             "note": "Auto-configured fixture results are synthetic protocol conformance only. They are never live-target vulnerability proof and remain excluded from production findings and report emails."}
