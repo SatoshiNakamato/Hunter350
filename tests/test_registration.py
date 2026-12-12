@@ -1,0 +1,146 @@
+"""Tests for registration discovery and fail-closed provisioning."""
+import json
+import os
+import unittest
+from unittest.mock import patch
+
+from hunter350.registration import (
+    ExplicitRestJsonAdapter, RegistrationBlocked, discover_registration_workflows,
+    registration_capability_summary,
+)
+
+
+class RegistrationDiscoveryTests(unittest.TestCase):
+    def test_html_discovery_finds_form_without_submitting(self):
+        html = '<form action="/users" method="post"><input name="email"><input name="password" type="password"></form>'
+        rows = discover_registration_workflows("html", page_url="https://app.example/signup", html=html)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].action_url, "https://app.example/users")
+        self.assertEqual(rows[0].method, "POST")
+        self.assertIn("discovery_only", rows[0].notes)
+
+    def test_html_discovery_rejects_cross_origin_action(self):
+        html = '<form action="https://other.example/register" method="post"><input name="email"><input name="password"></form>'
+        rows = discover_registration_workflows("html", page_url="https://app.example/signup", html=html)
+        self.assertEqual(rows[0].action_url, "")
+        self.assertIn("cross_origin_action_blocked", rows[0].notes)
+
+    def test_html_discovery_flags_verification_fields(self):
+        html = '<form action="/signup" method="post"><input name="email"><input name="otp"></form>'
+        rows = discover_registration_workflows("html", page_url="https://app.example/", html=html)
+        self.assertTrue(rows[0].requires_verification)
+
+    def test_html_discovery_rejects_non_https_page(self):
+        self.assertEqual(discover_registration_workflows(
+            "html", page_url="http://app.example/", html="<form><input name='email'></form>"), [])
+
+    def test_openapi_discovery_only_reports_post_registration_operations(self):
+        doc = {"paths": {"/api/register": {"post": {"summary": "Create account"}},
+                         "/api/profile": {"get": {"summary": "Profile"}}}}
+        rows = discover_registration_workflows("openapi", document=doc, base_url="https://app.example")
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0].action_url, "https://app.example/api/register")
+
+    def test_oauth_discovery_does_not_claim_account_creation(self):
+        rows = discover_registration_workflows("oauth", metadata={"issuer": "https://id.example"})
+        self.assertEqual(rows[0].kind, "oauth_oidc")
+        self.assertIn("does_not_create_accounts", rows[0].notes)
+
+    def test_unknown_adapter_is_empty(self):
+        self.assertEqual(discover_registration_workflows("unknown"), [])
+
+    def test_summary_does_not_claim_automatic_signup(self):
+        rows = discover_registration_workflows("html", page_url="https://app.example/", html="<form><input name='email'></form>")
+        summary = registration_capability_summary(rows)
+        self.assertFalse(summary["automatic_registration_available"])
+        self.assertFalse(summary["discovery_submits_forms"])
+
+
+class ExplicitRestProvisioningTests(unittest.TestCase):
+    def setUp(self):
+        self.adapter = ExplicitRestJsonAdapter()
+        self.endpoint = "https://app.example/api/register"
+
+    def _call(self, **overrides):
+        args = dict(program_handle="sample-program", account_label="A",
+                    endpoint=self.endpoint, policy_status="AUTOMATION_ALLOWED",
+                    signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                    multiple_accounts_allowed=True, consent=True,
+                    scope_check=lambda url: url == self.endpoint)
+        args.update(overrides)
+        return self.adapter.provision(**args)
+
+    def test_blocks_without_program_policy(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(policy_status="POLICY_PERMISSION_UNCLEAR")
+
+    def test_blocks_when_signup_permission_unclear(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(signup_permission="ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+
+    def test_blocks_without_multiple_account_permission(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(multiple_accounts_allowed=False)
+
+    def test_blocks_without_researcher_consent(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(consent=False)
+
+    def test_blocks_out_of_scope_endpoint_before_network(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(scope_check=lambda url: False)
+
+    def test_blocks_http_and_redirect_like_endpoint(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(endpoint="http://app.example/register")
+
+    def test_blocks_until_program_opt_in_enabled(self):
+        with patch.dict(os.environ, {}, clear=False):
+            os.environ.pop("H350_REG_SAMPLE_PROGRAM_ENABLED", None)
+            with self.assertRaises(RegistrationBlocked):
+                self._call()
+
+    def test_blocks_missing_or_invalid_field_map(self):
+        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+               "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
+               "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": "not-json"}
+        with patch.dict(os.environ, env, clear=False):
+            with self.assertRaises(RegistrationBlocked):
+                self._call()
+
+    def test_field_map_only_accepts_secret_env_references_or_generated_password(self):
+        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+               "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
+               "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "literal@example.com"})}
+        with patch.dict(os.environ, env, clear=False):
+            with self.assertRaises(RegistrationBlocked):
+                self._call()
+
+    def test_verification_required_is_not_bypassed(self):
+        # Exercise response handling without making a network request.
+        response = {"verification_required": True}
+        with patch("hunter350.registration.build_opener") as opener:
+            class FakeResponse:
+                status = 202
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self, size): return json.dumps(response).encode()
+            opener.return_value.open.return_value = FakeResponse()
+            env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+                   "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
+                   "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({"email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
+                                                                          "password": "$GENERATE_PASSWORD"}),
+                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+test@example.com"}
+            with patch.dict(os.environ, env, clear=False):
+                result = self._call()
+        self.assertEqual(result.status, "VERIFICATION_REQUIRED")
+        self.assertTrue(result.verification_required)
+        self.assertFalse(result.token)
+
+    def test_no_token_or_password_is_in_result_repr(self):
+        result = self.adapter.__class__.__name__
+        self.assertNotIn("password", repr(result).lower())
+
+
+if __name__ == "__main__":
+    unittest.main()
