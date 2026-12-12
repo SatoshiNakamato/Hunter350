@@ -264,5 +264,46 @@ class ContinuousResearchTests(unittest.TestCase):
                              ["clean-program", "new-program"])
 
 
+    def test_bounded_coverage_requires_successful_triage_and_all_chain_components(self):
+        from hunter350.adaptive_research import bounded_research_complete
+
+        base = {
+            "scope_cycle_complete": True,
+            "ai_status": "ANALYZED",
+            "feedback_ai_status": "ANALYZED",
+            "evidence_gate_complete": True,
+            "phase_statuses": ["COMPLETED", "NO_CHAIN_COMPONENTS"],
+            "chain_execution": {
+                "status": "COMPONENTS_REVALIDATED",
+                "candidate_components": 2,
+                "components_revalidated": 2,
+                "results": [{"status": "COMPLETED"}, {"status": "COMPLETED"}],
+            },
+        }
+        self.assertTrue(bounded_research_complete(**base))
+
+        partial_chain = dict(base)
+        partial_chain["chain_execution"] = {
+            **base["chain_execution"], "candidate_components": 3,
+        }
+        self.assertFalse(bounded_research_complete(**partial_chain))
+
+        failed_component = dict(base)
+        failed_component["chain_execution"] = {
+            **base["chain_execution"],
+            "results": [{"status": "REVALIDATION_ERROR"}, {"status": "COMPLETED"}],
+        }
+        self.assertFalse(bounded_research_complete(**failed_component))
+
+        ai_deferred = dict(base, feedback_ai_status="ALL_PROVIDERS_COOLDOWN")
+        self.assertFalse(bounded_research_complete(**ai_deferred))
+
+        browser_failed = dict(base, phase_statuses=["BROWSER_ERROR"])
+        self.assertFalse(bounded_research_complete(**browser_failed))
+
+        incomplete_scope = dict(base, scope_cycle_complete=False)
+        self.assertFalse(bounded_research_complete(**incomplete_scope))
+
+
 if __name__ == "__main__":
     unittest.main()
