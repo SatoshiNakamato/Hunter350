@@ -285,6 +285,31 @@ def configured_ai_provider_status() -> dict:
         ],
     }
 
+def provider_runtime_status(now: float | None = None) -> dict:
+    """Read-only provider health snapshot; never sends inference or exposes API keys."""
+    current = time.time() if now is None else float(now)
+    configured = configured_ai_provider_status()
+    state = _load_provider_state()
+    providers = {}
+    for name in ("gemini", "groq", "lebrel"):
+        row = state.get("providers", {}).get(name, {})
+        retry_at = float(row.get("retry_at", 0) or 0)
+        providers[name] = {
+            "configured": name in configured["configured"],
+            "cooling_down": retry_at > current,
+            "retry_in_seconds": max(0, int(retry_at - current)) if retry_at > current else 0,
+            "consecutive_failures": max(0, int(row.get("failures", 0) or 0)),
+            "last_error": str(row.get("last_error") or "")[:80],
+        }
+    return {
+        "mode": configured["mode"],
+        "configured": configured["configured"],
+        "providers": providers,
+        "lebrel_text_budget": _lebrel_daily_text_budget_status(current),
+        "healthcheck_network_requests": 0,
+    }
+
+
 
 
 import random
