@@ -22,3 +22,5 @@ jobs:
         run: python -m unittest discover -s tests -p "test_ai_provider_failover.py" -v
       - name: Run account access and policy gate regression tests
         run: python -m unittest discover -s tests -p "test_account_access.py" -v
+      - name: Run class registry integrity tests
+        run: python -m unittest discover -s tests -p "test_class_registry_integrity.py" -v
