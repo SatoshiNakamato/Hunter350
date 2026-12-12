@@ -1,5 +1,6 @@
 """Low-impact, scope-bound HTTP posture reconnaissance (not exploit testing)."""
 from __future__ import annotations
+import hashlib
 import os
 import re
 import socket
@@ -121,7 +122,8 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             "observed_at": datetime.now(timezone.utc).isoformat()}
 
 
-def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dict:
+def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
+                 asset_offset: int = 0, asset_cursor_digest: str = "") -> dict:
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
@@ -148,9 +150,39 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
             skipped.append(f"{asset.identifier}: {exc}")
             continue
         assets.extend((asset, url) for url in urls)
-    assets = assets[:max(1, min(int(max_assets), 20))]
+    # Stable deduplication is essential for a resumable cursor: duplicate scope
+    # records must not consume page slots or starve later eligible assets.
+    unique_assets, seen_assets = [], set()
+    for asset, url in assets:
+        key = (str(asset.scope_reference), str(url))
+        if key not in seen_assets:
+            seen_assets.add(key)
+            unique_assets.append((asset, url))
+    assets = unique_assets
+    scope_digest = hashlib.sha256("\\n".join(
+        f"{asset.scope_reference}|{url}" for asset, url in assets
+    ).encode("utf-8")).hexdigest()
+    total_assets = len(assets)
+    try:
+        requested_offset = max(0, int(asset_offset))
+    except (TypeError, ValueError):
+        requested_offset = 0
+    # A changed scope inventory invalidates the old cursor and restarts from the
+    # beginning, avoiding skipped assets after program scope edits.
+    if str(asset_cursor_digest or "") != scope_digest:
+        requested_offset = 0
+    if total_assets:
+        requested_offset %= total_assets
+    else:
+        requested_offset = 0
+    page_size = max(1, min(int(max_assets), 100))
+    page = assets[requested_offset:requested_offset + page_size]
+    next_offset = requested_offset + len(page)
+    cycle_complete = next_offset >= total_assets
+    if cycle_complete:
+        next_offset = 0
     results = []
-    for index, (asset, url) in enumerate(assets):
+    for index, (asset, url) in enumerate(page):
         result = observe_url(url)
         result["surface_manifest"] = discover_surface(
             url, asset, max_scripts=3, max_endpoints=50, delay=delay
@@ -170,8 +202,18 @@ def scan_program(program: dict, max_assets: int = 12, delay: float = 2.0) -> dic
         if index + 1 < len(assets):
             time.sleep(max(1.0, min(float(delay), 10.0)))
     return {"program": program, "status": "COMPLETED",
-            "scanned": [url for _, url in assets], "skipped": skipped,
-            "observations": results}
+            "scanned": [url for _, url in page], "skipped": skipped,
+            "observations": results,
+            "scope_coverage": {
+                "scope_digest": scope_digest,
+                "total_eligible_targets": total_assets,
+                "page_size": page_size,
+                "page_start": requested_offset,
+                "page_end_exclusive": requested_offset + len(page),
+                "next_offset": next_offset,
+                "cycle_complete": cycle_complete,
+                "coverage_mode": "FAIR_PERSISTENT_PAGINATION",
+            }}
 
 
 def format_scan_digest(result: dict) -> str:

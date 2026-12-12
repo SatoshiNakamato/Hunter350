@@ -10,7 +10,7 @@ The Northflank background worker runs continuously:
 - Starts a hunt immediately.
 - Processes up to five due programs per cycle in discovery order (configurable up to ten).
 - Skips programs whose policy does not authorize automation and advances to the next.
-- Uses persistent state at /data/research.json when the /data volume is mounted.
+- Uses persistent state at /data/research.json when the /data volume is mounted.\n- Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
 - Repeats after the configured worker interval (default 60 seconds; minimum 60, maximum 24 hours).
 
 There is no blanket program-level cooldown: eligible programs remain in the fair rotating queue, ordered by research history. Transient failures are recorded with retry metadata; scope and policy are rediscovered before each new attempt.
@@ -46,7 +46,7 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)
+- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)\n- HUNTER350_MAX_ASSETS (default 20 per program per cycle, max 100; remaining eligible assets are resumed on subsequent cycles)
 - HUNTER350_WORKER_INTERVAL_SECONDS (default 60; minimum 60)
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)

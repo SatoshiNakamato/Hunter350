@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -65,6 +65,9 @@ class ResearchMemory:
         state.setdefault("checkpoint_events", [])
         if not isinstance(state["checkpoint_events"], list):
             raise MemoryError("Research checkpoint event journal is invalid; refusing to overwrite it.")
+        state.setdefault("scope_cursors", {})
+        if not isinstance(state["scope_cursors"], dict):
+            raise MemoryError("Research scope cursor ledger is invalid; refusing to overwrite it.")
         return state
 
     def storage_status(self) -> dict:
@@ -247,6 +250,39 @@ class ResearchMemory:
                 rows.append({"program": str(program), **dict(row)})
         rows.sort(key=lambda item: str(item.get("at") or ""))
         return rows
+
+    def scope_cursor_for(self, handle: str) -> dict:
+        """Return the durable asset-page cursor for a program, if present."""
+        row = self.state.setdefault("scope_cursors", {}).get(str(handle or ""), {})
+        return dict(row) if isinstance(row, dict) else {}
+
+    def set_scope_cursor(self, handle: str, scope_digest: str, next_offset: int,
+                         total_assets: int, *, cycle_complete: bool = False):
+        """Persist fair pagination through every eligible scope target across cycles."""
+        handle = str(handle or "").strip()
+        digest = str(scope_digest or "").strip()
+        if not handle or not digest:
+            raise MemoryError("Program handle and scope digest are required for asset cursor state.")
+        total = max(0, int(total_assets))
+        offset = max(0, int(next_offset))
+        if total == 0 or cycle_complete or offset >= total:
+            offset = 0
+        row = {
+            "scope_digest": digest[:64],
+            "next_offset": offset,
+            "total_assets": total,
+            "cycle_complete": bool(cycle_complete or total == 0 or offset == 0),
+            "updated_at": _now(),
+        }
+        cursors = self.state.setdefault("scope_cursors", {})
+        cursors[handle] = row
+        if len(cursors) > MAX_PROGRAMS:
+            ordered = sorted(cursors.items(),
+                             key=lambda item: str((item[1] or {}).get("updated_at", "")),
+                             reverse=True)
+            self.state["scope_cursors"] = dict(ordered[:MAX_PROGRAMS])
+        self.save()
+        return dict(row)
 
     def rank_programs(self, programs: list[dict]) -> list[dict]:
         """Fair scheduling independent of bounty size; resume oldest/new programs first."""
