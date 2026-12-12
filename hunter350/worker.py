@@ -12,6 +12,7 @@ from .ai_analysis import configured_ai_provider_status
 from .capability_audit import build_capability_snapshot
 from .approved_fixture_validators import fixture_readiness
 from .chain_fixture_adapter import chain_fixture_readiness
+from .account_vault import AccountVault, AccountVaultError
 
 
 def _interval_seconds() -> int:
@@ -70,6 +71,26 @@ def _startup_ai_healthcheck() -> None:
         print("AI provider configuration: NO_KEYS_CONFIGURED; add LEBREL_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY.", flush=True)
 
 
+def _startup_vault_healthcheck() -> None:
+    """Report encrypted-vault readiness without exposing secrets or writing the vault."""
+    if not os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip():
+        print("Account vault: NOT_CONFIGURED; encrypted account storage is unavailable.", flush=True)
+        return
+    try:
+        status = AccountVault().health_status()
+        print(
+            "Account vault: "
+            f"status={status['status']}; key_valid={status['key_valid']}; "
+            f"path={status['path']}; data_mount_active={status['data_mount_active']}; "
+            f"vault_file_exists={status['vault_file_exists']}; "
+            f"decryptable={status['decryptable']}; file_mode={status['file_mode']}. "
+            "Credential values and encryption key are never logged.",
+            flush=True,
+        )
+    except AccountVaultError:
+        print("Account vault: UNAVAILABLE; key or stored vault could not be validated. "
+              "Credential values and encryption key are never logged.", flush=True)
+
 def run_worker(
     interval_seconds: int | None = None,
     *,
@@ -97,6 +118,7 @@ def run_worker(
     cycles = 0
     try:
         _startup_ai_healthcheck()
+        _startup_vault_healthcheck()
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
