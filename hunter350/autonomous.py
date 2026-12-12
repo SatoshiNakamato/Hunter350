@@ -133,7 +133,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "recommendations": len((ai_result or {}).get("recommendations", [])),
         })
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
-        tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads,
+        raw_tasks = memory.enrich_tasks_with_application_context(
+            handle, (validation_queue or {}).get("tasks", [])
+        )
+        tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
         # The validator refreshes structured scope and policy before every follow-up probe.
@@ -170,6 +173,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             + list(live_validation.get("results", []))
             + browser_evidence_rows
         )
+        memory.record_application_context(handle, combined_live_results)
         memory.record_validation_outcomes(handle, combined_live_results)
         contextual_learning = memory.record_contextual_outcomes(handle, combined_live_results)
         # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
@@ -196,7 +200,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "recommendations": len((feedback_ai_result or {}).get("recommendations", [])),
         })
         feedback_queue = build_validation_queue(selected, research_inventory, feedback_ai_result)
-        feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads,
+        raw_feedback_tasks = memory.enrich_tasks_with_application_context(
+            handle, (feedback_queue or {}).get("tasks", [])
+        )
+        feedback_tasks = prioritize_tasks(raw_feedback_tasks, prior_leads,
                                           class_stats=memory.class_research_stats(handle),
                                           contextual_stats=memory.contextual_research_stats(handle))
         known_endpoints = {
