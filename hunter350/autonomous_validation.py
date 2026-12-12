@@ -29,7 +29,7 @@ MAX_BODY = 65536
 MIN_DELAY = 2.0
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
-AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "graphql_or_api"}
+AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
 
 
 def _has_auth_fixture_hint(endpoint: dict) -> bool:
@@ -709,7 +709,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if any(h in {"authorization", "authentication", "api_exposure"} for h in endpoint["class_hints"]):
+        if any(h in {"authorization", "authentication", "api_exposure", "idor"} for h in endpoint["class_hints"]):
             if permitted(endpoint):
                 if requests + 4 <= request_limit:
                     auth_result = _run_owned_auth_fixture(program, endpoint)
