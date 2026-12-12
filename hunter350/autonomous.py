@@ -97,6 +97,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delay=delay,
             asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
             asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
+            surface_cursors=memory.surface_cursors_for(handle),
         )
         coverage = scan_result.get("scope_coverage") or {}
         print(
@@ -211,6 +212,26 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
             delay=delay,
         )
+        # Surface discovery advances only after every endpoint in the current
+        # surface page has completed its live validation pass.
+        for observation in scan_result.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            asset_key = str(observation.get("surface_cursor_key") or "")
+            digest = str(observation.get("surface_cursor_digest") or "")
+            if not asset_key or not digest:
+                continue
+            next_cursor = observation.get("surface_cursor_next") or {}
+            start_cursor = observation.get("surface_cursor_start") or {}
+            if live_validation.get("coverage_complete") is True:
+                memory.set_surface_cursor(
+                    handle, asset_key, digest, next_cursor,
+                    complete=observation.get("surface_complete") is True,
+                )
+            else:
+                memory.set_surface_cursor(
+                    handle, asset_key, digest, start_cursor, complete=False,
+                )
         retained_lead_count = 0
         browser_evidence_rows = []
         for page_result in (browser_result or {}).get("pages", []):
