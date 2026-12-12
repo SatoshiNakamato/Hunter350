@@ -132,7 +132,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "recommendations": len((ai_result or {}).get("recommendations", [])),
         })
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
-        tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads)
+        tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads,\n                                 class_stats=memory.class_research_stats(handle))
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
         if followup_inventory.get("observations"):
@@ -167,7 +167,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             + list(live_validation.get("results", []))
             + browser_evidence_rows
         )
-        # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
+        memory.record_validation_outcomes(handle, combined_live_results)\n        # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
         # AI provider. It may revise hypotheses and remediation, never authorize probes.
         feedback_inventory = {
             **research_inventory,
@@ -191,7 +191,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "recommendations": len((feedback_ai_result or {}).get("recommendations", [])),
         })
         feedback_queue = build_validation_queue(selected, research_inventory, feedback_ai_result)
-        feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads)
+        feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads,\n                                          class_stats=memory.class_research_stats(handle))
         known_endpoints = {
             str(endpoint.get("url") or "")
             for observation in research_inventory.get("observations", [])
@@ -272,7 +272,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 browser_result["xss_proof_packages"] = int(browser_result.get("xss_proof_packages", 0) or 0) + int(adaptive_browser_result.get("xss_proof_packages", 0) or 0)
                 browser_result["allowed_requests"] = int(browser_result.get("allowed_requests", 0) or 0) + int(adaptive_browser_result.get("allowed_requests", 0) or 0)
                 browser_result["blocked_requests"] = int(browser_result.get("blocked_requests", 0) or 0) + int(adaptive_browser_result.get("blocked_requests", 0) or 0)
-        tasks = prioritize_tasks(list(tasks) + adaptive_tasks, prior_leads)
+        tasks = prioritize_tasks(list(tasks) + adaptive_tasks, prior_leads,\n                                 class_stats=memory.class_research_stats(handle))
         # Spend remaining validation budget on adaptive hypotheses whose endpoints
         # did not receive an active check in the first pass. This avoids blindly
         # repeating probes while allowing the reasoning pass to advance untouched
