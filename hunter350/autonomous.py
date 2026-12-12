@@ -448,7 +448,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         max_endpoints=_bounded_int("HUNTER350_MAX_CHAIN_ENDPOINTS", 4, 1, 8),
         delay=delay,
     )
-    chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results)
+    chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
                            len(scan_result.get("scanned", [])))
