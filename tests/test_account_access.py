@@ -94,6 +94,14 @@ class PolicyGateTests(unittest.TestCase):
             self.assertEqual(autonomous_validation._current_assets(
                 {"handle": "sample-program", "policy": "allowed", "research_eligible": True}), [asset])
 
+    def test_auth_fixture_dispatch_includes_generic_api_path_templates(self):
+        self.assertTrue(autonomous_validation._has_auth_fixture_hint(
+            {"class_hints": ["graphql_or_api"]}))
+        self.assertTrue(autonomous_validation._has_auth_fixture_hint(
+            {"class_hints": ["authorization"]}))
+        self.assertFalse(autonomous_validation._has_auth_fixture_hint(
+            {"class_hints": ["business_workflow"]}))
+
     def test_scan_program_blocks_closed_program_before_scope_fetch(self):
         with patch.object(engine, "fetch_structured_scopes") as fetch:
             result = engine.scan_program({"handle": "closed-program",
