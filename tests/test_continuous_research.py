@@ -46,6 +46,31 @@ class ContinuousResearchTests(unittest.TestCase):
             restarted.complete_ai_pending("sample-program", "PRIMARY_ANALYSIS_PENDING")
             self.assertEqual(ResearchMemory(path).pending_ai_tasks(), [])
 
+    def test_scope_cursor_persists_and_advances_across_restart(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            saved = memory.set_scope_cursor("sample-program", "scope-a", 20, 53)
+            self.assertEqual(saved["next_offset"], 20)
+            restarted = ResearchMemory(path)
+            cursor = restarted.scope_cursor_for("sample-program")
+            self.assertEqual(cursor["scope_digest"], "scope-a")
+            self.assertEqual(cursor["next_offset"], 20)
+            restarted.set_scope_cursor("sample-program", "scope-a", 40, 53)
+            self.assertEqual(ResearchMemory(path).scope_cursor_for("sample-program")["next_offset"], 40)
+
+    def test_scope_cursor_resets_after_inventory_change_and_completion(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_scope_cursor("sample-program", "scope-a", 40, 53)
+            memory.set_scope_cursor("sample-program", "scope-b", 20, 30)
+            cursor = ResearchMemory(path).scope_cursor_for("sample-program")
+            self.assertEqual(cursor["scope_digest"], "scope-b")
+            self.assertEqual(cursor["next_offset"], 20)
+            memory.set_scope_cursor("sample-program", "scope-b", 30, 30, cycle_complete=True)
+            self.assertEqual(ResearchMemory(path).scope_cursor_for("sample-program")["next_offset"], 0)
+
     def test_legacy_pending_task_remains_readable_and_clearable(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
