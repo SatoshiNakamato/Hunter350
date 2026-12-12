@@ -885,15 +885,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         chain_edge_fixture_validation.get("coverage_complete") is True
         or not has_independent_component_proofs
     )
-    hypothesis_next_offset = (
-        int(chain_queue.get("next_hypothesis_offset", 0) or 0)
-        if chain_edge_fixture_complete
-        else int(chain_queue.get("hypothesis_offset", 0) or 0)
+    # Hypothesis traversal is independent of whether an optional owned edge
+    # fixture is configured. Missing proof infrastructure keeps coverage
+    # incomplete, but must not pin the hypothesis cursor or starve other programs.
+    hypothesis_next_offset = int(
+        chain_queue.get("next_hypothesis_offset", 0)
+        if chain_queue.get("hypothesis_cycle_complete") is True
+        else chain_queue.get("hypothesis_offset", 0)
     )
-    hypothesis_cycle_complete = (
-        chain_edge_fixture_complete
-        and chain_queue.get("hypothesis_cycle_complete") is True
-    )
+    hypothesis_cycle_complete = chain_queue.get("hypothesis_cycle_complete") is True
     memory.set_work_cursor(
         handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
         hypothesis_next_offset,
@@ -991,7 +991,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         or (
             not bool((browser_result or {}).get("rate_limited"))
             and str((browser_result or {}).get("status") or "").upper() in {
-                "BROWSER_UNAVAILABLE", "BROWSER_LAUNCH_OR_RUNTIME_FAILED",
+                "DISABLED", "BROWSER_ERROR", "BROWSER_UNAVAILABLE",
+                "BROWSER_LAUNCH_OR_RUNTIME_FAILED",
                 "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS", "NO_ELIGIBLE_PAGES",
             }
         )
