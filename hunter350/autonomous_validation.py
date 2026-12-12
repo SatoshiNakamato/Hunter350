@@ -274,7 +274,8 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
 
 
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = MAX_ENDPOINTS,
-                               delay: float = MIN_DELAY, start_offset: int = 0) -> dict:
+                               delay: float = MIN_DELAY, start_offset: int = 0,
+                               cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
     if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [], "reportable_findings": 0}
@@ -316,6 +317,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     ).encode("utf-8")).hexdigest()
     total_endpoints = len(all_endpoints)
     offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
     if total_endpoints:
         offset %= total_endpoints
     else:
