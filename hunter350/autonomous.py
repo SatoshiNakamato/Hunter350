@@ -468,9 +468,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
-        if memory.program_rate_limited(handle):
-            registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
-        elif (account_request.get("needed") and account_request.get("requires_two_accounts")
+        if (account_request.get("needed") and account_request.get("requires_two_accounts")
                 and not account_request.get("credentials_ready")):
             try:
                 from .registration import provision_configured_program_accounts
@@ -1473,14 +1471,9 @@ def run_autonomous_hunt() -> int:
         )
     due = memory.rank_programs(researchable_programs)
     due = rotate_due_programs(due, memory.program_queue_cursor())
-    rate_limited_handles = [
-        str(row.get("handle") or "") for row in due
-        if memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
-    due = [
-        row for row in due
-        if not memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
+    # Legacy program-wide rate-limit records are intentionally ignored here.
+    # New server backoffs are isolated at origin/asset/phase and filtered by each phase.
+    rate_limited_handles = []
     # A program whose structured-scope cursor has not completed a full cycle
     # stays ahead of untouched programs. Do not move on after a partial asset page.
     due.sort(key=lambda row: (
@@ -1488,19 +1481,15 @@ def run_autonomous_hunt() -> int:
         and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1
     ))
     if not due:
-        waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
-        memory.record_run(waiting_status, {
+        memory.record_run("NO_AUTOMATION_ELIGIBLE_PROGRAMS", {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
             "policy_blocked_programs": sum(policy_blocked.values()),
             "policy_blocked_by_status": policy_blocked,
-            "rate_limited_programs": len(rate_limited_handles),
+            "rate_limited_programs": 0,
             "target_requests": 0, "hackerone_submissions": 0,
         })
-        if rate_limited_handles:
-            print(f"{len(rate_limited_handles)} eligible program(s) are waiting for their server rate-limit window; no targets contacted.")
-        else:
-            print("No currently eligible programs; no targets contacted.")
+        print("No currently eligible programs; no targets contacted.")
         return 0
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
