@@ -251,6 +251,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             except Exception as exc:
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                   "pages_rendered": 0, "endpoints_discovered": 0}
+        if browser_result.get("rate_limited") is True:
+            memory.set_program_rate_limit(
+                handle, int(browser_result.get("retry_after_seconds", 60) or 60),
+                "HTTP_BROWSER_RATE_LIMIT",
+            )
         memory.record_checkpoint(handle, "BROWSER_RECON_COMPLETED", {
             "status": str(browser_result.get("status") or "UNKNOWN"),
             "pages_rendered": int(browser_result.get("pages_rendered", 0) or 0),
@@ -929,6 +934,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         ai_result.get("coverage_complete") is True
         and feedback_ai_result.get("coverage_complete") is True
     )
+    ai_work_cycle_complete = all(
+        outcome.get("coverage_complete") is True
+        or str(outcome.get("status") or "").upper() in {
+            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
+        }
+        for outcome in (ai_result, feedback_ai_result)
+    )
     evidence_gate_complete = (
         not bool(evidence_report.get("error_type"))
         and not bool(chain_evidence_report.get("error_type"))
@@ -973,6 +986,16 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         and not bool((browser_result or {}).get("browser_endpoint_inventory_truncated"))
         and adaptive_browser_complete
     )
+    browser_work_cycle_complete = (
+        browser_inventory_complete
+        or (
+            not bool((browser_result or {}).get("rate_limited"))
+            and str((browser_result or {}).get("status") or "").upper() in {
+                "BROWSER_UNAVAILABLE", "BROWSER_LAUNCH_OR_RUNTIME_FAILED",
+                "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS", "NO_ELIGIBLE_PAGES",
+            }
+        )
+    )
     candidate_classes = {
         str(row.get("class") or "").lower()
         for row in list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks)
@@ -1007,10 +1030,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     scope_page_traversed = coverage.get("page_complete") is True
     research_work_cycle_complete = all((
         scope_page_traversed,
-        ai_triage_complete,
+        ai_work_cycle_complete,
         evidence_gate_complete,
         surface_work_cycle_complete,
-        browser_inventory_complete,
+        browser_work_cycle_complete,
         all_live_phase_pages_traversed,
         chain_execution.get("cycle_complete") is True,
         hypothesis_cycle_complete,
@@ -1069,6 +1092,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "surface_inventory_complete": surface_inventory_complete,
         "surface_work_cycle_complete": surface_work_cycle_complete,
         "browser_inventory_complete": browser_inventory_complete,
+        "browser_work_cycle_complete": browser_work_cycle_complete,
+        "ai_work_cycle_complete": ai_work_cycle_complete,
         "adaptive_browser_complete": adaptive_browser_complete,
         "candidate_class_count": len(candidate_classes),
         "fixture_only_candidate_classes": fixture_only_candidate_classes,
