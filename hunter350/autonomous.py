@@ -61,6 +61,27 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
     return outcome
 
 
+def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
+                                   scan_result: dict, *, max_pages: int) -> dict:
+    """Resume browser page coverage without silently skipping failed pages."""
+    handle = str(program.get("handle") or "")
+    cursor = memory.work_cursor_for(handle, "browser_recon")
+    outcome = run_browser_recon(
+        program, scan_result, max_pages=max_pages,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, "browser_recon", digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_pages", 0) or 0),
+            cycle_complete=outcome.get("coverage_complete") is True,
+        )
+    return outcome
+
+
 def _research_program(memory: ResearchMemory, selected: dict, sequence_number: int,
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
@@ -115,8 +136,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
         if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             try:
-                browser_result = run_browser_recon(
-                    selected, scan_result,
+                browser_result = _run_resumable_browser_recon(
+                    memory, selected, scan_result,
                     max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 2, 1, 2),
                 )
             except Exception as exc:
