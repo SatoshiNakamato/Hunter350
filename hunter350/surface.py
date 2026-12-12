@@ -320,7 +320,16 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         })
 
     rows = sorted(endpoints.values(), key=lambda row: (row["url"], row["source"]))
-    rows = rows[:max(1, min(int(max_endpoints), MAX_ENDPOINTS))]
+    endpoint_cap = max(1, min(int(max_endpoints), MAX_ENDPOINTS))
+    script_cap = max(0, min(int(max_scripts), MAX_SCRIPT_FETCHES))
+    endpoint_inventory_truncated = len(endpoints) >= endpoint_cap
+    script_inventory_truncated = len(scripts) > script_cap
+    openapi_inventory_truncated = len(openapi_urls) > MAX_OPENAPI_FETCHES
+    inventory_truncated = (
+        endpoint_inventory_truncated or script_inventory_truncated
+        or openapi_inventory_truncated
+    )
+    rows = rows[:endpoint_cap]
     return {
         "schema_version": "1.0",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -331,6 +340,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "scripts": fetched_scripts,
         "openapi_documents": openapi_documents,
         "endpoints": rows,
+        "endpoint_inventory_truncated": endpoint_inventory_truncated,
+        "script_inventory_truncated": script_inventory_truncated,
+        "openapi_inventory_truncated": openapi_inventory_truncated,
+        "inventory_truncated": inventory_truncated,
         "code_signals": code_signals[:100],
         "code_signal_count": len(code_signals),
         "endpoint_requests_made": 0,
