@@ -220,6 +220,72 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertFalse(node["interaction_allowed"])
         self.assertNotIn("endpoint", node)
 
+    def test_same_endpoint_keeps_distinct_vulnerability_class_components(self):
+        components = [
+            {"endpoint": "https://api.example.test/v1/resource",
+             "scope_reference": "scope-a", "class": "idor", "severity": "high"},
+            {"endpoint": "https://api.example.test/v1/resource",
+             "scope_reference": "scope-a", "class": "authorization", "severity": "medium"},
+        ]
+        calls = []
+        def validator(program, inventory, *, max_checks, delay):
+            endpoint = inventory["observations"][0]["surface_manifest"]["endpoints"][0]
+            calls.append(endpoint["class_hints"])
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1,
+                    "results": [], "coverage_complete": True}
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, delay=0,
+        )
+        self.assertEqual(result["candidate_components"], 2)
+        self.assertEqual(result["components_revalidated"], 2)
+        self.assertEqual(len(calls), 2)
+        self.assertEqual({row[0] for row in calls}, {"idor", "authorization"})
+
+    def test_changed_component_inventory_resets_stale_offset(self):
+        components = [
+            {"endpoint": f"https://api-{i}.example.test/v1/resource",
+             "scope_reference": f"scope-{i}", "class": "authorization"}
+            for i in range(3)
+        ]
+        calls = []
+        def validator(program, inventory, *, max_checks, delay):
+            calls.append(inventory["observations"][0]["url"])
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1,
+                    "results": [], "coverage_complete": True}
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, start_offset=2,
+            cursor_digest="stale-inventory-digest", max_components=1,
+        )
+        self.assertEqual(calls, ["https://api-0.example.test/v1/resource"])
+        self.assertEqual(result["start_offset"], 0)
+        self.assertFalse(result["cycle_complete"])
+
+    def test_out_of_scope_dependency_adds_high_impact_context_but_never_active_component(self):
+        from hunter350.chain_planner import build_chain_validation_queue
+        tasks = [
+            {"id": "a", "program": "sample-program",
+             "endpoint": "https://app.example.test/api/auth",
+             "scope_reference": "scope-app", "class": "authentication"},
+            {"id": "b", "program": "sample-program",
+             "endpoint": "https://app.example.test/api/profile",
+             "scope_reference": "scope-app", "class": "authorization"},
+        ]
+        context = [{
+            "program": "sample-program", "host": "identity.vendor.test",
+            "source_scope_reference": "scope-app", "scope_status": "OUT_OF_SCOPE",
+            "context_only": True, "interaction_allowed": False,
+        }]
+        result = build_chain_validation_queue(tasks, context_nodes=context)
+        chain = next(row for row in result["plans"] if len(row["components"]) == 2)
+        hypothesis = chain["contextual_chain_hypothesis"]
+        self.assertEqual(hypothesis["impact_threshold"], "HIGH_OR_CRITICAL_COMBINED_IMPACT")
+        self.assertFalse(hypothesis["active_dependency_requests_allowed"])
+        self.assertFalse(hypothesis["dependency_is_active_component"])
+        self.assertEqual(len(hypothesis["passive_dependencies"]), 1)
+        self.assertTrue(all("endpoint" not in row for row in hypothesis["passive_dependencies"]))
+
     def test_chain_graph_can_generate_more_than_four_semantic_steps(self):
         from hunter350.chain_planner import build_chain_validation_queue
 
