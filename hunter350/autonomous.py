@@ -328,7 +328,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
-        if (memory.program_rate_limited(handle):
+        if memory.program_rate_limited(handle):
             registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
         elif (account_request.get("needed") and account_request.get("requires_two_accounts")
                 and not account_request.get("credentials_ready")):
