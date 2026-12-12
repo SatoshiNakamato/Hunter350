@@ -125,7 +125,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
 
     return {
         "status": ("COMPONENTS_REVALIDATED" if components and completed == len(components)
-                   else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed else "NO_CHAIN_COMPONENTS")),
+                   else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed else "COMPONENTS_REVALIDATION_PENDING")),
         "components_revalidated": completed,
         "candidate_components": len(components),
         "pending_components": pending,
