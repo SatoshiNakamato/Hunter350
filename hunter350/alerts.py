@@ -21,6 +21,18 @@ def _send(msg: EmailMessage) -> None:
         server.login(user, password)
         server.send_message(msg)
 
+def smtp_healthcheck() -> dict:
+    """Verify SMTP transport and authentication without sending an email."""
+    host, port, user, password = _smtp_settings()
+    with smtplib.SMTP(host, port, timeout=15) as server:
+        server.ehlo()
+        server.starttls()
+        server.ehlo()
+        server.login(user, password)
+        return {"status": "SMTP_AUTHENTICATED", "host": host, "port": port,
+                "message_sent": False}
+
+
 def send_test_email() -> None:
     msg = EmailMessage()
     msg["Subject"] = "[Hunter-350] SMTP test successful"
