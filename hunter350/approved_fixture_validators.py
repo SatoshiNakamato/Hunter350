@@ -227,7 +227,21 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
         with build_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
             status = int(response.status)
             raw = response.read(MAX_RESPONSE_BYTES + 1)
-    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+    except HTTPError as exc:
+        if exc.code in {429, 503}:
+            raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+            try:
+                retry_after = max(1, min(int(raw_retry), 86400))
+            except (TypeError, ValueError):
+                retry_after = 60
+            return {
+                "class": kind, "status": "FIXTURE_RATE_LIMITED",
+                "http_status": int(exc.code), "rate_limited": True,
+                "retry_after_seconds": retry_after, "proof_status": "NOT_PROVEN",
+            }
+        return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
+                "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN"}
+    except (URLError, TimeoutError, OSError) as exc:
         return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
                 "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN"}
     if status != 200:
@@ -365,12 +379,21 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             fixture_result["fixture_request_attempted"] = False
         results.append(fixture_result)
         executed.add(kind)
+        if fixture_result.get("rate_limited") is True:
+            break
         if fixture_requests >= max_checks:
             break
         time.sleep(2.0)
-    processed_classes = len(results)
+    rate_limited = any(
+        isinstance(row, dict) and row.get("rate_limited") is True for row in results
+    )
+    retry_after_seconds = max((
+        int(row.get("retry_after_seconds", 60) or 60)
+        for row in results if isinstance(row, dict) and row.get("rate_limited") is True
+    ), default=0)
+    processed_classes = max(0, len(results) - (1 if rate_limited else 0))
     next_offset = offset + processed_classes
-    cycle_complete = next_offset >= len(scheduled)
+    cycle_complete = not rate_limited and next_offset >= len(scheduled)
     if cycle_complete:
         next_offset = 0
     unconfigured_classes = sorted(set(requested_classes) - ready_classes)
@@ -398,4 +421,6 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             "inventory_digest": inventory_digest, "start_offset": offset,
             "next_offset": next_offset, "cycle_complete": cycle_complete,
             "coverage_complete": coverage_complete,
+            "rate_limited": rate_limited,
+            "retry_after_seconds": retry_after_seconds,
             "note": "Auto-configured fixture results are synthetic protocol conformance only. They are never live-target vulnerability proof and remain excluded from production findings and report emails."}
