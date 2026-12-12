@@ -490,15 +490,12 @@ def run_autonomous_hunt() -> int:
         print("No public, open-submission bounty programs matched discovery filters.")
         return 0
 
-    cooldown_hours = _bounded_int("HUNTER350_PROGRAM_COOLDOWN_HOURS", 24, 1, 168)
-    due = [p for p in programs if memory.program_due(str(p.get("handle") or ""), cooldown_hours)]
-    due = memory.rank_programs(due)
-    if not due:
-        memory.record_run("PROGRAM_COOLDOWN_NO_DUE_PROGRAMS", {
-            "discovered_programs": len(programs), "cooldown_hours": cooldown_hours, "target_requests": 0,
-        })
-        print(f"All {len(programs)} discovered programs are inside the {cooldown_hours}-hour cooldown.")
-        return 0
+    # No program-level cooldown: every currently eligible program remains in
+    # the rotating queue. Fair ranking and per-check deduplication prevent waste.
+    due = memory.rank_programs(programs)
+    pending_ai = memory.pending_ai_tasks()
+    if pending_ai:
+        print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
 
     # A single worker cycle advances through the ordered queue instead of sleeping
     # an hour after each program. A strict cap protects worker memory, API quotas,
