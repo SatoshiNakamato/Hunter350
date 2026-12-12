@@ -30,7 +30,6 @@ jobs:
     env:
       HACKERONE_USERNAME: ${{ secrets.HACKERONE_USERNAME }}
       HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
-      HACKERONE_MAX_PAGES: "5"
       LEBREL_API_KEY: ${{ secrets.LEBREL_API_KEY }}
       LEBREL_MODEL: lebrel/deepseek-v4.1-flash-uncensored
       HUNTER350_LEBREL_MAX_TOKENS: "32768"
