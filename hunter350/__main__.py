@@ -18,7 +18,8 @@ def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
     try:
         programs = discover_programs(page_size=100)
-        print(f"HackerOne discovery complete: {len(programs)} open public bounty programs.")
+        eligible = sum(program.get("research_eligible") is True for program in programs)
+        print(f"HackerOne discovery complete: {len(programs)} API-visible programs; {eligible} currently open for submissions.")
         for index, program in enumerate(programs[:50], 1):
             minimum = program["minimum_bounty"]
             bounty = f'{program["currency"]} {minimum:g}' if minimum is not None else "not disclosed"
