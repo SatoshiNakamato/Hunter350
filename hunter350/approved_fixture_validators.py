@@ -286,16 +286,30 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
                                     limit: int = 12, start_offset: int = 0,
                                     cursor_digest: str = "") -> dict:
     """Sweep configured classes; a single service origin can auto-configure all profiles."""
+    handle = str(program.get("handle") or "")
+    requested_classes = sorted({
+        str(task.get("class") or "").strip().lower()
+        for task in (tasks or [])
+        if isinstance(task, dict)
+        and str(task.get("class") or "").strip().lower() in SUPPORTED_FIXTURES
+    }) if tasks is not None else sorted(SUPPORTED_FIXTURES)
     readiness = fixture_readiness()
     mapping = _fixture_map()
+    if not requested_classes:
+        return {"status": "NO_RELEVANT_FIXTURE_CLASSES", "checks_run": 0,
+                "results": [], "readiness": readiness, "coverage_complete": True,
+                "cycle_complete": True, "candidate_classes": 0,
+                "processed_classes": 0, "unconfigured_classes": [],
+                "next_offset": 0}
     if not readiness["configured"]:
         return {"status": "NO_APPROVED_FIXTURES_CONFIGURED", "checks_run": 0,
                 "results": [], "readiness": readiness, "coverage_complete": False,
-                "cycle_complete": False, "candidate_classes": 0,
-                "unconfigured_classes": sorted(SUPPORTED_FIXTURES)}
-    handle = str(program.get("handle") or "")
+                "cycle_complete": True, "candidate_classes": len(requested_classes),
+                "processed_classes": 0, "unconfigured_classes": requested_classes,
+                "next_offset": 0}
+    ready_classes = set(readiness.get("ready_classes", []))
     scheduled = [{"class": kind, "program": handle}
-                 for kind in sorted(readiness["ready_classes"])]
+                 for kind in requested_classes if kind in ready_classes]
     fixture_config = _fixture_map()
     inventory_digest = hashlib.sha256(json.dumps({
         "classes": [row["class"] for row in scheduled],
@@ -359,7 +373,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     cycle_complete = next_offset >= len(scheduled)
     if cycle_complete:
         next_offset = 0
-    unconfigured_classes = sorted(set(SUPPORTED_FIXTURES) - set(readiness["ready_classes"]))
+    unconfigured_classes = sorted(set(requested_classes) - ready_classes)
     fixture_checks_complete = (
         processed_classes == len(page)
         and all(row.get("status") == "FIXTURE_PROOF_CAPTURED" for row in results)
