@@ -576,7 +576,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "allowed_requests": 0, "blocked_requests": 0,
             "coverage_complete": True, "cycle_complete": True,
         }
-        if (adaptive_xss_urls and not memory.program_rate_limited(handle)
+        if (adaptive_xss_urls and not memory.work_rate_limited(handle, "adaptive_browser_recon")
                 and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
             adaptive_browser_observations = []
             for observation in research_inventory.get("observations", []):
@@ -606,8 +606,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         "allowed_requests": 0, "blocked_requests": 0,
                     }
                 if adaptive_browser_result.get("rate_limited") is True:
-                    memory.set_program_rate_limit(
-                        handle, int(adaptive_browser_result.get("retry_after_seconds", 60) or 60),
+                    memory.set_work_rate_limit(
+                        handle, "adaptive_browser_recon", int(adaptive_browser_result.get("retry_after_seconds", 60) or 60),
                         "HTTP_BROWSER_RATE_LIMIT",
                     )
                 for page_result in adaptive_browser_result.get("pages", []):
@@ -660,7 +660,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "status": "NO_UNCHECKED_ADAPTIVE_ENDPOINTS", "checks_run": 0, "results": [],
             "coverage_complete": True,
         }
-        if adaptive_urls and memory.program_rate_limited(handle):
+        if adaptive_urls and memory.work_rate_limited(handle, "adaptive_validation"): 
             adaptive_validation = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
                 "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -723,7 +723,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
-        if memory.program_rate_limited(handle):
+        if memory.work_rate_limited(handle, "approved_class_fixtures"):
             approved_fixture_validation = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
                 "results": [], "coverage_complete": False, "cycle_complete": False,
