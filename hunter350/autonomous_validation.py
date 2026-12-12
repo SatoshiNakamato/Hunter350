@@ -228,8 +228,14 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
             json.dump(plan, handle)
             handle.flush()
-            run_ssrf_plan(handle.name)
-        return {"status": "SSRF_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+            details = run_ssrf_plan(handle.name, return_evidence=True)
+        return {
+            "status": "SSRF_FIXTURE_PROCESSED",
+            "proof_status": details.get("proof_status", "NOT_PROVEN"),
+            "evidence_package": details.get("evidence_package"),
+            "qualification_status": details.get("qualification_status"),
+            "proof_adapter": "owned_callback_ssrf.v1",
+        }
     except Exception as exc:
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
