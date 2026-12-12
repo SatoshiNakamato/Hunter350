@@ -276,6 +276,27 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
+        # AI/retained class hypotheses are hints only; merge them into the exact
+        # discovered route so the appropriate owned-fixture validator can run.
+        task_hints = {}
+        for task in tasks:
+            if isinstance(task, dict):
+                key = (str(task.get("endpoint") or ""),
+                       str(task.get("scope_reference") or ""))
+                if key[0] and key[1] and task.get("class"):
+                    task_hints.setdefault(key, set()).add(str(task["class"]).lower())
+        for observation in scan_result.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            scope_ref = str(observation.get("scope_reference") or "")
+            manifest = observation.get("surface_manifest") or {}
+            for endpoint in manifest.get("endpoints", []):
+                if not isinstance(endpoint, dict):
+                    continue
+                key = (str(endpoint.get("url") or ""), scope_ref)
+                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints.update(task_hints.get(key, set()))
+                endpoint["class_hints"] = sorted(hints)
         # Ask for program-scoped credentials when authorization research needs them.
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
