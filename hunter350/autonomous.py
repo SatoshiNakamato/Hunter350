@@ -297,6 +297,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 surface_cursors=memory.surface_cursors_for(handle),
                 wildcard_cursors=memory.wildcard_cursors_for(handle),
                 wildcard_inventory=memory.wildcard_inventory_for(handle),
+                rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
+                    handle, "surface_discovery", asset=url, scope_reference=scope_ref
+                ),
             )
         for surface_row in scan_result.get("observations", []):
             if isinstance(surface_row, dict) and surface_row.get("rate_limited") is True:
