@@ -17,7 +17,7 @@ from html.parser import HTMLParser
 from typing import Callable, Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.request import HTTPRedirectHandler, Request
 
 
 class RegistrationBlocked(RuntimeError):
@@ -292,7 +292,7 @@ class ExplicitRestJsonAdapter:
             **({"Idempotency-Key": idempotency_key} if idempotency_key else {}),
         })
         try:
-            with build_opener(_NoRedirect).open(request, timeout=max(3, min(int(timeout), 15))) as response:
+            with safe_https_opener(str(request.full_url), _NoRedirect()).open(request, timeout=max(3, min(int(timeout), 15))) as response:
                 status, raw = response.status, response.read(65537)
         except HTTPError as exc:
             status, raw = exc.code, exc.read(65537)
@@ -406,7 +406,8 @@ def provision_configured_program_accounts(program: dict) -> dict:
     from .account_access import signup_permission_status
     from .hackerone import fetch_structured_scopes
     from .policy import automation_policy_status, asset_automation_policy_status
-    from .scope import scope_asset_from_api, url_is_in_scope
+    from .safe_http import safe_https_opener
+from .scope import scope_asset_from_api, url_is_in_scope
 
     policy = str(program.get("policy") or "")
     if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
