@@ -123,21 +123,27 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
     # Build a directed compatibility graph. Components on unrelated hosts and
     # different scope references are not combined without an explicit shared scope.
     adjacency: dict[int, list[int]] = {index: [] for index in range(len(candidates))}
+    by_program_host: dict[tuple[str, str], list[int]] = {}
+    by_program_scope: dict[tuple[str, str], list[int]] = {}
+    candidate_hosts = []
+    for index, row in enumerate(candidates):
+        host = str(urlsplit(str(row["endpoint"])).hostname or "")
+        candidate_hosts.append(host)
+        by_program_host.setdefault((str(row["program"]), host), []).append(index)
+        by_program_scope.setdefault((str(row["program"]), str(row["scope_reference"])), []).append(index)
     for left_index, left in enumerate(candidates):
         allowed_next = CHAIN_CLASS_COMPATIBILITY.get(str(left["class"]), set())
         if not allowed_next:
             continue
-        left_host = urlsplit(str(left["endpoint"])).hostname
-        for right_index, right in enumerate(candidates):
-            if left_index == right_index or left["program"] != right["program"]:
-                continue
-            if str(right["class"]) not in allowed_next:
-                continue
-            right_host = urlsplit(str(right["endpoint"])).hostname
-            if left_host != right_host and left["scope_reference"] != right["scope_reference"]:
-                continue
-            adjacency[left_index].append(right_index)
-        adjacency[left_index].sort()
+        related = set(
+            by_program_host.get((str(left["program"]), candidate_hosts[left_index]), [])
+            + by_program_scope.get((str(left["program"]), str(left["scope_reference"])), [])
+        )
+        adjacency[left_index] = sorted(
+            right_index for right_index in related
+            if right_index != left_index
+            and str(candidates[right_index]["class"]) in allowed_next
+        )
 
     def path_generator():
         for start_index in range(len(candidates)):
@@ -150,6 +156,9 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                     stack.pop()
                     continue
                 if next_index in path:
+                    continue
+                existing_classes = {str(candidates[index]["class"]) for index in path}
+                if str(candidates[next_index]["class"]) in existing_classes:
                     continue
                 next_path = path + [next_index]
                 yield [candidates[index] for index in next_path]
