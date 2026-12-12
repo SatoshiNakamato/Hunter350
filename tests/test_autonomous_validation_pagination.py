@@ -122,7 +122,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
                 "url": "https://example.com/api/mutate",
-                "methods": ["POST"],
+                "declared_methods": ["POST"],
                 "query_parameter_names": [],
                 "class_hints": [],
             }]},
