@@ -881,20 +881,42 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     chain_plans = (chain_queue or {}).get("plans", [])
     component_cursor = memory.work_cursor_for(handle, "chain_components")
+    component_inventory = chain_queue.get("component_inventory", [])
+    component_digest = str(chain_queue.get("candidate_digest") or "")
+    same_completed_component_cycle = (
+        component_cursor.get("cycle_complete") is True
+        and str(component_cursor.get("inventory_digest") or "") == component_digest
+    )
     if memory.program_rate_limited(handle):
         chain_execution = {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
             "components_revalidated": 0,
-            "candidate_components": len(chain_queue.get("component_inventory", [])),
-            "pending_components": chain_queue.get("component_inventory", []),
+            "candidate_components": len(component_inventory),
+            "pending_components": component_inventory,
             "next_offset": int(component_cursor.get("next_offset", 0) or 0),
             "cycle_complete": False, "coverage_complete": False,
+        }
+    elif same_completed_component_cycle:
+        prior_state = component_cursor.get("cursor_state") or {}
+        prior_coverage = prior_state.get("coverage_complete") is True
+        chain_execution = {
+            "status": "COMPONENT_REVALIDATION_CYCLE_ALREADY_COMPLETE",
+            "results": ([] if prior_coverage else [{
+                "status": "COMPONENT_REVALIDATION_INCOMPLETE",
+                "coverage_complete": False,
+            }]),
+            "components_revalidated": int(prior_state.get("components_revalidated", 0) or 0),
+            "components_processed": len(component_inventory),
+            "candidate_components": len(component_inventory),
+            "pending_components": [],
+            "next_offset": 0, "cycle_complete": True,
+            "coverage_complete": prior_coverage,
         }
     else:
         chain_execution = execute_chain_revalidation(
             selected, chain_plans, run_autonomous_live_checks,
             delay=delay,
-            component_inventory=chain_queue.get("component_inventory", []),
+            component_inventory=component_inventory,
             start_offset=int(component_cursor.get("next_offset", 0) or 0),
             max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
         )
@@ -908,6 +930,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         int(chain_execution.get("next_offset", 0) or 0),
         int(chain_execution.get("candidate_components", 0) or 0),
         cycle_complete=chain_execution.get("cycle_complete") is True,
+        cursor_state={
+            "coverage_complete": chain_execution.get("coverage_complete") is True,
+            "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+            "status": str(chain_execution.get("status") or "")[:80],
+        },
     )
     chain_component_results = [
         {**item, "chain_component_revalidation": True}
