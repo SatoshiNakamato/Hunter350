@@ -70,6 +70,9 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
             # two independent authorization flaws can compose into one path.
             classes = [item["class"] for item in group]
             severities = [item["severity"] for item in group]
+            if len(plans) >= limit:
+                truncated_hypotheses = True
+                break
             plans.append({
                 "id": "chain-" + str(len(plans) + 1),
                 "program": group[0]["program"],
@@ -114,9 +117,6 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                     "Combined severity assessed against the program rubric",
                 ],
             })
-            if len(plans) >= limit:
-                truncated_hypotheses = True
-                break
         if truncated_hypotheses:
             break
 
