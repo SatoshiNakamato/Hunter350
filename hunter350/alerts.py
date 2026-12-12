@@ -73,6 +73,8 @@ def send_account_setup_request(request: dict) -> None:
         "Signup policy assessment: " + str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR"),
         "",
     ]
+    if request.get("registration_status"):
+        lines.append("Automatic registration status: " + str(request.get("registration_status"))[:100])
     if request.get("credentials_ready") is True:
         lines.append("Two distinct target-application account credentials are already available in the encrypted account vault.")
     else:
