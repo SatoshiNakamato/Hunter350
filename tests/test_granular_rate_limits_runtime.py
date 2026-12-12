@@ -78,5 +78,13 @@ class GranularRateLimitTests(unittest.TestCase):
                     self.assertEqual(runtime_health.health_status()["status"], "UNHEALTHY")
 
 
+    def test_worker_scheduler_ignores_long_environment_override(self):
+        from hunter350.worker import _interval_seconds
+        with patch.dict(os.environ, {"HUNTER350_WORKER_INTERVAL_SECONDS": "60"}):
+            self.assertEqual(_interval_seconds(), 1)
+        with patch.dict(os.environ, {"HUNTER350_WORKER_INTERVAL_SECONDS": "3600"}):
+            self.assertEqual(_interval_seconds(), 1)
+
+
 if __name__ == "__main__":
     unittest.main()
