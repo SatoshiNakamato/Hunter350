@@ -520,10 +520,26 @@ class ResearchMemory:
         except (TypeError, ValueError):
             retry_after = 0
         now = datetime.now(timezone.utc)
-        retry_until = (
-            (now + timedelta(seconds=retry_after)).isoformat()
-            if retry_after > 0 else ""
-        )
+        retry_until = ""
+        supplied_deadline = str(raw.get("retry_after_until") or "").strip()
+        if supplied_deadline:
+            try:
+                parsed_deadline = datetime.fromisoformat(supplied_deadline.replace("Z", "+00:00"))
+                if parsed_deadline.tzinfo is None:
+                    parsed_deadline = parsed_deadline.replace(tzinfo=timezone.utc)
+                remaining = (parsed_deadline - now).total_seconds()
+                if remaining > 0:
+                    # Preserve the original absolute deadline. Recomputing it from
+                    # the remaining delay on every worker wake would slide forever.
+                    retry_until = min(
+                        parsed_deadline.astimezone(timezone.utc),
+                        now + timedelta(seconds=86400),
+                    ).isoformat()
+                    retry_after = min(86400, max(1, int(remaining)))
+            except (TypeError, ValueError, OverflowError):
+                retry_until = ""
+        if not retry_until and retry_after > 0:
+            retry_until = (now + timedelta(seconds=retry_after)).isoformat()
         row = {
             "after": after,
             "page_complete": raw.get("page_complete") is True,
