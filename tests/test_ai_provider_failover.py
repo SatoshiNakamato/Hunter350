@@ -70,6 +70,10 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(len(result["providers_attempted"]), 3)
 
     def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
+        retry_at = __import__("time").time() + 3600
+        ai_analysis._AI_STATE_CACHE["providers"] = {
+            name: {"retry_at": retry_at} for name in ("gemini", "groq", "lebrel")
+        }
         with patch.object(ai_analysis, "_provider_available", return_value=False):
             result = ai_analysis.analyze_surface(SCAN)
         self.assertEqual(result["status"], "ALL_PROVIDERS_COOLDOWN")
