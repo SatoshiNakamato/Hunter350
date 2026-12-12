@@ -115,6 +115,10 @@ def build_validation_queue(program: dict, scan_result: dict,
             continue
         endpoint = str(recommendation.get("endpoint") or "")
         scope_ref = str(recommendation.get("scope_reference") or "")
+        if not scope_ref:
+            matching_scopes = {known_key[1] for known_key in known if known_key[0] == endpoint}
+            if len(matching_scopes) == 1:
+                scope_ref = next(iter(matching_scopes))
         kind = str(recommendation.get("class") or "").lower()
         binding = (endpoint, scope_ref)
         if binding not in known or kind not in CLASS_REQUIREMENTS:
