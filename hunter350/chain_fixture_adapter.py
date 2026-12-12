@@ -201,6 +201,8 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 "inventory_digest": inventory_digest, "next_offset": 0}
 
     rows, requests, processed = [], 0, 0
+    rate_limited = False
+    retry_after_seconds = 0
     for plan, a, b, fixture in page:
         fixture_url = str(fixture.get("url") or "")
         host = urlsplit(fixture_url).hostname or ""
@@ -265,7 +267,26 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
             with build_opener(_NoRedirect).open(request, timeout=12) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 status = int(response.status)
-        except (HTTPError, URLError, TimeoutError, OSError) as exc:
+        except HTTPError as exc:
+            if exc.code in {429, 503}:
+                rate_limited = True
+                raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+                try:
+                    retry_after_seconds = max(1, min(int(raw_retry), 86400))
+                except (TypeError, ValueError):
+                    retry_after_seconds = 60
+                rows.append({
+                    "status": "EDGE_FIXTURE_RATE_LIMITED",
+                    "http_status": int(exc.code),
+                    "retry_after_seconds": retry_after_seconds,
+                    "proof_status": "NOT_PROVEN", "plan_id": plan.get("id"),
+                })
+                break
+            rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
+                         "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
+                         "plan_id": plan.get("id")})
+            break
+        except (URLError, TimeoutError, OSError) as exc:
             rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
                          "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
                          "plan_id": plan.get("id")})
@@ -348,6 +369,8 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         "candidate_edges": total, "processed_edges": processed,
         "inventory_digest": inventory_digest, "start_offset": offset,
         "next_offset": next_offset, "cycle_complete": cycle_complete,
-        "coverage_complete": cycle_complete and not validator_failed,
+        "coverage_complete": cycle_complete and not validator_failed and not rate_limited,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
         "note": "Fixture-edge proof is synthetic-only and is never represented as a live-target chain finding.",
     }
