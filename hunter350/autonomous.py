@@ -17,7 +17,8 @@ from .chain_executor import execute_chain_revalidation
 from .chain_edge_evidence import assess_chain_edges
 from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .adaptive_research import (sanitize_validation_feedback, rotate_due_programs,\n                                filter_programs_in_recheck_cooldown)
+from .adaptive_research import (sanitize_validation_feedback, rotate_due_programs,
+                                filter_programs_in_recheck_cooldown)
 from .evidence_pipeline import process_live_evidence_results
 from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
