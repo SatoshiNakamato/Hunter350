@@ -77,6 +77,25 @@ The REST adapter is a library capability, not a universal auto-signup switch. A 
 6. `H350_REG_<HANDLE>_<A|B>_FIELDS_JSON` is a JSON mapping of target field names to either `$ENV:H350_REG_...` secret references. Both Account A and B must have confirmed, distinct email/username/phone identities and configured password secrets.
 7. The configured endpoint is HTTPS and confirmed in current eligible structured scope.
 
-The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Configured passwords are read only from runtime secrets; returned access tokens are kept in process memory only and are not written to research state, logs, or email.
+The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Passwords are supplied through runtime secrets; the adapter does not generate and discard passwords.
 
-**Important limitation:** automatic provisioning is not yet wired into the autonomous worker's validation lifecycle. The current integration discovers and records registration candidates; it does not create accounts automatically during normal worker cycles. The REST adapter can be invoked only by an explicitly authorized caller. Before enabling unattended provisioning, Hunter350 still needs encrypted credential-vault integration, duplicate-account/idempotency tracking, and a target-specific authentication handoff into live validators. This prevents creating accounts whose credentials cannot safely be retained or used.
+### Autonomous REST provisioning configuration
+
+The worker can invoke the explicit REST adapter when authorization research requires two accounts and every gate is satisfied. Configure these only on the existing Northflank WORKER service:
+
+- `HUNTER350_ACCOUNT_VAULT_KEY`: a Fernet key generated once with `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"`.
+- `HUNTER350_ACCOUNT_VAULT_PATH`: optional; defaults to `/data/account_vault.bin`. Keep the Northflank `/data` volume mounted and persistent.
+- `H350_REG_<HANDLE>_ENABLED=true`
+- `H350_REG_<HANDLE>_CONSENT=true`
+- `H350_REG_<HANDLE>_ENDPOINT`: the exact HTTPS registration endpoint, which must be in current eligible structured scope.
+- `H350_REG_<HANDLE>_A_CONFIRMED=true` and `H350_REG_<HANDLE>_B_CONFIRMED=true`.
+- `H350_REG_<HANDLE>_A_FIELDS_JSON` and `H350_REG_<HANDLE>_B_FIELDS_JSON`: field-name to secret-reference mappings.
+- The referenced email/username and password values must be stored in program/account-specific `H350_REG_...` runtime secrets. Account A and B identity values must differ.
+
+Example field-map values (replace the names with your application's actual API fields):
+- `{"email":"$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL","password":"$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}`
+- `{"email":"$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL","password":"$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}`
+
+The worker re-fetches current structured scope and policy before registration. It writes a `PENDING` state to the encrypted vault before the POST and sends an idempotency key. If the request is interrupted, it will not retry automatically because the remote server may already have created the account. It requires manual reconciliation instead. Successful access tokens are encrypted at rest and passed directly to the live authorization validator; they are not copied into environment variables, logs, email, or `research.json`.
+
+**Remaining application limits:** this is not universal signup across arbitrary applications. Only an explicitly configured REST JSON endpoint that returns an access token is currently eligible for automatic provisioning. HTML/browser forms, OAuth/OIDC, and OpenAPI paths are discovery-only. Applications that require browser login, cookie/session extraction, a separate login flow, email/phone verification, CAPTCHA, or MFA require a dedicated adapter and may require a human step. Hunter350 does not automatically create the private synthetic resource; the researcher must still configure its resource ID, harmless marker, and exact in-scope API template before IDOR validation can run.
