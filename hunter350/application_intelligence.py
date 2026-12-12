@@ -11,8 +11,8 @@ from urllib.parse import urlsplit
 
 _TECH = (
     (r"nginx", "nginx"), (r"apache", "apache"), (r"cloudflare", "cloudflare"),
-    (r"microsoft-iis", "iis"), (r"express", "express"), (r"next\\.js", "nextjs"),
-    (r"wordpress", "wordpress"), (r"php", "php"), (r"asp\\.net", "aspnet"),
+    (r"microsoft-iis", "iis"), (r"express", "express"), (r"next\.js", "nextjs"),
+    (r"wordpress", "wordpress"), (r"php", "php"), (r"asp\.net", "aspnet"),
     (r"django", "django"), (r"gunicorn", "gunicorn"), (r"werkzeug", "werkzeug"),
     (r"spring", "spring"), (r"rails", "rails"), (r"envoy", "envoy"),
 )
@@ -53,7 +53,10 @@ def enrich_results(results: list[dict]) -> list[dict]:
     for row in results or []:
         if not isinstance(row, dict) or str(row.get("check") or "").upper() != "PASSIVE_HTTP_SECURITY_POSTURE": continue
         key = endpoint_key(str(row.get("url") or ""))
-        if key: contexts[key] = fingerprint_response(str(row.get("url") or ""), row.get("http_status"), row.get("response_headers"))
+        if key:
+            headers = dict(row.get("response_headers") or {})
+            headers["has_set_cookie"] = row.get("has_set_cookie") is True
+            contexts[key] = fingerprint_response(str(row.get("url") or ""), row.get("http_status"), headers)
     enriched = []
     for original in results or []:
         if not isinstance(original, dict): continue
@@ -61,6 +64,7 @@ def enrich_results(results: list[dict]) -> list[dict]:
         key = endpoint_key(str(row.get("url") or row.get("target_url") or ""))
         if key and key in contexts:
             for field, value in contexts[key].items(): row.setdefault(field, value)
+        row.pop("response_headers", None)
         enriched.append(row)
     return enriched
 
