@@ -153,8 +153,8 @@ def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, "approved_class_fixtures", int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_APPROVED_FIXTURE_RATE_LIMIT",
         )
     digest = str(outcome.get("inventory_digest") or "")
@@ -180,8 +180,8 @@ def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_" + str(next((
                 row.get("http_status") for row in outcome.get("pages", [])
                 if isinstance(row, dict) and row.get("status") == "BROWSER_RATE_LIMITED"
