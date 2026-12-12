@@ -1,6 +1,7 @@
 """Registry integrity tests for vulnerability class metadata."""
 import ast
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -31,6 +32,20 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
         self.assertTrue(set(CLASS_SPECS).issubset(AUTOMATED_ADAPTERS))
         for kind, spec in CLASS_SPECS.items():
             self.assertTrue(set(spec.evidence).issubset(set(contracts[kind])), kind)
+
+    def test_owned_authorization_adapter_uses_program_scoped_vault_readiness(self):
+        from hunter350.class_validators import coverage_catalog
+
+        readiness = {
+            "program_scoped_two_account_ready": True,
+            "program_scoped_one_account_ready": True,
+        }
+        with patch("hunter350.account_access.account_credentials_status",
+                   return_value=readiness):
+            catalog = coverage_catalog("sample-program")
+        self.assertTrue(catalog["authorization"]["runtime_ready"])
+        self.assertTrue(catalog["idor"]["runtime_ready"])
+        self.assertEqual(catalog["authorization"]["mode"], "owned_fixture")
 
 
 if __name__ == "__main__":
