@@ -181,9 +181,10 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         next_offset = 0
     return {
         "status": ("NO_CHAIN_COMPONENTS" if not components
-                   else ("COMPONENTS_REVALIDATED" if cycle_complete
-                         else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed
-                               else "COMPONENTS_REVALIDATION_PENDING"))),
+                   else ("COMPONENTS_REVALIDATED" if cycle_complete and completed == total
+                         else ("COMPONENTS_PROCESSED_WITH_GAPS" if cycle_complete
+                               else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed
+                                     else "COMPONENTS_REVALIDATION_PENDING")))),
         "components_revalidated": completed,
         "components_processed": processed,
         "candidate_components": total,
@@ -195,7 +196,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         "inventory_digest": inventory_digest,
         "start_offset": offset,
         "next_offset": next_offset,
-        "processed_components": completed,
+        "processed_components": processed,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "
