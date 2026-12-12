@@ -206,29 +206,50 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         result["surface_cursor_digest"] = result["surface_manifest"].get("inventory_digest", "")
         result["surface_cursor_next"] = result["surface_manifest"].get("next_surface_cursor", {})
         result["surface_complete"] = result["surface_manifest"].get("surface_complete") is True
-        from .terminal import run_terminal_recon
-        try:
-            result["terminal_recon"] = run_terminal_recon(url, asset)
-        except Exception as exc:
-            result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
-                                        "commands": []}
+        if result["surface_manifest"].get("rate_limited") is True:
+            result["terminal_recon"] = {
+                "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
+            }
+        else:
+            from .terminal import run_terminal_recon
+            try:
+                result["terminal_recon"] = run_terminal_recon(url, asset)
+            except Exception as exc:
+                result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
+                                            "commands": []}
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
             "asset_type": asset.asset_type, "asset_identifier": asset.identifier, 
             "max_severity": asset.max_severity,
             "scope_instruction": asset.instruction[:1000]})
         results.append(result)
-        if index + 1 < len(assets):
+        if result["surface_manifest"].get("rate_limited") is True:
+            break
+        if index + 1 < len(page):
             time.sleep(max(1.0, min(float(delay), 10.0)))
-    return {"program": program, "status": "COMPLETED",
-            "scanned": [url for _, url in page], "skipped": skipped,
+    processed_assets = len(results)
+    next_offset = requested_offset + processed_assets
+    cycle_complete = next_offset >= total_assets
+    if cycle_complete:
+        next_offset = 0
+    rate_limited = any(
+        bool((item.get("surface_manifest") or {}).get("rate_limited"))
+        for item in results
+    )
+    retry_after_seconds = max((
+        int((item.get("surface_manifest") or {}).get("retry_after_seconds", 60) or 60)
+        for item in results if (item.get("surface_manifest") or {}).get("rate_limited")
+    ), default=0)
+    return {"program": program, "status": "RATE_LIMITED" if rate_limited else "COMPLETED",
+            "rate_limited": rate_limited, "retry_after_seconds": retry_after_seconds,
+            "scanned": [item.get("url") for item in results], "skipped": skipped,
             "observations": results,
             "scope_coverage": {
                 "scope_digest": scope_digest,
                 "total_eligible_targets": total_assets,
                 "page_size": page_size,
                 "page_start": requested_offset,
-                "page_end_exclusive": requested_offset + len(page),
+                "page_end_exclusive": requested_offset + processed_assets,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
                 "coverage_mode": "FAIR_PERSISTENT_PAGINATION",
