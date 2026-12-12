@@ -46,7 +46,26 @@ class ContinuousResearchTests(unittest.TestCase):
             restarted.complete_ai_pending("sample-program", "PRIMARY_ANALYSIS_PENDING")
             self.assertEqual(ResearchMemory(path).pending_ai_tasks(), [])
 
+
+    def test_class_validation_outcomes_persist_as_bandit_history(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            result = memory.record_validation_outcomes("sample-program", [
+                {"check": "CORS_PREFLIGHT", "status": "COMPLETED",
+                 "allow_origin": "https://hunter350.invalid", "signals": ["origin-reflected"]},
+                {"check": "APPROVED_CLASS_FIXTURE_SQL_INJECTION", "status": "FIXTURE_PROOF_CAPTURED",
+                 "proof_status": "EVIDENCE_CAPTURED"},
+                {"check": "OPEN_REDIRECT_CANARY", "status": "SKIPPED_SCOPE_RECHECK"},
+            ])
+            self.assertEqual(result["recorded_attempts"], 2)
+            stats = ResearchMemory(path).class_research_stats("sample-program")
+            self.assertEqual(stats["_total_attempts"], 2)
+            self.assertEqual(stats["cors"]["signal_count"], 1)
+            self.assertEqual(stats["sql_injection"]["proof_count"], 1)
+
     def test_scope_cursor_persists_and_advances_across_restart(self):
+
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
             memory = ResearchMemory(path)
