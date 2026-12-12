@@ -335,12 +335,18 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     cycle_complete = next_offset >= total
     if cycle_complete:
         next_offset = 0
+    failed_statuses = {
+        "EDGE_FIXTURE_RESPONSE_REJECTED", "EDGE_FIXTURE_BINDING_MISMATCH",
+        "EDGE_PROOF_MISSING", "EDGE_COMPONENT_BINDING_MISMATCH",
+        "EDGE_PROOF_CONTRACT_INCOMPLETE",
+    }
+    validator_failed = any(str(row.get("status") or "") in failed_statuses for row in rows)
     return {
         "status": "COMPLETED" if rows else "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS",
         "checks_run": requests, "results": rows, "readiness": readiness,
         "candidate_edges": total, "processed_edges": processed,
         "inventory_digest": inventory_digest, "start_offset": offset,
         "next_offset": next_offset, "cycle_complete": cycle_complete,
-        "coverage_complete": cycle_complete,
+        "coverage_complete": cycle_complete and not validator_failed,
         "note": "Fixture-edge proof is synthetic-only and is never represented as a live-target chain finding.",
     }
