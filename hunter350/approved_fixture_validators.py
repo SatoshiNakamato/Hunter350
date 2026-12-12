@@ -360,7 +360,13 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     if cycle_complete:
         next_offset = 0
     unconfigured_classes = sorted(set(SUPPORTED_FIXTURES) - set(readiness["ready_classes"]))
-    coverage_complete = cycle_complete and not unconfigured_classes
+    fixture_checks_complete = (
+        processed_classes == len(page)
+        and all(row.get("status") == "FIXTURE_PROOF_CAPTURED" for row in results)
+    )
+    coverage_complete = (
+        cycle_complete and not unconfigured_classes and fixture_checks_complete
+    )
     proven = sum(1 for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED")
     reason_counts = {}
     for item in results:
