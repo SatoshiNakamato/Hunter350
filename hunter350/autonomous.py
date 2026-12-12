@@ -985,6 +985,23 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         not needs_approved_fixture
         or approved_fixture_validation.get("coverage_complete") is True
     )
+    fixture_queue_complete = (
+        approved_fixture_validation.get("cycle_complete") is True
+        or approved_fixture_validation.get("status") == "NO_APPROVED_FIXTURES_CONFIGURED"
+    )
+    edge_queue_complete = chain_edge_fixture_validation.get("cycle_complete") is True
+    research_work_cycle_complete = all((
+        scope_cycle_complete,
+        ai_triage_complete,
+        evidence_gate_complete,
+        surface_inventory_complete,
+        browser_inventory_complete,
+        all_live_phase_pages_traversed,
+        chain_execution.get("cycle_complete") is True,
+        hypothesis_cycle_complete,
+        edge_queue_complete,
+        fixture_queue_complete,
+    ))
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
@@ -999,10 +1016,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else ("NO_REPORTABLE_FINDING" if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
               else "RESEARCH_INCOMPLETE_NO_CONCLUSION")
     )
-    # Do not advance to the next scope page while any work from this page remains.
-    # An incomplete page is replayed with its phase-specific cursors until complete.
+    # Advance only after all resumable work queues for this scope page have
+    # traversed. Capability gaps remain an incomplete disposition, but do not
+    # permanently starve other programs; this program remains due and is revisited.
     if coverage.get("scope_digest"):
-        page_done = coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
+        page_done = research_work_cycle_complete
         memory.set_scope_cursor(
             handle,
             str(coverage["scope_digest"]),
