@@ -171,20 +171,42 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
     assets, skipped, context_assets, unresolved_wildcards = [], [], [], []
+    scope_inventory_gaps = []
+    wildcard_scope_count = 0
     wildcard_cursors = wildcard_cursors if isinstance(wildcard_cursors, dict) else {}
     wildcard_inventory = wildcard_inventory if isinstance(wildcard_inventory, dict) else {}
     wildcard_cursor_updates, wildcard_hosts_added = {}, {}
     for raw in raw_assets:
         asset = scope_asset_from_api(raw, handle)
         if asset is None:
+            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
+            attrs = attrs if isinstance(attrs, dict) else {}
+            scope_inventory_gaps.append({
+                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
+                "asset_identifier": str(attrs.get("asset_identifier") or "unknown")[:200],
+                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
+                "active_requests_made": 0,
+            })
             skipped.append("Unsupported or malformed scope asset")
             continue
         if not asset.eligible_for_submission or not asset.eligible_for_bounty:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
         context_assets.append(asset)
+        if asset.asset_type == "WILDCARD":
+            wildcard_scope_count += 1
         if _automation_prohibited(asset.instruction, policy):
             skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
+            blocked = {
+                "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "reason": "ASSET_POLICY_BLOCKS_AUTOMATION",
+                "active_requests_made": 0,
+            }
+            scope_inventory_gaps.append(blocked)
+            if asset.asset_type == "WILDCARD":
+                unresolved_wildcards.append(dict(blocked))
             continue
         if asset.asset_type == "WILDCARD":
             wildcard_key = asset.scope_reference or asset.identifier
@@ -259,8 +281,10 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     assets = unique_assets
     scope_digest = hashlib.sha256("\\n".join(
         [f"{asset.scope_reference}|{url}" for asset, url in assets]
-        + [f"{row['scope_reference']}|WILDCARD|{row['asset_identifier']}"
+        + [f"{row.get('scope_reference', '')}|WILDCARD|{row.get('asset_identifier', '')}|{row.get('after', '')}"
            for row in unresolved_wildcards]
+        + [f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
+           for row in scope_inventory_gaps]
     ).encode("utf-8")).hexdigest()
     total_assets = len(assets)
     try:
@@ -365,13 +389,14 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "page_complete": processed_assets == len(page) and not rate_limited,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
-                "coverage_complete": cycle_complete and not unresolved_wildcards and not wildcard_cursor_updates,
+                "coverage_complete": cycle_complete and not unresolved_wildcards and not wildcard_cursor_updates and not scope_inventory_gaps,
                 "unresolved_wildcard_assets": unresolved_wildcards,
-                "wildcard_scope_count": len(wildcard_cursor_updates),
+                "scope_inventory_gaps": scope_inventory_gaps,
+                "wildcard_scope_count": wildcard_scope_count,
                 "wildcard_discovery_complete": not unresolved_wildcards,
-                "wildcard_coverage_complete": not wildcard_cursor_updates,
+                "wildcard_coverage_complete": wildcard_scope_count == 0,
                 "wildcard_coverage_status": (
-                    "NOT_APPLICABLE" if not wildcard_cursor_updates else
+                    "NOT_APPLICABLE" if wildcard_scope_count == 0 else
                     ("DISCOVERY_PENDING" if unresolved_wildcards else
                      "PASSIVE_INDEX_CAUGHT_UP_NOT_EXHAUSTIVE")
                 ),
