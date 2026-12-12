@@ -687,7 +687,9 @@ def run_autonomous_hunt() -> int:
     for selected in selected_batch:
         # Persist before processing: even a policy skip or interrupted attempt advances
         # the queue, so the same first batch cannot starve every later program.
-        memory.set_program_queue_cursor(str(selected.get("handle") or ""))
+        selected_handle = str(selected.get("handle") or "")
+        memory.mark_program_attempted(selected_handle)
+        memory.set_program_queue_cursor(selected_handle)
         sequence_number = programs.index(selected) + 1
         outcomes.append(_research_program(
             memory, selected, sequence_number, len(programs), len(due),
