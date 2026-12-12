@@ -56,6 +56,24 @@ class AIPaginationTests(unittest.TestCase):
             result = analyze_surface(self.scan, start_offset=30, cursor_digest="stale")
         self.assertEqual(result["start_offset"], 0)
 
+    def test_endpoint_rows_merge_hints_for_same_url_and_scope(self):
+        from hunter350.ai_analysis import _endpoint_rows
+        scan = {"observations": [
+            {"scope_reference": "scope-a", "surface_manifest": {"endpoints": [
+                {"url": "https://example.com/api/users", "source": "html",
+                 "class_hints": ["idor"], "declared_methods": ["GET"]},
+            ]}},
+            {"scope_reference": "scope-a", "surface_manifest": {"endpoints": [
+                {"url": "https://example.com/api/users", "source": "openapi",
+                 "class_hints": ["authorization"], "declared_methods": ["POST"]},
+            ]}},
+        ]}
+        rows = _endpoint_rows(scan)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(set(rows[0]["class_hints"]), {"idor", "authorization"})
+        self.assertEqual(set(rows[0]["declared_methods"]), {"GET", "POST"})
+        self.assertEqual(rows[0]["source"], "merged_inventory")
+
     def test_recommendation_must_match_exact_scope_binding(self):
         endpoints = [
             {"url": "https://example.com/api/users", "scope_reference": "scope-a"},
