@@ -30,10 +30,14 @@ def account_credentials_status(program_handle: str) -> dict:
     vault_ready = bool(vault_a and vault_b and vault_a != vault_b)
     env_ready = bool(values["account_a"] and values["account_b"]
                      and values["account_a"] != values["account_b"])
-    two_ready = bool((env_ready or vault_ready) and resource_ready)
-    owner_ready = bool(values["owner"] and resource_ready)
+    two_credentials_ready = env_ready or vault_ready
+    owner_credentials_ready = bool(values["owner"])
+    two_ready = bool(two_credentials_ready and resource_ready)
+    owner_ready = bool(owner_credentials_ready and resource_ready)
     return {"program_scoped_two_account_ready": two_ready,
             "program_scoped_one_account_ready": owner_ready,
+            "program_scoped_two_account_credentials_ready": two_credentials_ready,
+            "program_scoped_one_account_credentials_ready": owner_credentials_ready,
             "distinct_accounts": env_ready or vault_ready,
             "encrypted_vault_ready": vault_ready,
             "owned_synthetic_resource_ready": resource_ready,
@@ -86,14 +90,18 @@ def account_request_summary(program: dict, tasks: list[dict]) -> dict:
     status = account_credentials_status(handle)
     classes = sorted({str(row.get("class") or "").lower() for row in relevant})[:20]
     needs_two = bool(TWO_ACCOUNT_CLASSES.intersection(classes))
-    ready = status["program_scoped_two_account_ready"] if needs_two else (
-        status["program_scoped_two_account_ready"] or status["program_scoped_one_account_ready"]
+    credentials_ready = status["program_scoped_two_account_credentials_ready"] if needs_two else (
+        status["program_scoped_two_account_credentials_ready"]
+        or status["program_scoped_one_account_credentials_ready"]
     )
-    if ready:
-        return {"needed": False, "reason": "PROGRAM_CREDENTIALS_CONFIGURED",
+    resource_ready = status["owned_synthetic_resource_ready"]
+    if credentials_ready and resource_ready:
+        return {"needed": False, "reason": "PROGRAM_CREDENTIALS_AND_RESOURCE_CONFIGURED",
                 "credentials": status, "origins": origins}
     return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
             "origins": origins, "classes": classes, "requires_two_accounts": needs_two,
+            "credentials_ready": credentials_ready, "resource_ready": resource_ready,
             "signup_permission": signup_permission_status(str(program.get("policy") or "")),
             "secret_names": status["required_secret_names"], "credentials": status,
-            "reason": "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED"}
+            "reason": ("RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED" if credentials_ready
+                       else "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED")}
