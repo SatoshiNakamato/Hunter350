@@ -32,7 +32,7 @@ PROTECTED = {
     "chain_edge_evidence.py", "chain_fixture_adapter.py", "ssrf_validation.py",
     "browser.py", "capability_audit.py", "adaptive_research.py",
     "application_intelligence.py", "contextual_learning.py", "lead_research.py",
-    "research_intelligence.py", "status_dashboard.py", "terminal.py",
+    "research_intelligence.py", "terminal.py",
 }
 UPDATABLE_MODULES = {"status_dashboard.py"}
 MAX_CHANGES = 6
