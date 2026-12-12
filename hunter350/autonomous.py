@@ -987,12 +987,31 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             component_inventory=component_inventory,
             start_offset=component_start_offset,
             max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
+            rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
+                handle, "chain_components", asset=url, scope_reference=scope_ref
+            ),
         )
     if chain_execution.get("rate_limited") is True:
-        memory.set_work_rate_limit(
-            handle, "chain_components", int(chain_execution.get("retry_after_seconds", 60) or 60),
-            "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
-        )
+        limited_component = next((
+            row for row in chain_execution.get("results", [])
+            if isinstance(row, dict) and row.get("status") == "COMPONENT_REVALIDATION_INCOMPLETE"
+            and row.get("validator_status") == "RATE_LIMITED_STOP"
+        ), {})
+        limited_endpoint = str(limited_component.get("endpoint") or "")
+        if limited_endpoint:
+            memory.set_work_rate_limit(
+                handle, "chain_components",
+                int(chain_execution.get("retry_after_seconds", 60) or 60),
+                "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
+                asset=limited_endpoint,
+                scope_reference=str(limited_component.get("scope_reference") or ""),
+            )
+        else:
+            memory.set_work_rate_limit(
+                handle, "chain_components",
+                int(chain_execution.get("retry_after_seconds", 60) or 60),
+                "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
+            )
     memory.set_work_cursor(
         handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
         int(chain_execution.get("next_offset", 0) or 0),
