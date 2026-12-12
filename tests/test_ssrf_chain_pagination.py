@@ -95,6 +95,8 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "scope_reference": "scope-outside",
             "parameter": "next",
             "external_location": True,
+            "redirector_destination_owned": True,
+            "latest_status": "REDIRECT_SIGNAL_OWNED_CALLBACK",
         }
         patches = [
             patch("hunter350.autonomous_validation.automation_policy_status",
@@ -118,6 +120,43 @@ class SSRFChainPaginationTests(unittest.TestCase):
             )
         self.assertEqual(runner.call_args.args[2], None)
         self.assertTrue(result["coverage_complete"])
+
+    def test_reserved_invalid_redirector_signal_is_never_reused_in_chain(self):
+        fetchers = [{
+            "url": "https://example.com/api/fetch",
+            "scope_reference": "scope-a",
+            "query_parameter_names": ["url"],
+            "asset": self.asset,
+        }]
+        unowned_redirector = {
+            "url": "https://example.com/redirect",
+            "scope_reference": "scope-a",
+            "parameter": "next",
+            "external_location": True,
+            "redirector_destination_owned": False,
+            "status": "REDIRECT_SIGNAL",
+        }
+        patches = [
+            patch("hunter350.autonomous_validation.automation_policy_status",
+                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets",
+                  return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._safe_endpoints",
+                  return_value=fetchers),
+            patch("hunter350.autonomous_validation._run_owned_ssrf_fixture",
+                  return_value={"status": "SSRF_CALLBACK_VALIDATED",
+                                "proof_status": "EVIDENCE_CAPTURED"}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+            patch.dict("os.environ", {
+                "H350_SSRF_CALLBACK_URL_TEMPLATE": "https://callback.example/{{token}}",
+                "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://callback.example/verify/{{token}}",
+            }),
+        ]
+        with patches[0], patches[1], patches[2], patches[3] as runner, patches[4], patches[5]:
+            run_autonomous_ssrf_chain_checks(
+                self.program, self.scan, [unowned_redirector], max_checks=1, delay=0,
+            )
+        self.assertIsNone(runner.call_args.args[2])
 
 
 if __name__ == "__main__":
