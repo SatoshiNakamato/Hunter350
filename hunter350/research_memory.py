@@ -5,7 +5,7 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 """
 from __future__ import annotations
 import hashlib, json, os, tempfile
-from datetime import datetime, timedelta, timezone
+from datetime import datetime, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -521,29 +521,8 @@ class ResearchMemory:
         self.save()
 
 
-    def schedule_program_review(self, handle: str, hours: int = 24) -> str:
-        """Persist a temporary recheck time after a completed clean investigation.
-
-        This is a scheduling hint, not a permanent exclusion. The scheduler fails
-        open on malformed timestamps and always admits programs with new findings,
-        interrupted work, or policy changes.
-        """
-        handle = str(handle or "").strip()[:120]
-        if not handle:
-            raise MemoryError("Program review handle is required.")
-        try:
-            bounded_hours = max(1, min(int(hours), 168))
-        except (TypeError, ValueError):
-            bounded_hours = 24
-        next_review = (datetime.now(timezone.utc) + timedelta(hours=bounded_hours)).isoformat()
-        row = self.state["programs"].setdefault(handle, {})
-        row["last_status"] = "NO_REPORTABLE_FINDING"
-        row["next_review_after"] = next_review
-        self.save()
-        return next_review
-
-
-    def record_finding(self, finding: dict) -> dict:
+    def sc
+cord_finding(self, finding: dict) -> dict:
         key = fingerprint_finding(finding)
         existing = self.state["findings"].get(key)
         now = _now()
