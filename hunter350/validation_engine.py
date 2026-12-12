@@ -69,6 +69,7 @@ AUTOMATED_ADAPTERS = {
     "clickjacking": "approved_class_fixture", "privilege_escalation": "approved_class_fixture",
     "information_disclosure": "approved_class_fixture", "http_host_header": "approved_class_fixture",
     "cache_deception": "approved_class_fixture",
+    "ssrf_open_redirect_chain": "owned_ssrf_open_redirect_chain",
 }
 
 
