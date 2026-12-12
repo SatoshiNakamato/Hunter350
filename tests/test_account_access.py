@@ -34,7 +34,8 @@ class AccountAccessTests(unittest.TestCase):
 
     def test_owner_only_token_does_not_satisfy_two_account_idor(self):
         names = account_access.credential_env_names("sample-program")
-        program = {"handle": "sample-program", "policy": "Automated testing is allowed."}
+        program = {"handle": "sample-program", "policy": "Automated testing is allowed.",
+                   "research_eligible": True}
         with patch.dict(os.environ, {names["owner"]: "owner-token"}, clear=False):
             request = account_access.account_request_summary(
                 program, [{"class": "idor", "endpoint": "https://app.example/api/object"}])
@@ -43,7 +44,7 @@ class AccountAccessTests(unittest.TestCase):
 
     def test_account_request_only_for_authorization_classes_and_never_contains_tokens(self):
         program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
-                   "policy": "Automated testing is allowed."}
+                   "policy": "Automated testing is allowed.", "research_eligible": True}
         tasks = [{"class": "idor", "endpoint": "https://app.example/api/object"}]
         request = account_access.account_request_summary(program, tasks)
         self.assertTrue(request["needed"])
@@ -77,7 +78,7 @@ class PolicyGateTests(unittest.TestCase):
              patch.object(autonomous_validation, "asset_automation_policy_status",
                           return_value="POLICY_PERMISSION_UNCLEAR"):
             self.assertEqual(autonomous_validation._current_assets(
-                {"handle": "sample-program", "policy": ""}), [])
+                {"handle": "sample-program", "policy": "", "research_eligible": True}), [])
 
     def test_current_assets_keeps_explicitly_authorized_asset(self):
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
@@ -87,14 +88,15 @@ class PolicyGateTests(unittest.TestCase):
              patch.object(autonomous_validation, "asset_automation_policy_status",
                           return_value="AUTOMATION_ALLOWED"):
             self.assertEqual(autonomous_validation._current_assets(
-                {"handle": "sample-program", "policy": "allowed"}), [asset])
+                {"handle": "sample-program", "policy": "allowed", "research_eligible": True}), [asset])
 
     def test_task_binding_rechecks_asset_policy(self):
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 instruction="", scope_reference="scope-a")
         task = {"program": "sample-program", "endpoint": "https://app.example/api",
                 "scope_reference": "scope-a"}
-        program = {"handle": "sample-program", "policy": "Automated testing is allowed."}
+        program = {"handle": "sample-program", "policy": "Automated testing is allowed.",
+                   "research_eligible": True}
         with patch.object(validation_engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(validation_engine, "scope_asset_from_api", return_value=asset), \
              patch.object(validation_engine, "asset_automation_policy_status",
