@@ -84,7 +84,7 @@ def _safe_response_headers(headers) -> dict:
     """Keep response metadata useful without persisting secrets or redirect tokens."""
     safe = {}
     sensitive = re.compile(
-        r"(?:authorization|proxy-authenticate|cookie|token|secret|password|"
+        r"(?:authorization|authenticate|cookie|token|secret|password|"
         r"api[-_]?key|session|credential|location|refresh|csrf)",
         re.I,
     )
@@ -272,7 +272,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                     "retry_after_seconds": discovery.get("retry_after_seconds", 0),
                     "active_requests_made": 0,
                 })
-            for hostname in sorted(known_hosts):
+            for hostname in known_hosts:
                 candidate_url = "https://" + hostname + "/"
                 if not url_is_in_scope(candidate_url, asset):
                     continue
