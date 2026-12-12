@@ -85,7 +85,10 @@ def _public_host(host: str) -> bool:
 def _component_proofs(results: list[dict]) -> dict:
     proofs = {}
     for row in results or []:
-        if not isinstance(row, dict) or str(row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED":
+        if (not isinstance(row, dict)
+                or str(row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED"
+                or row.get("fixture_only") is True
+                or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
             continue
         package = row.get("evidence_package")
         if not isinstance(package, dict):
