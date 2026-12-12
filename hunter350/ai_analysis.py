@@ -320,11 +320,11 @@ def _load_provider_state() -> dict:
         return _AI_STATE_CACHE
 
 
-def _save_provider_state() -> None:
+def _save_provider_state() -> bool:
     with _AI_STATE_LOCK:
         path = _provider_state_path()
         if not path:
-            return
+            return False
         try:
             parent = os.path.dirname(path)
             if parent:
@@ -333,13 +333,18 @@ def _save_provider_state() -> None:
             with open(temporary, "w", encoding="utf-8") as handle:
                 json.dump(_AI_STATE_CACHE, handle, separators=(",", ":"))
             os.replace(temporary, path)
+            return True
         except OSError:
-            # Routing must continue even when persistent state is unavailable.
-            pass
+            # Provider routing may continue, but quota-protected Lebrel calls fail closed.
+            return False
 
 
 class LebrelDailyLimitReached(RuntimeError):
     """Raised when the locally enforced daily Lebrel text allowance is exhausted."""
+
+
+class LebrelQuotaStateUnavailable(RuntimeError):
+    """Raised when quota usage cannot be persisted safely before a Lebrel request."""
 
 
 def _lebrel_daily_text_limit() -> int:
@@ -376,7 +381,8 @@ def _reserve_lebrel_text_request() -> None:
         _AI_STATE_CACHE.setdefault("daily_usage", {})["lebrel_text"] = {
             "date": status["date_utc"], "count": status["used"] + 1,
         }
-        _save_provider_state()
+        if not _save_provider_state():
+            raise LebrelQuotaStateUnavailable("LEBREL_QUOTA_STATE_UNAVAILABLE")
 
 
 def _provider_available(name: str, now: float | None = None) -> bool:
@@ -566,6 +572,12 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             cooling.append({"provider": "lebrel", "reason": "DAILY_TEXT_LIMIT",
                             "used": budget["used"], "limit": budget["limit"],
                             "retry_in_seconds": budget["retry_in_seconds"]})
+            continue
+        except LebrelQuotaStateUnavailable:
+            if name in attempted:
+                attempted.remove(name)
+            cooling.append({"provider": "lebrel", "reason": "QUOTA_STATE_UNAVAILABLE",
+                            "retry_in_seconds": 300})
             continue
         except HTTPError as exc:
             attempts_by_provider[name] = 1 if name == "lebrel" else (PROVIDER_MAX_ATTEMPTS if exc.code in {500, 502, 503, 504} else 1)
