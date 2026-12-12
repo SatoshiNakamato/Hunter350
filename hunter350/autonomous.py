@@ -65,6 +65,12 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
                                   *, phase: str, max_checks: int, delay: float) -> dict:
     """Resume live validation while isolating server backoffs to the affected origin/asset."""
     handle = str(program.get("handle") or "")
+    if memory.work_rate_limited(handle, phase):
+        return {
+            "status": "DEFERRED_PHASE_SERVER_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+            "candidate_endpoints": 0, "processed_endpoints": 0,
+        }
     filtered = {**inventory, "observations": []}
     blocked_assets = 0
     for observation in inventory.get("observations", []):
@@ -108,6 +114,15 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
         rate_status = rate_row.get("http_status", 429)
         rate_url = str(rate_row.get("url") or rate_row.get("target_url") or "")
         scope_ref = str(rate_row.get("scope_reference") or "")
+        if rate_url and not scope_ref:
+            scope_ref = next((
+                str(obs.get("scope_reference") or "")
+                for obs in filtered.get("observations", [])
+                if isinstance(obs, dict)
+                and any(str(ep.get("url") or "") == rate_url
+                        for ep in (obs.get("surface_manifest") or {}).get("endpoints", [])
+                        if isinstance(ep, dict))
+            ), "")
         retry_after = int(outcome.get("retry_after_seconds", 60) or 60)
         if rate_url:
             memory.set_work_rate_limit(
