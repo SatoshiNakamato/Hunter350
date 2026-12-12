@@ -10,6 +10,7 @@ from typing import Any
 
 from .class_validators import CLASS_SPECS, coverage_catalog
 from .chain_fixture_adapter import chain_fixture_readiness
+from .live_proof_registry import live_adapter_catalog
 
 
 def build_capability_snapshot() -> dict[str, Any]:
@@ -51,7 +52,16 @@ def build_capability_snapshot() -> dict[str, Any]:
         "classes_total": len(rows),
         "class_status_counts": dict(categories),
         "classes": rows,
+        "live_proof_adapters": live_adapter_catalog(),
         "chain_capabilities": {
+            "generic_live_chain_engine": {
+                "status": "EVIDENCE_GATED_MULTI_HOP_ENGINE",
+                "supports_multi_hop": True,
+                "component_proofs_require_registered_live_adapters": True,
+                "edge_proofs_require_explicit_dependency_and_combined_impact": True,
+                "universal_class_live_coverage": False,
+                "note": "The engine is class-agnostic; live proof coverage is limited to registered class-specific adapters.",
+            },
             "ssrf_to_open_redirect_to_owned_callback": {
                 "status": "BOUNDED_CLASS_SPECIFIC_LIVE_EDGE_ADAPTER",
                 "runtime_ready": catalog.get("ssrf_open_redirect_chain", {}).get("runtime_ready") is True,
