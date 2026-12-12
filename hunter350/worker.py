@@ -1,13 +1,16 @@
 """Long-running autonomous research worker with quota-aware backoff."""
 from __future__ import annotations
 
+import json
 import os
 import signal
 import threading
 import time
 from collections.abc import Callable
+from urllib.error import HTTPError, URLError
 
 from .autonomous import run_autonomous_hunt
+from .ai_analysis import test_experiential_connection
 
 
 def _interval_seconds() -> int:
@@ -23,6 +26,26 @@ def _quota_backoff(previous: int) -> int:
     """Back off on provider/API exhaustion without terminating the 24/7 worker."""
     maximum = max(3600, min(int(os.getenv("HUNTER350_QUOTA_MAX_BACKOFF_SECONDS", "86400")), 172800))
     return min(maximum, max(3600, previous * 2 if previous else 3600))
+
+
+def _startup_ai_healthcheck() -> None:
+    """Verify the configured AI gateway once per worker start; never block research."""
+    if not os.getenv("EXPLABS_API_KEY", "").strip():
+        print("AI gateway startup check: SKIPPED (EXPLABS_API_KEY is not configured).", flush=True)
+        return
+    if os.getenv("HUNTER350_STARTUP_AI_TEST", "true").strip().lower() in {"0", "false", "no", "off"}:
+        print("AI gateway startup check: DISABLED by HUNTER350_STARTUP_AI_TEST.", flush=True)
+        return
+    print("AI gateway startup check: requesting Experiential gpt-6.3-astra.", flush=True)
+    try:
+        result = test_experiential_connection()
+        print("AI gateway startup check: SUCCESS " + json.dumps(result, separators=(",", ":")), flush=True)
+    except HTTPError as exc:
+        print(f"AI gateway startup check: FAILED http_status={exc.code}. API key was not logged.", flush=True)
+    except (URLError, TimeoutError, OSError) as exc:
+        print(f"AI gateway startup check: FAILED network_error={type(exc).__name__}. API key was not logged.", flush=True)
+    except Exception as exc:
+        print(f"AI gateway startup check: FAILED error={type(exc).__name__}. API key was not logged.", flush=True)
 
 
 def run_worker(
@@ -51,6 +74,7 @@ def run_worker(
 
     cycles = 0
     try:
+        _startup_ai_healthcheck()
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)

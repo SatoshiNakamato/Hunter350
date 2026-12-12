@@ -213,13 +213,14 @@ def test_experiential_connection() -> dict:
                   headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
                   method="POST")
     with urlopen(req, timeout=45) as response:
+        http_status = int(getattr(response, "status", 200))
         envelope = json.loads(response.read(1_000_000).decode())
     choices = envelope.get("choices") or []
     if not choices or not isinstance(choices[0].get("message"), dict):
         raise ValueError("Experiential returned no Chat Completions message.")
     raw_usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
     return {"provider": "experiential", "model": EXPERIENTIAL_MODEL,
-            "base_url": EXPERIENTIAL_BASE_URL,
+            "base_url": EXPERIENTIAL_BASE_URL, "http_status": http_status,
             "reply": str(choices[0]["message"].get("content") or ""),
             "usage": {name: int(raw_usage.get(source) or 0) for name, source in (
                 ("prompt_tokens", "prompt_tokens"), ("completion_tokens", "completion_tokens"),
