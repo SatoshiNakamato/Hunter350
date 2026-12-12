@@ -6,6 +6,7 @@ are never promoted to findings without reproducible impact evidence.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
@@ -273,7 +274,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
 
 
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = MAX_ENDPOINTS,
-                               delay: float = MIN_DELAY) -> dict:
+                               delay: float = MIN_DELAY, start_offset: int = 0) -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
     if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [], "reportable_findings": 0}
@@ -285,7 +286,19 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         for observation in scan_result.get("observations", [])
     )
     if not has_inventory:
-        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
+        manifests = [
+            observation.get("surface_manifest") or {}
+            for observation in scan_result.get("observations", [])
+            if isinstance(observation, dict)
+        ]
+        complete_empty_inventory = bool(manifests) and all(
+            manifest.get("inventory_truncated") is False
+            for manifest in manifests
+        )
+        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
+                "reportable_findings": 0, "coverage_complete": complete_empty_inventory,
+                "candidate_endpoints": 0, "processed_endpoints": 0,
+                "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": ""}
     assets = _current_assets(program)
     inventory_endpoint_count = sum(
         len((observation.get("surface_manifest") or {}).get("endpoints", []))
@@ -298,12 +311,21 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "reportable_findings": 0, "coverage_complete": True,
                 "candidate_endpoints": 0, "deferred_endpoints": 0}
 
-    endpoints = all_endpoints[:limit]
-    deferred_endpoint_count = max(0, len(all_endpoints) - len(endpoints))
+    inventory_digest = hashlib.sha256("\\n".join(
+        str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
+    ).encode("utf-8")).hexdigest()
+    total_endpoints = len(all_endpoints)
+    offset = max(0, int(start_offset or 0))
+    if total_endpoints:
+        offset %= total_endpoints
+    else:
+        offset = 0
+    endpoints = all_endpoints[offset:offset + limit]
     results, requests = [], 0
-    # Scale the total request budget to the selected endpoint count. This keeps
-    # one-endpoint chain revalidation from inheriting the full-cycle request cap.
-    request_limit = max(4, min(MAX_REQUESTS, limit * 8))
+    processed_endpoints = 0
+    # Per-pass request pacing remains bounded. The endpoint cursor below resumes
+    # at the first endpoint that could not be fully processed.
+    request_limit = max(12, min(MAX_REQUESTS, limit * 12))
     redirector_candidates = []
     ssrf_candidates = []
     auth_fixture_attempted = False
@@ -315,12 +337,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         return any(a.scope_reference == endpoint["scope_reference"]
                    and url_is_in_scope(endpoint["url"], a) for a in current)
 
-    for endpoint in endpoints:
+    for endpoint_index, endpoint in enumerate(endpoints):
         if requests >= request_limit:
             break
         url = endpoint["url"]
         if not permitted(endpoint):
             results.append({"url": url, "status": "BLOCKED_SCOPE_RECHECK"})
+            processed_endpoints += 1
             continue
 
         # OpenAPI path templates are inventory, not literal request paths. They
@@ -343,6 +366,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "proof_status": "NOT_PROVEN",
                 "note": "Literal path placeholders are never requested as concrete target URLs.",
             })
+            if requests < request_limit:
+                processed_endpoints += 1
+            else:
+                break
             continue
 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
@@ -544,6 +571,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             ssrf_candidates.append(endpoint)
 
         time.sleep(pause)
+        # If the request budget was reached while this endpoint was being
+        # processed, leave its cursor in place so the next worker cycle retries it
+        # with a fresh per-pass budget. This may repeat safe reads, never skip them.
+        if requests < request_limit or offset + endpoint_index + 1 >= total_endpoints:
+            processed_endpoints += 1
+        else:
+            break
 
     # Execute one bounded SSRF chain attempt after both components have been
     # independently observed: in-scope fetcher -> in-scope open redirect -> owned callback.
@@ -574,17 +608,17 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     from .application_intelligence import enrich_results
     results = enrich_results(results)
-    request_budget_exhausted = requests >= request_limit
+    next_offset = offset + processed_endpoints
+    cycle_complete = next_offset >= total_endpoints
+    if cycle_complete:
+        next_offset = 0
+    deferred_endpoint_count = max(0, total_endpoints - processed_endpoints - offset)
+    request_budget_exhausted = requests >= request_limit and not cycle_complete
     scope_or_budget_skips = any(
-        str(row.get("status") or "").upper() in {
-            "BLOCKED_SCOPE_RECHECK", "SKIPPED_SCOPE_OR_REQUEST_BUDGET"
-        } for row in results
+        str(row.get("status") or "").upper() == "SKIPPED_SCOPE_OR_REQUEST_BUDGET"
+        for row in results
     )
-    coverage_complete = (
-        deferred_endpoint_count == 0
-        and not request_budget_exhausted
-        and not scope_or_budget_skips
-    )
+    coverage_complete = cycle_complete and not request_budget_exhausted and not scope_or_budget_skips
     if deferred_endpoint_count:
         results.append({
             "check": "VALIDATION_CONTINUATION_REQUIRED",
@@ -604,9 +638,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                    else ("PARTIAL_DEFERRED" if results else "NO_ELIGIBLE_ENDPOINTS")),
         "checks_run": requests, "results": results,
         "coverage_complete": coverage_complete,
-        "candidate_endpoints": len(all_endpoints),
-        "processed_endpoints": len(endpoints),
+        "candidate_endpoints": total_endpoints,
+        "processed_endpoints": processed_endpoints,
         "deferred_endpoints": deferred_endpoint_count,
+        "inventory_digest": inventory_digest,
+        "start_offset": offset,
+        "next_offset": next_offset,
+        "cycle_complete": cycle_complete,
         "request_budget": request_limit,
         "request_budget_exhausted": request_budget_exhausted,
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
