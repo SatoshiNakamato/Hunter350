@@ -305,10 +305,10 @@ class ResearchMemory:
                 "BLOCKED_SCOPE_RECHECK", "OPENAPI_PATH_TEMPLATE", "NO_RETAINED_ENDPOINTS",
             }:
                 continue
-            # Approved-fixture results train their separate contextual channel only.
-            # They must never inflate the live-target class UCB reward history.
-            if "fixture" in str(result.get("proof_adapter") or "").lower() or status.startswith("FIXTURE_"):
-                continue
+            is_fixture = (
+                "fixture" in str(result.get("proof_adapter") or "").lower()
+                or status.startswith("FIXTURE_")
+            )
             signals = result.get("signals")
             signal_seen = bool(isinstance(signals, list) and signals)
             signal_seen = signal_seen or any(result.get(field) is True for field in (
@@ -324,11 +324,17 @@ class ResearchMemory:
                 reward = 0.0
             row = program_rows.setdefault(kind, {
                 "attempts": 0, "signal_count": 0, "proof_count": 0, "reward_sum": 0.0,
+                "live_attempts": 0, "live_reward_sum": 0.0, "live_proof_count": 0,
+                "fixture_attempts": 0, "fixture_reward_sum": 0.0, "fixture_proof_count": 0,
             })
             row["attempts"] = max(0, int(row.get("attempts", 0) or 0)) + 1
             row["signal_count"] = max(0, int(row.get("signal_count", 0) or 0)) + int(signal_seen)
             row["proof_count"] = max(0, int(row.get("proof_count", 0) or 0)) + int(proof_seen)
             row["reward_sum"] = round(float(row.get("reward_sum", 0.0) or 0.0) + reward, 4)
+            channel = "fixture" if is_fixture else "live"
+            row[channel + "_attempts"] = max(0, int(row.get(channel + "_attempts", 0) or 0)) + 1
+            row[channel + "_proof_count"] = max(0, int(row.get(channel + "_proof_count", 0) or 0)) + int(proof_seen)
+            row[channel + "_reward_sum"] = round(float(row.get(channel + "_reward_sum", 0.0) or 0.0) + reward, 4)
             row["updated_at"] = _now()
             recorded += 1
         if recorded:
