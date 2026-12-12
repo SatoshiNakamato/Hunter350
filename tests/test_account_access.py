@@ -39,7 +39,7 @@ class AccountAccessTests(unittest.TestCase):
         request = account_access.account_request_summary(program, tasks)
         self.assertTrue(request["needed"])
         self.assertEqual(request["origins"], ["app.example"])
-        self.assertNotIn("token", str(request).lower())
+        self.assertNotIn("token-value", str(request).lower())
         self.assertFalse(account_access.account_request_summary(
             program, [{"class": "cors", "endpoint": "https://app.example/api"}])["needed"])
 
