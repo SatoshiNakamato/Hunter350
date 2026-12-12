@@ -131,13 +131,13 @@ class AutomaticProvisioningTests(unittest.TestCase):
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
             asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
             with patch.dict(os.environ, env, clear=False):
-                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]), \\
-                     patch("hunter350.scope.scope_asset_from_api", return_value=asset), \\
-                     patch("hunter350.scope.url_is_in_scope", return_value=True), \\
-                     patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
-                     patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
-                     patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
-                    result = provision_configured_program_accounts(program)
+                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
+                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
+                        with patch("hunter350.scope.url_is_in_scope", return_value=True):
+                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                with patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                    with patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
+                                        result = provision_configured_program_accounts(program)
             self.assertEqual(result["status"], "MANUAL_RECONCILIATION_REQUIRED")
             provision.assert_not_called()
 
