@@ -259,33 +259,35 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
 
     # HTML-derived endpoints are emitted only in the first source page, avoiding
     # duplicate checks while subsequent JavaScript/OpenAPI pages are resumed.
-    if script_offset == 0 and openapi_offset == 0:
+    if script_offset == 0:
         for raw, source in parser.references:
             safe = _safe_candidate(raw, seed_url, asset)
             if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
                 if safe not in openapi_urls:
                     openapi_urls.append(safe)
                 continue
-            item = _record(raw, seed_url, source, asset)
-            if item:
-                endpoints[item["url"]] = item
-        for form in parser.forms:
-            safe = _safe_candidate(form.get("action", ""), seed_url, asset)
-            if not safe:
-                continue
-            item = endpoints.get(safe)
-            if item is None:
-                item = {"url": safe, "source": "form", "query_parameter_names": [],
-                        "class_hints": _hints(urlsplit(safe).path)}
-                endpoints[safe] = item
-            item["declared_methods"] = [form["method"]]
-            item["form_field_names"] = form["field_names"][:20]
-            item["file_upload"] = bool(form["file_upload"])
-            if form["method"] == "GET":
-                item["query_parameter_names"] = sorted(set(item.get("query_parameter_names", []))
-                                                         | set(form["field_names"]))[:20]
-            if form["file_upload"] and "file_handling" not in item["class_hints"]:
-                item["class_hints"].append("file_handling")
+            if openapi_offset == 0:
+                item = _record(raw, seed_url, source, asset)
+                if item:
+                    endpoints[item["url"]] = item
+        if openapi_offset == 0:
+            for form in parser.forms:
+                safe = _safe_candidate(form.get("action", ""), seed_url, asset)
+                if not safe:
+                    continue
+                item = endpoints.get(safe)
+                if item is None:
+                    item = {"url": safe, "source": "form", "query_parameter_names": [],
+                            "class_hints": _hints(urlsplit(safe).path)}
+                    endpoints[safe] = item
+                item["declared_methods"] = [form["method"]]
+                item["form_field_names"] = form["field_names"][:20]
+                item["file_upload"] = bool(form["file_upload"])
+                if form["method"] == "GET":
+                    item["query_parameter_names"] = sorted(set(item.get("query_parameter_names", []))
+                                                             | set(form["field_names"]))[:20]
+                if form["file_upload"] and "file_handling" not in item["class_hints"]:
+                    item["class_hints"].append("file_handling")
 
     fetched_scripts = []
     for script_url in script_page:
@@ -433,7 +435,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "surface_complete": surface_complete,
         "inventory_digest": inventory_digest,
         "next_surface_cursor": next_cursor,
-        "external_references": list(external_references.values())[:500],
+        "external_references": list(external_references.values()),
         "code_signals": code_signals[:100],
         "code_signal_count": len(code_signals),
         "endpoint_requests_made": 0,
