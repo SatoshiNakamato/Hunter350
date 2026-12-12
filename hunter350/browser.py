@@ -75,10 +75,14 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
     known = {row.get("url") for row in existing if isinstance(row, dict)}
     added = 0
     for row in endpoints:
-        if row and row["url"] not in known and len(existing) < MAX_ENDPOINTS:
-            existing.append(row)
-            known.add(row["url"])
-            added += 1
+        if not row or row["url"] in known:
+            continue
+        if len(existing) >= MAX_ENDPOINTS:
+            manifest["browser_endpoint_inventory_truncated"] = True
+            continue
+        existing.append(row)
+        known.add(row["url"])
+        added += 1
     manifest["browser_endpoint_count"] = added
     return added
 
@@ -101,15 +105,16 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     except Exception:
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
-    pages = []
+    eligible_pages = []
     for observation in observations:
-        if len(pages) >= max(1, min(int(max_pages), MAX_PAGES)):
-            break
         seed = str(observation.get("url") or "")
         asset = next((item for item in assets if item.scope_reference == observation.get("scope_reference")
                       and url_is_in_scope(seed, item)), None)
         if asset:
-            pages.append((observation, seed, asset))
+            eligible_pages.append((observation, seed, asset))
+    page_limit = max(1, min(int(max_pages), MAX_PAGES))
+    page_inventory_truncated = len(eligible_pages) > page_limit
+    pages = eligible_pages[:page_limit]
     if not pages:
         return {"status": "NO_ELIGIBLE_PAGES", "pages_rendered": 0, "endpoints_discovered": 0}
 
@@ -558,6 +563,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     return {
         "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
         "pages_rendered": rendered, "endpoints_discovered": discovered,
+        "page_inventory_truncated": page_inventory_truncated,
+        "browser_endpoint_inventory_truncated": any(
+            bool(((observation.get("surface_manifest") or {}).get("browser_endpoint_inventory_truncated")))
+            for observation in observations if isinstance(observation, dict)
+        ),
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
         "pages": page_results,
         "proof_adapters": ["isolated_browser_dom_canary"],
