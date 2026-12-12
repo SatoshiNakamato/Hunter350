@@ -34,6 +34,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.env.stop()
         self.temp.cleanup()
         ai_analysis._AI_STATE_CACHE["providers"] = {}
+        ai_analysis._AI_STATE_CACHE["daily_usage"] = {}
 
     def test_quota_failure_falls_through_to_next_provider(self):
         calls = []
