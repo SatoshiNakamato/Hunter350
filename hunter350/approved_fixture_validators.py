@@ -39,6 +39,17 @@ SUPPORTED_FIXTURES = {
     "cache_deception": ("cache_synthetic_private_resource", "Synthetic private resource in disposable isolated cache."),
     "file_handling": ("file_synthetic_upload_retrieval", "Generated synthetic file in approved upload/retrieval workflow."),
     "business_logic": ("business_logic_synthetic_invariant", "Synthetic state transitions with verified reset."),
+    "authorization": ("authorization_two_owned_accounts", "Two distinct researcher-owned accounts access only a synthetic marker resource."),
+    "idor": ("idor_two_owned_accounts", "Cross-account object authorization against a researcher-created synthetic object only."),
+    "jwt": ("jwt_owned_token_validation", "Validation-boundary checks using only researcher-owned tokens; no live-account access."),
+    "oauth": ("oauth_owned_client_state_redirect", "OAuth state and redirect checks using a researcher-owned client and accounts."),
+    "privilege_escalation": ("privilege_two_owned_roles", "Role-boundary checks against synthetic resources using two researcher-owned roles."),
+    "information_disclosure": ("disclosure_synthetic_secret", "Unauthorized-boundary checks against a synthetic secret marker only."),
+    "prototype_pollution": ("prototype_pollution_isolated_marker", "Isolated fixture runtime marker and security-relevant gadget observation; no live runtime mutation."),
+    "deserialization": ("deserialization_inert_type_marker", "Inert type-confusion marker in an isolated fixture; no gadget execution."),
+    "websocket": ("websocket_owned_account_boundary", "Message authorization boundary using researcher-owned accounts and no third-party messages."),
+    "csrf": ("csrf_owned_session_fixture", "Cross-origin request behavior confined to a researcher-owned disposable fixture session."),
+    "http_host_header": ("host_header_owned_sink", "Host-input flow to a researcher-owned sink or mailbox; no real-user action."),
 }
 
 
@@ -200,7 +211,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         scheduled.append({"class": kind, "program": handle,
                           "scope_reference": str(row.get("scope_reference") or "")})
     results, executed = [], set()
-    max_checks = max(1, min(int(limit), 12))
+    max_checks = max(1, min(int(limit), len(SUPPORTED_FIXTURES)))
     try:
         current_scopes = fetch_structured_scopes(handle)
     except Exception:
