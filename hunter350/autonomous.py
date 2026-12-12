@@ -888,8 +888,16 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     # Hypothesis traversal is independent of whether an optional owned edge
     # fixture is configured. Missing proof infrastructure keeps coverage
     # incomplete, but must not pin the hypothesis cursor or starve other programs.
-    hypothesis_next_offset = int(chain_queue.get("next_hypothesis_offset", 0) or 0)
-    hypothesis_cycle_complete = chain_queue.get("hypothesis_cycle_complete") is True
+    edge_queue_complete = chain_edge_fixture_validation.get("cycle_complete") is True
+    hypothesis_cycle_complete = (
+        chain_queue.get("hypothesis_cycle_complete") is True
+        and edge_queue_complete
+    )
+    hypothesis_next_offset = int(
+        chain_queue.get("next_hypothesis_offset", 0)
+        if hypothesis_cycle_complete
+        else chain_queue.get("hypothesis_offset", 0)
+    )
     memory.set_work_cursor(
         handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
         hypothesis_next_offset,
@@ -1025,7 +1033,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         approved_fixture_validation.get("cycle_complete") is True
         or approved_fixture_validation.get("status") == "NO_APPROVED_FIXTURES_CONFIGURED"
     )
-    edge_queue_complete = chain_edge_fixture_validation.get("cycle_complete") is True
     scope_page_traversed = coverage.get("page_complete") is True
     research_work_cycle_complete = all((
         scope_page_traversed,
