@@ -387,6 +387,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         fetched_scripts.append({"url": script_url, "status": js_status,
                                 "content_type": js_type[:100],
                                 "content_truncated": "hunter350-truncated" in js_type})
+        if rate_limited:
+            break
         if not js_text:
             continue
         code_signals.extend(_javascript_signals(js_text, script_url, max_signals=20))
@@ -403,7 +405,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                     endpoints[item["url"]] = item
 
     openapi_documents = []
-    if openapi_offset < len(openapi_urls):
+    if not rate_limited and openapi_offset < len(openapi_urls):
         spec_url = openapi_urls[openapi_offset]
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
