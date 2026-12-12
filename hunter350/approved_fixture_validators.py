@@ -7,6 +7,7 @@ No discovered production endpoint is substituted for a fixture.
 from __future__ import annotations
 
 import hashlib
+import json
 import ipaddress
 import json
 import os
@@ -281,19 +282,35 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
             "program_policy_rechecked": True, "structured_scope_rechecked": True}
 
 
-def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = None, *, limit: int = 12) -> dict:
+def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = None, *,
+                                    limit: int = 12, start_offset: int = 0,
+                                    cursor_digest: str = "") -> dict:
     """Sweep configured classes; a single service origin can auto-configure all profiles."""
     readiness = fixture_readiness()
     mapping = _fixture_map()
     if not readiness["configured"]:
         return {"status": "NO_APPROVED_FIXTURES_CONFIGURED", "checks_run": 0,
-                "results": [], "readiness": readiness}
+                "results": [], "readiness": readiness, "coverage_complete": False,
+                "cycle_complete": False, "candidate_classes": 0,
+                "unconfigured_classes": sorted(SUPPORTED_FIXTURES)}
     handle = str(program.get("handle") or "")
     scheduled = [{"class": kind, "program": handle}
-                 for kind in readiness["ready_classes"]]
+                 for kind in sorted(readiness["ready_classes"])]
+    inventory_digest = hashlib.sha256(json.dumps(
+        [row["class"] for row in scheduled], separators=(",", ":")
+    ).encode()).hexdigest()
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if scheduled:
+        if offset >= len(scheduled):
+            offset = 0
+    else:
+        offset = 0
+    max_checks = max(1, min(int(limit), len(SUPPORTED_FIXTURES)))
+    page = scheduled[offset:offset + max_checks]
     results, executed = [], set()
     fixture_requests = 0
-    max_checks = max(1, min(int(limit), len(SUPPORTED_FIXTURES)))
     try:
         current_scopes = fetch_structured_scopes(handle)
     except Exception:
@@ -301,7 +318,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
                 "results": [{"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}],
                 "readiness": readiness}
     service_url = str(mapping.get("service_url") or "").strip()
-    for task in scheduled:
+    for task in page:
         kind = task["class"]
         if kind in executed or task["program"] != handle:
             continue
@@ -335,6 +352,13 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         if fixture_requests >= max_checks:
             break
         time.sleep(2.0)
+    processed_classes = len(results)
+    next_offset = offset + processed_classes
+    cycle_complete = next_offset >= len(scheduled)
+    if cycle_complete:
+        next_offset = 0
+    unconfigured_classes = sorted(set(SUPPORTED_FIXTURES) - set(readiness["ready_classes"]))
+    coverage_complete = cycle_complete and not unconfigured_classes
     proven = sum(1 for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED")
     reason_counts = {}
     for item in results:
@@ -347,4 +371,9 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             "classes_not_proven": [item.get("class") for item in results if item.get("proof_status") != "EVIDENCE_CAPTURED"],
             "reason_counts": reason_counts,
             "results": results, "readiness": readiness, "proven_count": proven,
+            "candidate_classes": len(scheduled), "processed_classes": processed_classes,
+            "unconfigured_classes": unconfigured_classes,
+            "inventory_digest": inventory_digest, "start_offset": offset,
+            "next_offset": next_offset, "cycle_complete": cycle_complete,
+            "coverage_complete": coverage_complete,
             "note": "Auto-configured fixture results are synthetic protocol conformance only. They are never live-target vulnerability proof and remain excluded from production findings and report emails."}
