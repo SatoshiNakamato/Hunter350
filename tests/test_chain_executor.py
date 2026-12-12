@@ -50,8 +50,7 @@ class ChainExecutorTests(unittest.TestCase):
         planned = build_chain_validation_queue(tasks, max_plans=1)
         component_keys = {
             (row["endpoint"], row["scope_reference"])
-            for plan in planned["plans"]
-            for row in plan.get("components", [])
+            for row in planned["component_inventory"]
         }
         expected = {(row["endpoint"], row["scope_reference"]) for row in tasks}
         self.assertEqual(component_keys, expected)
@@ -65,6 +64,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, planned["plans"], validator, delay=0,
+            component_inventory=planned["component_inventory"],
         )
         self.assertEqual(result["candidate_components"], 260)
         self.assertEqual(result["components_revalidated"], 260)
@@ -123,6 +123,53 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["status"], "COMPONENTS_REVALIDATION_PENDING")
         self.assertEqual(len(result["pending_components"]), 1)
         self.assertEqual(result["results"][0]["status"], "COMPONENT_REVALIDATION_INCOMPLETE")
+
+    def test_chain_hypothesis_frontier_resumes_without_losing_combinations(self):
+        from hunter350.chain_planner import build_chain_validation_queue
+
+        tasks = [{
+            "id": f"task-{index}", "program": "sample-program",
+            "endpoint": f"https://api-{index}.example.test/v1/resource",
+            "scope_reference": f"scope-{index}", "class": "authorization",
+            "severity": "medium",
+        } for index in range(4)]
+        first = build_chain_validation_queue(tasks, max_plans=2)
+        self.assertEqual(first["hypotheses_processed"], 2)
+        self.assertTrue(first["hypothesis_combinations_truncated"])
+        second = build_chain_validation_queue(
+            tasks, max_plans=2, start_offset=first["next_hypothesis_offset"],
+            cursor_digest=first["candidate_digest"],
+        )
+        self.assertEqual(second["hypothesis_offset"], 2)
+        self.assertEqual(second["hypotheses_processed"], 2)
+        self.assertNotEqual(first["plans"][0]["id"], second["plans"][0]["id"])
+        self.assertEqual(first["candidate_digest"], second["candidate_digest"])
+
+    def test_out_of_scope_dependency_is_context_only_never_component(self):
+        from hunter350.chain_planner import build_chain_validation_queue
+
+        tasks = [{
+            "id": "task-1", "program": "sample-program",
+            "endpoint": "https://app.example.test/api/users",
+            "scope_reference": "scope-app", "class": "authorization",
+        }, {
+            "id": "task-2", "program": "sample-program",
+            "endpoint": "https://app.example.test/api/profile",
+            "scope_reference": "scope-app", "class": "idor",
+        }]
+        context = [{
+            "program": "sample-program", "host": "identity.vendor.test",
+            "source_scope_reference": "scope-app", "scope_status": "OUT_OF_SCOPE",
+            "context_only": True, "interaction_allowed": False,
+        }]
+        result = build_chain_validation_queue(tasks, context_nodes=context)
+        chain = next(row for row in result["plans"] if len(row["components"]) == 2)
+        self.assertEqual(len(chain["contextual_dependencies"]), 1)
+        node = chain["contextual_dependencies"][0]
+        self.assertEqual(node["scope_status"], "OUT_OF_SCOPE")
+        self.assertTrue(node["context_only"])
+        self.assertFalse(node["interaction_allowed"])
+        self.assertNotIn("endpoint", node)
 
 
 if __name__ == "__main__":
