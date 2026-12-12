@@ -3,8 +3,8 @@
 ## Autonomous program queue
 
 1. Discover public HackerOne programs with open submissions and bounty offers.
-2. Process eligible programs sequentially in the discovery list order; the discovery normalizer currently sorts by program name.
-3. Process up to five eligible programs per worker cycle by default (HUNTER350_MAX_PROGRAMS_PER_CYCLE, range 1–10). There is no blanket program cooldown: the fair queue prioritizes never-researched and oldest-researched programs. Transient failures record retry metadata, while each new attempt re-discovers current policy and structured scope.
+2. Rank eligible programs using persistent attempt history: never-attempted programs first, then the oldest attempted programs. Policy skips and interrupted attempts are recorded before processing, so they advance the queue across worker restarts.
+3. Process up to five eligible programs per worker cycle by default (HUNTER350_MAX_PROGRAMS_PER_CYCLE, range 1–10). There is no blanket program cooldown: the fair queue prioritizes never-attempted and oldest-attempted programs. Transient failures record retry metadata, while each new attempt re-discovers current policy and structured scope.
 4. Re-fetch current structured scope and enforce submission/bounty eligibility plus asset-specific restrictions.
 5. Require explicit program-level automated-testing permission for active validation. Scanner-rate limits alone authorize reconnaissance only. An asset instruction can narrow, never broaden, program permission.
 6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
