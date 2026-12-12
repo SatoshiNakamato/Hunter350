@@ -24,5 +24,7 @@ jobs:
         run: python -m unittest discover -s tests -p "test_account_access.py" -v
       - name: Run class registry integrity tests
         run: python -m unittest discover -s tests -p "test_class_registry_integrity.py" -v
+      - name: Run registration adapter safety tests
+        run: python -m unittest discover -s tests -p "test_registration.py" -v
       - name: Run full unit test suite
         run: python -m unittest discover -s tests -v
