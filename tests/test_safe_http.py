@@ -4,7 +4,7 @@ import unittest
 from urllib.error import URLError
 from unittest.mock import Mock, patch
 
-from hunter350.safe_http import (\n    _PinnedHTTPSConnection, resolve_public_https_target, safe_https_opener,\n)
+from hunter350.safe_http import _PinnedHTTPSConnection, resolve_public_https_target, safe_https_opener
 
 
 def _answer(ip):
