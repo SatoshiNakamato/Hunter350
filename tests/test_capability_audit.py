@@ -23,14 +23,26 @@ class CapabilityAuditTests(unittest.TestCase):
                 "RESEARCHER_OWNED_FIXTURE_ONLY", "APPROVED_FIXTURE_ONLY",
                 "NOT_AUTOMATED",
             }:
-                self.assertNotEqual(row["proof_status"], "LIVE_TARGET_PROOF")
+                self.assertEqual(row["proof_status"], "FIXTURE_EVIDENCE_ONLY"
+                                 if row["category"] != "NOT_AUTOMATED" else "NOT_PROVEN")
 
-    def test_browser_xss_is_classified_as_live_proof_path_not_reflection_only(self):\n        snapshot = build_capability_snapshot()\n        xss = snapshot["classes"]["xss"]\n        self.assertEqual(xss["category"], "LIVE_TARGET_PROOF_ADAPTER")\n        self.assertEqual(xss["proof_status"], "REQUIRES_CAPTURED_CLASS_EVIDENCE")\n\n    def test_readiness_does_not_claim_a_vulnerability_or_submission(self):
+    def test_browser_xss_is_classified_as_live_proof_path_not_reflection_only(self):
+        snapshot = build_capability_snapshot()
+        xss = snapshot["classes"]["xss"]
+        self.assertEqual(xss["category"], "LIVE_TARGET_PROOF_ADAPTER")
+        self.assertEqual(xss["proof_status"], "REQUIRES_CAPTURED_CLASS_EVIDENCE")
+
+    def test_readiness_does_not_claim_a_vulnerability_or_submission(self):
         snapshot = build_capability_snapshot()
         self.assertFalse(snapshot["report_submission_enabled"])
         self.assertIn("does not mean", snapshot["meaning"])
+        allowed_proof_states = {
+            "NOT_REPORT_PROOF", "REQUIRES_CAPTURED_CLASS_EVIDENCE",
+            "REQUIRES_VERIFIED_CALLBACK_AND_IMPACT", "FIXTURE_EVIDENCE_ONLY",
+            "NOT_PROVEN",
+        }
         for row in snapshot["classes"].values():
-            self.assertIn("NOT_PROVEN", row["proof_status"] if row["proof_status"] == "NOT_PROVEN" else "NOT_PROVEN")
+            self.assertIn(row["proof_status"], allowed_proof_states)
 
 
 if __name__ == "__main__":
