@@ -60,7 +60,7 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)\n- Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling. Wildcard entries remain an explicit coverage gap until passive hostname discovery supplies concrete hosts.
+- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)\n- Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling. Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
 - HUNTER350_WORKER_INTERVAL_SECONDS (default 60; minimum 60)
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)
