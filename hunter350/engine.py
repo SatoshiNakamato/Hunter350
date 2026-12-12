@@ -165,7 +165,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
-    assets, skipped, context_assets = [], [], []
+    assets, skipped, context_assets, unresolved_wildcards = [], [], [], []
     for raw in raw_assets:
         asset = scope_asset_from_api(raw, handle)
         if asset is None:
@@ -175,6 +175,14 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
         context_assets.append(asset)
+        if asset.asset_type == "WILDCARD":
+            unresolved_wildcards.append({
+                "scope_reference": asset.scope_reference,
+                "asset_identifier": asset.identifier,
+                "reason": "WILDCARD_REQUIRES_PASSIVE_CONCRETE_HOST_DISCOVERY",
+                "active_requests_made": 0,
+            })
+            continue
         if _automation_prohibited(asset.instruction, policy):
             skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
             continue
@@ -194,7 +202,9 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             unique_assets.append((asset, url))
     assets = unique_assets
     scope_digest = hashlib.sha256("\\n".join(
-        f"{asset.scope_reference}|{url}" for asset, url in assets
+        [f"{asset.scope_reference}|{url}" for asset, url in assets]
+        + [f"{row['scope_reference']}|WILDCARD|{row['asset_identifier']}"
+           for row in unresolved_wildcards]
     ).encode("utf-8")).hexdigest()
     total_assets = len(assets)
     try:
@@ -299,6 +309,8 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "page_complete": processed_assets == len(page) and not rate_limited,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
+                "coverage_complete": cycle_complete and not unresolved_wildcards,
+                "unresolved_wildcard_assets": unresolved_wildcards,
                 "coverage_mode": "FAIR_PERSISTENT_PAGINATION",
             }}
 
