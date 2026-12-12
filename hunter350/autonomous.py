@@ -97,7 +97,7 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
         }
         for row in memory.open_leads(handle)
         if str(row.get("check") or row.get("class") or "").lower() == "open_redirect_canary"
-        and str(row.get("latest_status") or "").upper() == "REDIRECT_SIGNAL"
+        and str(row.get("latest_status") or "").upper() == "REDIRECT_SIGNAL_OWNED_CALLBACK"
     ]
     outcome = run_autonomous_ssrf_chain_checks(
         program, scan_result, redirector_results, retained_redirectors,
