@@ -10,6 +10,7 @@ from .research_memory import DEFAULT_PATH
 from .class_validators import coverage_catalog
 from .approved_fixture_validators import fixture_readiness
 from .ai_analysis import provider_runtime_status
+from .capability_audit import build_capability_snapshot
 
 
 def build_status_snapshot(path: str | None = None) -> dict:
@@ -73,6 +74,7 @@ def build_status_snapshot(path: str | None = None) -> dict:
     )
     return {
         "status": "READY",
+        "capability_audit": build_capability_snapshot(),
         "validator_coverage": {
             "classes": len(coverage),
             "approved_fixture_ready_classes": fixture_status.get("ready_classes", []),
