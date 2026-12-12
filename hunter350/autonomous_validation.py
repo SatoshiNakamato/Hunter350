@@ -147,9 +147,18 @@ def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
 
 def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     """Use researcher-owned synthetic fixture secrets when supplied; never invent records."""
-    resource_id = os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
-    marker = os.getenv("H350_SYNTHETIC_MARKER", "").strip()
-    template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
+    from .account_access import credential_env_names
+    names = credential_env_names(str(program.get("handle") or ""))
+    program_config = {key: os.getenv(names[key], "").strip()
+                      for key in ("resource_id", "marker", "target_template")}
+    if any(program_config.values()):
+        resource_id, marker, template = (
+            program_config["resource_id"], program_config["marker"], program_config["target_template"]
+        )
+    else:
+        resource_id = os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
+        marker = os.getenv("H350_SYNTHETIC_MARKER", "").strip()
+        template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
     if not all((resource_id, marker, template)):
         return None
     from urllib.parse import quote
