@@ -209,7 +209,12 @@ class ResearchMemory:
         safe = {}
         for key, value in (details or {}).items():
             name = str(key)[:80]
-            if isinstance(value, (str, int, float, bool)) or value is None:
+            lowered = name.lower()
+            sensitive_key = any(term in lowered for term in (
+                "body", "content", "token", "secret", "password", "cookie",
+                "authorization", "payload", "snippet", "poc", "raw",
+            ))
+            if not sensitive_key and (isinstance(value, (str, int, float, bool)) or value is None):
                 safe[name] = value if not isinstance(value, str) else value[:300]
         event = {
             "program": handle,
