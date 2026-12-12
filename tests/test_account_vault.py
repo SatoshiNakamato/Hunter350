@@ -142,6 +142,39 @@ class AutomaticProvisioningTests(unittest.TestCase):
             provision.assert_not_called()
 
 
+    def test_unclear_signup_permission_blocks_before_scope_fetch(self):
+        env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true"}
+        program = {"handle": "sample-program", "research_eligible": True,
+                   "policy": "Automated testing is allowed."}
+        with patch.dict(os.environ, env, clear=False):
+            with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
+                result = provision_configured_program_accounts(program)
+        self.assertEqual(result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED")
+        scopes.assert_not_called()
+
+    def test_out_of_scope_registration_endpoint_never_submits(self):
+        with tempfile.TemporaryDirectory() as directory:
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": Fernet.generate_key().decode(),
+                "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin"),
+                "H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+                "H350_REG_SAMPLE_PROGRAM_CONSENT": "true",
+                "H350_REG_SAMPLE_PROGRAM_ENDPOINT": "https://outside.example/register",
+            }
+            program = {"handle": "sample-program", "research_eligible": True,
+                       "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
+            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            with patch.dict(os.environ, env, clear=False):
+                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
+                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
+                        with patch("hunter350.scope.url_is_in_scope", return_value=False):
+                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                with patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+                                    with patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
+                                        result = provision_configured_program_accounts(program)
+            self.assertEqual(result["status"], "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE")
+            provision.assert_not_called()
+
     def test_two_accounts_created_once_and_tokens_stored_encrypted(self):
         with tempfile.TemporaryDirectory() as directory:
             key = Fernet.generate_key().decode()
