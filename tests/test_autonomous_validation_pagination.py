@@ -120,7 +120,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }],
         }
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], \
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], \
              patch("hunter350.autonomous_validation._has_auth_fixture_hint", return_value=True), \
              patch("hunter350.autonomous_validation._run_owned_auth_fixture", return_value=None):
             result = run_autonomous_live_checks(
