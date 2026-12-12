@@ -308,7 +308,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if isinstance(node, dict)
         ]
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
-        ai_result = _run_resumable_ai_analysis(memory, selected, research_inventory)
+        ai_phase_key = (
+            str(coverage.get("scope_digest") or "unknown")[:20]
+            + "_" + str(int(coverage.get("page_start", 0) or 0))
+        )
+        ai_result = _run_resumable_ai_analysis(
+            memory, selected, research_inventory,
+            phase="ai_triage_" + ai_phase_key,
+        )
         memory.record_ai_hypotheses(handle, ai_result.get("recommendations", []))
         if ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING")
@@ -457,7 +464,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "validation_feedback": sanitize_validation_feedback(combined_live_results),
         }
         feedback_ai_result = _run_resumable_ai_analysis(
-            memory, selected, feedback_inventory, phase="ai_feedback",
+            memory, selected, feedback_inventory,
+            phase="ai_feedback_" + ai_phase_key,
         )
         memory.record_ai_hypotheses(handle, feedback_ai_result.get("recommendations", []))
         if feedback_ai_result.get("coverage_complete") is True:
