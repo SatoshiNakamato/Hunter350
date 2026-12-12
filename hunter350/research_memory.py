@@ -258,11 +258,14 @@ class ResearchMemory:
         """Return per-program class trial/reward counts for adaptive task selection."""
         rows = self.state.setdefault("class_research_stats", {}).get(str(handle or ""), {})
         result = {str(kind): dict(row) for kind, row in rows.items() if isinstance(row, dict)}
+        for row in result.values():
+            row.setdefault("live_attempts", 0)
+            row.setdefault("live_reward_sum", 0.0)
         result["_total_attempts"] = sum(
             max(0, int(row.get("attempts", 0) or 0)) for row in result.values()
         )
         result["_total_live_attempts"] = sum(
-            max(0, int(row.get("live_attempts", 0) or 0)) for row in result.values()
+            max(0, int(row.get("live_attempts", 0) or 0)) for row in result.values() if isinstance(row, dict)
         )
         return result
 
