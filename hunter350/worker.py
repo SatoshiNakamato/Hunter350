@@ -1,16 +1,14 @@
 """Long-running autonomous research worker with quota-aware backoff."""
 from __future__ import annotations
 
-import json
 import os
 import signal
 import threading
 import time
 from collections.abc import Callable
-from urllib.error import HTTPError, URLError
 
 from .autonomous import run_autonomous_hunt
-from .ai_analysis import test_experiential_connection
+from .ai_analysis import configured_ai_provider_status
 
 
 def _interval_seconds() -> int:
@@ -29,23 +27,15 @@ def _quota_backoff(previous: int) -> int:
 
 
 def _startup_ai_healthcheck() -> None:
-    """Verify the configured AI gateway once per worker start; never block research."""
-    if not os.getenv("EXPLABS_API_KEY", "").strip():
-        print("AI gateway startup check: SKIPPED (EXPLABS_API_KEY is not configured).", flush=True)
-        return
-    if os.getenv("HUNTER350_STARTUP_AI_TEST", "true").strip().lower() in {"0", "false", "no", "off"}:
-        print("AI gateway startup check: DISABLED by HUNTER350_STARTUP_AI_TEST.", flush=True)
-        return
-    print("AI gateway startup check: requesting Experiential gpt-6.3-astra.", flush=True)
-    try:
-        result = test_experiential_connection()
-        print("AI gateway startup check: SUCCESS " + json.dumps(result, separators=(",", ":")), flush=True)
-    except HTTPError as exc:
-        print(f"AI gateway startup check: FAILED http_status={exc.code}. API key was not logged.", flush=True)
-    except (URLError, TimeoutError, OSError) as exc:
-        print(f"AI gateway startup check: FAILED network_error={type(exc).__name__}. API key was not logged.", flush=True)
-    except Exception as exc:
-        print(f"AI gateway startup check: FAILED error={type(exc).__name__}. API key was not logged.", flush=True)
+    """Report configured AI providers without making a billable test request."""
+    status = configured_ai_provider_status()
+    configured = status.get("configured", [])
+    if configured:
+        print("AI provider configuration: mode=" + str(status.get("mode")) +
+              " configured=" + ",".join(configured) +
+              " (no startup inference request sent).", flush=True)
+    else:
+        print("AI provider configuration: NO_KEYS_CONFIGURED; add LEBREL_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY.", flush=True)
 
 
 def run_worker(
