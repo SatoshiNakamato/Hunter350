@@ -654,15 +654,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 continue
             next_cursor = observation.get("surface_cursor_next") or {}
             start_cursor = observation.get("surface_cursor_start") or {}
-            if all_live_phase_pages_traversed:
-                memory.set_surface_cursor(
-                    handle, asset_key, digest, next_cursor,
-                    complete=observation.get("surface_complete") is True,
-                )
-            else:
-                memory.set_surface_cursor(
-                    handle, asset_key, digest, start_cursor, complete=False,
-                )
+            # Surface discovery has its own independent continuation queue.
+            # Never roll it back merely because a later live-validator page is
+            # still pending; doing so would replay the same scripts forever.
+            memory.set_surface_cursor(
+                handle, asset_key, digest, next_cursor,
+                complete=observation.get("surface_complete") is True,
+            )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
