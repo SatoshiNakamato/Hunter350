@@ -376,6 +376,33 @@ class ResearchMemory:
                             asset_key: str = "") -> bool:
         return self.origin_rate_limit_info(program, phase, origin, asset_key).get("rate_limited") is True
 
+    def active_origin_rate_limits(self, program: str, phase: str) -> dict:
+        """Return active host-to-asset backoffs for one program and phase."""
+        root = self.state.setdefault("origin_rate_limits", {}).get(str(program or ""), {})
+        phase_rows = root.get(str(phase or "")[:100], {}) if isinstance(root, dict) else {}
+        now = datetime.now(timezone.utc)
+        active = {}
+        if not isinstance(phase_rows, dict):
+            return active
+        for host, asset_rows in phase_rows.items():
+            if not isinstance(asset_rows, dict):
+                continue
+            keys = set()
+            for asset, row in asset_rows.items():
+                if not isinstance(row, dict):
+                    continue
+                try:
+                    until = datetime.fromisoformat(str(row.get("until") or ""))
+                    if until.tzinfo is None:
+                        until = until.replace(tzinfo=timezone.utc)
+                except (TypeError, ValueError):
+                    continue
+                if until > now:
+                    keys.add(str(asset))
+            if keys:
+                active[str(host)] = sorted(keys)
+        return active
+
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
         handle = str(program or "").strip()
