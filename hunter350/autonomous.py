@@ -657,7 +657,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
     chain_queue = build_chain_validation_queue(
-        list(tasks) + retained_tasks,
+        list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks,
         max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1, 250),
         start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
         cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
