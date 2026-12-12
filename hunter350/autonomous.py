@@ -913,12 +913,16 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "coverage_complete": prior_coverage,
         }
     else:
+        component_start_offset = (
+            int(component_cursor.get("next_offset", 0) or 0)
+            if str(component_cursor.get("inventory_digest") or "") == component_digest
+            else 0
+        )
         chain_execution = execute_chain_revalidation(
             selected, chain_plans, run_autonomous_live_checks,
             delay=delay,
             component_inventory=component_inventory,
-            start_offset=int(component_cursor.get("next_offset", 0) or 0),
-            cursor_digest=str(component_cursor.get("inventory_digest") or ""),
+            start_offset=component_start_offset,
             max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
         )
     if chain_execution.get("rate_limited") is True:
