@@ -498,7 +498,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     # Execute one bounded SSRF chain attempt after both components have been
     # independently observed: in-scope fetcher -> in-scope open redirect -> owned callback.
-    if (not ssrf_fixture_attempted and requests + 4 <= request_limit and ssrf_candidates):
+    # Two independent target requests plus up to three verifier polls each.
+    if (not ssrf_fixture_attempted and requests + 8 <= request_limit and ssrf_candidates):
         fetcher = ssrf_candidates[0]
         if permitted(fetcher):
             redirector = next((item for item in redirector_candidates
@@ -510,14 +511,14 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     ssrf_result = _run_owned_ssrf_fixture(program, fetcher, redirector)
                     if ssrf_result:
                         ssrf_fixture_attempted = True
-                        requests += 4
+                        requests += 8
                         results.append({"url": fetcher["url"], "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
                                         "redirector": redirector["url"], **ssrf_result})
             else:
                 ssrf_result = _run_owned_ssrf_fixture(program, fetcher)
                 if ssrf_result:
                     ssrf_fixture_attempted = True
-                    requests += 4
+                    requests += 8
                     results.append({"url": fetcher["url"], "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
 
     return {
