@@ -127,6 +127,27 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             with self.assertRaises(RegistrationBlocked):
                 self._call()
 
+    def test_explicit_rest_registration_returns_token_ephemerally(self):
+        response = {"access_token": "secret-token-value", "user_id": "account-123"}
+        with patch("hunter350.registration.build_opener") as opener:
+            class FakeResponse:
+                status = 201
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self, size): return json.dumps(response).encode()
+            opener.return_value.open.return_value = FakeResponse()
+            env = {"H350_REG_SAMPLE_PROGRAM_ENABLED": "true",
+                   "H350_REG_SAMPLE_PROGRAM_A_CONFIRMED": "true",
+                   "H350_REG_SAMPLE_PROGRAM_A_FIELDS_JSON": json.dumps({
+                       "email": "$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL",
+                       "password": "$GENERATE_PASSWORD"}),
+                   "H350_REG_SAMPLE_PROGRAM_A_EMAIL": "researcher+test@example.com"}
+            with patch.dict(os.environ, env, clear=False):
+                result = self._call()
+        self.assertEqual(result.status, "CREATED_EPHEMERAL")
+        self.assertEqual(result.token, "secret-token-value")
+        self.assertNotIn("secret-token-value", repr(result))
+
     def test_verification_required_is_not_bypassed(self):
         # Exercise response handling without making a network request.
         response = {"verification_required": True}
