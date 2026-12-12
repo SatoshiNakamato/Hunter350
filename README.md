@@ -13,11 +13,11 @@ The Northflank background worker runs continuously:
 - Uses persistent state at /data/research.json when the /data volume is mounted.
 - Repeats after the configured worker interval (default 60 seconds; minimum 60, maximum 24 hours).
 
-A completed or policy-skipped program receives the configured cooldown (default 24 hours). Transient failures receive exponential retry rather than a full cooldown.
+There is no blanket program-level cooldown: eligible programs remain in the fair rotating queue, ordered by research history. Transient failures are recorded with retry metadata; scope and policy are rediscovered before each new attempt.
 
 ## Autonomous coverage
 
-Current automatic checks include CORS preflight, reflected-input canaries, SQL syntax-error canaries, inert template arithmetic, open-redirect canaries, read-only GraphQL, researcher-owned synthetic authorization/authentication checks, and owned-callback SSRF. When both components are found and an owned callback is configured, the worker can execute an SSRF-through-open-redirect chain.
+Current automatic checks include CORS preflight, reflected-input canaries, SQL syntax-error canaries, inert template arithmetic, open-redirect canaries, read-only GraphQL, researcher-owned synthetic authorization/authentication checks, and owned-callback SSRF. When both components are found and an owned callback is configured, the worker executes two independently tokenized, bounded SSRF-through-open-redirect callback checks. A chain is reported as reproduced only when both exact tokens are observed at the researcher-owned verifier; no internal or third-party destination is tested.
 
 A headless Chromium browser renders up to two already-discovered in-scope pages per program. It inventories rendered links, forms, field names/types, XHR/fetch routes and console-error hashes. It blocks out-of-scope hosts, non-public DNS, downloads, WebSockets, service workers, form submissions and all write methods. A restricted worker terminal runs fixed DNS and TLS commands (dig and OpenSSL) against validated public in-scope hosts; it does not accept arbitrary AI-generated shell commands. HTML form methods and OpenAPI methods are inventoried; known write-only routes are excluded from generic GET probes. JavaScript static indicators are analyzed with redacted source context.
 
@@ -47,7 +47,6 @@ Required:
 
 Optional:
 - HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)
-- HUNTER350_PROGRAM_COOLDOWN_HOURS (default 24)
 - HUNTER350_WORKER_INTERVAL_SECONDS (default 60; minimum 60)
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)
