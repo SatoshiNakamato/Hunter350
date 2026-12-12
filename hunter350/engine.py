@@ -270,15 +270,17 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             break
         if index + 1 < len(page):
             time.sleep(max(1.0, min(float(delay), 10.0)))
-    processed_assets = len(results)
-    next_offset = requested_offset + processed_assets
-    cycle_complete = next_offset >= total_assets
-    if cycle_complete:
-        next_offset = 0
     rate_limited = any(
         bool((item.get("surface_manifest") or {}).get("rate_limited"))
         for item in results
     )
+    # Do not advance past the asset that returned 429/503; retry it after the
+    # server-provided wait instead of silently skipping its unfinished surface.
+    processed_assets = max(0, len(results) - (1 if rate_limited else 0))
+    next_offset = requested_offset + processed_assets
+    cycle_complete = next_offset >= total_assets
+    if cycle_complete:
+        next_offset = 0
     retry_after_seconds = max((
         int((item.get("surface_manifest") or {}).get("retry_after_seconds", 60) or 60)
         for item in results if (item.get("surface_manifest") or {}).get("rate_limited")
