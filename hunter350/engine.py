@@ -168,7 +168,8 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
                  wildcard_cursors: dict | None = None,
-                 wildcard_inventory: dict | None = None) -> dict:
+                 wildcard_inventory: dict | None = None,
+                 rate_limit_checker=None) -> dict:
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
@@ -342,6 +343,20 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     program_assets = list({item.scope_reference: item for item in context_assets}.values())
     surface_cursors = surface_cursors if isinstance(surface_cursors, dict) else {}
     for index, (asset, url) in enumerate(page):
+        if callable(rate_limit_checker) and rate_limit_checker(url, asset.scope_reference):
+            results.append({
+                "url": url, "status": "DEFERRED_ASSET_RATE_LIMIT",
+                "rate_limited": True, "scope_reference": asset.scope_reference,
+                "program": handle, "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "surface_manifest": {"inventory_truncated": True,
+                                     "surface_complete": False,
+                                     "rate_limited": True, "endpoints": [],
+                                     "external_references": []},
+                "terminal_recon": {"status": "DEFERRED_SERVER_RATE_LIMIT", "commands": []},
+                "active_requests_made": 0,
+            })
+            continue
         result = observe_url(url)
         if result.get("rate_limited") is True:
             result["surface_manifest"] = {
@@ -400,7 +415,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     )
     # Do not advance past the asset that returned 429/503; retry it after the
     # server-provided wait instead of silently skipping its unfinished surface.
-    processed_assets = max(0, len(results) - (1 if rate_limited else 0))
+    processed_assets = len(results)
     next_offset = requested_offset + processed_assets
     cycle_complete = next_offset >= total_assets
     if cycle_complete:
@@ -419,10 +434,10 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "page_size": page_size,
                 "page_start": requested_offset,
                 "page_end_exclusive": requested_offset + processed_assets,
-                "page_complete": processed_assets == len(page) and not rate_limited,
+                "page_complete": processed_assets == len(page),
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
-                "coverage_complete": cycle_complete and not unresolved_wildcards and not wildcard_cursor_updates and not scope_inventory_gaps,
+                "coverage_complete": cycle_complete and not rate_limited and not any(row.get("status") == "DEFERRED_ASSET_RATE_LIMIT" for row in results) and not unresolved_wildcards and not wildcard_cursor_updates and not scope_inventory_gaps,
                 "unresolved_wildcard_assets": unresolved_wildcards,
                 "scope_inventory_gaps": scope_inventory_gaps,
                 "wildcard_scope_count": wildcard_scope_count,
