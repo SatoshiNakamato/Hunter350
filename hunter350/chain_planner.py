@@ -301,6 +301,25 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
             } for item in group],
             "endpoints": [item["endpoint"] for item in group],
             "contextual_dependencies": dependencies,
+            "contextual_chain_hypothesis": ({
+                "status": "PASSIVE_CONTEXT_LINKED_HIGH_IMPACT_REVIEW",
+                "impact_threshold": "HIGH_OR_CRITICAL_COMBINED_IMPACT",
+                "active_components": [
+                    {"endpoint": item["endpoint"], "scope_reference": item["scope_reference"],
+                     "class": item["class"]}
+                    for item in group
+                ],
+                "passive_dependencies": dependencies,
+                "analysis_requirements": [
+                    "Establish the observed in-scope-to-dependency relationship from retained source metadata",
+                    "Explain a plausible trust-boundary or control-flow relationship without contacting the dependency",
+                    "Assess whether the combined consequence could reach high or critical impact",
+                    "Require independent evidence from authorized in-scope components and researcher-owned fixtures",
+                    "Do not infer a vulnerability from dependency presence, vendor identity, or metadata alone",
+                ],
+                "active_dependency_requests_allowed": False,
+                "dependency_is_active_component": False,
+            } if dependencies else None),
             "status": "CHAIN_HYPOTHESIS_REQUIRES_COMPONENT_AND_EDGE_VALIDATION",
             "proof_status": "NOT_PROVEN",
             "severity_assessment": "UNRATED_PENDING_COMBINED_IMPACT_EVIDENCE",
