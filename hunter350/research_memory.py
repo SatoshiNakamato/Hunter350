@@ -578,15 +578,20 @@ class ResearchMemory:
         existing = inventory.get(scope_ref, [])
         if not isinstance(existing, list):
             existing = []
-        merged = {str(host).strip().lower().rstrip(".") for host in existing if str(host).strip()}
-        before = len(merged)
-        merged.update(
-            str(host).strip().lower().rstrip(".")
-            for host in (hostnames or []) if isinstance(host, str) and str(host).strip()
-        )
-        inventory[scope_ref] = sorted(merged)
+        # Preserve existing queue positions as new passive discoveries arrive.
+        merged = []
+        seen = set()
+        for raw_host in list(existing) + list(hostnames or []):
+            if not isinstance(raw_host, str):
+                continue
+            host = raw_host.strip().lower().rstrip(".")
+            if host and host not in seen:
+                seen.add(host)
+                merged.append(host)
+        before = len(existing) if isinstance(existing, list) else 0
+        inventory[scope_ref] = merged
         self.save()
-        return len(merged) - before
+        return max(0, len(merged) - before)
 
     def work_cursor_for(self, handle: str, phase: str, inventory_digest: str = "") -> dict:
         """Read a resumable phase cursor; changed inventories safely restart that phase."""
