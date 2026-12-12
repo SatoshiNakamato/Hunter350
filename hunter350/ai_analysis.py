@@ -527,15 +527,16 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         if _provider_available(candidate[0], now):
             eligible.append(candidate)
         else:
-            if candidate[0] == "lebrel":
+            state = _load_provider_state()["providers"].get(candidate[0], {})
+            retry_at = float(state.get("retry_at", 0) or 0)
+            if retry_at > now:
+                cooling.append({"provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
+                                "retry_in_seconds": max(1, int(retry_at - now))})
+            elif candidate[0] == "lebrel":
                 budget = _lebrel_daily_text_budget_status(now)
                 cooling.append({"provider": "lebrel", "reason": "DAILY_TEXT_LIMIT",
                                 "used": budget["used"], "limit": budget["limit"],
                                 "retry_in_seconds": budget["retry_in_seconds"]})
-            else:
-                state = _load_provider_state()["providers"].get(candidate[0], {})
-                cooling.append({"provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
-                                "retry_in_seconds": max(1, int(float(state.get("retry_at", now)) - now))})
     if not eligible and cooling:
         # Do not hammer exhausted keys. Return a clear deferred status; the next
         # worker cycle automatically retries after the persisted cooldown expires.
