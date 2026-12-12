@@ -261,6 +261,9 @@ class ResearchMemory:
         result["_total_attempts"] = sum(
             max(0, int(row.get("attempts", 0) or 0)) for row in result.values()
         )
+        result["_total_live_attempts"] = sum(
+            max(0, int(row.get("live_attempts", 0) or 0)) for row in result.values()
+        )
         return result
 
     def record_validation_outcomes(self, handle: str, results: list[dict]) -> dict:
