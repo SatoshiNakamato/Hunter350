@@ -53,8 +53,8 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
         "Access-Control-Request-Method": "GET",
         "Access-Control-Request-Headers": "content-type",
     })
-    opener = safe_https_opener(url, _NoRedirect())
     try:
+        opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
             headers, status = response.headers, response.status
     except HTTPError as exc:
@@ -72,6 +72,20 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
             "allow_credentials": allow_credentials, "observation": detail}
 
 
+def _safe_response_headers(headers) -> dict:
+    """Keep response metadata useful without persisting secrets or redirect tokens."""
+    safe = {}
+    sensitive = re.compile(
+        r"(?:authorization|proxy-authenticate|cookie|token|secret|password|"
+        r"api[-_]?key|session|credential|location|refresh|csrf)",
+        re.I,
+    )
+    for key, value in (headers.items() if headers else []):
+        name = str(key)
+        safe[name] = "[REDACTED]" if sensitive.search(name) else str(value)[:500]
+    return safe
+
+
 def observe_url(url: str, timeout: int = 10) -> dict:
     """One unauthenticated HTTPS GET, no redirect following, no response body collection."""
     request = Request(url, method="GET", headers={
@@ -80,8 +94,8 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         "Range": "bytes=0-0",
     })
     started = time.monotonic()
-    opener = safe_https_opener(url, _NoRedirect())
     try:
+        opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
             status, headers = response.status, response.headers
     except HTTPError as exc:
@@ -97,11 +111,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             retry_after = max(1, min(int(raw_retry), 86400))
         except (TypeError, ValueError):
             retry_after = 60
-        safe_headers = {
-            key: ("[REDACTED]" if key.lower() in {"set-cookie", "authorization", "proxy-authorization"}
-                  else str(value)[:500])
-            for key, value in headers.items()
-        }
+        safe_headers = _safe_response_headers(headers)
         return {"url": url, "status": status, "headers": safe_headers,
                 "observations": [], "response_body_collected": False,
                 "redirects_followed": False, "rate_limited": True,
@@ -142,11 +152,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         observations.append({"type": "banner_disclosure", "detail": "X-Powered-By response header is present.", "evidence": str(powered)[:160], "confidence": "low"})
     observations.extend({"type": "cookie_posture", "detail": item, "confidence": "low"}
                          for item in _cookie_observations(headers))
-    safe_headers = {}
-    for key, value in headers.items():
-        safe_headers[key] = "[REDACTED]" if key.lower() in {
-            "set-cookie", "authorization", "proxy-authorization"
-        } else str(value)[:500]
+    safe_headers = _safe_response_headers(headers)
     return {"url": url, "status": status, "headers": safe_headers,
             "observations": observations, "response_body_collected": False,
             "redirects_followed": False,
