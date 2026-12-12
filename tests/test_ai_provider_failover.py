@@ -20,7 +20,7 @@ class AIProviderFailoverTests(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.env = patch.dict(os.environ, {
-            "EXPLABS_API_KEY": "test-exp",
+            "LEBREL_API_KEY": "test-lebrel",
             "GEMINI_API_KEY": "test-gemini",
             "GROQ_API_KEY": "test-groq",
             "HUNTER350_AI_PROVIDER": "auto",
@@ -39,7 +39,7 @@ class AIProviderFailoverTests(unittest.TestCase):
 
         def call(name, prompt, key, model):
             calls.append(name)
-            if name == "experiential":
+            if name == "lebrel":
                 raise HTTPError("https://gateway.test", 429, "quota", {"Retry-After": "60"}, None)
             return VALID_RESPONSE, 1, {}
 
@@ -47,10 +47,10 @@ class AIProviderFailoverTests(unittest.TestCase):
              patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls[:2], ["experiential", "gemini"])
+        self.assertEqual(calls[:2], ["lebrel", "gemini"])
         self.assertEqual(result["status"], "ANALYZED")
         self.assertEqual(result["provider"], "gemini")
-        self.assertIn("experiential", result["providers_attempted"])
+        self.assertIn("lebrel", result["providers_attempted"])
 
     def test_all_providers_are_tried_once_when_each_fails(self):
         calls = []
@@ -63,7 +63,7 @@ class AIProviderFailoverTests(unittest.TestCase):
              patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls, ["experiential", "gemini", "groq"])
+        self.assertEqual(calls, ["lebrel", "gemini", "groq"])
         self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
         self.assertEqual(len(result["providers_attempted"]), 3)
 
@@ -80,6 +80,19 @@ class AIProviderFailoverTests(unittest.TestCase):
             result = ai_analysis.analyze_surface(SCAN)
         self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
         call.assert_not_called()
+
+
+    def test_lebrel_request_is_not_replayed_after_uncertain_failure(self):
+        from urllib.error import URLError
+        with patch.object(ai_analysis, "_call_lebrel", side_effect=URLError("connection dropped")) as call:
+            with self.assertRaises(URLError):
+                ai_analysis._call_provider_with_retry("lebrel", "prompt", "test-lebrel", ai_analysis.LEBREL_MODEL)
+        call.assert_called_once()
+
+    def test_lebrel_configuration_uses_exact_model_and_key(self):
+        candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "lebrel")
+        self.assertEqual(mode, "lebrel")
+        self.assertEqual(candidates, [("lebrel", "test-lebrel", "lebrel/deepseek-v4.1-flash-uncensored")])
 
 
 if __name__ == "__main__":
