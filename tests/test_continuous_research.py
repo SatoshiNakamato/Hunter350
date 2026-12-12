@@ -289,6 +289,26 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(len(memory.state["programs"]), 2005)
 
 
+
+    def test_surface_cursor_persists_source_failure_recovery_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            failure_key = "a" * 64
+            memory.set_surface_cursor(
+                "sample-program", "asset-key", "b" * 64,
+                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 5,
+                 "source_failures": {
+                     failure_key: {"kind": "javascript", "attempts": 2},
+                     "invalid": {"kind": "bad", "attempts": 9},
+                 }},
+                complete=False,
+            )
+            restored = memory.surface_cursors_for("sample-program")["asset-key"]["cursor"]
+            self.assertEqual(restored["script_offset"], 3)
+            self.assertEqual(restored["source_failures"], {
+                failure_key: {"kind": "javascript", "attempts": 2},
+            })
+
     def test_unknown_size_work_cursor_persists_json_frontier(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
