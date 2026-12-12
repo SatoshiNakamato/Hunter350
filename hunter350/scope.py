@@ -101,7 +101,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         if candidate_path is None or base_path is None:
             return False
         return (candidate_path == base_path
-                or candidate_path.startswith(base_path.rstrip("/") + "/")
+                or candidate_path.startswith(base_path.rstrip("/") + "/"))
     except (ScopeError, ValueError):
         return False
 
