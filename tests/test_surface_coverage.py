@@ -130,6 +130,63 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertFalse(result["endpoint_inventory_truncated"])
         self.assertTrue(result["surface_complete"])
 
+    def test_surface_cursor_keeps_stable_inventory_digest_across_script_pages(self):
+        html = "".join(f'<script src="/static/app-{i}.js"></script>' for i in range(4))
+        def fetch(url, timeout):
+            if url.endswith(".js"):
+                return 200, "const route = '/api/users';", "application/javascript"
+            return 200, html, "text/html"
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            first = discover_surface("https://example.com/", self.asset,
+                                     max_scripts=3, delay=0)
+        self.assertFalse(first["surface_cycle_complete"])
+        cursor = {
+            "inventory_digest": first["inventory_digest"],
+            "cursor": first["next_surface_cursor"],
+        }
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            second = discover_surface("https://example.com/", self.asset,
+                                      max_scripts=3, delay=0, surface_cursor=cursor)
+        self.assertEqual(first["inventory_digest"], second["inventory_digest"])
+        self.assertTrue(second["surface_cycle_complete"])
+        self.assertTrue(second["surface_complete"])
+
+    def test_source_fetch_failure_persists_across_pages_and_retries_next_cycle(self):
+        html = "".join(f'<script src="/static/app-{i}.js"></script>' for i in range(4))
+        failed_once = {"value": False}
+        def fetch(url, timeout):
+            if url.endswith("app-0.js") and not failed_once["value"]:
+                failed_once["value"] = True
+                return 404, "", "application/javascript"
+            if url.endswith(".js"):
+                return 200, "const route = '/api/users';", "application/javascript"
+            return 200, html, "text/html"
+
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            first = discover_surface("https://example.com/", self.asset,
+                                     max_scripts=3, delay=0)
+        cursor = {"inventory_digest": first["inventory_digest"],
+                  "cursor": first["next_surface_cursor"]}
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            second = discover_surface("https://example.com/", self.asset,
+                                      max_scripts=3, delay=0, surface_cursor=cursor)
+        self.assertTrue(second["surface_cycle_complete"])
+        self.assertFalse(second["surface_complete"])
+        self.assertEqual(second["unresolved_source_failures"], 1)
+
+        cursor = {"inventory_digest": second["inventory_digest"],
+                  "cursor": second["next_surface_cursor"]}
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            third = discover_surface("https://example.com/", self.asset,
+                                     max_scripts=3, delay=0, surface_cursor=cursor)
+        cursor = {"inventory_digest": third["inventory_digest"],
+                  "cursor": third["next_surface_cursor"]}
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            fourth = discover_surface("https://example.com/", self.asset,
+                                      max_scripts=3, delay=0, surface_cursor=cursor)
+        self.assertTrue(fourth["surface_complete"])
+        self.assertEqual(fourth["unresolved_source_failures"], 0)
+
 
 if __name__ == "__main__":
     unittest.main()
