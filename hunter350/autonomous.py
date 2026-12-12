@@ -114,6 +114,11 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
+    if outcome.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+            "HTTP_SSRF_RATE_LIMIT",
+        )
     digest = str(outcome.get("inventory_digest") or "")
     if digest:
         memory.set_work_cursor(
