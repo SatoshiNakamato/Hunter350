@@ -345,7 +345,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             selected, list(tasks) + list(adaptive_tasks),
             limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 12, 1, 12),
         )
-        combined_live_results.extend(approved_fixture_validation.get("results", []))
+        fixture_results = list(approved_fixture_validation.get("results", []))
+        combined_live_results.extend(fixture_results)
+        if fixture_results:
+            memory.record_validation_outcomes(handle, fixture_results)
+            fixture_contextual_learning = memory.record_contextual_outcomes(handle, fixture_results)
+        else:
+            fixture_contextual_learning = {"recorded": 0, "contexts": 0}
         memory.record_checkpoint(handle, "VALIDATION_COMPLETED", {
             "live_checks": int(live_validation.get("checks_run", 0) or 0),
             "followup_checks": int(followup_validation.get("checks_run", 0) or 0),
@@ -492,7 +498,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
         "chain_execution_status": chain_execution.get("status"),
         "chain_edge_assessment": chain_edge_assessment,
-        "contextual_learning": contextual_learning if "contextual_learning" in locals() else {"recorded": 0},
+        "contextual_learning": {
+            **(contextual_learning if "contextual_learning" in locals() else {"recorded": 0}),
+            "fixture_recorded": fixture_contextual_learning.get("recorded", 0),
+        },
         "chain_components_revalidated": chain_execution.get("components_revalidated", 0),
         "chain_component_results": chain_execution.get("results", [])[:30],
         "chain_execution_note": chain_execution.get("note"),
