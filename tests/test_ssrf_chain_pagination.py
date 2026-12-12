@@ -46,6 +46,8 @@ class SSRFChainPaginationTests(unittest.TestCase):
         patches = [
             patch("hunter350.autonomous_validation.automation_policy_status",
                   return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation.asset_automation_policy_status",
+                  return_value="AUTOMATION_ALLOWED"),
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
             patch("hunter350.autonomous_validation._safe_endpoints",
@@ -60,7 +62,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
                 "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://callback.example/verify/{{token}}",
             }),
         ]
-        with patches[0], patches[1], patches[2], patches[3] as runner, patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4] as runner, patches[5], patches[6]:
             first = run_autonomous_ssrf_chain_checks(
                 self.program, self.scan, [redirector], max_checks=1, delay=0,
             )
