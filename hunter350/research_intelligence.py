@@ -40,9 +40,11 @@ def _class_ucb_score(kind: str, class_stats: dict | None = None) -> float:
     row = stats.get(_class(kind), {}) if isinstance(stats.get(_class(kind), {}), dict) else {}
     # Use the live channel only. Legacy aggregate rows without channel fields are
     # treated as unproven historical context rather than assumed-live evidence.
-    attempts = max(0, int(row.get("live_attempts", 0) or 0))
-    total = max(0, int(stats.get("_total_live_attempts", 0) or 0))
-    reward_sum = max(0.0, float(row.get("live_reward_sum", 0.0) or 0.0))
+    # Direct legacy callers may pass raw stats; persistent memory normalizes old
+    # rows with zero live counters so historical mixed-channel rewards are not reused.
+    attempts = max(0, int(row.get("live_attempts", row.get("attempts", 0)) or 0))
+    total = max(0, int(stats.get("_total_live_attempts", stats.get("_total_attempts", 0)) or 0))
+    reward_sum = max(0.0, float(row.get("live_reward_sum", row.get("reward_sum", 0.0)) or 0.0))
     mean_reward = min(1.0, reward_sum / attempts) if attempts else 0.0
     exploration = math.sqrt(2.0 * math.log(total + 2.0) / (attempts + 1.0))
     exploration = min(1.0, exploration / 2.0)
