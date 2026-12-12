@@ -40,6 +40,8 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "parameter": "next",
             "external_location": True,
+            "redirector_destination_owned": True,
+            "status": "REDIRECT_SIGNAL_OWNED_CALLBACK",
         }
         patches = [
             patch("hunter350.autonomous_validation.automation_policy_status",
