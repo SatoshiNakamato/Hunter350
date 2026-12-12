@@ -56,7 +56,7 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             handle, phase, digest,
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_endpoints", 0) or 0),
-            cycle_complete=outcome.get("cycle_complete") is True,
+            cycle_complete=outcome.get("coverage_complete") is True,
         )
     return outcome
 
@@ -233,26 +233,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
             delay=delay,
         )
-        # Surface discovery advances only after every endpoint in the current
-        # surface page has completed its live validation pass.
-        for observation in scan_result.get("observations", []):
-            if not isinstance(observation, dict):
-                continue
-            asset_key = str(observation.get("surface_cursor_key") or "")
-            digest = str(observation.get("surface_cursor_digest") or "")
-            if not asset_key or not digest:
-                continue
-            next_cursor = observation.get("surface_cursor_next") or {}
-            start_cursor = observation.get("surface_cursor_start") or {}
-            if live_validation.get("coverage_complete") is True:
-                memory.set_surface_cursor(
-                    handle, asset_key, digest, next_cursor,
-                    complete=observation.get("surface_complete") is True,
-                )
-            else:
-                memory.set_surface_cursor(
-                    handle, asset_key, digest, start_cursor, complete=False,
-                )
         retained_lead_count = 0
         browser_evidence_rows = []
         for page_result in (browser_result or {}).get("pages", []):
@@ -443,6 +423,31 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     delay=delay,
                 )
                 combined_live_results.extend(adaptive_validation.get("results", []))
+        # Advance a surface source cursor only after every validation pass for
+        # its current endpoint page has completed. This keeps route pages resumable.
+        all_live_phases_complete = all(
+            result.get("coverage_complete") is True
+            for result in (followup_validation, live_validation, adaptive_validation)
+            if isinstance(result, dict)
+        )
+        for observation in scan_result.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            asset_key = str(observation.get("surface_cursor_key") or "")
+            digest = str(observation.get("surface_cursor_digest") or "")
+            if not asset_key or not digest:
+                continue
+            next_cursor = observation.get("surface_cursor_next") or {}
+            start_cursor = observation.get("surface_cursor_start") or {}
+            if all_live_phases_complete:
+                memory.set_surface_cursor(
+                    handle, asset_key, digest, next_cursor,
+                    complete=observation.get("surface_complete") is True,
+                )
+            else:
+                memory.set_surface_cursor(
+                    handle, asset_key, digest, start_cursor, complete=False,
+                )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
