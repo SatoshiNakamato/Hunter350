@@ -532,7 +532,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     # This is component revalidation, not proof of a dependency or combined impact.
     chain_execution = execute_chain_revalidation(
         selected, chain_plans, run_autonomous_live_checks,
-        max_endpoints=_bounded_int("HUNTER350_MAX_CHAIN_ENDPOINTS", 4, 1, 8),
+        max_endpoints=_bounded_int("HUNTER350_MAX_CHAIN_ENDPOINTS", 8, 1, 12),
         delay=delay,
     )
     chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
