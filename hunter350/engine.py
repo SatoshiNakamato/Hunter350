@@ -285,6 +285,13 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             urls = observation_targets(asset)
         except ValueError as exc:
             skipped.append(f"{asset.identifier}: {exc}")
+            scope_inventory_gaps.append({
+                "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "reason": "UNSCANNABLE_SCOPE_ASSET",
+                "active_requests_made": 0,
+            })
             continue
         assets.extend((asset, url) for url in urls)
     # Append passive wildcard targets after declared assets. New CT names then
