@@ -99,6 +99,19 @@ class PolicyGateTests(unittest.TestCase):
             "AUTOMATION_ALLOWED",
         )
 
+    def test_passive_only_qualifiers_narrow_broad_permission_to_scanning(self):
+        for wording in (
+            "Automated security testing is allowed, but passive checks only.",
+            "Automated security testing is permitted; no active testing.",
+            "Automated testing is allowed, but no automated exploitation.",
+            "Automated security testing is permitted for reconnaissance only.",
+        ):
+            with self.subTest(wording=wording):
+                self.assertEqual(
+                    policy.automation_policy_status(wording),
+                    "AUTOMATED_SCANNING_ALLOWED",
+                )
+
     def test_broad_permission_remains_distinct_from_scanner_only_permission(self):
         self.assertEqual(
             policy.automation_policy_status(
