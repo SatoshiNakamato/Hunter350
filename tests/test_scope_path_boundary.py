@@ -27,6 +27,22 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertFalse(url_is_in_scope("https://example.com/application", self.asset))
         self.assertFalse(url_is_in_scope("https://sub.example.com/app", self.asset))
 
+    def test_malformed_scope_rows_and_missing_scope_references_fail_closed(self):
+        self.assertIsNone(engine.scope_asset_from_api(None, "sample-program"))
+        self.assertIsNone(engine.scope_asset_from_api({"attributes": []}, "sample-program"))
+        self.assertIsNone(engine.scope_asset_from_api({
+            "attributes": {
+                "asset_type": "URL", "asset_identifier": "https://example.com:invalid/",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+            },
+        }, "sample-program"))
+        self.assertIsNone(engine.scope_asset_from_api({
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "example.com",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+            },
+        }, "sample-program"))
+
     def test_rejects_literal_and_encoded_dot_segment_traversal(self):
         candidates = (
             "https://example.com/app/../admin",
