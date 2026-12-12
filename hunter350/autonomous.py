@@ -586,16 +586,59 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         int(live_validation.get("checks_run", 0) or 0)
         + int(adaptive_validation.get("checks_run", 0) or 0)
     )
-    # Chain planning considers both fresh AI tasks and retained cross-cycle leads.
+    # Passive external references are contextual graph nodes only. They are
+    # never added to the active component inventory or dispatched to validators.
+    contextual_dependencies = []
+    for observation in scan_result.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        manifest = observation.get("surface_manifest") or {}
+        for node in manifest.get("external_references", []):
+            if isinstance(node, dict):
+                contextual_dependencies.append({**node, "program": handle})
+
+    # Page the complete chain-combination frontier and the component inventory
+    # independently. Neither per-cycle budget is a total research cutoff.
     retained_tasks = lead_chain_tasks(handle, memory.open_leads(handle))
-    chain_queue = build_chain_validation_queue(list(tasks) + retained_tasks)
+    hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
+    chain_queue = build_chain_validation_queue(
+        list(tasks) + retained_tasks,
+        max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1, 250),
+        start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
+        context_nodes=contextual_dependencies,
+    )
     chain_plans = (chain_queue or {}).get("plans", [])
-    # Execute a bounded revalidation pass for the highest-priority chain components.
-    # This is component revalidation, not proof of a dependency or combined impact.
+    memory.set_work_cursor(
+        handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
+        int(chain_queue.get("next_hypothesis_offset", 0) or 0),
+        int(chain_queue.get("total_hypotheses", 0) or 0),
+        cycle_complete=chain_queue.get("hypothesis_cycle_complete") is True,
+    )
+    component_cursor = memory.work_cursor_for(handle, "chain_components")
     chain_execution = execute_chain_revalidation(
         selected, chain_plans, run_autonomous_live_checks,
         delay=delay,
+        component_inventory=chain_queue.get("component_inventory", []),
+        start_offset=int(component_cursor.get("next_offset", 0) or 0),
+        max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
     )
+    memory.set_work_cursor(
+        handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
+        int(chain_execution.get("next_offset", 0) or 0),
+        int(chain_execution.get("candidate_components", 0) or 0),
+        cycle_complete=chain_execution.get("cycle_complete") is True,
+    )
+    chain_component_results = [
+        {**item, "chain_component_revalidation": True}
+        for row in chain_execution.get("results", []) if isinstance(row, dict)
+        for item in row.get("results", []) if isinstance(item, dict)
+    ]
+    if chain_component_results:
+        combined_live_results.extend(chain_component_results)
+        memory.record_validation_outcomes(handle, chain_component_results)
+        memory.record_contextual_outcomes(handle, chain_component_results)
+        memory.record_application_context(handle, chain_component_results)
     chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
         selected, chain_plans, combined_live_results,
         limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
@@ -612,22 +655,37 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"result_statuses={chain_fixture_status_counts or 'none'}."
     , flush=True)
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
+    try:
+        chain_evidence_report = (
+            process_live_evidence_results(chain_component_results, handle)
+            if chain_component_results else
+            {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
+        )
+    except Exception as chain_evidence_exc:
+        chain_evidence_report = {
+            "validated": 0, "pending": 0, "email_sent": False,
+            "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
+        }
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
-    validated_report_count = int(evidence_report.get("validated", 0) or 0)
+    validated_report_count = (
+        int(evidence_report.get("validated", 0) or 0)
+        + int(chain_evidence_report.get("validated", 0) or 0)
+    )
     scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("cycle_complete") is True
     ai_triage_complete = (
         str((ai_result or {}).get("status") or "").upper() == "ANALYZED"
         and str((feedback_ai_result or {}).get("status") or "").upper() == "ANALYZED"
     )
-    evidence_gate_complete = not bool(evidence_report.get("error_type"))
+    evidence_gate_complete = (
+        not bool(evidence_report.get("error_type"))
+        and not bool(chain_evidence_report.get("error_type"))
+    )
     chain_rows = [row for row in (chain_execution.get("results") or []) if isinstance(row, dict)]
     chain_candidate_count = int(chain_execution.get("candidate_components", 0) or 0)
     chain_research_complete = (
-        (chain_candidate_count == 0 or chain_execution.get("coverage_complete") is True)
-        and int(chain_execution.get("components_revalidated", 0) or 0)
-            == chain_candidate_count
-        and not bool((chain_queue or {}).get("hypothesis_combinations_truncated"))
+        (chain_candidate_count == 0 or chain_execution.get("cycle_complete") is True)
+        and (chain_queue or {}).get("hypothesis_cycle_complete") is True
         and not any(str(row.get("status") or "").upper()
                     in {"REVALIDATION_ERROR", "COMPONENT_REVALIDATION_INCOMPLETE",
                         "ERROR", "FAILED"} for row in chain_rows)
@@ -638,13 +696,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if isinstance(result, dict)
     )
     surface_inventory_complete = all(
-        not bool((observation.get("surface_manifest") or {}).get("inventory_truncated"))
+        (observation.get("surface_manifest") or {}).get("surface_complete") is True
         for observation in scan_result.get("observations", [])
         if isinstance(observation, dict)
     )
     browser_inventory_complete = (
-        str((browser_result or {}).get("status") or "").upper() == "COMPLETED"
-        and not bool((browser_result or {}).get("page_inventory_truncated"))
+        (browser_result or {}).get("coverage_complete") is True
         and not bool((browser_result or {}).get("browser_endpoint_inventory_truncated"))
     )
     coverage_status = (
@@ -696,6 +753,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "surface_inventory_complete": surface_inventory_complete,
         "browser_inventory_complete": browser_inventory_complete,
         "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
+        "chain_hypotheses_processed": int((chain_queue or {}).get("hypotheses_processed", 0) or 0),
+        "chain_hypotheses_total": int((chain_queue or {}).get("total_hypotheses", 0) or 0),
+        "chain_component_cursor_complete": chain_execution.get("cycle_complete") is True,
+        "chain_component_inventory_count": int(chain_execution.get("candidate_components", 0) or 0),
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
