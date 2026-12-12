@@ -215,6 +215,25 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "previous_phase": previous_phase,
             "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY" if previous_phase and previous_phase != "PROGRAM_COMPLETED" else "NEW_INVESTIGATION",
         })
+        rate_limit = memory.program_rate_limit_info(handle)
+        if rate_limit.get("rate_limited") is True:
+            memory.record_program(selected, "DEFERRED_SERVER_RATE_LIMIT", 0)
+            memory.record_checkpoint(handle, "PROGRAM_DEFERRED_RATE_LIMIT", {
+                "reason": rate_limit.get("reason") or "HTTP_RATE_LIMIT",
+                "retry_after_seconds": rate_limit.get("retry_after_seconds", 0),
+                "target_requests": 0,
+            })
+            print(
+                f"Deferred @{handle}: server backoff active for "
+                f"{rate_limit.get('retry_after_seconds', 0)}s; no target or fixture requests sent.",
+                flush=True,
+            )
+            return {
+                "status": "DEFERRED_SERVER_RATE_LIMIT",
+                "coverage_status": "IN_SCOPE_COVERAGE_INCOMPLETE",
+                "research_disposition": "RESEARCH_INCOMPLETE_NO_CONCLUSION",
+                "target_requests": 0,
+            }
         asset_cursor = memory.scope_cursor_for(handle)
         scan_result = scan_program(
             selected,
