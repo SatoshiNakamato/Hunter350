@@ -378,10 +378,16 @@ def _reserve_lebrel_text_request() -> None:
         status = _lebrel_daily_text_budget_status()
         if status["remaining"] <= 0:
             raise LebrelDailyLimitReached("LEBREL_DAILY_TEXT_LIMIT_REACHED")
-        _AI_STATE_CACHE.setdefault("daily_usage", {})["lebrel_text"] = {
+        usage_store = _AI_STATE_CACHE.setdefault("daily_usage", {})
+        previous = usage_store.get("lebrel_text")
+        usage_store["lebrel_text"] = {
             "date": status["date_utc"], "count": status["used"] + 1,
         }
         if not _save_provider_state():
+            if previous is None:
+                usage_store.pop("lebrel_text", None)
+            else:
+                usage_store["lebrel_text"] = previous
             raise LebrelQuotaStateUnavailable("LEBREL_QUOTA_STATE_UNAVAILABLE")
 
 
