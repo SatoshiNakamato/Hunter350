@@ -519,13 +519,19 @@ class ResearchMemory:
             retry_after = max(0, min(int(raw.get("retry_after_seconds", 0) or 0), 86400))
         except (TypeError, ValueError):
             retry_after = 0
+        now = datetime.now(timezone.utc)
+        retry_until = (
+            (now + timedelta(seconds=retry_after)).isoformat()
+            if retry_after > 0 else ""
+        )
         row = {
             "after": after,
             "page_complete": raw.get("page_complete") is True,
             "status": str(raw.get("status") or "UNKNOWN")[:60],
             "retry_after_seconds": retry_after,
+            "retry_after_until": retry_until,
             "source": "SSLMATE_CERTSPOTTER_CT",
-            "updated_at": _now(),
+            "updated_at": now.isoformat(),
         }
         key = program + "::" + scope_ref
         self.state.setdefault("wildcard_cursors", {})[key] = row
