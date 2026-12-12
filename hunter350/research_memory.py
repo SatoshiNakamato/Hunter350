@@ -286,6 +286,7 @@ class ResearchMemory:
             "graphql_read_only": "graphql",
             "owned_synthetic_authorization": "authorization",
             "owned_callback_ssrf": "ssrf",
+            "owned_ssrf_open_redirect_chain": "ssrf",
             "isolated_browser_xss_canary": "xss",
         }
         known = {
