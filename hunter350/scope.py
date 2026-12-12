@@ -24,7 +24,11 @@ def _host(value: str) -> str:
         raise ScopeError("Invalid scope hostname or URL.")
     if parsed.scheme not in ("https", "http") or parsed.port not in (None, 80, 443):
         raise ScopeError("Unsupported scope scheme or port.")
-    return parsed.hostname.lower().rstrip(".")
+    host = parsed.hostname.lower().rstrip(".")
+    try:
+        return host.encode("idna").decode("ascii")
+    except UnicodeError as exc:
+        raise ScopeError("Invalid internationalized scope hostname.") from exc
 
 def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     attrs = item.get("attributes") or {}
@@ -89,7 +93,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         # A matching hostname/path on another port is a different network service.
         if parsed.port not in (None, 443):
             return False
-        candidate = parsed.hostname.lower().rstrip(".")
+        candidate = _host(parsed.hostname)
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
