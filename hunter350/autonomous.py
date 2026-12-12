@@ -624,17 +624,17 @@ def run_autonomous_hunt() -> int:
         print("Autonomous research paused: HUNTER350_AUTOMATION_APPROVED is not true.")
         return 0
 
-    programs = discover_programs(
-        max_pages=_bounded_int("HACKERONE_MAX_PAGES", 5, 1, 10), page_size=100,
-    )
+    # Enumerate every page visible to this API account; do not truncate inventory.
+    programs = discover_programs(page_size=100)
     if not programs:
-        memory.record_run("NO_ELIGIBLE_PUBLIC_BOUNTY_PROGRAMS", {"target_requests": 0})
-        print("No public, open-submission bounty programs matched discovery filters.")
+        memory.record_run("NO_OPEN_SUBMISSION_PROGRAMS", {"discovered_programs": len(programs), "target_requests": 0})
+        print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
         return 0
 
     # No program-level cooldown: every currently eligible program remains in
     # the rotating queue. Fair ranking and per-check deduplication prevent waste.
-    due = memory.rank_programs(programs)
+    researchable_programs = [p for p in programs if p.get("research_eligible") is True]
+    due = memory.rank_programs(researchable_programs)
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
         print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
@@ -652,7 +652,8 @@ def run_autonomous_hunt() -> int:
         ))
 
     summary = {
-        "discovered_programs": len(programs), "due_programs": len(due),
+        "discovered_programs": len(programs),
+        "researchable_programs": len(researchable_programs), "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
         "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
