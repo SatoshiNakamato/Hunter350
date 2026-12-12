@@ -494,8 +494,10 @@ class ResearchMemory:
         return dict(row)
 
     def set_work_cursor(self, handle: str, phase: str, inventory_digest: str,
-                        next_offset: int, total_items: int, *, cycle_complete: bool = False) -> dict:
-        """Persist bounded, restart-safe pagination for validators and discovery phases."""
+                        next_offset: int, total_items: int, *, cycle_complete: bool = False,
+                        total_items_known: bool = True,
+                        cursor_state: dict | None = None) -> dict:
+        """Persist restart-safe pagination, including unknown-size streaming frontiers."""
         program = str(handle or "").strip()
         phase_name = str(phase or "").strip()[:120]
         digest = str(inventory_digest or "").strip()
@@ -503,7 +505,9 @@ class ResearchMemory:
             raise MemoryError("Program, phase, and inventory digest are required for work cursors.")
         total = max(0, int(total_items))
         offset = max(0, int(next_offset))
-        complete = bool(cycle_complete or total == 0 or offset >= total)
+        complete = bool(
+            cycle_complete or (total_items_known and (total == 0 or offset >= total))
+        )
         if complete:
             offset = 0
         key = program + "::" + phase_name
@@ -511,9 +515,15 @@ class ResearchMemory:
             "inventory_digest": digest[:64],
             "next_offset": offset,
             "total_items": total,
+            "total_items_known": bool(total_items_known),
             "cycle_complete": complete,
             "updated_at": _now(),
         }
+        if cursor_state is not None:
+            try:
+                row["cursor_state"] = json.loads(json.dumps(cursor_state))
+            except (TypeError, ValueError) as exc:
+                raise MemoryError("Work cursor state must be JSON serializable.") from exc
         cursors = self.state.setdefault("work_cursors", {})
         cursors[key] = row
         self.save()
