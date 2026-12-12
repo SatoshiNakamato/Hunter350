@@ -1,6 +1,7 @@
 """Hunter-350 autonomous bounty research and manual-only report delivery."""
 from __future__ import annotations
 import argparse
+import json
 import os
 from .alerts import send_detailed_report, send_test_email
 from .hackerone import discover_programs
@@ -11,6 +12,7 @@ from .evidence_pipeline import process_evidence_package
 from .operations import send_run_failure
 from .worker import run_worker
 from .status_dashboard import print_status
+from .ai_analysis import test_experiential_connection
 
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
@@ -35,6 +37,7 @@ def main() -> None:
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
+    mode.add_argument("--test-ai", action="store_true", help="Test Experiential gpt-6.3-astra and print reply/token usage")
     mode.add_argument("--hunt", action="store_true",
                       help="Run one sequential, scope-bound Hunter350 research pass")
     mode.add_argument("--worker", action="store_true",
@@ -53,6 +56,11 @@ def main() -> None:
         raise SystemExit(print_status())
     elif args.test_email:
         send_test_email()
+    elif args.test_ai:
+        try:
+            print(json.dumps(test_experiential_connection(), indent=2))
+        except Exception as exc:
+            raise SystemExit(f"Experiential test failed: {type(exc).__name__}: {exc}")
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
     elif args.worker:
