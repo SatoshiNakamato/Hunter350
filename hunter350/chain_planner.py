@@ -164,18 +164,18 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 yield [candidates[index] for index in next_path]
                 stack.append((next_index, next_path, iter(adjacency[next_index])))
 
-    total_hypotheses = sum(1 for _ in path_generator())
+    # Stream the DFS instead of counting every possible path up front.
+    # Counting the full path space can be exponential for dense compatibility
+    # graphs and would stall a small worker before its first useful page.
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != candidate_digest:
         offset = 0
-    if offset >= total_hypotheses:
-        offset = 0
     limit = max(1, min(int(max_plans), MAX_CHAIN_PLANS))
-    selected_groups = list(islice(path_generator(), offset, offset + limit))
-    next_offset = offset + len(selected_groups)
-    cycle_complete = next_offset >= total_hypotheses
-    if cycle_complete:
-        next_offset = 0
+    page_with_sentinel = list(islice(path_generator(), offset, offset + limit + 1))
+    has_more_hypotheses = len(page_with_sentinel) > limit
+    selected_groups = page_with_sentinel[:limit]
+    next_offset = offset + len(selected_groups) if has_more_hypotheses else 0
+    cycle_complete = not has_more_hypotheses
 
     context_by_scope: dict[str, list[dict]] = {}
     for node in context_nodes or []:
@@ -270,7 +270,9 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         "candidate_digest": candidate_digest,
         "hypothesis_offset": offset,
         "next_hypothesis_offset": next_offset,
-        "total_hypotheses": total_hypotheses,
+        "total_hypotheses": None,
+        "total_hypotheses_known": False,
+
         "hypotheses_processed": len(selected_groups),
         "hypothesis_cycle_complete": cycle_complete,
         "low_and_unrated_included": True,
