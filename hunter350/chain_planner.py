@@ -5,7 +5,6 @@ or permission; the live executor must re-check each asset's current program scop
 """
 from __future__ import annotations
 
-from itertools import combinations
 from urllib.parse import urlsplit
 
 MAX_CHAIN_PLANS = 250
@@ -60,7 +59,7 @@ CHAIN_CLASS_COMPATIBILITY = {
 
 
 def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAIN_PLANS,
-                                 max_depth: int | None = None, start_offset: int = 0,
+                                 start_offset: int = 0,
                                  cursor_digest: str = "", context_nodes: list[dict] | None = None) -> dict:
     """Page every semantically compatible simple chain path; no fixed depth ceiling.
 
