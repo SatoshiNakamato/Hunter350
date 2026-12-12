@@ -7,6 +7,7 @@ has already rechecked current program policy and scope.
 from __future__ import annotations
 import re
 import hashlib
+from .live_proof_registry import trusted_live_adapter
 from urllib.parse import urlsplit
 
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
@@ -87,6 +88,8 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             continue
         target = str(package.get("target") or row.get("target_url") or row.get("url") or "")
         raw_kind = str(package.get("vulnerability_class") or package.get("class") or row.get("class") or package.get("validator") or row.get("check") or "").lower()
+        adapter_id = str(row.get("proof_adapter") or package.get("proof_adapter") or "")
+        scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "").strip()
         kind = {
             "server_side_request_forgery": "ssrf",
             "cross_site_scripting": "xss",
@@ -98,8 +101,12 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             "authentication_bypass": "authentication",
             "authorization_bypass": "authorization",
         }.get(raw_kind, raw_kind)
-        if _https(target) and kind:
-            component_proofs.add((target, kind))
+        if (_https(target) and kind and scope_ref
+                and row.get("fixture_only") is not True
+                and str(row.get("proof_origin") or package.get("proof_origin") or "").upper()
+                    != "APPROVED_FIXTURE_ONLY"
+                and trusted_live_adapter(adapter_id, kind)):
+            component_proofs.add((target, kind, scope_ref))
     for edge in candidates:
         source = str(edge.get("from_endpoint") or "")
         target = str(edge.get("to_endpoint") or "")
@@ -145,8 +152,8 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                 "program_match": edge.get("program") == handle,
                 "both_components_in_plan": bool(a and b and a is not b),
                 "both_components_independently_proven": (
-                    ((source, source_class) in component_proofs
-                     and (target, target_class) in component_proofs)
+                    ((source, source_class, str(edge.get("from_scope_reference") or "")) in component_proofs
+                     and (target, target_class, str(edge.get("to_scope_reference") or "")) in component_proofs)
                     or (
                         edge.get("class_proof_verified") is True
                         and int(edge.get("independent_reproduction_count", 0) or 0) >= 2
