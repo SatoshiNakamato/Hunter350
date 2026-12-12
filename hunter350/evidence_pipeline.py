@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 from .alerts import send_detailed_report
 from .research_memory import ResearchMemory
 from .validators import validate_evidence_package
@@ -14,6 +15,21 @@ class EvidencePackageError(ValueError):
     pass
 
 _URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.I)
+
+
+def _endpoint_identity(value: str) -> tuple[str, str] | None:
+    """Canonical HTTPS host/path identity, excluding query and fragment values."""
+    try:
+        parsed = urlsplit(str(value or ""))
+        if (parsed.scheme.lower() != "https" or not parsed.hostname
+                or parsed.username or parsed.password
+                or parsed.port not in (None, 443)):
+            return None
+        host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+        return host, parsed.path or "/"
+    except (TypeError, ValueError, UnicodeError):
+        return None
+
 
 def _safe_text(value, limit: int = 2000) -> str:
     """Redact secrets and query values before any evidence reaches email."""
@@ -167,9 +183,13 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             continue
         source_url = str(row.get("url") or row.get("target_url") or "")
         package_url = str(package.get("target") or "")
-        if (not source_url or not package_url
-                or _safe_text(source_url, 1000) != _safe_text(package_url, 1000)
-                or (row.get("scope_reference") and str(row.get("scope_reference")) != str(package.get("scope_reference") or ""))):
+        source_scope = str(row.get("scope_reference") or "").strip()
+        package_scope = str(package.get("scope_reference") or "").strip()
+        # The evidence package must be bound to the exact scope record that
+        # produced its source observation. Missing references are not accepted.
+        if (not source_scope or not package_scope or source_scope != package_scope
+                or _endpoint_identity(source_url) is None
+                or _endpoint_identity(source_url) != _endpoint_identity(package_url)):
             pending += 1
             continue
         try:
