@@ -54,12 +54,34 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                     if isinstance(signal, dict)
                 ],
             })
-    seen, unique = set(), []
+    merged = {}
+    list_fields = (
+        "query_parameter_names", "class_hints", "declared_methods",
+        "form_field_names", "form_field_types", "path_parameter_names",
+        "request_content_types", "static_code_signals",
+    )
     for row in rows:
         key = (row["url"], row["scope_reference"])
-        if row["url"] and key not in seen:
-            seen.add(key); unique.append(row)
-    return unique
+        if not row["url"]:
+            continue
+        current = merged.get(key)
+        if current is None:
+            merged[key] = row
+            continue
+        # Merge evidence from all discovery sources for the exact URL+scope binding.
+        for field in list_fields:
+            values = list(current.get(field) or [])
+            for value in row.get(field) or []:
+                if value not in values:
+                    values.append(value)
+            current[field] = values
+        current["browser_discovered"] = (
+            current.get("browser_discovered") is True or row.get("browser_discovered") is True
+        )
+        current["file_upload"] = current.get("file_upload") is True or row.get("file_upload") is True
+        if current.get("source") != row.get("source"):
+            current["source"] = "merged_inventory"
+    return list(merged.values())
 
 
 def _environment_rows(scan_result: dict) -> list[dict]:
