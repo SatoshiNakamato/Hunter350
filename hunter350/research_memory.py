@@ -622,6 +622,103 @@ class ResearchMemory:
         return result
 
 
+    def record_ai_hypotheses(self, program: str, recommendations: list[dict] | None) -> int:
+        """Retain every AI hypothesis as unproven metadata for later scope rechecks and chaining."""
+        handle = str(program or "").strip()
+        if not handle:
+            return 0
+        ledger = self.state.setdefault("ai_hypotheses", {})
+        stored = 0
+        now = _now()
+        for item in recommendations or []:
+            if not isinstance(item, dict):
+                continue
+            endpoint = str(item.get("endpoint") or "").strip()
+            scope_ref = str(item.get("scope_reference") or "").strip()
+            kind = str(item.get("class") or "").strip().lower()
+            parsed = urlsplit(endpoint)
+            if (parsed.scheme != "https" or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.port not in (None, 443)
+                    or not scope_ref or not kind):
+                continue
+            safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
+            material = "\\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
+            fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
+            previous = ledger.get(fingerprint, {})
+            severity = str(item.get("severity") or "unrated").lower()
+            if severity not in {"low", "medium", "high", "critical", "unrated"}:
+                severity = "unrated"
+            priority = str(item.get("priority") or "P2").upper()
+            if priority not in {"P1", "P2", "IGNORE"}:
+                priority = "P2"
+            row = {
+                "fingerprint": fingerprint,
+                "program": handle[:120],
+                "endpoint": safe_endpoint,
+                "scope_reference": scope_ref[:160],
+                "class": kind[:80],
+                "severity": severity,
+                "priority": priority,
+                "confidence": str(item.get("confidence") or "low")[:20],
+                "parameter": str(item.get("parameter") or "")[:80],
+                "query_parameter_names": [
+                    str(value)[:80] for value in item.get("query_parameter_names", [])
+                    if str(value).strip()
+                ][:20],
+                "rationale": str(item.get("rationale") or "")[:700],
+                "root_cause_hypothesis": str(item.get("root_cause_hypothesis") or "")[:1200],
+                "impact_hypothesis": str(item.get("impact_hypothesis") or "")[:1200],
+                "evidence_needed": [
+                    str(value)[:500] for value in item.get("evidence_needed", [])
+                    if str(value).strip()
+                ][:12],
+                "first_seen": str(previous.get("first_seen") or now),
+                "last_seen": now,
+                "seen_count": int(previous.get("seen_count", 0) or 0) + 1,
+                "proof_status": "NOT_PROVEN",
+                "source": "AI_HYPOTHESIS_ONLY",
+            }
+            ledger[fingerprint] = row
+            stored += 1
+        if stored:
+            self.save()
+        return stored
+
+    def ai_hypotheses_for(self, program: str) -> list[dict]:
+        handle = str(program or "").strip()
+        rows = [
+            dict(row) for row in self.state.setdefault("ai_hypotheses", {}).values()
+            if isinstance(row, dict) and str(row.get("program") or "") == handle
+        ]
+        rank = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unrated": 0}
+        rows.sort(key=lambda row: (
+            -rank.get(str(row.get("severity") or "unrated"), 0),
+            -int(row.get("seen_count", 1) or 1),
+            str(row.get("endpoint") or ""),
+            str(row.get("class") or ""),
+        ))
+        return rows
+
+    def ai_hypothesis_tasks(self, program: str) -> list[dict]:
+        """Return unproven hypotheses in chain-planner input form; scope is rechecked before use."""
+        rows = []
+        for item in self.ai_hypotheses_for(program):
+            rows.append({
+                "id": "ai-hypothesis:" + str(item.get("fingerprint") or "")[:20],
+                "program": str(item.get("program") or ""),
+                "endpoint": str(item.get("endpoint") or ""),
+                "scope_reference": str(item.get("scope_reference") or ""),
+                "class": str(item.get("class") or ""),
+                "severity": str(item.get("severity") or "unrated"),
+                "parameter": str(item.get("parameter") or ""),
+                "query_parameter_names": list(item.get("query_parameter_names") or []),
+                "priority": str(item.get("priority") or "P2"),
+                "confidence": str(item.get("confidence") or "low"),
+                "source": "AI_HYPOTHESIS_ONLY",
+                "proof_status": "NOT_PROVEN",
+            })
+        return rows
+
     def record_lead(self, lead: dict) -> dict:
         """Retain a credible, unproven signal for cross-run investigation and chaining.
 
