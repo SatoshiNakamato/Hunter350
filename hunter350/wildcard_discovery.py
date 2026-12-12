@@ -97,6 +97,7 @@ def discover_wildcard_hosts(
                     "status": "WAITING_RETRY", "hosts": [], "after": after,
                     "page_complete": state.get("page_complete") is True,
                     "rate_limited": False, "retry_after_seconds": remaining,
+                    "retry_after_until": retry_at.astimezone(timezone.utc).isoformat(),
                     "source": "SSLMATE_CERTSPOTTER_CT",
                 }
         except (TypeError, ValueError, OverflowError):
