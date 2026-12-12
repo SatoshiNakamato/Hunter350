@@ -82,10 +82,10 @@ class GranularRateLimitTests(unittest.TestCase):
         from hunter350 import worker
         with tempfile.TemporaryDirectory() as directory:
             heartbeat = Path(directory) / "worker.heartbeat"
-            with patch.dict(os.environ, {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \\
-                 patch.object(worker, "_startup_ai_healthcheck"), \\
-                 patch.object(worker, "_startup_vault_healthcheck"), \\
-                 patch.object(worker, "_startup_browser_healthcheck"), \\
+            with patch.dict(os.environ, {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
+                 patch.object(worker, "_startup_ai_healthcheck"), \
+                 patch.object(worker, "_startup_vault_healthcheck"), \
+                 patch.object(worker, "_startup_browser_healthcheck"), \
                  patch.object(worker, "_startup_notification_healthcheck"):
                 self.assertEqual(worker.run_worker(max_cycles=1, hunt_fn=lambda: 0), 0)
             self.assertTrue(heartbeat.exists())
