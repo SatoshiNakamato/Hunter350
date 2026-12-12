@@ -78,12 +78,13 @@ class AccountVaultTests(unittest.TestCase):
             vault = AccountVault(path=path, key=key)
             vault.put("sample-program", "A", {"status": "CREATED", "access_token": "vault-token-a"})
             vault.put("sample-program", "B", {"status": "CREATED", "access_token": "vault-token-b"})
+            names = account_access.credential_env_names("sample-program")
             env = {
                 "HUNTER350_ACCOUNT_VAULT_KEY": key,
                 "HUNTER350_ACCOUNT_VAULT_PATH": path,
-                "H350_ACCT_SAMPLE_PROGRAM_RESOURCE_ID": "synthetic-object-1",
-                "H350_ACCT_SAMPLE_PROGRAM_MARKER": "marker-123456",
-                "H350_ACCT_SAMPLE_PROGRAM_TARGET_TEMPLATE": "https://app.example/api/items/{{resource_id_b}}",
+                names["resource_id"]: "synthetic-object-1",
+                names["marker"]: "marker-123456",
+                names["target_template"]: "https://app.example/api/items/{{resource_id_b}}",
             }
             endpoint = {"url": "https://app.example/api/items/{id}", "scope_reference": "scope-1"}
             program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
