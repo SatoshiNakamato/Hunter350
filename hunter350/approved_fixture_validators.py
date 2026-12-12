@@ -54,6 +54,7 @@ SUPPORTED_FIXTURES = {
     "websocket": ("websocket_owned_account_boundary", "Message authorization boundary using researcher-owned accounts and no third-party messages."),
     "csrf": ("csrf_owned_session_fixture", "Cross-origin request behavior confined to a researcher-owned disposable fixture session."),
     "http_host_header": ("host_header_owned_sink", "Host-input flow to a researcher-owned sink or mailbox; no real-user action."),
+    "clickjacking": ("clickjacking_framing_fixture", "Framing policy and harmless synthetic sensitive-action context; no real action is triggered."),
 }
 
 
