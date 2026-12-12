@@ -921,13 +921,19 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         memory.record_application_context(handle, chain_component_results)
     # Preserve independent component proof hashes so a chain whose
     # components were validated on different scope pages can still be correlated.
-    memory.record_component_proofs(handle, combined_live_results)
+    memory.record_component_proofs(handle, chain_execution.get("results", []))
     persisted_component_proofs = memory.component_proofs_for(handle)
     edge_cursor = memory.work_cursor_for(handle, "chain_edge_fixtures")
     if memory.program_rate_limited(handle):
         chain_edge_fixture_validation = {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
             "results": [], "coverage_complete": False, "cycle_complete": False,
+        }
+    elif chain_execution.get("cycle_complete") is not True:
+        chain_edge_fixture_validation = {
+            "status": "WAITING_FOR_FULL_COMPONENT_REVALIDATION_CYCLE",
+            "checks_run": 0, "results": [], "coverage_complete": False,
+            "cycle_complete": False,
         }
     else:
         chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
