@@ -19,5 +19,12 @@ jobs:
           python-version: "3.12"
       - name: Compile production Python modules (syntax only)
         run: |
-          python -m compileall -q hunter350 tests
+          python -m compileall -q hunter350 fixture_service tests
+          python - <<'PY'
+          from fixture_service.server import CLASS_PROFILES, _synthetic_proof
+          for kind in CLASS_PROFILES:
+              _synthetic_proof(kind, "ci-fixture", "ci-correlation", "ci-scope-reference")
+          print(f"Validated {len(CLASS_PROFILES)} synthetic fixture proof contracts.")
+          PY
+          docker build -f fixture_service/Dockerfile -t hunter350-fixture-conformance:ci .
           python -m unittest discover -s tests -v
