@@ -71,10 +71,11 @@ class WildcardDiscoveryTests(unittest.TestCase):
     def test_supports_optional_bearer_api_key_without_persisting_it(self):
         opener = Mock()
         opener.open.return_value = FakeResponse([])
-        with patch("hunter350.wildcard_discovery.safe_https_opener", return_value=opener):
+        with patch("hunter350.wildcard_discovery.safe_https_opener", return_value=opener) as safe_opener:
             result = discover_wildcard_hosts("*.example.com", api_key="test-secret")
         request = opener.open.call_args.args[0]
         self.assertEqual(request.get_header("Authorization"), "Bearer test-secret")
+        self.assertEqual(type(safe_opener.call_args.args[1]).__name__, "_NoRedirect")
         self.assertNotIn("test-secret", json.dumps(result))
 
     def test_429_keeps_cursor_and_honors_retry_after(self):
