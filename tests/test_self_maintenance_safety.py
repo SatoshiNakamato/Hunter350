@@ -47,6 +47,34 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
             self_maintenance._run(["gh", "pr", "create"], use_github_token=True)
         self.assertEqual(run.call_args.kwargs["env"].get("GH_TOKEN"), "publish-token")
 
+    def test_validation_snapshot_rejects_post_test_source_mutation(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "hunter350" / "candidate.py"
+            target.parent.mkdir()
+            target.write_text("SAFE = True\n", encoding="utf-8")
+            with patch.object(self_maintenance, "ROOT", root):
+                snapshot = self_maintenance._snapshot_changed_files(["hunter350/candidate.py"])
+                target.write_text("UNVALIDATED = True\n", encoding="utf-8")
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance._assert_snapshot_unchanged(snapshot)
+
+    def test_validation_snapshot_accepts_unchanged_files(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            target = root / "tests" / "test_candidate.py"
+            target.parent.mkdir()
+            target.write_text("def test_ok(): pass\n", encoding="utf-8")
+            with patch.object(self_maintenance, "ROOT", root):
+                snapshot = self_maintenance._snapshot_changed_files(["tests/test_candidate.py"])
+                self_maintenance._assert_snapshot_unchanged(snapshot)
+
     def test_gemini_maintenance_key_is_sent_in_header_not_url_and_redirects_are_blocked(self):
         from email.message import Message
         import json
