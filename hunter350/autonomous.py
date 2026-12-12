@@ -63,29 +63,60 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
 
 def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory: dict,
                                   *, phase: str, max_checks: int, delay: float) -> dict:
-    """Run one bounded validator page and persist its exact continuation position."""
+    """Resume live validation while isolating server backoffs to the affected origin/asset."""
     handle = str(program.get("handle") or "")
-    if memory.work_rate_limited(handle, phase):
+    filtered = {**inventory, "observations": []}
+    blocked_assets = 0
+    for observation in inventory.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        scope_ref = str(observation.get("scope_reference") or "")
+        manifest = observation.get("surface_manifest") or {}
+        endpoints = []
+        for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict):
+                continue
+            url = str(endpoint.get("url") or "")
+            if memory.work_rate_limited(handle, phase, asset=url, scope_reference=scope_ref):
+                blocked_assets += 1
+                continue
+            endpoints.append(endpoint)
+        if endpoints:
+            filtered["observations"].append({
+                **observation, "surface_manifest": {**manifest, "endpoints": endpoints},
+            })
+        elif not manifest.get("endpoints"):
+            filtered["observations"].append(observation)
+    if not filtered["observations"]:
         return {
-            "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
-            "results": [], "coverage_complete": False, "cycle_complete": False,
-            "candidate_endpoints": 0, "processed_endpoints": 0,
+            "status": "DEFERRED_AFFECTED_ASSETS_RATE_LIMITED" if blocked_assets else "NO_ELIGIBLE_ENDPOINTS",
+            "checks_run": 0, "results": [], "coverage_complete": not bool(blocked_assets),
+            "cycle_complete": not bool(blocked_assets), "candidate_endpoints": blocked_assets,
+            "processed_endpoints": 0, "rate_limited_assets": blocked_assets,
         }
     cursor = memory.work_cursor_for(handle, phase)
     outcome = run_autonomous_live_checks(
-        program, inventory, max_checks=max_checks, delay=delay,
+        program, filtered, max_checks=max_checks, delay=delay,
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        rate_status = next((
-            row.get("http_status") for row in outcome.get("results", [])
+        rate_row = next((
+            row for row in outcome.get("results", [])
             if isinstance(row, dict) and row.get("status") == "RATE_LIMITED_STOP"
-        ), 429)
-        memory.set_work_rate_limit(
-            handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
-            "HTTP_" + str(rate_status),
-        )
+        ), {})
+        rate_status = rate_row.get("http_status", 429)
+        rate_url = str(rate_row.get("url") or rate_row.get("target_url") or "")
+        scope_ref = str(rate_row.get("scope_reference") or "")
+        retry_after = int(outcome.get("retry_after_seconds", 60) or 60)
+        if rate_url:
+            memory.set_work_rate_limit(
+                handle, phase, retry_after, "HTTP_" + str(rate_status),
+                asset=rate_url, scope_reference=scope_ref,
+            )
+        else:
+            # Missing endpoint attribution: conservatively pause only this phase.
+            memory.set_work_rate_limit(handle, phase, retry_after, "HTTP_" + str(rate_status))
     digest = str(outcome.get("inventory_digest") or "")
     if digest:
         memory.set_work_cursor(
@@ -232,39 +263,30 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "previous_phase": previous_phase,
             "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY" if previous_phase and previous_phase != "PROGRAM_COMPLETED" else "NEW_INVESTIGATION",
         })
-        rate_limit = memory.program_rate_limit_info(handle)
-        if rate_limit.get("rate_limited") is True:
-            memory.record_program(selected, "DEFERRED_SERVER_RATE_LIMIT", 0)
-            memory.record_checkpoint(handle, "PROGRAM_DEFERRED_RATE_LIMIT", {
-                "reason": rate_limit.get("reason") or "HTTP_RATE_LIMIT",
-                "retry_after_seconds": rate_limit.get("retry_after_seconds", 0),
-                "target_requests": 0,
-            })
-            print(
-                f"Deferred @{handle}: server backoff active for "
-                f"{rate_limit.get('retry_after_seconds', 0)}s; no target or fixture requests sent.",
-                flush=True,
-            )
-            return {
-                "status": "DEFERRED_SERVER_RATE_LIMIT",
-                "coverage_status": "IN_SCOPE_COVERAGE_INCOMPLETE",
-                "research_disposition": "RESEARCH_INCOMPLETE_NO_CONCLUSION",
-                "target_requests": 0,
-            }
         asset_cursor = memory.scope_cursor_for(handle)
-        scan_result = scan_program(
-            selected,
-            max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 100),
-            delay=delay,
-            asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
-            asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
-            surface_cursors=memory.surface_cursors_for(handle),
-            wildcard_cursors=memory.wildcard_cursors_for(handle),
-            wildcard_inventory=memory.wildcard_inventory_for(handle),
-        )
+        if memory.work_rate_limited(handle, "surface_discovery"):
+            scan_result = {
+                "status": "SURFACE_DISCOVERY_DEFERRED_SERVER_RATE_LIMIT",
+                "scanned": [], "observations": [],
+                "scope_coverage": {"coverage_complete": False, "cycle_complete": False,
+                                   "wildcard_discovery_complete": False},
+                "rate_limited": True,
+            }
+        else:
+            scan_result = scan_program(
+                selected,
+                max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 100),
+                delay=delay,
+                asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
+                asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
+                surface_cursors=memory.surface_cursors_for(handle),
+                wildcard_cursors=memory.wildcard_cursors_for(handle),
+                wildcard_inventory=memory.wildcard_inventory_for(handle),
+            )
         if scan_result.get("rate_limited") is True:
-            memory.set_program_rate_limit(
-                handle, int(scan_result.get("retry_after_seconds", 60) or 60),
+            memory.set_work_rate_limit(
+                handle, "surface_discovery",
+                int(scan_result.get("retry_after_seconds", 60) or 60),
                 "HTTP_SURFACE_RATE_LIMIT",
             )
         coverage = scan_result.get("scope_coverage") or {}
