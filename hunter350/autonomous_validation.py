@@ -653,7 +653,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
-        "class_coverage": coverage_catalog(),
+        "class_coverage": coverage_catalog(str(program.get("handle") or "")),
         "limitations": {
             "injection": "Current live SQL syntax observation is a lead only; report-grade injection proof is not implemented.",
             "dom_xss": "Reflected XSS execution is checked by a separate isolated browser canary; DOM-XSS source-to-sink proof still requires an owned browser fixture.",
