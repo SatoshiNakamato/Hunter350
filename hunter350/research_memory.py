@@ -74,6 +74,9 @@ class ResearchMemory:
         state.setdefault("application_context", {})
         if not isinstance(state["application_context"], dict):
             raise MemoryError("Research application context is invalid; refusing to overwrite it.")
+        state.setdefault("account_requests", {})
+        if not isinstance(state["account_requests"], dict):
+            raise MemoryError("Account request ledger is invalid; refusing to overwrite it.")
         return state
 
     def storage_status(self) -> dict:
@@ -448,6 +451,35 @@ class ResearchMemory:
             self.state["scope_cursors"] = dict(ordered[:MAX_PROGRAMS])
         self.save()
         return dict(row)
+
+    def account_setup_request_due(self, program: str, *, cooldown_hours: int = 24) -> bool:
+        """Rate-limit account setup alerts; the ledger stores metadata only."""
+        row = self.state.setdefault("account_requests", {}).get(str(program or ""), {})
+        if not isinstance(row, dict):
+            return True
+        try:
+            last = float(row.get("last_notified_epoch", 0))
+        except (TypeError, ValueError):
+            return True
+        return (datetime.now(timezone.utc).timestamp() - last) >= max(1, cooldown_hours) * 3600
+
+    def record_account_setup_request(self, request: dict) -> None:
+        """Persist non-secret request metadata; credential values are never accepted."""
+        handle = str(request.get("program") or "").strip()
+        if not handle:
+            raise MemoryError("Account setup request requires a program handle.")
+        names = request.get("secret_names") if isinstance(request.get("secret_names"), dict) else {}
+        safe = {
+            "program": handle[:120],
+            "origins": [str(x).lower()[:180] for x in request.get("origins", [])[:10]],
+            "classes": [str(x).lower()[:80] for x in request.get("classes", [])[:20]],
+            "secret_names": [str(x)[:100] for x in names.values()],
+            "signup_permission": str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR")[:80],
+            "last_notified_epoch": datetime.now(timezone.utc).timestamp(),
+            "updated_at": _now(),
+        }
+        self.state.setdefault("account_requests", {})[handle] = safe
+        self.save()
 
     def rank_programs(self, programs: list[dict]) -> list[dict]:
         """Fair scheduling independent of bounty size; resume oldest/new programs first."""
