@@ -665,7 +665,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
         approved_fixture_validation = _run_resumable_fixture_validators(
-            memory, selected, list(tasks) + list(adaptive_tasks),
+            memory, selected,
+            list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks),
             limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
         )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
