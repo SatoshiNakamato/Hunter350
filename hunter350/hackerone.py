@@ -147,7 +147,7 @@ def format_digest(programs: list[dict]) -> str:
         "HUNTER-350 — HACKERONE PROGRAM DISCOVERY",
         "",
         f"API-visible HackerOne programs found: {len(programs)}",
-        "Program list is alphabetical; automated program selection is random and independent of bounty size.",
+        "Inventory includes public/private records returned to this API account, including closed and non-bounty programs.",
         "A missing minimum means NOT DISCLOSED, not zero.",
         "",
         "DISCOVERY ONLY: no target was scanned, no account was accessed, and no report was submitted.",
@@ -167,7 +167,7 @@ def format_digest(programs: list[dict]) -> str:
             "",
         ])
     if not programs:
-        lines.append("No programs matched the API's public, open-submission, bounty filters.")
+        lines.append("The HackerOne API returned no visible program records.")
     lines.append("Reminder: low bounty thresholds do not mean a program is easy or that any issue will qualify.")
     return "\n".join(lines)
 
