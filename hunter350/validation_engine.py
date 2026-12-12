@@ -200,6 +200,8 @@ def validate_task_binding(task: dict, program: dict, raw_scopes: list[dict]) -> 
         return False
     if str(task.get("program") or "") != str(program.get("handle") or ""):
         return False
+    if program.get("research_eligible") is False:
+        return False
     if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
         return False
     target = str(task.get("endpoint") or "")
