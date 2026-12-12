@@ -343,6 +343,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                       sorted(row.get("query_parameter_names", []))] for row in fetchers],
         "redirectors": [[row["url"], row["scope_reference"], row["parameter"]]
                         for row in redirectors],
+        "callback_config_digest": hashlib.sha256((callback + "|" + verifier).encode()).hexdigest(),
     }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
