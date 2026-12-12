@@ -65,7 +65,7 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
                                   *, phase: str, max_checks: int, delay: float) -> dict:
     """Run one bounded validator page and persist its exact continuation position."""
     handle = str(program.get("handle") or "")
-    if memory.program_rate_limited(handle):
+    if memory.work_rate_limited(handle, phase):
         return {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
             "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -82,8 +82,8 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             row.get("http_status") for row in outcome.get("results", [])
             if isinstance(row, dict) and row.get("status") == "RATE_LIMITED_STOP"
         ), 429)
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_" + str(rate_status),
         )
     digest = str(outcome.get("inventory_digest") or "")
@@ -102,7 +102,7 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
                                   *, max_checks: int, delay: float) -> dict:
     """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""
     handle = str(program.get("handle") or "")
-    if memory.program_rate_limited(handle):
+    if memory.work_rate_limited(handle, "ssrf_chain"):
         return {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
             "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -127,8 +127,8 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     if outcome.get("rate_limited") is True:
-        memory.set_program_rate_limit(
-            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+        memory.set_work_rate_limit(
+            handle, "ssrf_chain", int(outcome.get("retry_after_seconds", 60) or 60),
             "HTTP_SSRF_RATE_LIMIT",
         )
     digest = str(outcome.get("inventory_digest") or "")
