@@ -146,7 +146,7 @@ def format_digest(programs: list[dict]) -> str:
     lines = [
         "HUNTER-350 — HACKERONE PROGRAM DISCOVERY",
         "",
-        f"Public open-submission bounty programs found: {len(programs)}",
+        f"API-visible HackerOne programs found: {len(programs)}",
         "Program list is alphabetical; automated program selection is random and independent of bounty size.",
         "A missing minimum means NOT DISCLOSED, not zero.",
         "",
@@ -180,12 +180,18 @@ def fetch_structured_scopes(handle: str, max_pages: int | None = None) -> list[d
         max_pages = max(1, int(max_pages))
     assets = []
     page = 1
+    seen_page_signatures = set()
     while max_pages is None or page <= max_pages:
         query = urlencode({"page[number]": page, "page[size]": 100})
         payload = _get_json(f"https://api.hackerone.com/v1/hackers/programs/{handle}/structured_scopes?{query}")
         rows = payload.get("data", [])
         if not isinstance(rows, list):
             raise HackerOneError(f"Unexpected structured scope response for {handle}.")
+        signature = tuple(str(row.get("id") or "") for row in rows if isinstance(row, dict))
+        if signature and signature in seen_page_signatures:
+            raise HackerOneError(f"Structured scope pagination repeated a page for {handle}.")
+        if signature:
+            seen_page_signatures.add(signature)
         assets.extend(row for row in rows if isinstance(row, dict))
         links = payload.get("links") or {}
         if not rows or (not links.get("next") and len(rows) < 100):
