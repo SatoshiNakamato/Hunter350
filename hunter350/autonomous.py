@@ -40,6 +40,27 @@ def _bounded_float(name: str, default: float, low: float, high: float) -> float:
     return max(low, min(value, high))
 
 
+def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory: dict,
+                                  *, phase: str, max_checks: int, delay: float) -> dict:
+    """Run one bounded validator page and persist its exact continuation position."""
+    handle = str(program.get("handle") or "")
+    cursor = memory.work_cursor_for(handle, phase)
+    outcome = run_autonomous_live_checks(
+        program, inventory, max_checks=max_checks, delay=delay,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, phase, digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_endpoints", 0) or 0),
+            cycle_complete=outcome.get("cycle_complete") is True,
+        )
+    return outcome
+
+
 def _research_program(memory: ResearchMemory, selected: dict, sequence_number: int,
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
@@ -78,14 +99,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
         )
         coverage = scan_result.get("scope_coverage") or {}
-        if coverage.get("scope_digest"):
-            memory.set_scope_cursor(
-                handle,
-                str(coverage["scope_digest"]),
-                int(coverage.get("next_offset", 0) or 0),
-                int(coverage.get("total_eligible_targets", 0) or 0),
-                cycle_complete=coverage.get("cycle_complete") is True,
-            )
         print(
             f"Scope pagination @{handle}: page={coverage.get('page_start', 0)}:"
             f"{coverage.get('page_end_exclusive', 0)}/"
@@ -188,13 +201,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
                                "coverage_complete": True}
         if followup_inventory.get("observations"):
-            followup_validation = run_autonomous_live_checks(
-                selected, followup_inventory,
+            followup_validation = _run_resumable_live_checks(
+                memory, selected, followup_inventory, phase="followup_validation",
                 max_checks=_bounded_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 30, 1, 100),
                 delay=delay,
             )
-        live_validation = run_autonomous_live_checks(
-            selected, scan_result,
+        live_validation = _run_resumable_live_checks(
+            memory, selected, scan_result, phase="live_validation",
             max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
             delay=delay,
         )
@@ -376,10 +389,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         "surface_manifest": {**manifest, "endpoints": filtered},
                     })
             if adaptive_observations:
-                adaptive_validation = run_autonomous_live_checks(
-                    selected,
+                adaptive_validation = _run_resumable_live_checks(
+                    memory, selected,
                     {"status": "ADAPTIVE_UNCHECKED_ENDPOINT_PASS", "scanned": [],
                      "observations": adaptive_observations},
+                    phase="adaptive_validation",
                     max_checks=min(
                         _bounded_int("HUNTER350_MAX_ADAPTIVE_CHECKS", 20, 1, 40),
                         max(1, len(adaptive_urls)),
@@ -599,6 +613,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else ("NO_REPORTABLE_FINDING" if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
               else "RESEARCH_INCOMPLETE_NO_CONCLUSION")
     )
+    # Do not advance to the next scope page while any work from this page remains.
+    # An incomplete page is replayed with its phase-specific cursors until complete.
+    if coverage.get("scope_digest"):
+        page_done = coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
+        memory.set_scope_cursor(
+            handle,
+            str(coverage["scope_digest"]),
+            int(coverage.get("next_offset", 0) if page_done else coverage.get("page_start", 0)),
+            int(coverage.get("total_eligible_targets", 0) or 0),
+            cycle_complete=bool(page_done and coverage.get("cycle_complete") is True),
+        )
     memory.record_program(
         selected, research_disposition, len(scan_result.get("scanned", []))
     )
