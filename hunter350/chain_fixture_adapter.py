@@ -17,7 +17,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from .approved_fixture_validators import ACK_VALUE, _current_asset, _fixture_map
+from .approved_fixture_validators import (ACK_VALUE, _current_asset, _fixture_map,
+                                           _fixture_endpoint, _valid_service_base)
 from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -35,6 +36,16 @@ class _NoRedirect(HTTPRedirectHandler):
 
 def chain_fixture_readiness() -> dict:
     mapping = _fixture_map()
+    service_url = str(mapping.get("service_url") or "").strip()
+    ack_ok = __import__("os").getenv("HUNTER350_APPROVED_FIXTURE_ACK", "") == ACK_VALUE
+    if service_url:
+        valid = _valid_service_base(service_url)
+        return {"adapter": ADAPTER_ID, "ready": bool(valid and ack_ok),
+                "status": ("AUTO_CHAIN_EDGE_FIXTURE_SERVICE_READY" if valid and ack_ok
+                           else "FIXTURE_SERVICE_ORIGIN_INVALID" if not valid
+                           else "EXPLICIT_OWNERSHIP_ACK_REQUIRED"),
+                "auto_configured": True, "configured_edges": "dynamic",
+                "blocked_rows": [] if valid and ack_ok else ["SERVICE_OR_ACK_NOT_READY"]}
     rows = mapping.get("chain_edges", [])
     ready, blocked = [], []
     if not isinstance(rows, list):
@@ -55,12 +66,12 @@ def chain_fixture_readiness() -> dict:
         else:
             ready.append({"from_class": str(row["from_class"]).lower(),
                           "to_class": str(row["to_class"]).lower()})
-    return {"adapter": ADAPTER_ID, "ready": bool(ready)
-            and __import__("os").getenv("HUNTER350_APPROVED_FIXTURE_ACK", "") == ACK_VALUE,
-            "status": "APPROVED_CHAIN_EDGE_FIXTURES_CONFIGURED" if ready else
-                      "APPROVED_CHAIN_EDGE_FIXTURES_MISSING",
-            "configured_edges": len(ready), "blocked_rows": blocked}
-
+    return {"adapter": ADAPTER_ID, "ready": bool(ready) and ack_ok,
+            "status": "APPROVED_CHAIN_EDGE_FIXTURES_CONFIGURED" if ready and ack_ok else
+                      "APPROVED_CHAIN_EDGE_FIXTURES_MISSING" if not ready else
+                      "EXPLICIT_OWNERSHIP_ACK_REQUIRED",
+            "configured_edges": len(ready), "blocked_rows": blocked,
+            "auto_configured": False}
 
 def _public_host(host: str) -> bool:
     try:
@@ -99,7 +110,9 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     if not readiness["ready"]:
         return {"status": readiness["status"], "checks_run": 0, "results": [],
                 "readiness": readiness}
-    mapping = _fixture_map().get("chain_edges", [])
+    fixture_config = _fixture_map()
+    mapping = fixture_config.get("chain_edges", [])
+    service_url = str(fixture_config.get("service_url") or "").strip()
     proofs = _component_proofs(component_results)
     if not proofs:
         return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS", "checks_run": 0, "results": [],
@@ -128,7 +141,15 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                      str(target.get("scope_reference") or ""))
                 if a not in proofs or b not in proofs:
                     continue
-                for fixture in mapping[:MAX_EDGE_CHECKS]:
+                if service_url:
+                    fixture_rows = [{
+                        "url": _fixture_endpoint(service_url, "/hunter350/chain-edge"),
+                        "fixture_id": "hunter350-edge-" + a[1] + "-" + b[1] + "-v1",
+                        "from_class": a[1], "to_class": b[1],
+                    }]
+                else:
+                    fixture_rows = mapping[:MAX_EDGE_CHECKS]
+                for fixture in fixture_rows:
                     if not isinstance(fixture, dict):
                         continue
                     if (str(fixture.get("from_class") or "").lower() != a[1]
