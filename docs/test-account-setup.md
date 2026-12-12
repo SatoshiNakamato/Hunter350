@@ -47,6 +47,13 @@ or `/data/research.json`. Restart/redeploy the worker after adding bootstrap sec
 vault key stable across deployments and never delete the persistent `/data`
 volume; losing the key or volume makes the stored credentials unrecoverable.
 
+At every worker start, Hunter350 prints a non-secret vault health line. It
+reports whether the Fernet key is structurally valid, whether the persistent
+volume is mounted, whether the vault file exists and decrypts, and whether its
+permissions are restricted. A new vault is reported as READY_FOR_FIRST_IMPORT;
+an existing vault is reported as READY. The log never prints the key or account
+tokens.
+
 These program-specific variables are separate from the existing global
 `H350_ACCOUNT_A_TOKEN`, `H350_ACCOUNT_B_TOKEN`, and `H350_OWNER_TOKEN`
 used by the researcher-owned fixture workflow.
