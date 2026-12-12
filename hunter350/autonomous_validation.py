@@ -94,7 +94,8 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
                               "Cache-Control", "Vary", "Age", "X-Cache", "X-Cache-Hits",
                               "X-Frame-Options", "Content-Security-Policy",
                               "Strict-Transport-Security", "Server", "X-Powered-By", "X-Generator", "Via", "Content-Type", "Access-Control-Allow-Origin",
-                              "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods")
+                              "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods",
+                              "Retry-After")
                     if response_headers.get(k)},
         "has_set_cookie": bool(response_headers.get("Set-Cookie")),
         "body": payload.decode("utf-8", errors="replace"),
@@ -610,7 +611,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "REFLECTED_INPUT_CANARY", "parameter": param,
-                "http_status": observed.get("status"), "marker_reflected": reflected,
+                "http_status": observed.get("status"), "response_truncated": observed.get("body_truncated") is True,
+                    "marker_reflected": reflected,
                 "body_sha256": __import__("hashlib").sha256(body.encode()).hexdigest(),
                 "status": "REFLECTION_ONLY" if reflected else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN",
@@ -639,7 +641,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 results.append({
                     "url": url, "scope_reference": endpoint["scope_reference"],
                     "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
-                    "http_status": observed.get("status"), "database_error_signal": signal,
+                    "http_status": observed.get("status"), "response_truncated": observed.get("body_truncated") is True,
+                    "database_error_signal": signal,
                     "status": "ERROR_SIGNAL_ONLY" if signal else "NOT_OBSERVED",
                     "proof_status": "NOT_PROVEN", "data_extracted": False,
                     "note": "Single quote canary only; no boolean/time-based extraction or mutation.",
@@ -664,6 +667,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "url": url, "scope_reference": endpoint["scope_reference"],
                     "check": "TEMPLATE_EXPRESSION_CANARY", "parameter": param,
                     "http_status": observed.get("status"),
+                    "response_truncated": observed.get("body_truncated") is True,
                     "arithmetic_result_observed": evaluated,
                     "status": "EVALUATION_SIGNAL_ONLY" if evaluated else "NOT_OBSERVED",
                     "proof_status": "NOT_PROVEN",
@@ -713,7 +717,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "OPEN_REDIRECT_CANARY", "parameter": param,
-                "http_status": observed.get("status"), "external_location": external,
+                "http_status": observed.get("status"),
+                "response_truncated": observed.get("body_truncated") is True,
+                "external_location": external,
                 "redirector_destination_owned": owned_destination,
                 "status": ("REDIRECT_SIGNAL_OWNED_CALLBACK" if owned_destination
                            else ("REDIRECT_SIGNAL" if external else "NOT_OBSERVED")),
@@ -741,6 +747,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "GRAPHQL_TYPENAME_READ_ONLY", "http_status": observed.get("status"),
+                "response_truncated": observed.get("body_truncated") is True,
                 "typename_returned": bool(typename), "status": "READ_ONLY_QUERY_RESPONDED" if typename else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN", "mutation_sent": False, "introspection_sent": False,
             })
@@ -788,7 +795,15 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
-    coverage_complete = cycle_complete and not request_budget_exhausted and not scope_or_budget_skips
+    response_incomplete = any(
+        row.get("response_truncated") is True
+        or ("http_status" in row and row.get("http_status") is None)
+        for row in results if isinstance(row, dict)
+    )
+    coverage_complete = (
+        cycle_complete and not request_budget_exhausted
+        and not scope_or_budget_skips and not response_incomplete
+    )
     if deferred_endpoint_count:
         results.append({
             "check": "VALIDATION_CONTINUATION_REQUIRED",
@@ -817,6 +832,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "cycle_complete": cycle_complete,
         "request_budget": request_limit,
         "request_budget_exhausted": request_budget_exhausted,
+        "response_incomplete": response_incomplete,
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
