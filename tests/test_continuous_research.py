@@ -332,6 +332,34 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(context[0]["host"], "identity.vendor.example")
             self.assertFalse(context[0]["interaction_allowed"])
 
+
+    def test_chain_component_revalidation_removes_stale_proof_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            wrapper = {
+                "endpoint": "https://app.example/api/users",
+                "scope_reference": "scope-a", "class": "authorization",
+                "results": [{
+                    "url": "https://app.example/api/users",
+                    "class": "authorization",
+                    "proof_status": "EVIDENCE_CAPTURED",
+                    "evidence_package": {
+                        "validator": "owned_synthetic_authorization",
+                        "scope_reference": "scope-a",
+                        "target": "https://app.example/api/users",
+                        "evidence_artifact": "artifact-ref",
+                    },
+                }],
+            }
+            memory.record_component_proofs("sample-program", [wrapper])
+            self.assertEqual(len(memory.component_proofs_for("sample-program")), 1)
+            memory.record_component_proofs("sample-program", [{
+                "endpoint": "https://app.example/api/users",
+                "scope_reference": "scope-a", "class": "authorization",
+                "results": [], "status": "COMPONENT_REVALIDATION_INCOMPLETE",
+            }])
+            self.assertEqual(memory.component_proofs_for("sample-program"), [])
+
     def test_component_proof_persistence_stores_hash_not_artifact_reference(self):
         import hashlib
         with tempfile.TemporaryDirectory() as directory:
