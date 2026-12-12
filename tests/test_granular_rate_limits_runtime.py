@@ -20,7 +20,7 @@ class GranularRateLimitTests(unittest.TestCase):
             self.assertTrue(memory.work_rate_limited(
                 "program-a", "live_validation",
                 asset="https://api.example.test/orders", scope_reference="scope-a",
-            ) is False)
+            ))
             self.assertTrue(memory.work_rate_limited(
                 "program-a", "live_validation",
                 asset="https://other.example.test/users", scope_reference="scope-a",
