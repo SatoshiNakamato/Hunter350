@@ -69,6 +69,8 @@ class AccountAccessTests(unittest.TestCase):
             serialized = Path(path).read_text()
             self.assertNotIn("token-value", serialized)
             self.assertIn("H350_ACCT_SAMPLE_A_TOKEN", serialized)
+            restarted.complete_account_setup_request("sample-program")
+            self.assertTrue(ResearchMemory(path).account_setup_request_due("sample-program"))
 
 
 class PolicyGateTests(unittest.TestCase):
