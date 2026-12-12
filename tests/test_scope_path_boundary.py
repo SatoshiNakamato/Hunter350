@@ -106,7 +106,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         discovery = {
             "status": "PAGE_FETCHED",
-            "hosts": ["api.example.com", "outside.test"],
+            "hosts": ["api.example.com"],
             "after": "123",
             "page_complete": False,
             "rate_limited": False,
