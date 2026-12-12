@@ -85,6 +85,6 @@ def send_account_setup_request(request: dict) -> None:
     ]
     msg = EmailMessage()
     msg["Subject"] = f"[Hunter-350] Target test-account setup required — @{program}"[:180]
-    msg.set_content("\\n".join(lines))
+    msg.set_content("\n".join(lines))
     _send(msg)
     print("Researcher test-account setup request emailed; no credentials included.")
