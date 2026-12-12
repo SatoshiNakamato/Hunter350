@@ -17,6 +17,26 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["candidate_pages"], 0)
 
+    def test_browser_child_environment_excludes_worker_secrets(self):
+        import os
+        from hunter350.browser import _browser_process_env
+
+        with patch.dict(os.environ, {
+            "PATH": "/usr/bin", "LANG": "C.UTF-8",
+            "HACKERONE_API_TOKEN": "private-hackerone-token",
+            "HUNTER350_ACCOUNT_VAULT_KEY": "private-vault-key",
+            "LEBREL_API_KEY": "private-ai-key",
+            "SMTP_APP_PASSWORD": "private-smtp-password",
+            "HOME": "/root",
+        }, clear=True):
+            child = _browser_process_env()
+        self.assertEqual(child["PATH"], "/usr/bin")
+        self.assertEqual(child["HOME"], "/tmp")
+        self.assertNotIn("HACKERONE_API_TOKEN", child)
+        self.assertNotIn("HUNTER350_ACCOUNT_VAULT_KEY", child)
+        self.assertNotIn("LEBREL_API_KEY", child)
+        self.assertNotIn("SMTP_APP_PASSWORD", child)
+
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "allowed",
                    "research_eligible": True}
