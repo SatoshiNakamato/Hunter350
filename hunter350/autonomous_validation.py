@@ -13,6 +13,8 @@ import re
 import secrets
 import tempfile
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
@@ -103,6 +105,25 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
         "body_truncated": truncated,
         "redirects_followed": False,
     }
+
+
+def _retry_after_seconds(response: dict, default: int = 60) -> int:
+    status = response.get("status")
+    if status not in {429, 503}:
+        return 0
+    raw = str((response.get("headers") or {}).get("Retry-After") or "").strip()
+    try:
+        return max(1, min(int(raw), 86400))
+    except (TypeError, ValueError):
+        if raw:
+            try:
+                until = parsedate_to_datetime(raw)
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                return max(1, min(int((until - datetime.now(timezone.utc)).total_seconds()), 86400))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return max(1, min(int(default), 86400))
 
 
 def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
