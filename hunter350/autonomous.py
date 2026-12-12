@@ -410,19 +410,42 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                                           class_stats=memory.class_research_stats(handle),
                                           contextual_stats=memory.contextual_research_stats(handle))
         known_endpoints = {
-            str(endpoint.get("url") or "")
+            (str(endpoint.get("url") or ""), str(observation.get("scope_reference") or ""))
             for observation in research_inventory.get("observations", [])
+            if isinstance(observation, dict)
             for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", [])
             if isinstance(endpoint, dict)
         }
-        existing_task_keys = {(str(row.get("endpoint") or ""), str(row.get("class") or ""))
-                              for row in tasks if isinstance(row, dict)}
+        existing_task_keys = {
+            (str(row.get("endpoint") or ""), str(row.get("scope_reference") or ""),
+             str(row.get("class") or ""))
+            for row in tasks if isinstance(row, dict)
+        }
         from .adaptive_research import select_feedback_tasks
         adaptive_tasks = select_feedback_tasks(
             feedback_tasks, known_endpoints=known_endpoints,
             already_queued=existing_task_keys,
             limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
         )
+        for task in list(feedback_tasks) + list(adaptive_tasks):
+            if not isinstance(task, dict):
+                continue
+            key = (str(task.get("endpoint") or ""),
+                   str(task.get("scope_reference") or ""))
+            if key not in task_hints or task.get("class"):
+                task_hints.setdefault(key, set()).add(str(task.get("class") or "").lower())
+        for observation in scan_result.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            scope_ref = str(observation.get("scope_reference") or "")
+            manifest = observation.get("surface_manifest") or {}
+            for endpoint in manifest.get("endpoints", []):
+                if not isinstance(endpoint, dict):
+                    continue
+                key = (str(endpoint.get("url") or ""), scope_ref)
+                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints.update(task_hints.get(key, set()))
+                endpoint["class_hints"] = sorted(hints)
         initial_browser_evidence_count = len(browser_evidence_rows)
         # If adaptive reasoning identifies an XSS hypothesis on a route not yet
         # browser-tested, schedule one additional isolated browser proof pass.
