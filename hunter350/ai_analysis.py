@@ -514,9 +514,9 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                     start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Analyze every endpoint in bounded, resumable pages through the provider pool."""
     all_endpoints = _endpoint_rows(scan_result)
-    inventory_digest = hashlib.sha256(json.dumps([
-        [row["url"], row["scope_reference"]] for row in all_endpoints
-    ], separators=(",", ":")).encode()).hexdigest()
+    inventory_digest = hashlib.sha256(json.dumps(
+        all_endpoints, sort_keys=True, separators=(",", ":")
+    ).encode()).hexdigest()
     total_endpoints = len(all_endpoints)
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
