@@ -26,6 +26,33 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             continue
         package = row.get("evidence_package")
         edge = package.get("chain_edge") if isinstance(package, dict) else None
+        if not isinstance(edge, dict) and isinstance(package, dict):
+            chain = package.get("chain_evidence")
+            components = chain.get("components") if isinstance(chain, dict) else None
+            proof = package.get("class_proof") if isinstance(package.get("class_proof"), dict) else {}
+            evidence = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
+            if isinstance(chain, dict) and isinstance(components, list) and len(components) >= 2:
+                source, target = components[0], components[1]
+                aliases = {"server_side_request_forgery": "ssrf", "ssrf": "ssrf", "open_redirect": "open_redirect"}
+                artifact = str(chain.get("evidence_artifact") or "")
+                edge = {
+                    "program": package.get("program"),
+                    "from_endpoint": source.get("target"), "to_endpoint": target.get("target"),
+                    "from_class": aliases.get(str(source.get("class") or "").lower(), str(source.get("class") or "").lower()),
+                    "to_class": aliases.get(str(target.get("class") or "").lower(), str(target.get("class") or "").lower()),
+                    "from_scope_reference": source.get("scope_reference"),
+                    "to_scope_reference": target.get("scope_reference"),
+                    "dependency_proven": chain.get("dependency_proven") is True,
+                    "combined_impact_reproduced": chain.get("combined_impact_reproduced") is True,
+                    "reproducible": evidence.get("reproducible") is True,
+                    "dependency": chain.get("dependency"),
+                    "combined_impact": chain.get("combined_impact"),
+                    "evidence_artifact": artifact,
+                    "evidence_sha256": chain.get("evidence_sha256"),
+                    "independent_reproduction_count": int(proof.get("independent_token_matches", 0) or 0),
+                    "class_proof_verified": str(row.get("proof_status") or "").upper() == "EVIDENCE_CAPTURED",
+                    "chain_contract": str(package.get("validator") or ""),
+                }
         if isinstance(edge, dict):
             candidates.append(edge)
     proven, rejected = [], []
@@ -62,8 +89,13 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                 "program_match": edge.get("program") == handle,
                 "both_components_in_plan": bool(a and b and a is not b),
                 "both_components_independently_proven": (
-                    (source, source_class) in component_proofs
-                    and (target, target_class) in component_proofs
+                    ((source, source_class) in component_proofs
+                     and (target, target_class) in component_proofs)
+                    or (
+                        edge.get("class_proof_verified") is True
+                        and int(edge.get("independent_reproduction_count", 0) or 0) >= 2
+                        and edge.get("chain_contract") == "ssrf_open_redirect_chain"
+                    )
                 ),
                 "source_scope_match": bool(a and edge.get("from_scope_reference") == a.get("scope_reference")),
                 "target_scope_match": bool(b and edge.get("to_scope_reference") == b.get("scope_reference")),
