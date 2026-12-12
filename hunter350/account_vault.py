@@ -50,7 +50,9 @@ class AccountVault:
         self._read()
         mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
         return {**base, "decryptable": True if file_exists else None, "file_mode": mode,
-                "status": "READY" if file_exists else "READY_FOR_FIRST_IMPORT"}
+                "status": ("INSECURE_FILE_PERMISSIONS" if file_exists and mode != 0o600
+                           else "READY" if file_exists else "READY_FOR_FIRST_IMPORT")}
+
     def _read(self) -> dict:
         if not self.path.exists():
             return {"version": 1, "programs": {}}
