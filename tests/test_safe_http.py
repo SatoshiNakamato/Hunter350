@@ -4,7 +4,7 @@ import unittest
 from urllib.error import URLError
 from unittest.mock import patch
 
-from hunter350.safe_http import resolve_public_https_target, safe_https_opener
+from hunter350.safe_http import (\n    _PinnedHTTPSConnection, resolve_public_https_target, safe_https_opener,\n)
 
 
 def _answer(ip):
@@ -49,6 +49,21 @@ class SafeHttpTests(unittest.TestCase):
         self.assertEqual(pinned._pinned_host, "target.example")
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
         self.assertEqual(proxy.proxies, {})
+
+    def test_connection_uses_the_pinned_ip_without_resolving_hostname_again(self):
+        context = unittest.mock.Mock()
+        connection = _PinnedHTTPSConnection(
+            "target.example", pinned_ip="93.184.216.34",
+            timeout=4, context=context,
+        )
+        raw_socket = unittest.mock.Mock()
+        wrapped_socket = unittest.mock.Mock()
+        context.wrap_socket.return_value = wrapped_socket
+        with patch("hunter350.safe_http.socket.create_connection", return_value=raw_socket) as connect:
+            connection.connect()
+        connect.assert_called_once_with(("93.184.216.34", 443), 4, None)
+        context.wrap_socket.assert_called_once_with(raw_socket, server_hostname="target.example")
+        self.assertIs(connection.sock, wrapped_socket)
 
 
 if __name__ == "__main__":
