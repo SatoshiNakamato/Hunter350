@@ -135,8 +135,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
     policy = automation_policy_status(str(program.get("policy") or ""))
-    if (program.get("research_eligible") is not True
-            or policy not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
+    # Browser rendering executes the target application's JavaScript and can
+    # generate same-origin requests. Scanner-only permission covers bounded
+    # HTTP reconnaissance, not an automated browser session.
+    if program.get("research_eligible") is not True or policy != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "pages_rendered": 0, "endpoints_discovered": 0}
 
     observations = scan_result.get("observations", [])
@@ -146,7 +148,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
         assets = [asset for asset in assets if asset and asset.eligible_for_bounty
                   and asset.eligible_for_submission
                   and asset_automation_policy_status(asset.instruction, str(program.get("policy") or ""))
-                  in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}]
+                  == "AUTOMATION_ALLOWED"]
     except Exception:
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 

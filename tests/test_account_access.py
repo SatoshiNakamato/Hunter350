@@ -6,7 +6,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hunter350 import account_access, autonomous_validation, validation_engine, engine
+from hunter350 import account_access, autonomous_validation, validation_engine, engine, policy
 from hunter350.research_memory import ResearchMemory
 
 
@@ -85,6 +85,37 @@ class AccountAccessTests(unittest.TestCase):
 
 
 class PolicyGateTests(unittest.TestCase):
+    def test_scanner_permission_is_not_promoted_to_automated_testing(self):
+        self.assertEqual(
+            policy.automation_policy_status("Automated scanning is permitted within scope."),
+            "AUTOMATED_SCANNING_ALLOWED",
+        )
+        self.assertEqual(
+            policy.automation_policy_status("Scanners are configured not send more than 1 requests per second."),
+            "AUTOMATED_SCANNING_ALLOWED",
+        )
+        self.assertEqual(
+            policy.automation_policy_status("Automated security testing is allowed within scope."),
+            "AUTOMATION_ALLOWED",
+        )
+
+    def test_broad_permission_remains_distinct_from_scanner_only_permission(self):
+        self.assertEqual(
+            policy.automation_policy_status(
+                "Automated scanning is allowed. Automated security testing is permitted."
+            ),
+            "AUTOMATION_ALLOWED",
+        )
+
+    def test_scanner_only_program_cannot_be_upgraded_by_asset_instruction(self):
+        self.assertEqual(
+            policy.asset_automation_policy_status(
+                "Automated security testing is allowed.",
+                "Automated scanning is permitted.",
+            ),
+            "AUTOMATED_SCANNING_ALLOWED",
+        )
+
     def test_current_assets_rejects_unclear_asset_policy_even_without_local_instruction(self):
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 instruction="", scope_reference="scope-a")

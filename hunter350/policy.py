@@ -16,11 +16,17 @@ PRIOR_APPROVAL = (
     r"must (?:request|obtain|receive).{0,80}(?:permission|approval).{0,80}(?:testing|scanning)",
     r"contact.{0,80}(?:before|prior to).{0,80}(?:testing|scanning)",
 )
+# Broad permission is deliberately limited to explicit automated security
+# testing. A statement that permits scanners is a narrower authorization.
 EXPLICIT_PERMISSION = (
     r"automated (?:security )?testing (?:is )?(?:permitted|allowed)",
-    r"automated scanning (?:is )?(?:permitted|allowed)",
-    r"(?:permitted|allowed) to use automated (?:testing|scanning|tools)",
+    r"(?:permitted|allowed) to use automated testing",
     r"automation (?:is )?(?:permitted|allowed) within (?:the )?(?:defined )?scope",
+)
+SCANNING_PERMISSION = (
+    r"automated scanning (?:is )?(?:permitted|allowed)",
+    r"(?:permitted|allowed) to use automated scanning",
+    r"automated scanners? (?:are )?(?:permitted|allowed)",
 )
 # A numeric scanner rate limit is permission for rate-limited reconnaissance only.
 # It must never be promoted to permission for active exploit validation.
@@ -43,7 +49,8 @@ def automation_policy_status(policy: str) -> str:
         return "PRIOR_APPROVAL_REQUIRED"
     if any(re.search(p, text) for p in EXPLICIT_PERMISSION):
         return "AUTOMATION_ALLOWED"
-    if any(re.search(p, text) for p in SCANNER_LIMIT_PERMISSION):
+    if (any(re.search(p, text) for p in SCANNING_PERMISSION)
+            or any(re.search(p, text) for p in SCANNER_LIMIT_PERMISSION)):
         return "AUTOMATED_SCANNING_ALLOWED"
     return "POLICY_PERMISSION_UNCLEAR"
 
