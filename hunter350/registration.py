@@ -10,7 +10,6 @@ from __future__ import annotations
 import json
 import os
 import re
-import secrets
 import string
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
@@ -281,7 +280,7 @@ class ExplicitRestJsonAdapter:
                     raise RegistrationBlocked(f"Required registration input is missing: {env_name}")
                 payload[field_name] = value
             else:
-                raise RegistrationBlocked("Field map values must use $GENERATE_PASSWORD or $ENV:VARIABLE.")
+                raise RegistrationBlocked("Field map values must reference configured $ENV:VARIABLE secrets.")
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
