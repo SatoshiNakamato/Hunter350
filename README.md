@@ -13,7 +13,7 @@ The Northflank background worker runs continuously:
 - Uses persistent state at /data/research.json when the /data volume is mounted.\n- Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
 - Repeats after the configured worker interval (default 60 seconds; minimum 60, maximum 24 hours).
 
-Eligible programs remain in the fair rotating queue. A clean result is research history only; it never delays another pass. Scope pagination resumes until all currently eligible in-scope assets have been inventoried, and unresolved leads remain available for further correlation and chain research.
+Eligible programs remain in the fair rotating queue. A clean result is research history only; it never delays another pass. Scope pagination resumes across all eligible concrete in-scope assets, and unresolved leads remain available for further correlation and chain research. Wildcard scope entries are explicitly reported as unresolved until concrete in-scope hostnames are passively discovered; they are never silently counted as completed coverage or actively guessed.
 
 ## Autonomous coverage
 
@@ -58,7 +58,7 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)\n- Scope pagination cursor is persistent; all eligible in-scope assets are inventoried without a fixed total-asset ceiling.
+- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)\n- Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling. Wildcard entries remain an explicit coverage gap until passive hostname discovery supplies concrete hosts.
 - HUNTER350_WORKER_INTERVAL_SECONDS (default 60; minimum 60)
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)
