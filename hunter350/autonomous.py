@@ -41,10 +41,10 @@ def _bounded_float(name: str, default: float, low: float, high: float) -> float:
 
 
 def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
-                                inventory: dict) -> dict:
+                                inventory: dict, *, phase: str = "ai_triage") -> dict:
     """Triage every discovered endpoint in resumable provider-sized pages."""
     handle = str(program.get("handle") or "")
-    cursor = memory.work_cursor_for(handle, "ai_triage")
+    cursor = memory.work_cursor_for(handle, phase)
     outcome = analyze_surface(
         inventory,
         start_offset=int(cursor.get("next_offset", 0) or 0),
@@ -53,7 +53,7 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     digest = str(outcome.get("inventory_digest") or "")
     if digest:
         memory.set_work_cursor(
-            handle, "ai_triage", digest,
+            handle, phase, digest,
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_endpoints", 0) or 0),
             cycle_complete=outcome.get("cycle_complete") is True,
@@ -294,16 +294,21 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             **research_inventory,
             "validation_feedback": sanitize_validation_feedback(combined_live_results),
         }
-        feedback_ai_result = analyze_surface(feedback_inventory)
-        if str((feedback_ai_result or {}).get("status", "")).upper() == "ANALYZED":
+        feedback_ai_result = _run_resumable_ai_analysis(
+            memory, selected, feedback_inventory, phase="ai_feedback",
+        )
+        if feedback_ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING")
         elif str((feedback_ai_result or {}).get("status", "")).upper() in {
-            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING", {
                 "status": (feedback_ai_result or {}).get("status"),
                 "endpoint_count": (feedback_ai_result or {}).get("endpoint_count", 0),
-                "resume_strategy": "rediscover_and_reanalyze_latest_inventory",
+                "resume_strategy": "resume_feedback_endpoint_page_from_persistent_ai_cursor",
+                "next_offset": feedback_ai_result.get("next_offset", 0),
+                "candidate_endpoints": feedback_ai_result.get("candidate_endpoints", 0),
             })
             print(f"AI feedback analysis for @{handle} deferred; evidence processing continues and the task remains queued.")
         memory.record_checkpoint(handle, "FEEDBACK_AI_TRIAGE_COMPLETED", {
@@ -698,8 +703,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("cycle_complete") is True
     ai_triage_complete = (
-        str((ai_result or {}).get("status") or "").upper() == "ANALYZED"
-        and str((feedback_ai_result or {}).get("status") or "").upper() == "ANALYZED"
+        ai_result.get("coverage_complete") is True
+        and feedback_ai_result.get("coverage_complete") is True
     )
     evidence_gate_complete = (
         not bool(evidence_report.get("error_type"))
