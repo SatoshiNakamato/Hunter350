@@ -968,7 +968,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     class_coverage_complete = all(
         isinstance(class_coverage.get(kind), dict)
         and class_coverage[kind].get("runtime_ready") is True
+        and class_coverage[kind].get("mode") != "approved_fixture"
         for kind in candidate_classes
+    )
+    fixture_only_candidate_classes = sorted(
+        kind for kind in candidate_classes
+        if isinstance(class_coverage.get(kind), dict)
+        and class_coverage[kind].get("mode") == "approved_fixture"
     )
     needs_approved_fixture = any(
         isinstance(class_coverage.get(kind), dict)
@@ -1031,6 +1037,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "browser_inventory_complete": browser_inventory_complete,
         "adaptive_browser_complete": adaptive_browser_complete,
         "candidate_class_count": len(candidate_classes),
+        "fixture_only_candidate_classes": fixture_only_candidate_classes,
         "class_coverage_complete": class_coverage_complete,
         "fixture_validation_complete": fixture_validation_complete,
         "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
