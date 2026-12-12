@@ -450,7 +450,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     })
     memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
         "scan_status": final_status,
-        "target_requests": recon_requests + browser_requests + live_requests,\n        "scope_coverage": scan_result.get("scope_coverage", {}),
+        "target_requests": recon_requests + browser_requests + live_requests,
+        "scope_coverage": scan_result.get("scope_coverage", {}),
         "validated_reports": int(evidence_report.get("validated", 0) or 0),
         "chains_candidate_count": len(chain_plans),
     })
