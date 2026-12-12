@@ -42,6 +42,66 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertFalse(result["endpoint_inventory_truncated"])
         self.assertFalse(result["inventory_truncated"])
 
+    def test_endpoint_pages_resume_until_inventory_is_complete(self):
+        html = "".join(
+            f'<a href="/api/resource-{index}?id={index}">item</a>'
+            for index in range(5)
+        )
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")):
+            first = discover_surface("https://example.com/", self.asset,
+                                     max_endpoints=2, delay=0)
+            second = discover_surface("https://example.com/", self.asset,
+                                      max_endpoints=2, delay=0,
+                                      surface_cursor=first["next_surface_cursor"])
+            third = discover_surface("https://example.com/", self.asset,
+                                     max_endpoints=2, delay=0,
+                                     surface_cursor=second["next_surface_cursor"])
+
+        self.assertEqual([len(first["endpoints"]), len(second["endpoints"]), len(third["endpoints"])],
+                         [2, 2, 1])
+        self.assertTrue(first["inventory_truncated"])
+        self.assertTrue(second["inventory_truncated"])
+        self.assertTrue(third["surface_complete"])
+        self.assertFalse(third["inventory_truncated"])
+
+    def test_exact_endpoint_page_size_is_not_misreported_as_truncated(self):
+        html = "".join(
+            f'<a href="/api/resource-{index}?id={index}">item</a>'
+            for index in range(50)
+        )
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertEqual(len(result["endpoints"]), 50)
+        self.assertFalse(result["endpoint_inventory_truncated"])
+        self.assertTrue(result["surface_complete"])
+
+    def test_external_dependency_is_passive_context_only(self):
+        html = '<a href="https://identity.vendor.test/oauth/authorize">identity</a>'
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")) as fetch:
+            result = discover_surface(
+                "https://example.com/", self.asset, delay=0,
+                program_assets=[self.asset],
+            )
+        self.assertEqual(fetch.call_count, 1)
+        node = result["external_references"][0]
+        self.assertEqual(node["host"], "identity.vendor.test")
+        self.assertEqual(node["scope_status"], "OUT_OF_SCOPE")
+        self.assertTrue(node["context_only"])
+        self.assertFalse(node["interaction_allowed"])
+        self.assertNotIn("url", node)
+
+    def test_truncated_source_document_never_claims_surface_complete(self):
+        html = '<a href="/api/users">users</a>'
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html; hunter350-truncated")):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertTrue(result["document_content_truncated"])
+        self.assertFalse(result["surface_complete"])
+        self.assertTrue(result["inventory_truncated"])
+
 
 if __name__ == "__main__":
     unittest.main()
