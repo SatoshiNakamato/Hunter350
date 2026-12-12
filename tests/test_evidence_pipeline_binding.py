@@ -47,6 +47,27 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertFalse(result["email_sent"])
         validate.assert_not_called()
 
+    def test_approved_fixture_adapter_can_never_be_a_live_report_source(self):
+        row = {
+            "url": "https://fixture.example/api/test",
+            "scope_reference": "scope-a",
+            "proof_adapter": "approved_class_fixture.v1",
+            "evidence_package": {
+                "program": "sample-program",
+                "target": "https://fixture.example/api/test",
+                "proof_adapter": "approved_class_fixture.v1",
+                "scope_reference": "scope-a",
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": os.path.join(directory, "research.json")}), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package") as validate:
+            result = process_live_evidence_results([row], "sample-program")
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["pending"], 1)
+        self.assertFalse(result["email_sent"])
+        validate.assert_not_called()
+
     def test_mismatched_scope_reference_withholds_report_package(self):
         row = {
             "url": "https://app.example/api/item",
