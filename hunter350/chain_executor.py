@@ -62,7 +62,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         -rank.get(str(row.get("severity") or "").lower(), 0),
         str(row.get("endpoint") or ""),
     ))
-    limit = max(1, min(int(max_endpoints), 8))
+    limit = max(1, min(int(max_endpoints), 12))
     results = []
     for component in components[:limit]:
         endpoint = str(component["endpoint"])
