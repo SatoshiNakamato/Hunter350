@@ -160,7 +160,9 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
     memory = ResearchMemory()
     validated, pending = [], 0
     seen = set()
-    trusted_adapters = {"isolated_browser_dom_canary.v1", "approved_class_fixture.v1", "owned_callback_ssrf.v1"}
+    # Researcher-owned approved fixtures are deliberately not report sources.
+    # Only adapters that can capture production-target evidence are trusted here.
+    trusted_adapters = {"isolated_browser_dom_canary.v1", "owned_callback_ssrf.v1"}
     for row in results or []:
         if not isinstance(row, dict):
             continue
