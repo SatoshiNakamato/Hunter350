@@ -13,7 +13,7 @@ The Northflank background worker runs continuously:
 - Uses persistent state at /data/research.json when the /data volume is mounted.\n- Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
 - Repeats after the configured worker interval (default 60 seconds; minimum 60, maximum 24 hours).
 
-There is no blanket program-level cooldown: eligible programs remain in the fair rotating queue, ordered by research history. Transient failures are recorded with retry metadata; scope and policy are rediscovered before each new attempt.
+After a completed bounded investigation with no reportable finding, a program is temporarily deferred for recheck (default 24 hours; configurable with `HUNTER350_CLEAN_RECHECK_HOURS`, 1–168). The worker moves to the next eligible program immediately. This is not a claim that the platform is vulnerability-free; it prevents repeatedly spending cycles on an unchanged clean target. Interrupted or incomplete investigations, policy skips, and evidence-backed findings are not hidden by this cooldown. Transient failures are recorded with retry metadata; scope and policy are rediscovered before each new attempt.
 
 ## Autonomous coverage
 
