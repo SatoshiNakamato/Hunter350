@@ -68,6 +68,7 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
         r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
         r"one account per (?:person|researcher|user)",
         r"(?:no|do not|must not|cannot) (?:create|register) (?:multiple )?accounts?",
+        r"no account (?:creation|registration|sign.?up)",
         r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
         r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
     )
