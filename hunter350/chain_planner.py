@@ -71,8 +71,6 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
     """
     import hashlib
     import json
-    from itertools import islice
-
     if not isinstance(tasks, list):
         raise ValueError("tasks must be a list")
     candidates, seen = [], set()
@@ -146,25 +144,6 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
             and str(candidates[right_index]["class"]) in allowed_next
         )
 
-    def path_generator():
-        for start_index in range(len(candidates)):
-            stack = [(start_index, [start_index], iter(adjacency[start_index]))]
-            while stack:
-                current, path, children = stack[-1]
-                try:
-                    next_index = next(children)
-                except StopIteration:
-                    stack.pop()
-                    continue
-                if next_index in path:
-                    continue
-                existing_classes = {str(candidates[index]["class"]) for index in path}
-                if str(candidates[next_index]["class"]) in existing_classes:
-                    continue
-                next_path = path + [next_index]
-                yield [candidates[index] for index in next_path]
-                stack.append((next_index, next_path, iter(adjacency[next_index])))
-
     # Persist the explicit DFS frontier. This avoids recounting or replaying
     # every earlier path on each worker restart, while keeping memory bounded by
     # the active path depth (duplicate classes are prohibited within a path).
@@ -212,9 +191,6 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
             child = children[frame["child_offset"]]
             frame["child_offset"] += 1
             if child in frame["path"]:
-                continue
-            classes_in_path = {str(candidates[index]["class"]) for index in frame["path"]}
-            if str(candidates[child]["class"]) in classes_in_path:
                 continue
             path = frame["path"] + [child]
             stack.append({"node": child, "path": path, "child_offset": 0})
