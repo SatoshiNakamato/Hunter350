@@ -1079,6 +1079,14 @@ def run_autonomous_hunt() -> int:
     researchable_programs = [p for p in programs if p.get("research_eligible") is True]
     due = memory.rank_programs(researchable_programs)
     due = rotate_due_programs(due, memory.program_queue_cursor())
+    rate_limited_handles = [
+        str(row.get("handle") or "") for row in due
+        if memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+    due = [
+        row for row in due
+        if not memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
     # A program whose structured-scope cursor has not completed a full cycle
     # stays ahead of untouched programs. Do not move on after a partial asset page.
     due.sort(key=lambda row: (
