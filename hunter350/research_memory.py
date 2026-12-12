@@ -581,17 +581,24 @@ class ResearchMemory:
         # Preserve existing queue positions as new passive discoveries arrive.
         merged = []
         seen = set()
-        for raw_host in list(existing) + list(hostnames or []):
+        for raw_host in (existing if isinstance(existing, list) else []):
             if not isinstance(raw_host, str):
                 continue
             host = raw_host.strip().lower().rstrip(".")
             if host and host not in seen:
                 seen.add(host)
                 merged.append(host)
-        before = len(existing) if isinstance(existing, list) else 0
+        before = len(merged)
+        for raw_host in (hostnames or []):
+            if not isinstance(raw_host, str):
+                continue
+            host = raw_host.strip().lower().rstrip(".")
+            if host and host not in seen:
+                seen.add(host)
+                merged.append(host)
         inventory[scope_ref] = merged
         self.save()
-        return max(0, len(merged) - before)
+        return len(merged) - before
 
     def work_cursor_for(self, handle: str, phase: str, inventory_digest: str = "") -> dict:
         """Read a resumable phase cursor; changed inventories safely restart that phase."""
