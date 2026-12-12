@@ -766,6 +766,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     evidence_gate_complete = (
         not bool(evidence_report.get("error_type"))
         and not bool(chain_evidence_report.get("error_type"))
+        and int(evidence_report.get("pending", 0) or 0) == 0
+        and int(chain_evidence_report.get("pending", 0) or 0) == 0
     )
     chain_rows = [row for row in (chain_execution.get("results") or []) if isinstance(row, dict)]
     chain_candidate_count = int(chain_execution.get("candidate_components", 0) or 0)
@@ -791,12 +793,33 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         (browser_result or {}).get("coverage_complete") is True
         and not bool((browser_result or {}).get("browser_endpoint_inventory_truncated"))
     )
+    candidate_classes = {
+        str(row.get("class") or "").lower()
+        for row in list(tasks) + list(adaptive_tasks) + list(feedback_tasks)
+        if isinstance(row, dict) and row.get("class")
+    }
+    class_coverage = (validation_queue or {}).get("class_coverage", {})
+    class_coverage_complete = all(
+        isinstance(class_coverage.get(kind), dict)
+        and class_coverage[kind].get("runtime_ready") is True
+        for kind in candidate_classes
+    )
+    needs_approved_fixture = any(
+        isinstance(class_coverage.get(kind), dict)
+        and class_coverage[kind].get("mode") == "approved_fixture"
+        for kind in candidate_classes
+    )
+    fixture_validation_complete = (
+        not needs_approved_fixture
+        or approved_fixture_validation.get("coverage_complete") is True
+    )
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
             and evidence_gate_complete and chain_research_complete
             and live_validation_complete and surface_inventory_complete
-            and browser_inventory_complete
+            and browser_inventory_complete and class_coverage_complete
+            and fixture_validation_complete
         ) else "IN_SCOPE_COVERAGE_INCOMPLETE"
     )
     research_disposition = (
@@ -839,6 +862,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "live_validation_complete": live_validation_complete,
         "surface_inventory_complete": surface_inventory_complete,
         "browser_inventory_complete": browser_inventory_complete,
+        "candidate_class_count": len(candidate_classes),
+        "class_coverage_complete": class_coverage_complete,
+        "fixture_validation_complete": fixture_validation_complete,
         "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
         "chain_hypotheses_processed": int((chain_queue or {}).get("hypotheses_processed", 0) or 0),
         "chain_hypotheses_total": int((chain_queue or {}).get("total_hypotheses", 0) or 0),
