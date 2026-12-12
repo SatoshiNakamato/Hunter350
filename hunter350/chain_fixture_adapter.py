@@ -103,7 +103,18 @@ def _component_proofs(results: list[dict]) -> dict:
         # Fixture proof is keyed to its declared subject endpoint for adapter
         # compatibility checks, never treated as proof that the subject is vulnerable.
         target = str(row.get("target_url") or package.get("target") or row.get("url") or "")
-        kind = str(package.get("validator") or row.get("class") or "").lower()
+        raw_kind = str(package.get("validator") or row.get("class") or "").lower()
+        kind = {
+            "cors_preflight": "cors",
+            "reflected_input_canary": "xss",
+            "sql_syntax_error_canary": "sql_injection",
+            "template_expression_canary": "template_injection",
+            "open_redirect_canary": "open_redirect",
+            "graphql_read_only": "graphql",
+            "owned_synthetic_authorization": "authorization",
+            "owned_callback_ssrf": "ssrf",
+            "isolated_browser_xss_canary": "xss",
+        }.get(raw_kind, raw_kind)
         scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "")
         if target and kind and scope_ref:
             proofs[(target, kind, scope_ref)] = package
