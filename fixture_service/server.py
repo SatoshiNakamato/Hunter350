@@ -228,6 +228,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
                            "no_shared_production_cache", "no_arbitrary_commands")
         if not isinstance(safety, dict) or any(safety.get(key) is not True for key in required_safety):
             raise ValueError("safety_constraints_missing")
+        if (kind in {"race_condition", "business_logic", "cache_poisoning", "cache_deception"}
+                and safety.get("reset_required") is not True):
+            raise ValueError("reset_requirement_missing")
         proof = _synthetic_proof(kind, fixture_id, correlation_id, scope_reference)
         artifact = (
             "SYNTHETIC FIXTURE CONFORMANCE ONLY\n"
