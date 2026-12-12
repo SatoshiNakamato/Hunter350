@@ -29,7 +29,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                                component_inventory: list[dict] | None = None,
                                start_offset: int = 0,
                                cursor_digest: str = "",
-                               max_components: int = 10000) -> dict:
+                               max_components: int = 10000,
+                               rate_limit_checker=None) -> dict:
     """Page through component revalidation without losing failed or deferred work."""
     import hashlib
     import json
