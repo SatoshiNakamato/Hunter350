@@ -266,6 +266,36 @@ class ResearchMemory:
     def program_rate_limited(self, program: str) -> bool:
         return self.program_rate_limit_info(program).get("rate_limited") is True
 
+    def set_work_rate_limit(self, program: str, phase: str, retry_after_seconds: int, reason: str = "HTTP_RATE_LIMIT") -> dict:
+        """Persist a backoff for one research phase, not the whole program."""
+        handle, phase_key = str(program or "").strip(), str(phase or "").strip()[:100]
+        if not handle or not phase_key:
+            raise MemoryError("Program and phase are required for a work rate limit.")
+        seconds = max(1, min(int(retry_after_seconds), 86400))
+        root = self.state.setdefault("work_rate_limits", {}).setdefault(handle, {})
+        until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        root[phase_key] = {"until": until, "reason": str(reason or "HTTP_RATE_LIMIT")[:80]}
+        self.save()
+        return {"rate_limited": True, "phase": phase_key, "retry_after_seconds": seconds, "until": until}
+
+    def work_rate_limit_info(self, program: str, phase: str) -> dict:
+        root = self.state.setdefault("work_rate_limits", {}).get(str(program or ""), {})
+        row = root.get(str(phase or "")[:100], {}) if isinstance(root, dict) else {}
+        value = str(row.get("until") or "") if isinstance(row, dict) else ""
+        if not value:
+            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
+        try:
+            until = datetime.fromisoformat(value)
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            remaining = int((until - datetime.now(timezone.utc)).total_seconds())
+        except (TypeError, ValueError):
+            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
+        return {"rate_limited": remaining > 0, "retry_after_seconds": max(0, remaining), "reason": str(row.get("reason") or "")}
+
+    def work_rate_limited(self, program: str, phase: str) -> bool:
+        return self.work_rate_limit_info(program, phase).get("rate_limited") is True
+
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
         handle = str(program or "").strip()
