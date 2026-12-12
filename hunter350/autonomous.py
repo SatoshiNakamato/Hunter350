@@ -65,6 +65,12 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
                                   *, phase: str, max_checks: int, delay: float) -> dict:
     """Run one bounded validator page and persist its exact continuation position."""
     handle = str(program.get("handle") or "")
+    if memory.program_rate_limited(handle):
+        return {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+            "candidate_endpoints": 0, "processed_endpoints": 0,
+        }
     cursor = memory.work_cursor_for(handle, phase)
     outcome = run_autonomous_live_checks(
         program, inventory, max_checks=max_checks, delay=delay,
@@ -96,6 +102,12 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
                                   *, max_checks: int, delay: float) -> dict:
     """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""
     handle = str(program.get("handle") or "")
+    if memory.program_rate_limited(handle):
+        return {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+            "candidate_fetchers": 0, "processed_fetchers": 0,
+        }
     cursor = memory.work_cursor_for(handle, "ssrf_chain")
     retained_redirectors = [
         {
