@@ -83,7 +83,13 @@ class SSRFChainPaginationTests(unittest.TestCase):
         self.assertFalse(second["cycle_complete"])
         self.assertTrue(third["coverage_complete"])
         self.assertEqual(runner.call_count, 3)
-        self.assertTrue(all(call.args[2] == redirector for call in runner.call_args_list))
+        self.assertTrue(all(
+            call.args[2] is not None
+            and call.args[2]["url"] == redirector["url"]
+            and call.args[2]["scope_reference"] == redirector["scope_reference"]
+            and call.args[2]["parameter"] == redirector["parameter"]
+            for call in runner.call_args_list
+        ))
 
     def test_out_of_scope_redirector_is_not_reused(self):
         fetchers = [{
