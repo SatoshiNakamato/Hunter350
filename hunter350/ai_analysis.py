@@ -343,10 +343,14 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         return candidates, "auto"
     if mode == "gemini":
         key = (api_key if api_key is not None else os.getenv("GEMINI_API_KEY", "")).strip()
-        return ([ ("gemini", key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip()) ] if key else []), mode)
+        if key:
+            return [("gemini", key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip())], mode
+        return [], mode
     if mode == "groq":
         key = (groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "")).strip()
-        return ([ ("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()) ] if key else []), mode)
+        if key:
+            return [("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip())], mode
+        return [], mode
     return [], mode
 
 
