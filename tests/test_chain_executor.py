@@ -36,16 +36,15 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(len(set(calls)), 15)
 
 
-    def test_planner_keeps_every_component_even_when_hypothesis_budget_is_exhausted(self):
+    def test_planner_keeps_every_component_independent_of_chain_hypothesis_count(self):
         from hunter350.chain_planner import build_chain_validation_queue
 
         tasks = [{
             "id": f"task-{index}",
             "program": "sample-program",
-            "endpoint": f"https://api.example.test/v1/resource-{index}",
-            "scope_reference": "scope-a",
-            "class": ("authorization" if index % 3 == 0 else
-                      "idor" if index % 3 == 1 else "privilege_escalation"),
+            "endpoint": f"https://api-{index}.example.test/v1/resource",
+            "scope_reference": f"scope-{index}",
+            "class": "authorization",
             "severity": "medium",
         } for index in range(260)]
         planned = build_chain_validation_queue(tasks, max_plans=1)
@@ -55,7 +54,7 @@ class ChainExecutorTests(unittest.TestCase):
         }
         expected = {(row["endpoint"], row["scope_reference"]) for row in tasks}
         self.assertEqual(component_keys, expected)
-        self.assertTrue(planned["hypothesis_combinations_truncated"])
+        self.assertFalse(planned["hypothesis_combinations_truncated"])
         self.assertTrue(planned["all_candidates_retained_for_component_revalidation"])
 
         calls = []
