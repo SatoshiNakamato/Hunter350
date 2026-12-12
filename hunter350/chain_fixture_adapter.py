@@ -82,6 +82,13 @@ def _public_host(host: str) -> bool:
         return False
 
 
+def _proof_artifact_digest(package: dict) -> str:
+    supplied = str(package.get("evidence_artifact_sha256") or "").strip().lower()
+    if len(supplied) == 64 and all(char in "0123456789abcdef" for char in supplied):
+        return supplied
+    return hashlib.sha256(str(package.get("evidence_artifact") or "").encode()).hexdigest()
+
+
 def _component_proofs(results: list[dict]) -> dict:
     proofs = {}
     for row in results or []:
@@ -247,11 +254,9 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
             "plan_id": str(plan.get("id") or ""),
             "components": [
                 {"endpoint": a[0], "class": a[1], "scope_reference": a[2],
-                 "proof_artifact_sha256": hashlib.sha256(
-                     str(proofs[a].get("evidence_artifact") or "").encode()).hexdigest()},
+                 "proof_artifact_sha256": _proof_artifact_digest(proofs[a])},
                 {"endpoint": b[0], "class": b[1], "scope_reference": b[2],
-                 "proof_artifact_sha256": hashlib.sha256(
-                     str(proofs[b].get("evidence_artifact") or "").encode()).hexdigest()},
+                 "proof_artifact_sha256": _proof_artifact_digest(proofs[b])},
             ],
             "safety": {"synthetic_data_only": True, "no_production_state_change": True,
                        "no_third_party_data": True, "no_arbitrary_payloads": True},
