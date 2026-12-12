@@ -60,67 +60,96 @@ AUTOMATED_ADAPTERS = {
     "template_injection": "template_expression_canary",
     "idor": "owned_synthetic_authorization",
     "sql_injection": "approved_class_fixture", "nosql_injection": "approved_class_fixture", "command_injection": "approved_class_fixture",
-    "dom_xss": "approved_class_fixture", "xxe": "approved_class_fixture", "path_traversal": "approved_class_fixture", "csrf": None,
-    "oauth": None, "jwt": None, "websocket": None, "race_condition": "approved_class_fixture",
-    "cache_poisoning": "approved_class_fixture", "request_smuggling": "approved_class_fixture", "prototype_pollution": None,
-    "deserialization": None, "clickjacking": None, "privilege_escalation": None,
-    "information_disclosure": None, "http_host_header": None, "cache_deception": "approved_class_fixture",
+    "dom_xss": "approved_class_fixture", "xxe": "approved_class_fixture",
+    "path_traversal": "approved_class_fixture", "csrf": "approved_class_fixture",
+    "oauth": "approved_class_fixture", "jwt": "approved_class_fixture",
+    "websocket": "approved_class_fixture", "race_condition": "approved_class_fixture",
+    "cache_poisoning": "approved_class_fixture", "request_smuggling": "approved_class_fixture",
+    "prototype_pollution": "approved_class_fixture", "deserialization": "approved_class_fixture",
+    "clickjacking": "approved_class_fixture", "privilege_escalation": "approved_class_fixture",
+    "information_disclosure": "approved_class_fixture", "http_host_header": "approved_class_fixture",
+    "cache_deception": "approved_class_fixture",
+    "ssrf_open_redirect_chain": "owned_ssrf_open_redirect_chain",
 }
 
 
-def _known_endpoints(scan_result: dict) -> dict[str, dict]:
+def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
+    """Index observed routes by exact URL and exact structured-scope reference."""
     known = {}
     for observation in scan_result.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
         manifest = observation.get("surface_manifest") or {}
         scope_ref = str(observation.get("scope_reference") or "")
         for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict):
+                continue
             url = str(endpoint.get("url") or "")
             if url.startswith("https://") and scope_ref:
-                known[url] = {
+                row = known.setdefault((url, scope_ref), {
                     "scope_reference": scope_ref,
                     "source": str(endpoint.get("source") or "recon"),
-                    "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else [],
-                    "query_parameter_names": (
-                        [str(value).strip()[:80] for value in endpoint.get("query_parameter_names", [])
-                         if str(value).strip()][:20]
-                        if isinstance(endpoint.get("query_parameter_names", []), list) else []
-                    ),
-                }
+                    "declared_methods": [],
+                    "class_hints": [],
+                    "query_parameter_names": [],
+                })
+                for field, values in (
+                    ("declared_methods", endpoint.get("declared_methods", [])),
+                    ("class_hints", endpoint.get("class_hints", [])),
+                    ("query_parameter_names", endpoint.get("query_parameter_names", [])),
+                ):
+                    if not isinstance(values, list):
+                        continue
+                    for value in values:
+                        normalized = str(value).strip().upper() if field == "declared_methods" else str(value).strip()
+                        if normalized and normalized not in row[field]:
+                            row[field].append(normalized[:80])
+                if row["source"] != str(endpoint.get("source") or "recon"):
+                    row["source"] = "merged_inventory"
     return known
 
 
 def build_validation_queue(program: dict, scan_result: dict,
                            ai_result: dict | None = None, *, max_tasks: int = 100) -> dict:
-    """Build automatic adapter-dispatch metadata from observed, currently permitted URLs."""
+    """Build all tasks, bound to an exact observed URL and scope reference."""
     policy_status = automation_policy_status(str(program.get("policy") or ""))
     if policy_status != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "policy_status": policy_status, "tasks": []}
     known = _known_endpoints(scan_result)
     if not known:
-        return {"status": "EMPTY", "tasks": []}
+        return {"status": "EMPTY", "tasks": [], "task_count": 0,
+                "task_inventory_complete": True}
     tasks, seen = [], set()
     for recommendation in (ai_result or {}).get("recommendations", []):
         if not isinstance(recommendation, dict):
             continue
         endpoint = str(recommendation.get("endpoint") or "")
+        scope_ref = str(recommendation.get("scope_reference") or "")
+        if not scope_ref:
+            matching_scopes = {known_key[1] for known_key in known if known_key[0] == endpoint}
+            if len(matching_scopes) == 1:
+                scope_ref = next(iter(matching_scopes))
         kind = str(recommendation.get("class") or "").lower()
-        if endpoint not in known or kind not in CLASS_REQUIREMENTS:
+        binding = (endpoint, scope_ref)
+        if binding not in known or kind not in CLASS_REQUIREMENTS:
             continue
-        key = (endpoint, kind)
+        key = (endpoint, scope_ref, kind)
         if key in seen:
             continue
         seen.add(key)
+        row = known[binding]
         severity = str(recommendation.get("severity") or "").strip().lower()
         tasks.append({
             "id": f"{kind}:{len(tasks)+1}",
             "program": str(program.get("handle") or ""),
             "program_url": str(program.get("url") or ""),
             "endpoint": endpoint,
-            "scope_reference": known[endpoint]["scope_reference"],
-            "source": known[endpoint]["source"],
+            "scope_reference": scope_ref,
+            "source": row["source"],
+            "declared_methods": list(row["declared_methods"]),
             "class": kind,
             "parameter": str(recommendation.get("parameter") or "")[:80],
-            "query_parameter_names": known[endpoint]["query_parameter_names"],
+            "query_parameter_names": row["query_parameter_names"],
             "severity": severity if severity in {"low", "medium", "high", "critical"} else "unrated",
             "priority": recommendation.get("priority") if recommendation.get("priority") in {"P1", "P2"} else "P2",
             "confidence": recommendation.get("confidence") if recommendation.get("confidence") in {"low", "medium", "high"} else "low",
@@ -140,27 +169,23 @@ def build_validation_queue(program: dict, scan_result: dict,
             "evidence_status": "NO_PROOF",
             "proof_status": "NOT_PROVEN",
         })
-        if len(tasks) >= max(1, min(int(max_tasks), 500)):
-            break
-
-    # Autonomous fallback: route and browser class hints are enough to enqueue
-    # research/fixture tasks even when an AI provider returns no recommendations.
-    # Unsupported classes remain explicitly fixture-required; no generic payload
-    # is sent merely because a hint exists.
-    for endpoint, row in known.items():
+    # Route hints independently enqueue every in-scope route/class combination.
+    for (endpoint, scope_ref), row in known.items():
         for raw_kind in row.get("class_hints", []):
             kind = str(raw_kind or "").strip().lower()
-            if kind not in CLASS_REQUIREMENTS or (endpoint, kind) in seen:
+            key = (endpoint, scope_ref, kind)
+            if kind not in CLASS_REQUIREMENTS or key in seen:
                 continue
-            seen.add((endpoint, kind))
+            seen.add(key)
             adapter = AUTOMATED_ADAPTERS.get(kind)
             tasks.append({
                 "id": f"{kind}:{len(tasks)+1}",
                 "program": str(program.get("handle") or ""),
                 "program_url": str(program.get("url") or ""),
                 "endpoint": endpoint,
-                "scope_reference": row["scope_reference"],
+                "scope_reference": scope_ref,
                 "source": row["source"],
+                "declared_methods": list(row["declared_methods"]),
                 "class": kind,
                 "query_parameter_names": row["query_parameter_names"],
                 "severity": "unrated",
@@ -182,15 +207,13 @@ def build_validation_queue(program: dict, scan_result: dict,
                 "evidence_status": "NO_PROOF",
                 "proof_status": "NOT_PROVEN",
             })
-            if len(tasks) >= max(1, min(int(max_tasks), 500)):
-                break
-        if len(tasks) >= max(1, min(int(max_tasks), 500)):
-            break
     return {
         "status": "READY" if tasks else "EMPTY",
         "tasks": tasks,
-        "note": "AI recommendations are hypotheses. Live class-specific checks run only through explicitly configured, current-scope approved fixture endpoints; arbitrary discovered endpoints are never used for these active cases.",
-        "class_coverage": coverage_catalog(),
+        "task_count": len(tasks),
+        "task_inventory_complete": True,
+        "note": "AI recommendations are hypotheses. Active validation is independently scope/policy gated; approved fixture profiles use only researcher-owned fixtures and never substitute for production proof.",
+        "class_coverage": coverage_catalog(str(program.get("handle") or "")),
     }
 
 

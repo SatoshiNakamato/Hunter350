@@ -51,7 +51,7 @@ def chain_fixture_readiness() -> dict:
     if not isinstance(rows, list):
         return {"adapter": ADAPTER_ID, "ready": False,
                 "status": "CHAIN_EDGE_FIXTURE_MAPPING_INVALID", "configured_edges": 0}
-    for row in rows[:MAX_EDGE_CHECKS]:
+    for row in rows:
         if not isinstance(row, dict):
             blocked.append("INVALID_ROW")
             continue
@@ -82,6 +82,13 @@ def _public_host(host: str) -> bool:
         return False
 
 
+def _proof_artifact_digest(package: dict) -> str:
+    supplied = str(package.get("evidence_artifact_sha256") or "").strip().lower()
+    if len(supplied) == 64 and all(char in "0123456789abcdef" for char in supplied):
+        return supplied
+    return hashlib.sha256(str(package.get("evidence_artifact") or "").encode()).hexdigest()
+
+
 def _component_proofs(results: list[dict]) -> dict:
     proofs = {}
     for row in results or []:
@@ -96,7 +103,18 @@ def _component_proofs(results: list[dict]) -> dict:
         # Fixture proof is keyed to its declared subject endpoint for adapter
         # compatibility checks, never treated as proof that the subject is vulnerable.
         target = str(row.get("target_url") or package.get("target") or row.get("url") or "")
-        kind = str(package.get("validator") or row.get("class") or "").lower()
+        raw_kind = str(package.get("validator") or row.get("class") or "").lower()
+        kind = {
+            "cors_preflight": "cors",
+            "reflected_input_canary": "xss",
+            "sql_syntax_error_canary": "sql_injection",
+            "template_expression_canary": "template_injection",
+            "open_redirect_canary": "open_redirect",
+            "graphql_read_only": "graphql",
+            "owned_synthetic_authorization": "authorization",
+            "owned_callback_ssrf": "ssrf",
+            "isolated_browser_xss_canary": "xss",
+        }.get(raw_kind, raw_kind)
         scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "")
         if target and kind and scope_ref:
             proofs[(target, kind, scope_ref)] = package
@@ -104,43 +122,56 @@ def _component_proofs(results: list[dict]) -> dict:
 
 
 def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
-                                     component_results: list[dict], *, limit: int = 4) -> dict:
-    """Execute only preconfigured edge fixtures for independently proven components."""
+                                     component_results: list[dict], *, limit: int = 4,
+                                     start_offset: int = 0, cursor_digest: str = "") -> dict:
+    """Page through approved fixture edge checks for independently proven components.
+
+    The fixture service is researcher-owned infrastructure. Only in-scope component
+    URLs are rechecked; contextual/out-of-scope nodes never enter this adapter.
+    """
+    import hashlib
+    import json
+
     handle = str((program or {}).get("handle") or "")
     if not handle or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": []}
+        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
+                "coverage_complete": False}
+    proofs = _component_proofs(component_results)
+    if not proofs:
+        return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS", "checks_run": 0,
+                "results": [], "coverage_complete": True, "cycle_complete": True,
+                "candidate_edges": 0, "next_offset": 0}
     readiness = chain_fixture_readiness()
     if not readiness["ready"]:
         return {"status": readiness["status"], "checks_run": 0, "results": [],
-                "readiness": readiness}
+                "readiness": readiness, "coverage_complete": False,
+                "cycle_complete": True, "candidate_edges": 0,
+                "processed_edges": 0, "next_offset": 0}
     fixture_config = _fixture_map()
     mapping = fixture_config.get("chain_edges", [])
     service_url = str(fixture_config.get("service_url") or "").strip()
-    proofs = _component_proofs(component_results)
-    if not proofs:
-        return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS", "checks_run": 0, "results": [],
-                "readiness": readiness}
     try:
         scopes = fetch_structured_scopes(handle)
     except Exception:
-        return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0, "results": [],
-                "readiness": readiness}
+        return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
+                "results": [], "readiness": readiness, "coverage_complete": False}
 
-    rows, seen, requests = [], set(), 0
-    maximum = max(1, min(int(limit), MAX_EDGE_CHECKS))
+    candidates, seen = [], set()
     for plan in plans or []:
-        if requests >= maximum or not isinstance(plan, dict) or str(plan.get("program") or "") != handle:
+        if not isinstance(plan, dict) or str(plan.get("program") or "") != handle:
             continue
         components = plan.get("components") if isinstance(plan.get("components"), list) else []
         for index, source in enumerate(components):
-            if requests >= maximum:
-                break
+            if not isinstance(source, dict):
+                continue
             for target in components[index + 1:]:
-                if not isinstance(source, dict) or not isinstance(target, dict):
+                if not isinstance(target, dict):
                     continue
-                a = (str(source.get("endpoint") or ""), str(source.get("class") or "").lower(),
+                a = (str(source.get("endpoint") or ""),
+                     str(source.get("class") or "").lower(),
                      str(source.get("scope_reference") or ""))
-                b = (str(target.get("endpoint") or ""), str(target.get("class") or "").lower(),
+                b = (str(target.get("endpoint") or ""),
+                     str(target.get("class") or "").lower(),
                      str(target.get("scope_reference") or ""))
                 if a not in proofs or b not in proofs:
                     continue
@@ -151,135 +182,211 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         "from_class": a[1], "to_class": b[1],
                     }]
                 else:
-                    fixture_rows = mapping[:MAX_EDGE_CHECKS]
+                    fixture_rows = mapping if isinstance(mapping, list) else []
                 for fixture in fixture_rows:
                     if not isinstance(fixture, dict):
                         continue
                     if (str(fixture.get("from_class") or "").lower() != a[1]
                             or str(fixture.get("to_class") or "").lower() != b[1]):
                         continue
-                    key = (plan.get("id"), a, b, str(fixture.get("fixture_id") or ""))
+                    key = (str(plan.get("id") or ""), a, b,
+                           str(fixture.get("fixture_id") or ""), str(fixture.get("url") or ""))
                     if key in seen:
                         continue
                     seen.add(key)
-                    fixture_url = str(fixture.get("url") or "")
-                    host = urlsplit(fixture_url).hostname or ""
-                    if not _public_host(host):
-                        rows.append({"status": "FIXTURE_HOST_NOT_PUBLIC",
-                                     "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
-                        continue
-                    # Fixture endpoints are researcher-owned infrastructure, not bounty
-                    # assets. Recheck the actual component targets against fresh scope.
-                    component_assets = {}
-                    for endpoint, kind, scope_ref in (a, b):
-                        asset = next((scope_asset_from_api(raw, handle) for raw in scopes
-                                      if scope_asset_from_api(raw, handle)
-                                      and scope_asset_from_api(raw, handle).scope_reference == scope_ref
-                                      and scope_asset_from_api(raw, handle).eligible_for_bounty
-                                      and scope_asset_from_api(raw, handle).eligible_for_submission
-                                      and asset_automation_policy_status(
-                                          scope_asset_from_api(raw, handle).instruction,
-                                          str(program.get("policy") or "")
-                                      ) == "AUTOMATION_ALLOWED"
-                                      and url_is_in_scope(endpoint, scope_asset_from_api(raw, handle))), None)
-                        if not asset:
-                            component_assets = {}
-                            break
-                        component_assets[(endpoint, kind, scope_ref)] = asset
-                    if len(component_assets) != 2:
-                        rows.append({"status": "COMPONENT_SCOPE_RECHECK_FAILED",
-                                     "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
-                        continue
-                    nonce = secrets.token_hex(16)
-                    payload = {
-                        "protocol": PROTOCOL, "adapter": ADAPTER_ID,
-                        "correlation_id": nonce, "fixture_id": str(fixture.get("fixture_id") or ""),
-                        "program_handle": handle,
-                        "from_scope_reference": a[2], "to_scope_reference": b[2],
-                        "plan_id": str(plan.get("id") or ""),
-                        "components": [
-                            {"endpoint": a[0], "class": a[1], "scope_reference": a[2],
-                             "proof_artifact_sha256": hashlib.sha256(
-                                 str(proofs[a].get("evidence_artifact") or "").encode()).hexdigest()},
-                            {"endpoint": b[0], "class": b[1], "scope_reference": b[2],
-                             "proof_artifact_sha256": hashlib.sha256(
-                                 str(proofs[b].get("evidence_artifact") or "").encode()).hexdigest()},
-                        ],
-                        "safety": {"synthetic_data_only": True, "no_production_state_change": True,
-                                   "no_third_party_data": True, "no_arbitrary_payloads": True},
-                    }
-                    request = Request(fixture_url, data=json.dumps(payload, separators=(",", ":")).encode(),
-                                      headers={"Content-Type": "application/json", "Accept": "application/json",
-                                               "User-Agent": "Hunter350-Approved-Chain-Edge/1.0",
-                                               "X-Hunter350-Correlation": nonce}, method="POST")
-                    try:
-                        with build_opener(_NoRedirect).open(request, timeout=12) as response:
-                            raw = response.read(MAX_RESPONSE_BYTES + 1)
-                            status = int(response.status)
-                    except (HTTPError, URLError, TimeoutError, OSError) as exc:
-                        rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
-                                     "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
-                                     "plan_id": plan.get("id")})
-                        continue
-                    requests += 1
-                    if status != 200 or len(raw) > MAX_RESPONSE_BYTES:
-                        rows.append({"status": "EDGE_FIXTURE_RESPONSE_REJECTED",
-                                     "http_status": status, "proof_status": "NOT_PROVEN",
-                                     "plan_id": plan.get("id")})
-                        continue
-                    try:
-                        result = json.loads(raw.decode("utf-8"))
-                    except (UnicodeDecodeError, json.JSONDecodeError):
-                        result = {}
-                    if (not isinstance(result, dict) or result.get("protocol") != PROTOCOL
-                            or result.get("correlation_id") != nonce
-                            or result.get("fixture_id") != payload["fixture_id"]
-                            or result.get("program_handle") != handle
-                            or result.get("from_scope_reference") != a[2]
-                            or result.get("to_scope_reference") != b[2]):
-                        rows.append({"status": "EDGE_FIXTURE_BINDING_MISMATCH",
-                                     "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
-                        continue
-                    edge = result.get("chain_edge")
-                    if not isinstance(edge, dict):
-                        rows.append({"status": "EDGE_PROOF_MISSING", "proof_status": "NOT_PROVEN",
-                                     "plan_id": plan.get("id")})
-                        continue
-                    expected = {
-                        "program": handle, "from_endpoint": a[0], "to_endpoint": b[0],
-                        "from_class": a[1], "to_class": b[1],
-                        "from_scope_reference": a[2], "to_scope_reference": b[2],
-                    }
-                    if any(edge.get(k) != value for k, value in expected.items()):
-                        rows.append({"status": "EDGE_COMPONENT_BINDING_MISMATCH",
-                                     "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
-                        continue
-                    artifact = str(edge.get("evidence_artifact") or "")
-                    digest = str(edge.get("evidence_sha256") or "").lower()
-                    if (not artifact or len(digest) != 64
-                            or hashlib.sha256(artifact.encode("utf-8")).hexdigest() != digest
-                            or edge.get("dependency_proven") is not True
-                            or edge.get("combined_impact_reproduced") is not True
-                            or edge.get("reproducible") is not True
-                            or not str(edge.get("dependency") or "").strip()
-                            or not str(edge.get("combined_impact") or "").strip()):
-                        rows.append({"status": "EDGE_PROOF_CONTRACT_INCOMPLETE",
-                                     "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
-                        continue
-                    edge["proof_origin"] = "APPROVED_FIXTURE_ONLY"
-                    rows.append({
-                        "url": fixture_url, "scope_reference": a[2],
-                        "check": "APPROVED_CHAIN_EDGE_FIXTURE", "status": "EDGE_FIXTURE_PROOF_CAPTURED",
-                        "proof_status": "FIXTURE_EVIDENCE_CAPTURED", "proof_adapter": ADAPTER_ID,
-                        "proof_origin": "APPROVED_FIXTURE_ONLY",
-                        "plan_id": plan.get("id"), "evidence_package": {"chain_edge": edge},
-                        "fixture_only": True, "target_requests": 1,
-                    })
+                    candidates.append((plan, a, b, fixture))
+
+    inventory_digest = hashlib.sha256(json.dumps([
+        [str(plan.get("id") or ""), list(a), list(b),
+         str(fixture.get("fixture_id") or ""), str(fixture.get("url") or "")]
+        for plan, a, b, fixture in candidates
+    ], separators=(",", ":")).encode()).hexdigest()
+    total = len(candidates)
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if total:
+        if offset >= total:
+            offset = 0
+    else:
+        offset = 0
+    maximum = max(1, min(int(limit), MAX_EDGE_CHECKS))
+    page = candidates[offset:offset + maximum]
+    if not page:
+        return {"status": "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS", "checks_run": 0,
+                "results": [], "readiness": readiness, "coverage_complete": True,
+                "cycle_complete": True, "candidate_edges": 0,
+                "inventory_digest": inventory_digest, "next_offset": 0}
+
+    rows, requests, processed = [], 0, 0
+    rate_limited = False
+    retry_after_seconds = 0
+    for plan, a, b, fixture in page:
+        fixture_url = str(fixture.get("url") or "")
+        host = urlsplit(fixture_url).hostname or ""
+        if not _public_host(host):
+            rows.append({"status": "FIXTURE_HOST_NOT_PUBLIC",
+                         "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
+            break
+
+        # Re-fetch current scope and policy for both active components. The fixture
+        # endpoint itself is never treated as a bounty asset.
+        component_assets = {}
+        for endpoint, kind, scope_ref in (a, b):
+            asset = None
+            for raw in scopes:
+                candidate_asset = scope_asset_from_api(raw, handle)
+                if (candidate_asset
+                        and candidate_asset.scope_reference == scope_ref
+                        and candidate_asset.eligible_for_bounty
+                        and candidate_asset.eligible_for_submission
+                        and asset_automation_policy_status(
+                            candidate_asset.instruction, str(program.get("policy") or "")
+                        ) == "AUTOMATION_ALLOWED"
+                        and url_is_in_scope(endpoint, candidate_asset)):
+                    asset = candidate_asset
                     break
-                if requests >= maximum:
-                    break
-            if requests >= maximum:
+            if not asset:
+                component_assets = {}
                 break
-    return {"status": "COMPLETED" if rows else "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS",
-            "checks_run": requests, "results": rows, "readiness": readiness,
-            "note": "A fixture-proven edge demonstrates only the configured fixture behavior; it is not a live-target chain finding."}
+            component_assets[(endpoint, kind, scope_ref)] = asset
+        if len(component_assets) != 2:
+            rows.append({"status": "COMPONENT_SCOPE_RECHECK_FAILED",
+                         "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
+            processed += 1
+            continue
+
+        nonce = secrets.token_hex(16)
+        payload = {
+            "protocol": PROTOCOL, "adapter": ADAPTER_ID,
+            "correlation_id": nonce, "fixture_id": str(fixture.get("fixture_id") or ""),
+            "program_handle": handle,
+            "from_scope_reference": a[2], "to_scope_reference": b[2],
+            "plan_id": str(plan.get("id") or ""),
+            "components": [
+                {"endpoint": a[0], "class": a[1], "scope_reference": a[2],
+                 "proof_artifact_sha256": _proof_artifact_digest(proofs[a])},
+                {"endpoint": b[0], "class": b[1], "scope_reference": b[2],
+                 "proof_artifact_sha256": _proof_artifact_digest(proofs[b])},
+            ],
+            "safety": {"synthetic_data_only": True, "no_production_state_change": True,
+                       "no_third_party_data": True, "no_arbitrary_payloads": True},
+        }
+        request = Request(
+            fixture_url, data=json.dumps(payload, separators=(",", ":")).encode(),
+            headers={"Content-Type": "application/json", "Accept": "application/json",
+                     "User-Agent": "Hunter350-Approved-Chain-Edge/1.0",
+                     "X-Hunter350-Correlation": nonce}, method="POST",
+        )
+        requests += 1
+        try:
+            with build_opener(_NoRedirect).open(request, timeout=12) as response:
+                raw = response.read(MAX_RESPONSE_BYTES + 1)
+                status = int(response.status)
+        except HTTPError as exc:
+            if exc.code in {429, 503}:
+                rate_limited = True
+                raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+                try:
+                    retry_after_seconds = max(1, min(int(raw_retry), 86400))
+                except (TypeError, ValueError):
+                    retry_after_seconds = 60
+                rows.append({
+                    "status": "EDGE_FIXTURE_RATE_LIMITED",
+                    "http_status": int(exc.code),
+                    "retry_after_seconds": retry_after_seconds,
+                    "proof_status": "NOT_PROVEN", "plan_id": plan.get("id"),
+                })
+                break
+            rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
+                         "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
+                         "plan_id": plan.get("id")})
+            break
+        except (URLError, TimeoutError, OSError) as exc:
+            rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
+                         "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
+                         "plan_id": plan.get("id")})
+            break
+        if status != 200 or len(raw) > MAX_RESPONSE_BYTES:
+            rows.append({"status": "EDGE_FIXTURE_RESPONSE_REJECTED",
+                         "http_status": status, "proof_status": "NOT_PROVEN",
+                         "plan_id": plan.get("id")})
+            processed += 1
+            continue
+        try:
+            result = json.loads(raw.decode("utf-8"))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            result = {}
+        if (not isinstance(result, dict) or result.get("protocol") != PROTOCOL
+                or result.get("correlation_id") != nonce
+                or result.get("fixture_id") != payload["fixture_id"]
+                or result.get("program_handle") != handle
+                or result.get("from_scope_reference") != a[2]
+                or result.get("to_scope_reference") != b[2]):
+            rows.append({"status": "EDGE_FIXTURE_BINDING_MISMATCH",
+                         "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
+            processed += 1
+            continue
+        edge = result.get("chain_edge")
+        if not isinstance(edge, dict):
+            rows.append({"status": "EDGE_PROOF_MISSING", "proof_status": "NOT_PROVEN",
+                         "plan_id": plan.get("id")})
+            processed += 1
+            continue
+        expected = {
+            "program": handle, "from_endpoint": a[0], "to_endpoint": b[0],
+            "from_class": a[1], "to_class": b[1],
+            "from_scope_reference": a[2], "to_scope_reference": b[2],
+        }
+        if any(edge.get(key) != value for key, value in expected.items()):
+            rows.append({"status": "EDGE_COMPONENT_BINDING_MISMATCH",
+                         "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
+            processed += 1
+            continue
+        artifact = str(edge.get("evidence_artifact") or "")
+        digest = str(edge.get("evidence_sha256") or "").lower()
+        if (not artifact or len(digest) != 64
+                or hashlib.sha256(artifact.encode("utf-8")).hexdigest() != digest
+                or edge.get("dependency_proven") is not True
+                or edge.get("combined_impact_reproduced") is not True
+                or edge.get("reproducible") is not True
+                or not str(edge.get("dependency") or "").strip()
+                or not str(edge.get("combined_impact") or "").strip()):
+            rows.append({"status": "EDGE_PROOF_CONTRACT_INCOMPLETE",
+                         "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
+            processed += 1
+            continue
+        edge["proof_origin"] = "APPROVED_FIXTURE_ONLY"
+        rows.append({
+            "url": fixture_url, "scope_reference": a[2],
+            "check": "APPROVED_CHAIN_EDGE_FIXTURE", "status": "EDGE_FIXTURE_PROOF_CAPTURED",
+            "proof_status": "FIXTURE_EVIDENCE_CAPTURED", "proof_adapter": ADAPTER_ID,
+            "proof_origin": "APPROVED_FIXTURE_ONLY", "plan_id": plan.get("id"),
+            "evidence_package": {"chain_edge": edge}, "fixture_only": True,
+            "target_requests": 1,
+        })
+        processed += 1
+        if requests >= maximum:
+            break
+
+    next_offset = offset + processed
+    cycle_complete = next_offset >= total
+    if cycle_complete:
+        next_offset = 0
+    failed_statuses = {
+        "EDGE_FIXTURE_RESPONSE_REJECTED", "EDGE_FIXTURE_BINDING_MISMATCH",
+        "EDGE_PROOF_MISSING", "EDGE_COMPONENT_BINDING_MISMATCH",
+        "EDGE_PROOF_CONTRACT_INCOMPLETE",
+    }
+    validator_failed = any(str(row.get("status") or "") in failed_statuses for row in rows)
+    return {
+        "status": "COMPLETED" if rows else "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS",
+        "checks_run": requests, "results": rows, "readiness": readiness,
+        "candidate_edges": total, "processed_edges": processed,
+        "inventory_digest": inventory_digest, "start_offset": offset,
+        "next_offset": next_offset, "cycle_complete": cycle_complete,
+        "coverage_complete": cycle_complete and not validator_failed and not rate_limited,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
+        "note": "Fixture-edge proof is synthetic-only and is never represented as a live-target chain finding.",
+    }

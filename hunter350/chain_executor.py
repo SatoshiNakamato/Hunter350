@@ -25,45 +25,77 @@ def _valid_component(row: dict, program_handle: str) -> bool:
 
 
 def execute_chain_revalidation(program: dict, plans: list[dict], validator,
-                               *, delay: float = 3.0) -> dict:
-    """Revisit unique chain components using the existing scope-gated validators.
+                               *, delay: float = 3.0,
+                               component_inventory: list[dict] | None = None,
+                               start_offset: int = 0,
+                               cursor_digest: str = "",
+                               max_components: int = 10000) -> dict:
+    """Page through component revalidation without losing failed or deferred work."""
+    import hashlib
+    import json
 
-    The caller supplies the validator to avoid a dependency cycle. Each synthetic
-    inventory contains only a previously discovered endpoint and its original
-    scope reference; the validator independently refreshes policy and structured
-    scope before issuing any request.
-    """
     handle = str((program or {}).get("handle") or "")
     if not handle or not isinstance(plans, list):
         return {
             "status": "NO_CHAIN_COMPONENTS", "components_revalidated": 0,
+            "candidate_components": 0, "coverage_complete": True,
+            "cycle_complete": True, "next_offset": 0,
             "results": [], "note": "No valid program or chain plan inventory.",
         }
 
-    components, seen = [], set()
-    for plan in plans:
-        if not isinstance(plan, dict) or str(plan.get("program") or "") != handle:
-            continue
-        for row in plan.get("components", []):
-            if not _valid_component(row, handle):
+    raw_components = []
+    if isinstance(component_inventory, list):
+        raw_components.extend(row for row in component_inventory if isinstance(row, dict))
+    else:
+        for plan in plans:
+            if not isinstance(plan, dict) or str(plan.get("program") or "") != handle:
                 continue
-            endpoint = str(row["endpoint"])
-            scope_ref = str(row["scope_reference"])
-            key = (endpoint, scope_ref)
-            if key in seen:
-                continue
-            seen.add(key)
-            components.append(dict(row))
+            raw_components.extend(row for row in plan.get("components", []) if isinstance(row, dict))
 
-    # Revalidate every distinct in-scope component retained in the chain inventory.
-    # The existing validator enforces current program policy, scope, and request limits.
+    components, seen = [], set()
+    for row in raw_components:
+        if not _valid_component(row, handle):
+            continue
+        endpoint = str(row["endpoint"])
+        scope_ref = str(row["scope_reference"])
+        # Preserve independently discovered vulnerability classes on the same route.
+        kind = str(row.get("class") or "").strip().lower()
+        key = (endpoint, scope_ref, kind)
+        if key in seen:
+            continue
+        seen.add(key)
+        components.append(dict(row))
     rank = {"critical": 4, "high": 3, "medium": 2, "low": 1}
     components.sort(key=lambda row: (
         -rank.get(str(row.get("severity") or "").lower(), 0),
         str(row.get("endpoint") or ""),
+        str(row.get("scope_reference") or ""),
     ))
-    results = []
-    for component in components:
+    inventory_digest = hashlib.sha256(json.dumps([
+        [row["endpoint"], row["scope_reference"], str(row.get("class") or ""),
+         str(row.get("severity") or "unrated"),
+         sorted(str(value).upper() for value in row.get("declared_methods", ["GET"]))]
+        for row in components
+    ], separators=(",", ":")).encode()).hexdigest()
+    total = len(components)
+    offset = max(0, int(start_offset or 0))
+    # A changed inventory invalidates its numeric cursor; restart rather than skip
+    # newly inserted or reordered in-scope components.
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if total:
+        offset %= total
+    else:
+        offset = 0
+    limit = max(1, min(int(max_components), 10000))
+    page = components[offset:offset + limit]
+    results, pending = [], []
+    completed = 0
+    processed = 0
+    rate_limited = False
+    retry_after_seconds = 0
+
+    for component in page:
         endpoint = str(component["endpoint"])
         scope_ref = str(component["scope_reference"])
         parameter_names = [
@@ -82,38 +114,96 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                         "url": endpoint,
                         "source": "chain_component_revalidation",
                         "query_parameter_names": parameter_names,
+                        "declared_methods": list(component.get("declared_methods") or ["GET"]),
                         "class_hints": [str(component.get("class") or "")],
                     }],
+                    "inventory_truncated": False,
                 },
             }],
         }
         try:
             outcome = validator(program, inventory, max_checks=1, delay=delay)
+            checks_run = int(outcome.get("checks_run", 0) or 0)
+            validator_status = str(outcome.get("status") or "UNKNOWN").upper()
+            if outcome.get("rate_limited") is True:
+                rate_limited = True
+                retry_after_seconds = int(outcome.get("retry_after_seconds", 60) or 60)
+            is_complete = (
+                outcome.get("coverage_complete") is True
+                and (checks_run > 0 or validator_status == "NO_ELIGIBLE_ENDPOINTS")
+            )
+            if not is_complete:
+                pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
+                                "status": validator_status})
+            else:
+                completed += 1
+                processed += 1
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
                 "class": str(component.get("class") or ""),
-                "status": outcome.get("status", "UNKNOWN"),
-                "checks_run": int(outcome.get("checks_run", 0) or 0),
+                "status": ("COMPONENT_REVALIDATION_COMPLETE" if is_complete
+                           else "COMPONENT_REVALIDATION_INCOMPLETE"),
+                "validator_status": validator_status,
+                "checks_run": checks_run,
+                "coverage_complete": is_complete,
                 "results": outcome.get("results", [])[:12],
                 "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
+            if not is_complete:
+                terminal_skip = validator_status in {
+                    "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
+                    "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                    "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
+                    "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
+                }
+                retryable_incomplete = (
+                    not terminal_skip
+                    or outcome.get("rate_limited") is True
+                    or outcome.get("request_budget_exhausted") is True
+                    or outcome.get("response_incomplete") is True
+                )
+                if retryable_incomplete:
+                    break
+                processed += 1
         except Exception as exc:
+            pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
+                            "status": "REVALIDATION_ERROR"})
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
                 "class": str(component.get("class") or ""),
                 "status": "REVALIDATION_ERROR",
+                "coverage_complete": False,
                 "error_type": type(exc).__name__,
                 "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
+            break
 
+    next_offset = offset + processed
+    cycle_complete = next_offset >= total
+    if cycle_complete:
+        next_offset = 0
     return {
-        "status": "COMPONENTS_REVALIDATED" if results else "NO_CHAIN_COMPONENTS",
-        "components_revalidated": len(results),
-        "candidate_components": len(components),
+        "status": ("NO_CHAIN_COMPONENTS" if not components
+                   else ("COMPONENTS_REVALIDATED" if cycle_complete and completed == total
+                         else ("COMPONENTS_PROCESSED_WITH_GAPS" if cycle_complete
+                               else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed
+                                     else "COMPONENTS_REVALIDATION_PENDING")))),
+        "components_revalidated": completed,
+        "components_processed": processed,
+        "candidate_components": total,
+        "pending_components": pending,
+        "coverage_complete": cycle_complete and completed == total and not rate_limited,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
+        "cycle_complete": cycle_complete,
+        "inventory_digest": inventory_digest,
+        "start_offset": offset,
+        "next_offset": next_offset,
+        "processed_components": processed,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "

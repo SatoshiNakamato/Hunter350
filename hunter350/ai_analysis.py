@@ -4,6 +4,7 @@ AI output is untrusted hypothesis data. It cannot authorize traffic, establish p
 or cause a target request. Only sanitized endpoint metadata is sent to providers.
 """
 from __future__ import annotations
+import hashlib
 import json, os, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -13,7 +14,7 @@ from .class_validators import CLASS_SPECS
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
 MAX_ENDPOINTS = 30
-MAX_RECOMMENDATIONS = 20
+MAX_RECOMMENDATIONS = 30
 PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
@@ -53,11 +54,34 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                     if isinstance(signal, dict)
                 ],
             })
-    seen, unique = set(), []
+    merged = {}
+    list_fields = (
+        "query_parameter_names", "class_hints", "declared_methods",
+        "form_field_names", "form_field_types", "path_parameter_names",
+        "request_content_types", "static_code_signals",
+    )
     for row in rows:
-        if row["url"] and row["url"] not in seen:
-            seen.add(row["url"]); unique.append(row)
-    return unique[:MAX_ENDPOINTS]
+        key = (row["url"], row["scope_reference"])
+        if not row["url"]:
+            continue
+        current = merged.get(key)
+        if current is None:
+            merged[key] = row
+            continue
+        # Merge evidence from all discovery sources for the exact URL+scope binding.
+        for field in list_fields:
+            values = list(current.get(field) or [])
+            for value in row.get(field) or []:
+                if value not in values:
+                    values.append(value)
+            current[field] = values
+        current["browser_discovered"] = (
+            current.get("browser_discovered") is True or row.get("browser_discovered") is True
+        )
+        current["file_upload"] = current.get("file_upload") is True or row.get("file_upload") is True
+        if current.get("source") != row.get("source"):
+            current["source"] = "merged_inventory"
+    return list(merged.values())
 
 
 def _environment_rows(scan_result: dict) -> list[dict]:
@@ -81,9 +105,13 @@ def _environment_rows(scan_result: dict) -> list[dict]:
     return rows[:20]
 
 
-def _prompt(endpoints: list[dict], environment: list[dict] | None = None, feedback: list[dict] | None = None) -> str:
+def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
+            feedback: list[dict] | None = None,
+            contextual_dependencies: list[dict] | None = None) -> str:
     schema = {"recommendations": [{
-        "endpoint": "exact inventory URL", "priority": "P1|P2|IGNORE",
+        "endpoint": "exact inventory URL",
+        "scope_reference": "exact scope_reference from the matching inventory row",
+        "priority": "P1|P2|IGNORE",
         "class": "any exact key in the Hunter350 class registry; unknown if uncertain",
         "confidence": "low|medium|high", "severity": "low|medium|high|critical|unrated (hypothesis only)", "rationale": "metadata-based reasoning",
         "root_cause_hypothesis": "unverified technical hypothesis",
@@ -110,6 +138,19 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None, feedba
         + json.dumps(environment or [], separators=(",", ":"))
         + "\nPrior validation feedback (sanitized observations, not proof; use it to revise priorities and identify missing evidence):\n"
         + json.dumps((feedback or [])[:60], separators=(",", ":"))
+        + "\nPassive external dependency context (host metadata only; OUT_OF_SCOPE nodes are never active targets):\n"
+        + "Use these nodes to reason about possible high/critical-impact trust-boundary chains with in-scope components when the observed source relationship supports it. This is passive context only: never request, browse, validate, or otherwise interact with an out-of-scope dependency. Dependency presence alone is not evidence or a vulnerability.\n"
+        + json.dumps([
+            {
+                "host": str(row.get("host") or "")[:253],
+                "source_scope_reference": str(row.get("source_scope_reference") or "")[:120],
+                "scope_status": str(row.get("scope_status") or ""),
+                "context_only": row.get("context_only") is True,
+                "interaction_allowed": row.get("interaction_allowed") is True,
+                "relationship": "PASSIVE_REFERENCE_ONLY",
+            }
+            for row in (contextual_dependencies or []) if isinstance(row, dict)
+        ], separators=(",", ":"))
     )
 
 
@@ -148,21 +189,30 @@ def _call_groq(prompt: str, key: str, model: str) -> str:
 def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
         return []
-    allowed_urls = {row["url"] for row in endpoints}
+    allowed_bindings = {(row["url"], row["scope_reference"]) for row in endpoints}
+    scopes_by_url: dict[str, set[str]] = {}
+    for endpoint, scope_ref in allowed_bindings:
+        scopes_by_url.setdefault(endpoint, set()).add(scope_ref)
     clean = []
     for item in parsed["recommendations"][:MAX_RECOMMENDATIONS]:
         if not isinstance(item, dict): continue
         url = str(item.get("endpoint") or "")
+        scope_ref = str(item.get("scope_reference") or "")
+        if not scope_ref and len(scopes_by_url.get(url, set())) == 1:
+            scope_ref = next(iter(scopes_by_url[url]))
+        if (url, scope_ref) not in allowed_bindings:
+            continue
         priority = str(item.get("priority") or "IGNORE").upper()
         kind = str(item.get("class") or "unknown").lower()
         confidence = str(item.get("confidence") or "low").lower()
-        if url not in allowed_urls or priority not in ALLOWED_PRIORITIES or kind not in ALLOWED_CLASSES: continue
+        if priority not in ALLOWED_PRIORITIES or kind not in ALLOWED_CLASSES: continue
         if confidence not in {"low", "medium", "high"}: confidence = "low"
         severity = str(item.get("severity") or "unrated").strip().lower()
         if severity not in {"low", "medium", "high", "critical"}: severity = "unrated"
         steps, evidence, tests = item.get("validation_steps", []), item.get("evidence_needed", []), item.get("regression_tests", [])
         clean.append({
-            "endpoint": url, "priority": priority, "class": kind, "confidence": confidence, "severity": severity,
+            "endpoint": url, "scope_reference": scope_ref,
+            "priority": priority, "class": kind, "confidence": confidence, "severity": severity,
             "rationale": str(item.get("rationale") or "")[:700],
             "root_cause_hypothesis": str(item.get("root_cause_hypothesis") or "")[:1200],
             "impact_hypothesis": str(item.get("impact_hypothesis") or "")[:1200],
@@ -485,19 +535,46 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
 
 
 def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | None = None,
-                    groq_api_key: str | None = None, provider: str | None = None) -> dict:
-    """Analyze through a randomized three-provider pool with quota-aware failover."""
-    endpoints = _endpoint_rows(scan_result)
+                    groq_api_key: str | None = None, provider: str | None = None, *,
+                    start_offset: int = 0, cursor_digest: str = "") -> dict:
+    """Analyze every endpoint in bounded, resumable pages through the provider pool."""
+    all_endpoints = _endpoint_rows(scan_result)
+    inventory_digest = hashlib.sha256(json.dumps(
+        all_endpoints, sort_keys=True, separators=(",", ":")
+    ).encode()).hexdigest()
+    total_endpoints = len(all_endpoints)
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if total_endpoints:
+        if offset >= total_endpoints:
+            offset = 0
+    else:
+        offset = 0
+    endpoints = all_endpoints[offset:offset + MAX_ENDPOINTS]
+    base_meta = {
+        "candidate_endpoints": total_endpoints,
+        "inventory_digest": inventory_digest,
+        "start_offset": offset,
+        "next_offset": offset,
+        "cycle_complete": total_endpoints == 0,
+        "coverage_complete": total_endpoints == 0,
+    }
     if not endpoints:
-        return {"status": "SKIPPED_NO_ENDPOINTS", "recommendations": []}
+        return {"status": "SKIPPED_NO_ENDPOINTS", "recommendations": [],
+                "endpoint_count": 0, **base_meta}
 
     candidates, mode = _configured_ai_providers(api_key, model, groq_api_key, provider)
     if not candidates:
         status = "SKIPPED_UNSUPPORTED_PROVIDER" if mode not in {"auto", "random", "lebrel", "gemini", "groq"} else "SKIPPED_NO_API_KEY"
-        return {"status": status, "recommendations": [], "provider": mode, "providers_attempted": []}
+        return {"status": status, "recommendations": [], "provider": mode,
+                "providers_attempted": [], **base_meta}
 
-    prompt = _prompt(endpoints, _environment_rows(scan_result),
-        scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [])
+    prompt = _prompt(
+        endpoints, _environment_rows(scan_result),
+        scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [],
+        scan_result.get("contextual_dependencies", []) if isinstance(scan_result.get("contextual_dependencies"), list) else [],
+    )
 
     # Conserve Lebrel's user-reported 20-text-message daily allowance: try
     # Gemini/Groq first (randomized between themselves), and use Lebrel as fallback.
@@ -529,7 +606,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         # worker cycle automatically retries after the persisted cooldown expires.
         return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
                 "providers_attempted": [], "providers_skipped_cooldown": cooling,
-                "network_actions_from_model": 0}
+                "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta}
 
     errors, attempts_by_provider, attempted = [], {}, []
     for name, key, model_name in eligible:
@@ -540,12 +617,21 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
                 raise ValueError("response schema invalid")
             _clear_provider_failure(name)
+            next_offset = offset + len(endpoints)
+            cycle_complete = next_offset >= total_endpoints
+            if cycle_complete:
+                next_offset = 0
+            page_meta = {
+                **base_meta, "next_offset": next_offset,
+                "cycle_complete": cycle_complete, "coverage_complete": cycle_complete,
+                "processed_endpoints": len(endpoints),
+            }
             return {"status": "ANALYZED", "recommendations": _clean_recommendations(parsed, endpoints),
                     "endpoint_count": len(endpoints), "provider": name, "model": model_name,
                     "base_url": LEBREL_BASE_URL if name == "lebrel" else None,
                     "providers_attempted": attempted, "provider_attempts": {**attempts_by_provider, name: attempts},
                     "provider_errors": errors, "providers_skipped_cooldown": cooling,
-                    "usage": usage, "network_actions_from_model": 0}
+                    "usage": usage, "network_actions_from_model": 0, **page_meta}
         except LebrelDailyLimitReached:
             if name in attempted:
                 attempted.remove(name)
@@ -577,8 +663,8 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     if not attempted and cooling:
         return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
                 "providers_attempted": [], "providers_skipped_cooldown": cooling,
-                "network_actions_from_model": 0}
+                "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta}
     return {"status": "ALL_PROVIDERS_FAILED", "recommendations": [],
             "providers_attempted": attempted, "provider_attempts": attempts_by_provider,
             "providers_skipped_cooldown": cooling, "errors": errors,
-            "network_actions_from_model": 0}
+            "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta}

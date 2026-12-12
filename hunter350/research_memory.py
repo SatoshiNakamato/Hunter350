@@ -5,14 +5,11 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 """
 from __future__ import annotations
 import hashlib, json, os, tempfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_PATH = ".hunter350-state/research.json"
-MAX_PROGRAMS = 2000
-MAX_FINDINGS = 5000
-MAX_LEADS = 20000
 
 class MemoryError(RuntimeError):
     pass
@@ -46,7 +43,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -68,6 +65,15 @@ class ResearchMemory:
         state.setdefault("scope_cursors", {})
         if not isinstance(state["scope_cursors"], dict):
             raise MemoryError("Research scope cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("work_cursors", {})
+        if not isinstance(state["work_cursors"], dict):
+            raise MemoryError("Research work cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("surface_cursors", {})
+        if not isinstance(state["surface_cursors"], dict):
+            raise MemoryError("Research surface cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("ai_hypotheses", {})
+        if not isinstance(state["ai_hypotheses"], dict):
+            raise MemoryError("AI hypothesis ledger is invalid; refusing to overwrite it.")
         state.setdefault("class_research_stats", {})
         if not isinstance(state["class_research_stats"], dict):
             raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
@@ -194,6 +200,8 @@ class ResearchMemory:
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
             "last_attempted": str(previous.get("last_attempted") or ""),
+            "rate_limit_until": str(previous.get("rate_limit_until") or ""),
+            "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
             "last_status": f"RESEARCH_ERROR_{str(error_type)[:60]}",
             "scope_count": max(0, int(previous.get("scope_count", 0))),
             "failure_attempts": attempts,
@@ -211,13 +219,46 @@ class ResearchMemory:
             "url": str(program.get("url") or "")[:500],
             "last_checked": _now(),
             "last_attempted": str(previous.get("last_attempted") or ""),
+            "rate_limit_until": str(previous.get("rate_limit_until") or ""),
+            "rate_limit_reason": str(previous.get("rate_limit_reason") or ""),
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
         }
-        if len(self.state["programs"]) > MAX_PROGRAMS:
-            ordered = sorted(self.state["programs"].items(),
-                             key=lambda kv: kv[1].get("last_checked", ""), reverse=True)
-            self.state["programs"] = dict(ordered[:MAX_PROGRAMS])
+
+    def set_program_rate_limit(self, program: str, retry_after_seconds: int,
+                               reason: str = "HTTP_RATE_LIMIT") -> dict:
+        handle = str(program or "").strip()
+        if not handle:
+            raise MemoryError("Rate-limit program handle is required.")
+        seconds = max(1, min(int(retry_after_seconds), 86400))
+        row = self.state.setdefault("programs", {}).setdefault(handle, {"name": handle})
+        until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        row["rate_limit_until"] = until
+        row["rate_limit_reason"] = str(reason or "HTTP_RATE_LIMIT")[:80]
+        self.save()
+        return {"rate_limited": True, "retry_after_seconds": seconds, "until": until}
+
+    def program_rate_limit_info(self, program: str) -> dict:
+        row = self.state.setdefault("programs", {}).get(str(program or ""), {})
+        value = str(row.get("rate_limit_until") or "") if isinstance(row, dict) else ""
+        reason = str(row.get("rate_limit_reason") or "") if isinstance(row, dict) else ""
+        if not value:
+            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
+        try:
+            until = datetime.fromisoformat(value)
+            if until.tzinfo is None:
+                until = until.replace(tzinfo=timezone.utc)
+            remaining = int((until - datetime.now(timezone.utc)).total_seconds())
+            return {
+                "rate_limited": remaining > 0,
+                "retry_after_seconds": max(0, remaining),
+                "reason": reason,
+            }
+        except (TypeError, ValueError):
+            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
+
+    def program_rate_limited(self, program: str) -> bool:
+        return self.program_rate_limit_info(program).get("rate_limited") is True
 
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
@@ -243,10 +284,8 @@ class ResearchMemory:
         self.state["checkpoints"][handle] = event
         journal = self.state.setdefault("checkpoint_events", [])
         journal.append(dict(event))
-        # Keep a bounded audit trail; the latest checkpoint remains separately indexed.
-        self.state["checkpoint_events"] = journal[-1000:]
-        if len(self.state["checkpoints"]) > MAX_PROGRAMS:
-            self.state["checkpoints"] = dict(list(self.state["checkpoints"].items())[-MAX_PROGRAMS:])
+        # Keep the full checkpoint journal; unfinished programs must never lose
+        # their recovery history to a fixed event-count eviction policy.
         self.save()
 
     def checkpoint_for(self, program: str) -> dict:
@@ -445,18 +484,413 @@ class ResearchMemory:
             "scope_digest": digest[:64],
             "next_offset": offset,
             "total_assets": total,
-            "cycle_complete": bool(cycle_complete or total == 0 or offset == 0),
+            "cycle_complete": bool(cycle_complete or total == 0),
             "updated_at": _now(),
         }
         cursors = self.state.setdefault("scope_cursors", {})
         cursors[handle] = row
-        if len(cursors) > MAX_PROGRAMS:
-            ordered = sorted(cursors.items(),
-                             key=lambda item: str((item[1] or {}).get("updated_at", "")),
-                             reverse=True)
-            self.state["scope_cursors"] = dict(ordered[:MAX_PROGRAMS])
         self.save()
         return dict(row)
+
+    def work_cursor_for(self, handle: str, phase: str, inventory_digest: str = "") -> dict:
+        """Read a resumable phase cursor; changed inventories safely restart that phase."""
+        key = str(handle or "").strip() + "::" + str(phase or "").strip()[:120]
+        row = self.state.setdefault("work_cursors", {}).get(key, {})
+        if not isinstance(row, dict):
+            return {}
+        if inventory_digest and str(row.get("inventory_digest") or "") != str(inventory_digest):
+            return {}
+        return dict(row)
+
+    def set_work_cursor(self, handle: str, phase: str, inventory_digest: str,
+                        next_offset: int, total_items: int, *, cycle_complete: bool = False,
+                        total_items_known: bool = True,
+                        cursor_state: dict | None = None) -> dict:
+        """Persist restart-safe pagination, including unknown-size streaming frontiers."""
+        program = str(handle or "").strip()
+        phase_name = str(phase or "").strip()[:120]
+        digest = str(inventory_digest or "").strip()
+        if not program or not phase_name or not digest:
+            raise MemoryError("Program, phase, and inventory digest are required for work cursors.")
+        total = max(0, int(total_items))
+        offset = max(0, int(next_offset))
+        complete = bool(
+            cycle_complete or (total_items_known and (total == 0 or offset >= total))
+        )
+        if complete:
+            offset = 0
+        key = program + "::" + phase_name
+        row = {
+            "inventory_digest": digest[:64],
+            "next_offset": offset,
+            "total_items": total,
+            "total_items_known": bool(total_items_known),
+            "cycle_complete": complete,
+            "updated_at": _now(),
+        }
+        if cursor_state is not None:
+            try:
+                row["cursor_state"] = json.loads(json.dumps(cursor_state))
+            except (TypeError, ValueError) as exc:
+                raise MemoryError("Work cursor state must be JSON serializable.") from exc
+        cursors = self.state.setdefault("work_cursors", {})
+        cursors[key] = row
+        self.save()
+        return dict(row)
+
+    def surface_cursor_for(self, handle: str, asset_key: str, inventory_digest: str = "") -> dict:
+        key = str(handle or "").strip() + "::" + str(asset_key or "").strip()[:64]
+        row = self.state.setdefault("surface_cursors", {}).get(key, {})
+        if not isinstance(row, dict):
+            return {}
+        if inventory_digest and str(row.get("inventory_digest") or "") != str(inventory_digest):
+            return {}
+        return dict(row)
+
+    def surface_cursors_for(self, handle: str) -> dict:
+        prefix = str(handle or "").strip() + "::"
+        return {
+            key[len(prefix):]: dict(row)
+            for key, row in self.state.setdefault("surface_cursors", {}).items()
+            if key.startswith(prefix) and isinstance(row, dict)
+        }
+
+    def set_surface_cursor(self, handle: str, asset_key: str, inventory_digest: str,
+                           cursor: dict, *, complete: bool = False) -> dict:
+        program = str(handle or "").strip()
+        asset = str(asset_key or "").strip()[:64]
+        digest = str(inventory_digest or "").strip()
+        if not program or not asset or not digest:
+            raise MemoryError("Program, asset key, and inventory digest are required for surface cursors.")
+        raw = cursor if isinstance(cursor, dict) else {}
+        safe_cursor = {}
+        for name in ("script_offset", "openapi_offset", "endpoint_offset"):
+            try:
+                safe_cursor[name] = max(0, int(raw.get(name, 0) or 0))
+            except (TypeError, ValueError):
+                safe_cursor[name] = 0
+        raw_failures = raw.get("source_failures", {})
+        safe_failures = {}
+        if isinstance(raw_failures, dict):
+            for failure_key, failure in raw_failures.items():
+                key_text = str(failure_key)
+                if (len(key_text) != 64 or not isinstance(failure, dict)
+                        or not all(char in "0123456789abcdef" for char in key_text.lower())):
+                    continue
+                try:
+                    attempts = max(1, int(failure.get("attempts", 1) or 1))
+                except (TypeError, ValueError):
+                    attempts = 1
+                safe_failures[key_text.lower()] = {
+                    "kind": str(failure.get("kind") or "unknown")[:40],
+                    "attempts": attempts,
+                }
+        if safe_failures:
+            safe_cursor["source_failures"] = safe_failures
+        if complete:
+            safe_cursor.update({
+                "script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0,
+            })
+        key = program + "::" + asset
+        row = {
+            "inventory_digest": digest[:64],
+            "cursor": safe_cursor,
+            "complete": bool(complete),
+            "updated_at": _now(),
+        }
+        cursors = self.state.setdefault("surface_cursors", {})
+        cursors[key] = row
+        self.save()
+        return dict(row)
+
+    def record_chain_candidates(self, handle: str, tasks: list[dict]) -> dict:
+        """Persist minimal in-scope chain components across every scope page."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for chain candidates.")
+        root = self.state.setdefault("chain_candidates", {}).setdefault(program, {})
+        severity_rank = {"unrated": 0, "low": 1, "medium": 2, "high": 3, "critical": 4}
+        recorded = 0
+        allowed_methods = {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "DELETE"}
+        for task in tasks or []:
+            if not isinstance(task, dict):
+                continue
+            endpoint = str(task.get("endpoint") or "")
+            scope_ref = str(task.get("scope_reference") or "").strip()
+            kind = str(task.get("class") or "").strip().lower()[:80]
+            try:
+                parsed = urlsplit(endpoint)
+                parsed_port = parsed.port
+            except ValueError:
+                continue
+            if (not kind or not scope_ref or parsed.scheme != "https" or not parsed.hostname
+                    or parsed.username or parsed.password or parsed_port not in (None, 443)):
+                continue
+            safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
+            if not safe_endpoint:
+                continue
+            material = "\n".join((program.lower(), scope_ref, safe_endpoint, kind))
+            key = hashlib.sha256(material.encode("utf-8")).hexdigest()
+            raw_methods = task.get("declared_methods")
+            methods = sorted({
+                str(value).upper() for value in raw_methods
+                if str(value).upper() in allowed_methods
+            }) if isinstance(raw_methods, list) else ["GET"]
+            raw_parameters = task.get("query_parameter_names")
+            parameters = sorted({
+                str(value).strip()[:80] for value in raw_parameters
+                if str(value).strip()
+            })[:20] if isinstance(raw_parameters, list) else []
+            parameter = str(task.get("parameter") or "").strip()[:80]
+            if parameter and parameter not in parameters and len(parameters) < 20:
+                parameters.append(parameter)
+                parameters.sort()
+            severity = str(task.get("severity") or "unrated").strip().lower()
+            if severity not in severity_rank:
+                severity = "unrated"
+            row = root.get(key)
+            if not isinstance(row, dict):
+                row = {
+                    "id": "chain-component-" + key[:32],
+                    "program": program, "endpoint": safe_endpoint,
+                    "scope_reference": scope_ref, "class": kind,
+                    "severity": severity, "declared_methods": methods or ["GET"],
+                    "query_parameter_names": parameters,
+                    "source": str(task.get("source") or "research_inventory")[:80],
+                    "first_seen": _now(), "last_seen": _now(),
+                }
+                root[key] = row
+                recorded += 1
+            else:
+                old_severity = str(row.get("severity") or "unrated")
+                if severity_rank[severity] > severity_rank.get(old_severity, 0):
+                    row["severity"] = severity
+                row["declared_methods"] = sorted(
+                    set(row.get("declared_methods", [])) | set(methods)
+                ) or ["GET"]
+                row["query_parameter_names"] = sorted(
+                    set(row.get("query_parameter_names", [])) | set(parameters)
+                )[:20]
+                row["last_seen"] = _now()
+                if task.get("source"):
+                    row["source"] = str(task.get("source"))[:80]
+        if recorded or tasks:
+            self.save()
+        return {"recorded": recorded, "candidate_components": len(root)}
+
+    def chain_candidates(self, handle: str) -> list[dict]:
+        """Return all retained in-scope components for cross-page chain planning."""
+        root = self.state.setdefault("chain_candidates", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)),
+            key=lambda row: (
+                str(row.get("class") or ""),
+                str(row.get("endpoint") or ""),
+                str(row.get("scope_reference") or ""),
+            ),
+        )
+
+    def record_component_proofs(self, handle: str, results: list[dict]) -> dict:
+        """Retain only current, minimal hashes for independent production component proofs."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for component proofs.")
+        root = self.state.setdefault("component_proofs", {}).setdefault(program, {})
+        aliases = {
+            "cors_preflight": "cors",
+            "reflected_input_canary": "xss",
+            "sql_syntax_error_canary": "sql_injection",
+            "template_expression_canary": "template_injection",
+            "open_redirect_canary": "open_redirect",
+            "graphql_read_only": "graphql",
+            "owned_synthetic_authorization": "authorization",
+            "owned_callback_ssrf": "ssrf",
+            "isolated_browser_xss_canary": "xss",
+        }
+        recorded, removed = 0, 0
+
+        def _store(target: str, scope_ref: str, kind: str, proof_row: dict) -> bool:
+            package = proof_row.get("evidence_package")
+            if (not isinstance(package, dict)
+                    or str(proof_row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED"
+                    or proof_row.get("fixture_only") is True
+                    or str(proof_row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
+                return False
+            try:
+                parsed = urlsplit(target)
+                parsed_port = parsed.port
+            except ValueError:
+                return False
+            artifact = str(package.get("evidence_artifact_sha256") or package.get("evidence_artifact") or "")
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                    or parsed_port not in (None, 443) or not scope_ref or not kind or not artifact):
+                return False
+            safe_target = parsed._replace(query="", fragment="").geturl()[:1000]
+            artifact_value = artifact.removeprefix("sha256:")
+            artifact_digest = (
+                artifact_value.lower()
+                if len(artifact_value) == 64
+                and all(char in "0123456789abcdef" for char in artifact_value.lower())
+                else hashlib.sha256(artifact.encode("utf-8")).hexdigest()
+            )
+            key = hashlib.sha256(
+                "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
+            ).hexdigest()
+            root[key] = {
+                "program": program, "target_url": safe_target,
+                "scope_reference": scope_ref, "class": kind,
+                "proof_status": "EVIDENCE_CAPTURED",
+                "proof_origin": str(proof_row.get("proof_origin") or "LIVE_VALIDATOR")[:80],
+                "fixture_only": False,
+                "evidence_package": {
+                    "target": safe_target, "validator": kind,
+                    "scope_reference": scope_ref,
+                    "evidence_artifact_sha256": artifact_digest,
+                },
+                "updated_at": _now(),
+            }
+            return True
+
+        for result in results or []:
+            if not isinstance(result, dict):
+                continue
+            # Chain executor wrapper rows identify a component that was actually
+            # revalidated in this pass. Remove stale proof metadata when that
+            # component no longer produces independent evidence.
+            is_component_row = (
+                isinstance(result.get("results"), list)
+                and bool(result.get("endpoint"))
+                and bool(result.get("scope_reference"))
+                and bool(result.get("class"))
+            )
+            if is_component_row:
+                target = str(result.get("endpoint") or "")
+                scope_ref = str(result.get("scope_reference") or "").strip()
+                raw_kind = str(result.get("class") or "").strip().lower()[:80]
+                kind = aliases.get(raw_kind, raw_kind)
+                parsed = urlsplit(target)
+                safe_target = parsed._replace(query="", fragment="").geturl() if parsed.scheme == "https" else ""
+                key = hashlib.sha256(
+                    "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
+                ).hexdigest()
+                stored = False
+                for proof_row in result.get("results", []):
+                    if not isinstance(proof_row, dict):
+                        continue
+                    package = proof_row.get("evidence_package")
+                    package_kind = (
+                        aliases.get(str(package.get("validator") or "").strip().lower(),
+                                    str(package.get("validator") or "").strip().lower())
+                        if isinstance(package, dict) else ""
+                    )
+                    if package_kind and package_kind != kind:
+                        continue
+                    proof_target = str(
+                        proof_row.get("target_url")
+                        or (package.get("target") if isinstance(package, dict) else "")
+                        or target
+                    )
+                    if _store(proof_target, scope_ref, kind, proof_row):
+                        stored = True
+                        recorded += 1
+                        break
+                if not stored and key in root:
+                    root.pop(key, None)
+                    removed += 1
+                continue
+
+            # Also accept a direct validator row for callers outside the chain executor.
+            if str(result.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED":
+                continue
+            package = result.get("evidence_package")
+            if not isinstance(package, dict):
+                continue
+            target = str(result.get("target_url") or package.get("target") or result.get("url") or "")
+            scope_ref = str(package.get("scope_reference") or result.get("scope_reference") or "").strip()
+            raw_kind = str(package.get("validator") or result.get("class") or "").strip().lower()[:80]
+            kind = aliases.get(raw_kind, raw_kind)
+            if _store(target, scope_ref, kind, result):
+                recorded += 1
+
+        if recorded or removed:
+            self.save()
+        return {"recorded": recorded, "removed_stale": removed,
+                "component_proofs": len(root)}
+
+    def component_proofs_for(self, handle: str) -> list[dict]:
+        """Return sanitized proof metadata for cross-page chain-edge correlation."""
+        root = self.state.setdefault("component_proofs", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)
+             and row.get("proof_status") == "EVIDENCE_CAPTURED"
+             and row.get("fixture_only") is False),
+            key=lambda row: (
+                str(row.get("target_url") or ""),
+                str(row.get("class") or ""),
+                str(row.get("scope_reference") or ""),
+            ),
+        )
+
+    def record_contextual_dependencies(self, handle: str, nodes: list[dict]) -> dict:
+        """Persist passive-only dependency metadata; never promote it to an active asset."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for contextual dependencies.")
+        root = self.state.setdefault("contextual_dependencies", {}).setdefault(program, {})
+        recorded = 0
+        for node in nodes or []:
+            if (not isinstance(node, dict) or node.get("context_only") is not True
+                    or node.get("interaction_allowed") is not False):
+                continue
+            host = str(node.get("host") or "").strip().lower().rstrip(".")
+            scope_ref = str(node.get("source_scope_reference") or "").strip()[:160]
+            status = str(node.get("scope_status") or "")
+            if not host or not scope_ref or status not in {"OUT_OF_SCOPE", "IN_SCOPE_OTHER_ASSET"}:
+                continue
+            try:
+                parsed = urlsplit("https://" + (f"[{host}]" if ":" in host and not host.startswith("[") else host))
+                parsed_port = parsed.port
+            except ValueError:
+                continue
+            if (not parsed.hostname or parsed.username or parsed.password
+                    or parsed_port is not None or parsed.path or parsed.query or parsed.fragment):
+                continue
+            source = str(node.get("source") or "reference")[:40]
+            key = hashlib.sha256(
+                "\n".join((program.lower(), scope_ref, parsed.hostname.lower(), source)).encode("utf-8")
+            ).hexdigest()
+            root[key] = {
+                "program": program, "host": parsed.hostname.lower(),
+                "source_scope_reference": scope_ref, "source": source,
+                "scope_status": status, "context_only": True,
+                "interaction_allowed": False,
+                "relationship": "PASSIVE_REFERENCE_ONLY",
+                "last_seen": _now(),
+            }
+            recorded += 1
+        if recorded:
+            self.save()
+        return {"recorded": recorded, "contextual_dependencies": len(root)}
+
+    def contextual_dependencies_for(self, handle: str) -> list[dict]:
+        """Return passive-only dependency context for chain reasoning."""
+        root = self.state.setdefault("contextual_dependencies", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)
+             and row.get("context_only") is True
+             and row.get("interaction_allowed") is False),
+            key=lambda row: (
+                str(row.get("source_scope_reference") or ""),
+                str(row.get("host") or ""),
+                str(row.get("source") or ""),
+            ),
+        )
 
     def account_setup_request_due(self, program: str, *, cooldown_hours: int = 24) -> bool:
         """Rate-limit account setup alerts; the ledger stores metadata only."""
@@ -543,12 +977,107 @@ class ResearchMemory:
             }
             self.state["findings"][key] = record
             result = {"disposition": "NEW_FINGERPRINT", "fingerprint": key, "seen_count": 1}
-        if len(self.state["findings"]) > MAX_FINDINGS:
-            ordered = sorted(self.state["findings"].items(),
-                             key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
-            self.state["findings"] = dict(ordered[:MAX_FINDINGS])
         return result
 
+
+    def record_ai_hypotheses(self, program: str, recommendations: list[dict] | None) -> int:
+        """Retain every AI hypothesis as unproven metadata for later scope rechecks and chaining."""
+        handle = str(program or "").strip()
+        if not handle:
+            return 0
+        ledger = self.state.setdefault("ai_hypotheses", {})
+        stored = 0
+        now = _now()
+        for item in recommendations or []:
+            if not isinstance(item, dict):
+                continue
+            endpoint = str(item.get("endpoint") or "").strip()
+            scope_ref = str(item.get("scope_reference") or "").strip()
+            kind = str(item.get("class") or "").strip().lower()
+            parsed = urlsplit(endpoint)
+            if (parsed.scheme != "https" or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.port not in (None, 443)
+                    or not scope_ref or not kind):
+                continue
+            safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
+            material = "\\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
+            fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
+            previous = ledger.get(fingerprint, {})
+            severity = str(item.get("severity") or "unrated").lower()
+            if severity not in {"low", "medium", "high", "critical", "unrated"}:
+                severity = "unrated"
+            priority = str(item.get("priority") or "P2").upper()
+            if priority not in {"P1", "P2", "IGNORE"}:
+                priority = "P2"
+            raw_parameters = item.get("query_parameter_names", [])
+            raw_evidence = item.get("evidence_needed", [])
+            row = {
+                "fingerprint": fingerprint,
+                "program": handle[:120],
+                "endpoint": safe_endpoint,
+                "scope_reference": scope_ref[:160],
+                "class": kind[:80],
+                "severity": severity,
+                "priority": priority,
+                "confidence": str(item.get("confidence") or "low")[:20],
+                "parameter": str(item.get("parameter") or "")[:80],
+                "query_parameter_names": [
+                    str(value)[:80] for value in raw_parameters
+                    if str(value).strip()
+                ][:20] if isinstance(raw_parameters, list) else [],
+                "rationale": str(item.get("rationale") or "")[:700],
+                "root_cause_hypothesis": str(item.get("root_cause_hypothesis") or "")[:1200],
+                "impact_hypothesis": str(item.get("impact_hypothesis") or "")[:1200],
+                "evidence_needed": [
+                    str(value)[:500] for value in raw_evidence
+                    if str(value).strip()
+                ][:12] if isinstance(raw_evidence, list) else [],
+                "first_seen": str(previous.get("first_seen") or now),
+                "last_seen": now,
+                "seen_count": int(previous.get("seen_count", 0) or 0) + 1,
+                "proof_status": "NOT_PROVEN",
+                "source": "AI_HYPOTHESIS_ONLY",
+            }
+            ledger[fingerprint] = row
+            stored += 1
+        if stored:
+            self.save()
+        return stored
+
+    def ai_hypotheses_for(self, program: str) -> list[dict]:
+        handle = str(program or "").strip()
+        rows = [
+            dict(row) for row in self.state.setdefault("ai_hypotheses", {}).values()
+            if isinstance(row, dict) and str(row.get("program") or "") == handle
+        ]
+        rank = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unrated": 0}
+        rows.sort(key=lambda row: (
+            -rank.get(str(row.get("severity") or "unrated"), 0),
+            -int(row.get("seen_count", 1) or 1),
+            str(row.get("endpoint") or ""),
+            str(row.get("class") or ""),
+        ))
+        return rows
+
+    def ai_hypothesis_tasks(self, program: str) -> list[dict]:
+        """Return unproven hypotheses in chain-planner input form; scope is rechecked before use."""
+        rows = []
+        for item in self.ai_hypotheses_for(program):
+            rows.append({
+                "id": "ai-hypothesis:" + str(item.get("fingerprint") or "")[:20],
+                "program": str(item.get("program") or ""),
+                "endpoint": str(item.get("endpoint") or ""),
+                "scope_reference": str(item.get("scope_reference") or ""),
+                "class": str(item.get("class") or ""),
+                "severity": str(item.get("severity") or "unrated"),
+                "parameter": str(item.get("parameter") or ""),
+                "query_parameter_names": list(item.get("query_parameter_names") or []),
+                "priority": str(item.get("priority") or "P2"),
+                "confidence": str(item.get("confidence") or "low"),
+                "source": "AI_HYPOTHESIS_ONLY",
+                "proof_status": "NOT_PROVEN",
+            })
+        return rows
 
     def record_lead(self, lead: dict) -> dict:
         """Retain a credible, unproven signal for cross-run investigation and chaining.
@@ -601,10 +1130,6 @@ class ResearchMemory:
             }
             self.state["leads"][key] = row
             disposition = "LEAD_RETAINED"
-        if len(self.state["leads"]) > MAX_LEADS:
-            ordered = sorted(self.state["leads"].items(),
-                             key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
-            self.state["leads"] = dict(ordered[:MAX_LEADS])
         self.save()
         return {"disposition": disposition, "fingerprint": key,
                 "seen_count": row["seen_count"]}

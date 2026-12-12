@@ -1,6 +1,7 @@
 """Registry integrity tests for vulnerability class metadata."""
 import ast
 import unittest
+from unittest.mock import patch
 from pathlib import Path
 
 
@@ -14,6 +15,37 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
                         and node.target.id == "CLASS_SPECS")
         keys = [node.value for node in registry.value.keys]
         self.assertEqual(len(keys), len(set(keys)))
+
+    def test_every_fixture_adapter_has_a_typed_class_contract(self):
+        from hunter350.approved_fixture_validators import SUPPORTED_FIXTURES
+        from hunter350.class_validators import CLASS_SPECS
+        from hunter350.class_proof_contracts import contract_catalog
+        from hunter350.validation_engine import AUTOMATED_ADAPTERS, CLASS_REQUIREMENTS
+
+        contracts = contract_catalog()
+        for kind in SUPPORTED_FIXTURES:
+            self.assertIn(kind, CLASS_SPECS, kind)
+            self.assertIn(CLASS_SPECS[kind].mode, {"approved_fixture", "owned_fixture"}, kind)
+            self.assertIsNotNone(CLASS_SPECS[kind].adapter, kind)
+            self.assertIn(kind, contracts, kind)
+        self.assertTrue(set(CLASS_REQUIREMENTS).issubset(AUTOMATED_ADAPTERS))
+        self.assertTrue(set(CLASS_SPECS).issubset(AUTOMATED_ADAPTERS))
+        for kind, spec in CLASS_SPECS.items():
+            self.assertTrue(set(spec.evidence).issubset(set(contracts[kind])), kind)
+
+    def test_owned_authorization_adapter_uses_program_scoped_vault_readiness(self):
+        from hunter350.class_validators import coverage_catalog
+
+        readiness = {
+            "program_scoped_two_account_ready": True,
+            "program_scoped_one_account_ready": True,
+        }
+        with patch("hunter350.account_access.account_credentials_status",
+                   return_value=readiness):
+            catalog = coverage_catalog("sample-program")
+        self.assertTrue(catalog["authorization"]["runtime_ready"])
+        self.assertTrue(catalog["idor"]["runtime_ready"])
+        self.assertEqual(catalog["authorization"]["mode"], "owned_fixture")
 
 
 if __name__ == "__main__":

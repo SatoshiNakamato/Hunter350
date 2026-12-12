@@ -7,8 +7,8 @@ No discovered production endpoint is substituted for a fixture.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
+import ipaddress
 import os
 import secrets
 import socket
@@ -54,6 +54,7 @@ SUPPORTED_FIXTURES = {
     "websocket": ("websocket_owned_account_boundary", "Message authorization boundary using researcher-owned accounts and no third-party messages."),
     "csrf": ("csrf_owned_session_fixture", "Cross-origin request behavior confined to a researcher-owned disposable fixture session."),
     "http_host_header": ("host_header_owned_sink", "Host-input flow to a researcher-owned sink or mailbox; no real-user action."),
+    "clickjacking": ("clickjacking_framing_fixture", "Framing policy and harmless synthetic sensitive-action context; no real action is triggered."),
 }
 
 
@@ -225,7 +226,21 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
         with build_opener(_NoRedirect).open(request, timeout=TIMEOUT_SECONDS) as response:
             status = int(response.status)
             raw = response.read(MAX_RESPONSE_BYTES + 1)
-    except (HTTPError, URLError, TimeoutError, OSError) as exc:
+    except HTTPError as exc:
+        if exc.code in {429, 503}:
+            raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+            try:
+                retry_after = max(1, min(int(raw_retry), 86400))
+            except (TypeError, ValueError):
+                retry_after = 60
+            return {
+                "class": kind, "status": "FIXTURE_RATE_LIMITED",
+                "http_status": int(exc.code), "rate_limited": True,
+                "retry_after_seconds": retry_after, "proof_status": "NOT_PROVEN",
+            }
+        return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
+                "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN"}
+    except (URLError, TimeoutError, OSError) as exc:
         return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
                 "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN"}
     if status != 200:
@@ -280,19 +295,51 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
             "program_policy_rechecked": True, "structured_scope_rechecked": True}
 
 
-def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = None, *, limit: int = 12) -> dict:
+def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = None, *,
+                                    limit: int = 12, start_offset: int = 0,
+                                    cursor_digest: str = "") -> dict:
     """Sweep configured classes; a single service origin can auto-configure all profiles."""
+    handle = str(program.get("handle") or "")
+    requested_classes = sorted({
+        str(task.get("class") or "").strip().lower()
+        for task in (tasks or [])
+        if isinstance(task, dict)
+        and str(task.get("class") or "").strip().lower() in SUPPORTED_FIXTURES
+    }) if tasks is not None else sorted(SUPPORTED_FIXTURES)
     readiness = fixture_readiness()
     mapping = _fixture_map()
+    if not requested_classes:
+        return {"status": "NO_RELEVANT_FIXTURE_CLASSES", "checks_run": 0,
+                "results": [], "readiness": readiness, "coverage_complete": True,
+                "cycle_complete": True, "candidate_classes": 0,
+                "processed_classes": 0, "unconfigured_classes": [],
+                "next_offset": 0}
     if not readiness["configured"]:
         return {"status": "NO_APPROVED_FIXTURES_CONFIGURED", "checks_run": 0,
-                "results": [], "readiness": readiness}
-    handle = str(program.get("handle") or "")
+                "results": [], "readiness": readiness, "coverage_complete": False,
+                "cycle_complete": True, "candidate_classes": len(requested_classes),
+                "processed_classes": 0, "unconfigured_classes": requested_classes,
+                "next_offset": 0}
+    ready_classes = set(readiness.get("ready_classes", []))
     scheduled = [{"class": kind, "program": handle}
-                 for kind in readiness["ready_classes"]]
+                 for kind in requested_classes if kind in ready_classes]
+    fixture_config = _fixture_map()
+    inventory_digest = hashlib.sha256(json.dumps({
+        "classes": [row["class"] for row in scheduled],
+        "service_url": str(fixture_config.get("service_url") or ""),
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if scheduled:
+        if offset >= len(scheduled):
+            offset = 0
+    else:
+        offset = 0
+    max_checks = max(1, min(int(limit), len(SUPPORTED_FIXTURES)))
+    page = scheduled[offset:offset + max_checks]
     results, executed = [], set()
     fixture_requests = 0
-    max_checks = max(1, min(int(limit), len(SUPPORTED_FIXTURES)))
     try:
         current_scopes = fetch_structured_scopes(handle)
     except Exception:
@@ -300,7 +347,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
                 "results": [{"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}],
                 "readiness": readiness}
     service_url = str(mapping.get("service_url") or "").strip()
-    for task in scheduled:
+    for task in page:
         kind = task["class"]
         if kind in executed or task["program"] != handle:
             continue
@@ -331,9 +378,31 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             fixture_result["fixture_request_attempted"] = False
         results.append(fixture_result)
         executed.add(kind)
+        if fixture_result.get("rate_limited") is True:
+            break
         if fixture_requests >= max_checks:
             break
         time.sleep(2.0)
+    rate_limited = any(
+        isinstance(row, dict) and row.get("rate_limited") is True for row in results
+    )
+    retry_after_seconds = max((
+        int(row.get("retry_after_seconds", 60) or 60)
+        for row in results if isinstance(row, dict) and row.get("rate_limited") is True
+    ), default=0)
+    processed_classes = max(0, len(results) - (1 if rate_limited else 0))
+    next_offset = offset + processed_classes
+    cycle_complete = not rate_limited and next_offset >= len(scheduled)
+    if cycle_complete:
+        next_offset = 0
+    unconfigured_classes = sorted(set(requested_classes) - ready_classes)
+    fixture_checks_complete = (
+        processed_classes == len(page)
+        and all(row.get("status") == "FIXTURE_PROOF_CAPTURED" for row in results)
+    )
+    coverage_complete = (
+        cycle_complete and not unconfigured_classes and fixture_checks_complete
+    )
     proven = sum(1 for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED")
     reason_counts = {}
     for item in results:
@@ -346,4 +415,11 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             "classes_not_proven": [item.get("class") for item in results if item.get("proof_status") != "EVIDENCE_CAPTURED"],
             "reason_counts": reason_counts,
             "results": results, "readiness": readiness, "proven_count": proven,
+            "candidate_classes": len(scheduled), "processed_classes": processed_classes,
+            "unconfigured_classes": unconfigured_classes,
+            "inventory_digest": inventory_digest, "start_offset": offset,
+            "next_offset": next_offset, "cycle_complete": cycle_complete,
+            "coverage_complete": coverage_complete,
+            "rate_limited": rate_limited,
+            "retry_after_seconds": retry_after_seconds,
             "note": "Auto-configured fixture results are synthetic protocol conformance only. They are never live-target vulnerability proof and remain excluded from production findings and report emails."}

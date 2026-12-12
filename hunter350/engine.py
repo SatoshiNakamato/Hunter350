@@ -88,7 +88,36 @@ def observe_url(url: str, timeout: int = 10) -> dict:
                 "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
 
     observations = []
+    if status in {429, 503}:
+        raw_retry = str((headers or {}).get("Retry-After", "60"))
+        try:
+            retry_after = max(1, min(int(raw_retry), 86400))
+        except (TypeError, ValueError):
+            retry_after = 60
+        safe_headers = {
+            key: ("[REDACTED]" if key.lower() in {"set-cookie", "authorization", "proxy-authorization"}
+                  else str(value)[:500])
+            for key, value in headers.items()
+        }
+        return {"url": url, "status": status, "headers": safe_headers,
+                "observations": [], "response_body_collected": False,
+                "redirects_followed": False, "rate_limited": True,
+                "retry_after_seconds": retry_after,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "observed_at": datetime.now(timezone.utc).isoformat()}
     cors = probe_cors(url)
+    if cors.get("status") in {429, 503}:
+        raw_retry = str((cors.get("headers") or {}).get("Retry-After", "60"))
+        try:
+            retry_after = max(1, min(int(raw_retry), 86400))
+        except (TypeError, ValueError):
+            retry_after = 60
+        return {"url": url, "status": status, "headers": {},
+                "observations": [], "response_body_collected": False,
+                "redirects_followed": False, "rate_limited": True,
+                "retry_after_seconds": retry_after,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "observed_at": datetime.now(timezone.utc).isoformat()}
     if cors.get("observation"):
         observations.append({"type": "cors_posture", "detail": cors["observation"],
             "evidence": {"allow_origin": cors.get("allow_origin"),
@@ -123,7 +152,8 @@ def observe_url(url: str, timeout: int = 10) -> dict:
 
 
 def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
-                 asset_offset: int = 0, asset_cursor_digest: str = "") -> dict:
+                 asset_offset: int = 0, asset_cursor_digest: str = "",
+                 surface_cursors: dict | None = None) -> dict:
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
@@ -135,7 +165,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
-    assets, skipped = [], []
+    assets, skipped, context_assets = [], [], []
     for raw in raw_assets:
         asset = scope_asset_from_api(raw, handle)
         if asset is None:
@@ -144,6 +174,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         if not asset.eligible_for_submission or not asset.eligible_for_bounty:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
+        context_assets.append(asset)
         if _automation_prohibited(asset.instruction, policy):
             skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
             continue
@@ -185,34 +216,87 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     if cycle_complete:
         next_offset = 0
     results = []
+    program_assets = list({item.scope_reference: item for item in context_assets}.values())
+    surface_cursors = surface_cursors if isinstance(surface_cursors, dict) else {}
     for index, (asset, url) in enumerate(page):
         result = observe_url(url)
+        if result.get("rate_limited") is True:
+            result["surface_manifest"] = {
+                "inventory_truncated": True, "surface_complete": False,
+                "rate_limited": True, "retry_after_seconds": result.get("retry_after_seconds", 60),
+                "endpoints": [], "external_references": [],
+            }
+            result["terminal_recon"] = {"status": "DEFERRED_SERVER_RATE_LIMIT", "commands": []}
+            result.update({"program": handle, "program_url": program.get("url"),
+                "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "max_severity": asset.max_severity,
+                "scope_instruction": asset.instruction[:1000]})
+            results.append(result)
+            break
+        asset_key = hashlib.sha256(
+            f"{asset.scope_reference}|{url}".encode("utf-8")
+        ).hexdigest()[:24]
+        surface_cursor_row = surface_cursors.get(asset_key, {})
         result["surface_manifest"] = discover_surface(
-            url, asset, max_scripts=3, max_endpoints=50, delay=delay
+            url, asset, max_scripts=3, max_endpoints=50, delay=delay,
+            surface_cursor=surface_cursor_row, program_assets=program_assets,
         )
-        from .terminal import run_terminal_recon
-        try:
-            result["terminal_recon"] = run_terminal_recon(url, asset)
-        except Exception as exc:
-            result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
-                                        "commands": []}
+        result["surface_cursor_key"] = asset_key
+        result["surface_cursor_start"] = (
+            dict(surface_cursor_row.get("cursor") or {})
+            if isinstance(surface_cursor_row, dict) else {}
+        )
+        result["surface_cursor_digest"] = result["surface_manifest"].get("inventory_digest", "")
+        result["surface_cursor_next"] = result["surface_manifest"].get("next_surface_cursor", {})
+        result["surface_complete"] = result["surface_manifest"].get("surface_complete") is True
+        if result["surface_manifest"].get("rate_limited") is True:
+            result["terminal_recon"] = {
+                "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
+            }
+        else:
+            from .terminal import run_terminal_recon
+            try:
+                result["terminal_recon"] = run_terminal_recon(url, asset)
+            except Exception as exc:
+                result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
+                                            "commands": []}
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
             "asset_type": asset.asset_type, "asset_identifier": asset.identifier, 
             "max_severity": asset.max_severity,
             "scope_instruction": asset.instruction[:1000]})
         results.append(result)
-        if index + 1 < len(assets):
+        if result["surface_manifest"].get("rate_limited") is True:
+            break
+        if index + 1 < len(page):
             time.sleep(max(1.0, min(float(delay), 10.0)))
-    return {"program": program, "status": "COMPLETED",
-            "scanned": [url for _, url in page], "skipped": skipped,
+    rate_limited = any(
+        bool((item.get("surface_manifest") or {}).get("rate_limited"))
+        for item in results
+    )
+    # Do not advance past the asset that returned 429/503; retry it after the
+    # server-provided wait instead of silently skipping its unfinished surface.
+    processed_assets = max(0, len(results) - (1 if rate_limited else 0))
+    next_offset = requested_offset + processed_assets
+    cycle_complete = next_offset >= total_assets
+    if cycle_complete:
+        next_offset = 0
+    retry_after_seconds = max((
+        int((item.get("surface_manifest") or {}).get("retry_after_seconds", 60) or 60)
+        for item in results if (item.get("surface_manifest") or {}).get("rate_limited")
+    ), default=0)
+    return {"program": program, "status": "RATE_LIMITED" if rate_limited else "COMPLETED",
+            "rate_limited": rate_limited, "retry_after_seconds": retry_after_seconds,
+            "scanned": [item.get("url") for item in results], "skipped": skipped,
             "observations": results,
             "scope_coverage": {
                 "scope_digest": scope_digest,
                 "total_eligible_targets": total_assets,
                 "page_size": page_size,
                 "page_start": requested_offset,
-                "page_end_exclusive": requested_offset + len(page),
+                "page_end_exclusive": requested_offset + processed_assets,
+                "page_complete": processed_assets == len(page) and not rate_limited,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
                 "coverage_mode": "FAIR_PERSISTENT_PAGINATION",

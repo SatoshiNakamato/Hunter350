@@ -10,7 +10,7 @@ from .engine import scan_program
 from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
-from .autonomous_validation import run_autonomous_live_checks
+from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
@@ -38,6 +38,164 @@ def _bounded_float(name: str, default: float, low: float, high: float) -> float:
     except (TypeError, ValueError):
         value = default
     return max(low, min(value, high))
+
+
+def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
+                                inventory: dict, *, phase: str = "ai_triage") -> dict:
+    """Triage every discovered endpoint in resumable provider-sized pages."""
+    handle = str(program.get("handle") or "")
+    cursor = memory.work_cursor_for(handle, phase)
+    outcome = analyze_surface(
+        inventory,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, phase, digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_endpoints", 0) or 0),
+            cycle_complete=outcome.get("cycle_complete") is True,
+        )
+    return outcome
+
+
+def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory: dict,
+                                  *, phase: str, max_checks: int, delay: float) -> dict:
+    """Run one bounded validator page and persist its exact continuation position."""
+    handle = str(program.get("handle") or "")
+    if memory.program_rate_limited(handle):
+        return {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+            "candidate_endpoints": 0, "processed_endpoints": 0,
+        }
+    cursor = memory.work_cursor_for(handle, phase)
+    outcome = run_autonomous_live_checks(
+        program, inventory, max_checks=max_checks, delay=delay,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    if outcome.get("rate_limited") is True:
+        rate_status = next((
+            row.get("http_status") for row in outcome.get("results", [])
+            if isinstance(row, dict) and row.get("status") == "RATE_LIMITED_STOP"
+        ), 429)
+        memory.set_program_rate_limit(
+            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+            "HTTP_" + str(rate_status),
+        )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, phase, digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_endpoints", 0) or 0),
+            cycle_complete=outcome.get("coverage_complete") is True,
+        )
+    return outcome
+
+
+def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
+                                  scan_result: dict, redirector_results: list[dict],
+                                  *, max_checks: int, delay: float) -> dict:
+    """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""
+    handle = str(program.get("handle") or "")
+    if memory.program_rate_limited(handle):
+        return {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+            "candidate_fetchers": 0, "processed_fetchers": 0,
+        }
+    cursor = memory.work_cursor_for(handle, "ssrf_chain")
+    retained_redirectors = [
+        {
+            "url": str(row.get("target_url") or ""),
+            "scope_reference": str(row.get("scope_reference") or ""),
+            "parameter": str(row.get("parameter") or ""),
+            "latest_status": str(row.get("latest_status") or ""),
+        }
+        for row in memory.open_leads(handle)
+        if str(row.get("check") or row.get("class") or "").lower() == "open_redirect_canary"
+        and str(row.get("latest_status") or "").upper() == "REDIRECT_SIGNAL_OWNED_CALLBACK"
+    ]
+    outcome = run_autonomous_ssrf_chain_checks(
+        program, scan_result, redirector_results, retained_redirectors,
+        max_checks=max_checks, delay=delay,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    if outcome.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+            "HTTP_SSRF_RATE_LIMIT",
+        )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, "ssrf_chain", digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_fetchers", 0) or 0),
+            cycle_complete=outcome.get("cycle_complete") is True,
+        )
+    return outcome
+
+
+def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
+                                       tasks: list[dict], *, limit: int) -> dict:
+    """Resume every configured owned-fixture class across worker cycles."""
+    handle = str(program.get("handle") or "")
+    cursor = memory.work_cursor_for(handle, "approved_class_fixtures")
+    outcome = run_approved_fixture_validators(
+        program, tasks, limit=limit,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    if outcome.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+            "HTTP_APPROVED_FIXTURE_RATE_LIMIT",
+        )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, "approved_class_fixtures", digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_classes", 0) or 0),
+            cycle_complete=outcome.get("cycle_complete") is True,
+        )
+    return outcome
+
+
+def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
+                                   scan_result: dict, *, max_pages: int,
+                                   phase: str = "browser_recon") -> dict:
+    """Resume browser page coverage without silently skipping failed pages."""
+    handle = str(program.get("handle") or "")
+    cursor = memory.work_cursor_for(handle, phase)
+    outcome = run_browser_recon(
+        program, scan_result, max_pages=max_pages,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    if outcome.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(outcome.get("retry_after_seconds", 60) or 60),
+            "HTTP_" + str(next((
+                row.get("http_status") for row in outcome.get("pages", [])
+                if isinstance(row, dict) and row.get("status") == "BROWSER_RATE_LIMITED"
+            ), 429)),
+        )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, phase, digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_pages", 0) or 0),
+            cycle_complete=outcome.get("coverage_complete") is True,
+        )
+    return outcome
 
 
 def _research_program(memory: ResearchMemory, selected: dict, sequence_number: int,
@@ -69,6 +227,25 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "previous_phase": previous_phase,
             "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY" if previous_phase and previous_phase != "PROGRAM_COMPLETED" else "NEW_INVESTIGATION",
         })
+        rate_limit = memory.program_rate_limit_info(handle)
+        if rate_limit.get("rate_limited") is True:
+            memory.record_program(selected, "DEFERRED_SERVER_RATE_LIMIT", 0)
+            memory.record_checkpoint(handle, "PROGRAM_DEFERRED_RATE_LIMIT", {
+                "reason": rate_limit.get("reason") or "HTTP_RATE_LIMIT",
+                "retry_after_seconds": rate_limit.get("retry_after_seconds", 0),
+                "target_requests": 0,
+            })
+            print(
+                f"Deferred @{handle}: server backoff active for "
+                f"{rate_limit.get('retry_after_seconds', 0)}s; no target or fixture requests sent.",
+                flush=True,
+            )
+            return {
+                "status": "DEFERRED_SERVER_RATE_LIMIT",
+                "coverage_status": "IN_SCOPE_COVERAGE_INCOMPLETE",
+                "research_disposition": "RESEARCH_INCOMPLETE_NO_CONCLUSION",
+                "target_requests": 0,
+            }
         asset_cursor = memory.scope_cursor_for(handle)
         scan_result = scan_program(
             selected,
@@ -76,16 +253,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delay=delay,
             asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
             asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
+            surface_cursors=memory.surface_cursors_for(handle),
         )
-        coverage = scan_result.get("scope_coverage") or {}
-        if coverage.get("scope_digest"):
-            memory.set_scope_cursor(
-                handle,
-                str(coverage["scope_digest"]),
-                int(coverage.get("next_offset", 0) or 0),
-                int(coverage.get("total_eligible_targets", 0) or 0),
-                cycle_complete=coverage.get("cycle_complete") is True,
+        if scan_result.get("rate_limited") is True:
+            memory.set_program_rate_limit(
+                handle, int(scan_result.get("retry_after_seconds", 60) or 60),
+                "HTTP_SURFACE_RATE_LIMIT",
             )
+        coverage = scan_result.get("scope_coverage") or {}
         print(
             f"Scope pagination @{handle}: page={coverage.get('page_start', 0)}:"
             f"{coverage.get('page_end_exclusive', 0)}/"
@@ -99,15 +274,24 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "observations": len(scan_result.get("observations", [])),
         })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
-        if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
+        if memory.program_rate_limited(handle):
+            browser_result = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                              "pages_rendered": 0, "endpoints_discovered": 0,
+                              "coverage_complete": False, "cycle_complete": False}
+        elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             try:
-                browser_result = run_browser_recon(
-                    selected, scan_result,
+                browser_result = _run_resumable_browser_recon(
+                    memory, selected, scan_result,
                     max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 2, 1, 2),
                 )
             except Exception as exc:
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                   "pages_rendered": 0, "endpoints_discovered": 0}
+        if browser_result.get("rate_limited") is True:
+            memory.set_program_rate_limit(
+                handle, int(browser_result.get("retry_after_seconds", 60) or 60),
+                "HTTP_BROWSER_RATE_LIMIT",
+            )
         memory.record_checkpoint(handle, "BROWSER_RECON_COMPLETED", {
             "status": str(browser_result.get("status") or "UNKNOWN"),
             "pages_rendered": int(browser_result.get("pages_rendered", 0) or 0),
@@ -128,17 +312,35 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "observations": list(scan_result.get("observations", []))
                 + list(followup_inventory.get("observations", [])),
         }
+        research_inventory["contextual_dependencies"] = [
+            {**node, "program": handle}
+            for observation in research_inventory.get("observations", [])
+            if isinstance(observation, dict)
+            for node in ((observation.get("surface_manifest") or {}).get("external_references") or [])
+            if isinstance(node, dict)
+        ]
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
-        ai_result = analyze_surface(research_inventory)
-        if str((ai_result or {}).get("status", "")).upper() == "ANALYZED":
+        ai_phase_key = (
+            str(coverage.get("scope_digest") or "unknown")[:20]
+            + "_" + str(int(coverage.get("page_start", 0) or 0))
+        )
+        ai_result = _run_resumable_ai_analysis(
+            memory, selected, research_inventory,
+            phase="ai_triage_" + ai_phase_key,
+        )
+        memory.record_ai_hypotheses(handle, ai_result.get("recommendations", []))
+        if ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING")
         elif str((ai_result or {}).get("status", "")).upper() in {
-            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING", {
                 "status": (ai_result or {}).get("status"),
                 "endpoint_count": (ai_result or {}).get("endpoint_count", 0),
-                "resume_strategy": "rediscover_and_reanalyze_latest_inventory",
+                "resume_strategy": "resume_endpoint_page_from_persistent_ai_cursor",
+                "next_offset": ai_result.get("next_offset", 0),
+                "candidate_endpoints": ai_result.get("candidate_endpoints", 0),
             })
             print(f"AI analysis for @{handle} deferred; deterministic validation continues and the AI task is queued for retry.")
         memory.record_checkpoint(handle, "PRIMARY_AI_TRIAGE_COMPLETED", {
@@ -154,11 +356,34 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
+        # AI/retained class hypotheses are hints only; merge them into the exact
+        # discovered route so the appropriate owned-fixture validator can run.
+        task_hints = {}
+        for task in tasks:
+            if isinstance(task, dict):
+                key = (str(task.get("endpoint") or ""),
+                       str(task.get("scope_reference") or ""))
+                if key[0] and key[1] and task.get("class"):
+                    task_hints.setdefault(key, set()).add(str(task["class"]).lower())
+        for observation in scan_result.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            scope_ref = str(observation.get("scope_reference") or "")
+            manifest = observation.get("surface_manifest") or {}
+            for endpoint in manifest.get("endpoints", []):
+                if not isinstance(endpoint, dict):
+                    continue
+                key = (str(endpoint.get("url") or ""), scope_ref)
+                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints.update(task_hints.get(key, set()))
+                endpoint["class_hints"] = sorted(hints)
         # Ask for program-scoped credentials when authorization research needs them.
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
-        if (account_request.get("needed") and account_request.get("requires_two_accounts")
+        if memory.program_rate_limited(handle):
+            registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
+        elif (account_request.get("needed") and account_request.get("requires_two_accounts")
                 and not account_request.get("credentials_ready")):
             try:
                 from .registration import provision_configured_program_accounts
@@ -185,18 +410,40 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             except Exception as account_alert_exc:
                 print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry next cycle.", flush=True)
         # The validator refreshes structured scope and policy before every follow-up probe.
-        followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
-        if followup_inventory.get("observations"):
-            followup_validation = run_autonomous_live_checks(
-                selected, followup_inventory,
+        followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
+                               "coverage_complete": True}
+        if memory.program_rate_limited(handle):
+            followup_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                                   "checks_run": 0, "results": [],
+                                   "coverage_complete": False, "cycle_complete": False}
+        elif followup_inventory.get("observations"):
+            followup_validation = _run_resumable_live_checks(
+                memory, selected, followup_inventory, phase="followup_validation",
                 max_checks=_bounded_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 30, 1, 100),
                 delay=delay,
             )
-        live_validation = run_autonomous_live_checks(
-            selected, scan_result,
-            max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
-            delay=delay,
-        )
+        if memory.program_rate_limited(handle):
+            live_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                               "checks_run": 0, "results": [],
+                               "coverage_complete": False, "cycle_complete": False}
+        else:
+            live_validation = _run_resumable_live_checks(
+                memory, selected, scan_result, phase="live_validation",
+                max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
+                delay=delay,
+            )
+        if memory.program_rate_limited(handle):
+            ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
+                                     "checks_run": 0, "results": [],
+                                     "coverage_complete": False, "cycle_complete": False}
+        else:
+            ssrf_chain_validation = _run_resumable_ssrf_checks(
+                memory, selected, scan_result,
+                list(followup_validation.get("results", []))
+                + list(live_validation.get("results", [])),
+                max_checks=_bounded_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 2, 1, 4),
+                delay=delay,
+            )
         retained_lead_count = 0
         browser_evidence_rows = []
         for page_result in (browser_result or {}).get("pages", []):
@@ -216,6 +463,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         combined_live_results = (
             list(followup_validation.get("results", []))
             + list(live_validation.get("results", []))
+            + list(ssrf_chain_validation.get("results", []))
             + browser_evidence_rows
         )
         memory.record_application_context(handle, combined_live_results)
@@ -227,16 +475,23 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             **research_inventory,
             "validation_feedback": sanitize_validation_feedback(combined_live_results),
         }
-        feedback_ai_result = analyze_surface(feedback_inventory)
-        if str((feedback_ai_result or {}).get("status", "")).upper() == "ANALYZED":
+        feedback_ai_result = _run_resumable_ai_analysis(
+            memory, selected, feedback_inventory,
+            phase="ai_feedback_" + ai_phase_key,
+        )
+        memory.record_ai_hypotheses(handle, feedback_ai_result.get("recommendations", []))
+        if feedback_ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING")
         elif str((feedback_ai_result or {}).get("status", "")).upper() in {
-            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING", {
                 "status": (feedback_ai_result or {}).get("status"),
                 "endpoint_count": (feedback_ai_result or {}).get("endpoint_count", 0),
-                "resume_strategy": "rediscover_and_reanalyze_latest_inventory",
+                "resume_strategy": "resume_feedback_endpoint_page_from_persistent_ai_cursor",
+                "next_offset": feedback_ai_result.get("next_offset", 0),
+                "candidate_endpoints": feedback_ai_result.get("candidate_endpoints", 0),
             })
             print(f"AI feedback analysis for @{handle} deferred; evidence processing continues and the task remains queued.")
         memory.record_checkpoint(handle, "FEEDBACK_AI_TRIAGE_COMPLETED", {
@@ -252,19 +507,42 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                                           class_stats=memory.class_research_stats(handle),
                                           contextual_stats=memory.contextual_research_stats(handle))
         known_endpoints = {
-            str(endpoint.get("url") or "")
+            (str(endpoint.get("url") or ""), str(observation.get("scope_reference") or ""))
             for observation in research_inventory.get("observations", [])
+            if isinstance(observation, dict)
             for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", [])
             if isinstance(endpoint, dict)
         }
-        existing_task_keys = {(str(row.get("endpoint") or ""), str(row.get("class") or ""))
-                              for row in tasks if isinstance(row, dict)}
+        existing_task_keys = {
+            (str(row.get("endpoint") or ""), str(row.get("scope_reference") or ""),
+             str(row.get("class") or ""))
+            for row in tasks if isinstance(row, dict)
+        }
         from .adaptive_research import select_feedback_tasks
         adaptive_tasks = select_feedback_tasks(
             feedback_tasks, known_endpoints=known_endpoints,
             already_queued=existing_task_keys,
             limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
         )
+        for task in list(feedback_tasks) + list(adaptive_tasks):
+            if not isinstance(task, dict):
+                continue
+            key = (str(task.get("endpoint") or ""),
+                   str(task.get("scope_reference") or ""))
+            if key not in task_hints or task.get("class"):
+                task_hints.setdefault(key, set()).add(str(task.get("class") or "").lower())
+        for observation in scan_result.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            scope_ref = str(observation.get("scope_reference") or "")
+            manifest = observation.get("surface_manifest") or {}
+            for endpoint in manifest.get("endpoints", []):
+                if not isinstance(endpoint, dict):
+                    continue
+                key = (str(endpoint.get("url") or ""), scope_ref)
+                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints.update(task_hints.get(key, set()))
+                endpoint["class_hints"] = sorted(hints)
         initial_browser_evidence_count = len(browser_evidence_rows)
         # If adaptive reasoning identifies an XSS hypothesis on a route not yet
         # browser-tested, schedule one additional isolated browser proof pass.
@@ -276,14 +554,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         adaptive_xss_urls = {
             str(task.get("endpoint") or "") for task in adaptive_tasks
             if str(task.get("class") or "").lower() == "xss"
-            and str(task.get("endpoint") or "") not in browser_tested_urls
         }
         adaptive_browser_result = {
             "status": "NO_ADAPTIVE_XSS_TASKS", "pages_rendered": 0,
             "endpoints_discovered": 0, "pages": [], "xss_proof_packages": 0,
             "allowed_requests": 0, "blocked_requests": 0,
+            "coverage_complete": True, "cycle_complete": True,
         }
-        if adaptive_xss_urls and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
+        if (adaptive_xss_urls and not memory.program_rate_limited(handle)
+                and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
             adaptive_browser_observations = []
             for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
@@ -298,11 +577,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     })
             if adaptive_browser_observations:
                 try:
-                    adaptive_browser_result = run_browser_recon(
-                        selected,
+                    adaptive_browser_result = _run_resumable_browser_recon(
+                        memory, selected,
                         {"status": "ADAPTIVE_XSS_REASSESSMENT", "scanned": [],
                          "observations": adaptive_browser_observations},
-                        max_pages=1,
+                        max_pages=1, phase="adaptive_browser_recon",
                     )
                 except Exception as browser_exc:
                     adaptive_browser_result = {
@@ -311,6 +590,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         "pages": [], "xss_proof_packages": 0,
                         "allowed_requests": 0, "blocked_requests": 0,
                     }
+                if adaptive_browser_result.get("rate_limited") is True:
+                    memory.set_program_rate_limit(
+                        handle, int(adaptive_browser_result.get("retry_after_seconds", 60) or 60),
+                        "HTTP_BROWSER_RATE_LIMIT",
+                    )
                 for page_result in adaptive_browser_result.get("pages", []):
                     if not isinstance(page_result, dict):
                         continue
@@ -359,8 +643,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         adaptive_validation = {
             "status": "NO_UNCHECKED_ADAPTIVE_ENDPOINTS", "checks_run": 0, "results": [],
+            "coverage_complete": True,
         }
-        if adaptive_urls:
+        if adaptive_urls and memory.program_rate_limited(handle):
+            adaptive_validation = {
+                "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+                "results": [], "coverage_complete": False, "cycle_complete": False,
+            }
+        elif adaptive_urls:
             adaptive_observations = []
             for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
@@ -374,10 +664,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         "surface_manifest": {**manifest, "endpoints": filtered},
                     })
             if adaptive_observations:
-                adaptive_validation = run_autonomous_live_checks(
-                    selected,
+                adaptive_validation = _run_resumable_live_checks(
+                    memory, selected,
                     {"status": "ADAPTIVE_UNCHECKED_ENDPOINT_PASS", "scanned": [],
                      "observations": adaptive_observations},
+                    phase="adaptive_validation",
                     max_checks=min(
                         _bounded_int("HUNTER350_MAX_ADAPTIVE_CHECKS", 20, 1, 40),
                         max(1, len(adaptive_urls)),
@@ -385,13 +676,49 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     delay=delay,
                 )
                 combined_live_results.extend(adaptive_validation.get("results", []))
+        # Advance a surface source cursor only after every validation pass for
+        # its current endpoint page has completed. This keeps route pages resumable.
+        all_live_phase_pages_traversed = all(
+            (
+                result.get("cycle_complete") is True
+                or (
+                    result.get("coverage_complete") is True
+                    and int(result.get("candidate_endpoints", 0) or 0) == 0
+                )
+            )
+            for result in (followup_validation, live_validation, adaptive_validation, ssrf_chain_validation)
+            if isinstance(result, dict)
+        )
+        for observation in scan_result.get("observations", []):
+            if not isinstance(observation, dict):
+                continue
+            asset_key = str(observation.get("surface_cursor_key") or "")
+            digest = str(observation.get("surface_cursor_digest") or "")
+            if not asset_key or not digest:
+                continue
+            next_cursor = observation.get("surface_cursor_next") or {}
+            start_cursor = observation.get("surface_cursor_start") or {}
+            # Surface discovery has its own independent continuation queue.
+            # Never roll it back merely because a later live-validator page is
+            # still pending; doing so would replay the same scripts forever.
+            memory.set_surface_cursor(
+                handle, asset_key, digest, next_cursor,
+                complete=observation.get("surface_complete") is True,
+            )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
-        approved_fixture_validation = run_approved_fixture_validators(
-            selected, list(tasks) + list(adaptive_tasks),
-            limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
-        )
+        if memory.program_rate_limited(handle):
+            approved_fixture_validation = {
+                "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+                "results": [], "coverage_complete": False, "cycle_complete": False,
+            }
+        else:
+            approved_fixture_validation = _run_resumable_fixture_validators(
+                memory, selected,
+                list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks),
+                limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
+            )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
         fixture_status_counts = {}
         for fixture_row in approved_fixture_validation.get("results", []):
@@ -523,20 +850,184 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         int(live_validation.get("checks_run", 0) or 0)
         + int(adaptive_validation.get("checks_run", 0) or 0)
     )
-    # Chain planning considers both fresh AI tasks and retained cross-cycle leads.
-    retained_tasks = lead_chain_tasks(handle, memory.open_leads(handle))
-    chain_queue = build_chain_validation_queue(list(tasks) + retained_tasks)
+    # Passive external references are contextual graph nodes only. They are
+    # never added to the active component inventory or dispatched to validators.
+    contextual_dependencies = list(research_inventory.get("contextual_dependencies", []))
+    memory.record_contextual_dependencies(handle, contextual_dependencies)
+
+    # Retain every candidate discovered on every scope page. Chain reasoning
+    # must see the program-wide component graph, not only the current asset page.
+    retained_tasks = (
+        lead_chain_tasks(handle, memory.open_leads(handle))
+        + memory.ai_hypothesis_tasks(handle)
+    )
+    current_chain_candidates = (
+        list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks
+    )
+    memory.record_chain_candidates(handle, current_chain_candidates)
+    program_chain_candidates = memory.chain_candidates(handle)
+    program_contextual_dependencies = memory.contextual_dependencies_for(handle)
+
+    # Page the complete program-wide chain-combination frontier and component
+    # inventory independently. Per-cycle budgets are continuation budgets only.
+    hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
+    chain_queue = build_chain_validation_queue(
+        program_chain_candidates,
+        max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1, 250),
+        start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
+        cursor_state=hypothesis_cursor.get("cursor_state"),
+        context_nodes=program_contextual_dependencies,
+    )
     chain_plans = (chain_queue or {}).get("plans", [])
-    # Execute a bounded revalidation pass for the highest-priority chain components.
-    # This is component revalidation, not proof of a dependency or combined impact.
-    chain_execution = execute_chain_revalidation(
-        selected, chain_plans, run_autonomous_live_checks,
-        delay=delay,
+    component_cursor = memory.work_cursor_for(handle, "chain_components")
+    component_inventory = chain_queue.get("component_inventory", [])
+    component_digest = str(chain_queue.get("candidate_digest") or "")
+    same_completed_component_cycle = (
+        component_cursor.get("cycle_complete") is True
+        and str(component_cursor.get("inventory_digest") or "") == component_digest
     )
-    chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
-        selected, chain_plans, combined_live_results,
-        limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
+    if memory.program_rate_limited(handle):
+        chain_execution = {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "results": [],
+            "components_revalidated": 0,
+            "candidate_components": len(component_inventory),
+            "pending_components": component_inventory,
+            "next_offset": int(component_cursor.get("next_offset", 0) or 0),
+            "cycle_complete": False, "coverage_complete": False,
+        }
+    elif same_completed_component_cycle:
+        prior_state = component_cursor.get("cursor_state") or {}
+        prior_coverage = prior_state.get("coverage_complete") is True
+        chain_execution = {
+            "status": "COMPONENT_REVALIDATION_CYCLE_ALREADY_COMPLETE",
+            "results": ([] if prior_coverage else [{
+                "status": "COMPONENT_REVALIDATION_INCOMPLETE",
+                "coverage_complete": False,
+            }]),
+            "components_revalidated": int(prior_state.get("components_revalidated", 0) or 0),
+            "components_processed": len(component_inventory),
+            "candidate_components": len(component_inventory),
+            "pending_components": [],
+            "next_offset": 0, "cycle_complete": True,
+            "coverage_complete": prior_coverage,
+        }
+    else:
+        component_start_offset = (
+            int(component_cursor.get("next_offset", 0) or 0)
+            if str(component_cursor.get("inventory_digest") or "") == component_digest
+            else 0
+        )
+        chain_execution = execute_chain_revalidation(
+            selected, chain_plans, run_autonomous_live_checks,
+            delay=delay,
+            component_inventory=component_inventory,
+            start_offset=component_start_offset,
+            max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
+        )
+    if chain_execution.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(chain_execution.get("retry_after_seconds", 60) or 60),
+            "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
+        )
+    memory.set_work_cursor(
+        handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
+        int(chain_execution.get("next_offset", 0) or 0),
+        int(chain_execution.get("candidate_components", 0) or 0),
+        cycle_complete=chain_execution.get("cycle_complete") is True,
+        cursor_state={
+            "coverage_complete": chain_execution.get("coverage_complete") is True,
+            "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+            "status": str(chain_execution.get("status") or "")[:80],
+        },
     )
+    chain_component_results = [
+        {**item, "chain_component_revalidation": True}
+        for row in chain_execution.get("results", []) if isinstance(row, dict)
+        for item in row.get("results", []) if isinstance(item, dict)
+    ]
+    if chain_component_results:
+        combined_live_results.extend(chain_component_results)
+        memory.record_validation_outcomes(handle, chain_component_results)
+        memory.record_contextual_outcomes(handle, chain_component_results)
+        memory.record_application_context(handle, chain_component_results)
+    # Preserve independent component proof hashes so a chain whose
+    # components were validated on different scope pages can still be correlated.
+    memory.record_component_proofs(handle, chain_execution.get("results", []))
+    persisted_component_proofs = memory.component_proofs_for(handle)
+    edge_cursor = memory.work_cursor_for(handle, "chain_edge_fixtures")
+    if memory.program_rate_limited(handle):
+        chain_edge_fixture_validation = {
+            "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
+            "results": [], "coverage_complete": False, "cycle_complete": False,
+        }
+    elif chain_execution.get("cycle_complete") is not True:
+        chain_edge_fixture_validation = {
+            "status": "WAITING_FOR_FULL_COMPONENT_REVALIDATION_CYCLE",
+            "checks_run": 0, "results": [], "coverage_complete": False,
+            "cycle_complete": False,
+        }
+    else:
+        chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
+            selected, chain_plans, persisted_component_proofs,
+            limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
+            start_offset=int(edge_cursor.get("next_offset", 0) or 0),
+            cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
+        )
+    if chain_edge_fixture_validation.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(chain_edge_fixture_validation.get("retry_after_seconds", 60) or 60),
+            "HTTP_CHAIN_EDGE_FIXTURE_RATE_LIMIT",
+        )
+    edge_digest = str(chain_edge_fixture_validation.get("inventory_digest") or "")
+    if edge_digest:
+        memory.set_work_cursor(
+            handle, "chain_edge_fixtures", edge_digest,
+            int(chain_edge_fixture_validation.get("next_offset", 0) or 0),
+            int(chain_edge_fixture_validation.get("candidate_edges", 0) or 0),
+            cycle_complete=chain_edge_fixture_validation.get("cycle_complete") is True,
+        )
+    has_independent_component_proofs = any(
+        isinstance(row, dict)
+        and row.get("proof_status") == "EVIDENCE_CAPTURED"
+        and row.get("fixture_only") is not True
+        and isinstance(row.get("evidence_package"), dict)
+        for row in combined_live_results
+    )
+    chain_edge_fixture_complete = (
+        chain_edge_fixture_validation.get("coverage_complete") is True
+        or not has_independent_component_proofs
+    )
+    # Hypothesis traversal is independent of whether an optional owned edge
+    # fixture is configured. Missing proof infrastructure keeps coverage
+    # incomplete, but must not pin the hypothesis cursor or starve other programs.
+    edge_queue_complete = chain_edge_fixture_validation.get("cycle_complete") is True
+    hypothesis_cycle_complete = (
+        chain_queue.get("hypothesis_cycle_complete") is True
+        and edge_queue_complete
+    )
+    hypothesis_next_offset = int(
+        chain_queue.get("next_hypothesis_offset", 0)
+        if hypothesis_cycle_complete
+        else chain_queue.get("hypothesis_offset", 0)
+    )
+    memory.set_work_cursor(
+        handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
+        hypothesis_next_offset,
+        int(chain_queue.get("total_hypotheses", 0) or 0),
+        cycle_complete=hypothesis_cycle_complete,
+        total_items_known=chain_queue.get("total_hypotheses_known") is True,
+        cursor_state=chain_queue.get("next_cursor_state"),
+    )
+    if hypothesis_cycle_complete:
+        # All hypotheses represented by the current component inventory have
+        # completed their edge-fixture pass. Start a fresh component proof cycle
+        # before the next complete hypothesis traversal.
+        memory.set_work_cursor(
+            handle, "chain_components", component_digest, 0,
+            len(component_inventory), cycle_complete=False,
+            cursor_state=None,
+        )
     chain_fixture_status_counts = {}
     for edge_row in chain_edge_fixture_validation.get("results", []):
         edge_status = str(edge_row.get("status") or "UNKNOWN")
@@ -549,28 +1040,141 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"result_statuses={chain_fixture_status_counts or 'none'}."
     , flush=True)
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
+    try:
+        chain_evidence_report = (
+            process_live_evidence_results(chain_component_results, handle)
+            if chain_component_results else
+            {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
+        )
+    except Exception as chain_evidence_exc:
+        chain_evidence_report = {
+            "validated": 0, "pending": 0, "email_sent": False,
+            "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
+        }
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
-    validated_report_count = int(evidence_report.get("validated", 0) or 0)
+    validated_report_count = (
+        int(evidence_report.get("validated", 0) or 0)
+        + int(chain_evidence_report.get("validated", 0) or 0)
+    )
     scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("cycle_complete") is True
     ai_triage_complete = (
-        str((ai_result or {}).get("status") or "").upper() == "ANALYZED"
-        and str((feedback_ai_result or {}).get("status") or "").upper() == "ANALYZED"
+        ai_result.get("coverage_complete") is True
+        and feedback_ai_result.get("coverage_complete") is True
     )
-    evidence_gate_complete = not bool(evidence_report.get("error_type"))
+    ai_work_cycle_complete = all(
+        outcome.get("coverage_complete") is True
+        or str(outcome.get("status") or "").upper() in {
+            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
+        }
+        for outcome in (ai_result, feedback_ai_result)
+    )
+    evidence_gate_complete = (
+        not bool(evidence_report.get("error_type"))
+        and not bool(chain_evidence_report.get("error_type"))
+        and int(evidence_report.get("pending", 0) or 0) == 0
+        and int(chain_evidence_report.get("pending", 0) or 0) == 0
+    )
     chain_rows = [row for row in (chain_execution.get("results") or []) if isinstance(row, dict)]
+    chain_candidate_count = int(chain_execution.get("candidate_components", 0) or 0)
     chain_research_complete = (
-        str(chain_execution.get("status") or "").upper()
-        not in {"ERROR", "FAILED", "EXCEPTION"}
-        and int(chain_execution.get("components_revalidated", 0) or 0)
-            == int(chain_execution.get("candidate_components", 0) or 0)
+        (chain_candidate_count == 0 or chain_execution.get("cycle_complete") is True)
+        and hypothesis_cycle_complete
+        and chain_edge_fixture_complete
         and not any(str(row.get("status") or "").upper()
-                    in {"REVALIDATION_ERROR", "ERROR", "FAILED"} for row in chain_rows)
+                    in {"REVALIDATION_ERROR", "COMPONENT_REVALIDATION_INCOMPLETE",
+                        "ERROR", "FAILED"} for row in chain_rows)
     )
+    live_validation_complete = all(
+        result.get("coverage_complete") is True
+        for result in (followup_validation, live_validation, adaptive_validation, ssrf_chain_validation)
+        if isinstance(result, dict)
+    )
+    surface_inventory_complete = all(
+        isinstance(observation.get("surface_manifest"), dict)
+        and (observation.get("surface_manifest") or {}).get("surface_complete") is True
+        and not bool((observation.get("surface_manifest") or {}).get("inventory_truncated"))
+        for observation in scan_result.get("observations", [])
+        if isinstance(observation, dict)
+    )
+    surface_work_cycle_complete = all(
+        isinstance(observation.get("surface_manifest"), dict)
+        and (observation.get("surface_manifest") or {}).get("surface_cycle_complete") is True
+        for observation in scan_result.get("observations", [])
+        if isinstance(observation, dict)
+    )
+    adaptive_browser_complete = (
+        not adaptive_xss_urls
+        or adaptive_browser_result.get("coverage_complete") is True
+    )
+    browser_inventory_complete = (
+        (browser_result or {}).get("coverage_complete") is True
+        and not bool((browser_result or {}).get("page_inventory_truncated"))
+        and not bool((browser_result or {}).get("browser_endpoint_inventory_truncated"))
+        and adaptive_browser_complete
+    )
+    browser_work_cycle_complete = (
+        browser_inventory_complete
+        or (
+            not bool((browser_result or {}).get("rate_limited"))
+            and str((browser_result or {}).get("status") or "").upper() in {
+                "DISABLED", "BROWSER_ERROR", "BROWSER_UNAVAILABLE",
+                "BROWSER_LAUNCH_OR_RUNTIME_FAILED",
+                "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS", "NO_ELIGIBLE_PAGES",
+            }
+        )
+    )
+    candidate_classes = {
+        str(row.get("class") or "").lower()
+        for row in list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks)
+        if isinstance(row, dict) and row.get("class")
+    }
+    class_coverage = (validation_queue or {}).get("class_coverage", {})
+    class_coverage_complete = all(
+        isinstance(class_coverage.get(kind), dict)
+        and class_coverage[kind].get("runtime_ready") is True
+        and class_coverage[kind].get("mode") != "approved_fixture"
+        for kind in candidate_classes
+    )
+    fixture_only_candidate_classes = sorted(
+        kind for kind in candidate_classes
+        if isinstance(class_coverage.get(kind), dict)
+        and class_coverage[kind].get("mode") == "approved_fixture"
+    )
+    needs_approved_fixture = any(
+        isinstance(class_coverage.get(kind), dict)
+        and class_coverage[kind].get("mode") == "approved_fixture"
+        for kind in candidate_classes
+    )
+    fixture_validation_complete = (
+        not needs_approved_fixture
+        or approved_fixture_validation.get("coverage_complete") is True
+    )
+    fixture_queue_complete = (
+        approved_fixture_validation.get("cycle_complete") is True
+        or approved_fixture_validation.get("status") == "NO_APPROVED_FIXTURES_CONFIGURED"
+    )
+    scope_page_traversed = coverage.get("page_complete") is True
+    research_work_cycle_complete = all((
+        scope_page_traversed,
+        ai_work_cycle_complete,
+        evidence_gate_complete,
+        surface_work_cycle_complete,
+        browser_work_cycle_complete,
+        all_live_phase_pages_traversed,
+        chain_execution.get("cycle_complete") is True,
+        hypothesis_cycle_complete,
+        edge_queue_complete,
+        fixture_queue_complete,
+    ))
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
             and evidence_gate_complete and chain_research_complete
+            and live_validation_complete and surface_inventory_complete
+            and browser_inventory_complete and class_coverage_complete
+            and fixture_validation_complete
         ) else "IN_SCOPE_COVERAGE_INCOMPLETE"
     )
     research_disposition = (
@@ -578,6 +1182,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else ("NO_REPORTABLE_FINDING" if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
               else "RESEARCH_INCOMPLETE_NO_CONCLUSION")
     )
+    # Advance only after all resumable work queues for this scope page have
+    # traversed. Capability gaps remain an incomplete disposition, but do not
+    # permanently starve other programs; this program remains due and is revisited.
+    if coverage.get("scope_digest"):
+        page_done = research_work_cycle_complete
+        memory.set_scope_cursor(
+            handle,
+            str(coverage["scope_digest"]),
+            int(coverage.get("next_offset", 0) if page_done else coverage.get("page_start", 0)),
+            int(coverage.get("total_eligible_targets", 0) or 0),
+            cycle_complete=bool(page_done and coverage.get("cycle_complete") is True),
+        )
     memory.record_program(
         selected, research_disposition, len(scan_result.get("scanned", []))
     )
@@ -590,7 +1206,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     })
     memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
         "scan_status": final_status,
-        "target_requests": recon_requests + browser_requests + live_requests,
+        "target_requests": recon_requests + browser_requests + live_requests
+            + int(ssrf_chain_validation.get("checks_run", 0) or 0),
         "scope_coverage": scan_result.get("scope_coverage", {}),
         "validated_reports": validated_report_count,
         "chains_candidate_count": len(chain_plans),
@@ -599,6 +1216,25 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "scope_cycle_complete": scope_cycle_complete,
         "ai_triage_complete": ai_triage_complete,
         "chain_research_complete": chain_research_complete,
+        "live_validation_complete": live_validation_complete,
+        "surface_inventory_complete": surface_inventory_complete,
+        "surface_work_cycle_complete": surface_work_cycle_complete,
+        "browser_inventory_complete": browser_inventory_complete,
+        "browser_work_cycle_complete": browser_work_cycle_complete,
+        "ai_work_cycle_complete": ai_work_cycle_complete,
+        "adaptive_browser_complete": adaptive_browser_complete,
+        "candidate_class_count": len(candidate_classes),
+        "fixture_only_candidate_classes": fixture_only_candidate_classes,
+        "class_coverage_complete": class_coverage_complete,
+        "fixture_validation_complete": fixture_validation_complete,
+        "chain_hypothesis_combinations_truncated": bool((chain_queue or {}).get("hypothesis_combinations_truncated")),
+        "chain_hypotheses_processed": int((chain_queue or {}).get("hypotheses_processed", 0) or 0),
+        "chain_hypotheses_total": int((chain_queue or {}).get("total_hypotheses", 0) or 0),
+        "chain_component_cursor_complete": chain_execution.get("cycle_complete") is True,
+        "chain_component_inventory_count": int(chain_execution.get("candidate_components", 0) or 0),
+        "chain_edge_fixture_complete": chain_edge_fixture_complete,
+        "ssrf_chain_validation_complete": ssrf_chain_validation.get("coverage_complete") is True,
+        "ssrf_fetcher_candidates": int(ssrf_chain_validation.get("candidate_fetchers", 0) or 0),
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
@@ -712,6 +1348,14 @@ def run_autonomous_hunt() -> int:
     researchable_programs = [p for p in programs if p.get("research_eligible") is True]
     due = memory.rank_programs(researchable_programs)
     due = rotate_due_programs(due, memory.program_queue_cursor())
+    rate_limited_handles = [
+        str(row.get("handle") or "") for row in due
+        if memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+    due = [
+        row for row in due
+        if not memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
     # A program whose structured-scope cursor has not completed a full cycle
     # stays ahead of untouched programs. Do not move on after a partial asset page.
     due.sort(key=lambda row: (
@@ -719,11 +1363,17 @@ def run_autonomous_hunt() -> int:
         and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1
     ))
     if not due:
-        memory.record_run("NO_AUTOMATION_ELIGIBLE_PROGRAMS", {
-            "discovered_programs": len(programs), "researchable_programs": 0,
+        waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
+        memory.record_run(waiting_status, {
+            "discovered_programs": len(programs),
+            "researchable_programs": len(researchable_programs),
+            "rate_limited_programs": len(rate_limited_handles),
             "target_requests": 0, "hackerone_submissions": 0,
         })
-        print("No currently eligible programs; no targets contacted.")
+        if rate_limited_handles:
+            print(f"{len(rate_limited_handles)} eligible program(s) are waiting for their server rate-limit window; no targets contacted.")
+        else:
+            print("No currently eligible programs; no targets contacted.")
         return 0
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:

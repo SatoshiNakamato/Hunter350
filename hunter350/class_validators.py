@@ -23,32 +23,33 @@ class ClassSpec:
 # Coverage describes what the worker can actually validate today, not every bug it
 # can imagine. "fixture" means a researcher-owned isolated app/account is required.
 CLASS_SPECS: dict[str, ClassSpec] = {
-    "authorization": ClassSpec("approved_class_fixture", "approved_fixture",
-        ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed")),
-    "authentication": ClassSpec("approved_class_fixture", "approved_fixture",
+    "authorization": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+        ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
+        ("third_party_data_accessed",)),
+    "authentication": ClassSpec("owned_synthetic_authorization", "owned_fixture",
         ("researcher_owned_accounts", "authenticated_control_passed", "session_boundary_failure_reproduced"),
         ("session_tokens_collected",)),
-    "api_exposure": ClassSpec("approved_class_fixture", "approved_fixture",
+    "api_exposure": ClassSpec("owned_synthetic_authorization", "owned_fixture",
         ("anonymous_marker_observed", "owner_marker_observed", "synthetic_resource", "no_auth_header_sent"),
         ("third_party_data_accessed",)),
     "ssrf": ClassSpec("owned_callback_ssrf", "owned_callback",
-        ("unique_callback_observed", "callback_token_match", "scope_rechecked"),
+        ("researcher_callback_owned",),
         ("private_network_probe", "metadata_probe")),
     "open_redirect": ClassSpec("open_redirect_canary", "bounded_live_signal",
-        ("response_location_matches_reserved_destination", "redirect_not_followed")),
+        ("reserved_destination_used", "location_header_matched", "redirect_not_followed", "external_destination_allowlist_bypass")),
     "cors": ClassSpec("cors_preflight", "bounded_live_signal",
-        ("origin_behavior_recorded", "credentials_behavior_recorded", "browser_read_proof")),
+        ("reserved_origin_used", "isolated_browser_context", "cross_origin_read_verified", "synthetic_response_marker")),
     "graphql": ClassSpec("graphql_read_only", "bounded_live_signal",
-        ("read_only_typename_response",)),
+        ("read_only_typename_query", "security_boundary_failure")),
     "injection": ClassSpec("approved_class_fixture", "approved_fixture",
         ("controlled_fixture_differential", "synthetic_records_only"),
         ("data_extracted",)),
     "sql_injection": ClassSpec("approved_class_fixture", "approved_fixture",
-        ("controlled_fixture_differential", "reproducible_query_effect", "no_data_extraction")),
+        ("deterministic_differential", "synthetic_records_only")),
     "nosql_injection": ClassSpec("approved_class_fixture", "approved_fixture",
-        ("controlled_fixture_differential", "reproducible_query_effect", "synthetic_records_only")),
+        ("operator_semantics_reproduced", "synthetic_records_only")),
     "command_injection": ClassSpec("approved_class_fixture", "approved_fixture",
-        ("fixed_non_sensitive_command_marker", "out_of_band_fixture_confirmation"),
+        ("fixed_non_sensitive_command_only", "out_of_band_fixture_confirmation"),
         ("shell_expansion_on_live_target", "command_output_exfiltration")),
     "template_injection": ClassSpec("approved_class_fixture", "approved_fixture",
         ("arithmetic_result_reproduced", "isolated_fixture"),
@@ -82,28 +83,37 @@ CLASS_SPECS: dict[str, ClassSpec] = {
     "http_host_header": ClassSpec("approved_class_fixture", "approved_fixture",
         ("host_input_reached_sink", "researcher_owned_mailbox_or_sink"),
         ("real_user_action_triggered",)),
-    "websocket": ClassSpec(None, "owned_fixture",
-        ("handshake_scope_verified", "message_authorization_boundary_reproduced")),
-    "idor": ClassSpec("approved_class_fixture", "approved_fixture",
-        ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed")),
-    "privilege_escalation": ClassSpec(None, "owned_fixture",
-        ("two_owned_roles", "role_boundary_violation", "synthetic_resource_only")),
-    "information_disclosure": ClassSpec(None, "owned_fixture",
-        ("synthetic_secret_canary", "unauthorized_boundary", "response_provenance")),
-    "prototype_pollution": ClassSpec(None, "owned_fixture",
-        ("isolated_runtime_pollution_marker", "security_relevant_gadget_effect")),
-    "deserialization": ClassSpec(None, "owned_fixture",
-        ("inert_serialization_marker", "controlled_type_confusion_effect")),
-    "clickjacking": ClassSpec(None, "bounded_live_signal",
-        ("framing_policy_observed", "sensitive_action_context_verified")),
-    "csrf": ClassSpec(None, "owned_browser_fixture",
-        ("researcher_owned_session", "cross_origin_request_reproduced", "state_change_confined_to_fixture")),
+    "websocket": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("researcher_owned_accounts", "message_authorization_boundary_failure"),
+        ("third_party_message_sent",)),
+    "idor": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+        ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
+        ("third_party_data_accessed",)),
+    "privilege_escalation": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("two_owned_roles", "role_boundary_violation", "synthetic_resource_only"),
+        ("real_privilege_changed",)),
+    "information_disclosure": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("unauthorized_boundary",),
+        ("real_secret_collected",)),
+    "prototype_pollution": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("security_relevant_gadget_effect",),
+        ("live_runtime_mutated",)),
+    "deserialization": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("controlled_type_confusion_effect",),
+        ("gadget_execution",)),
+    "clickjacking": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("framing_policy_observed", "sensitive_action_context_verified"),
+        ("real_action_triggered",)),
+    "csrf": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("researcher_owned_session", "cross_origin_request_reproduced", "fixture_state_change_only"),
+        ("real_account_state_changed",)),
     "ssrf_open_redirect_chain": ClassSpec("ssrf_open_redirect_chain", "owned_callback",
-        ("redirect_dependency_proven", "unique_callback_observed", "combined_impact_reproduced")),
+        ("redirector_dependency_verified", "combined_impact_reproduced", "researcher_callback_owned")),
 }
 
 
-def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
+def _adapter_runtime_status(adapter: str | None, mode: str,
+                            program_handle: str = "", vulnerability_class: str = "") -> tuple[bool, str]:
     """Describe actual adapter/config availability without exposing secret values."""
     if not adapter:
         return False, "FIXTURE_OR_PROTOCOL_IMPLEMENTATION_REQUIRED"
@@ -119,17 +129,24 @@ def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
         ready = enabled and available
         return ready, "LIVE_PROOF_ADAPTER_READY" if ready else "BROWSER_DISABLED_OR_PLAYWRIGHT_MISSING"
     if mode == "owned_fixture":
-        configured = bool(
-            os.getenv("H350_SYNTHETIC_RESOURCE_ID", "").strip()
-            and os.getenv("H350_SYNTHETIC_MARKER", "").strip()
-            and os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
-            and (
-                (os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
-                 and os.getenv("H350_ACCOUNT_B_TOKEN", "").strip())
-                or os.getenv("H350_OWNER_TOKEN", "").strip()
+        if not program_handle:
+            return False, "PROGRAM_HANDLE_REQUIRED_FOR_CREDENTIAL_READINESS"
+        try:
+            from .account_access import account_credentials_status, TWO_ACCOUNT_CLASSES
+            readiness = account_credentials_status(program_handle)
+            if vulnerability_class in TWO_ACCOUNT_CLASSES:
+                configured = readiness.get("program_scoped_two_account_ready") is True
+            else:
+                configured = (
+                    readiness.get("program_scoped_two_account_ready") is True
+                    or readiness.get("program_scoped_one_account_ready") is True
+                )
+            return configured, (
+                "PROGRAM_SCOPED_ENCRYPTED_OR_RUNTIME_CREDENTIALS_AND_RESOURCE_READY"
+                if configured else "PROGRAM_SCOPED_CREDENTIALS_OR_SYNTHETIC_RESOURCE_MISSING"
             )
-        )
-        return configured, "OWNED_FIXTURE_CONFIGURED" if configured else "OWNED_FIXTURE_CONFIGURATION_MISSING"
+        except Exception:
+            return False, "PROGRAM_SCOPED_ACCOUNT_READINESS_ERROR"
     if mode == "owned_callback":
         configured = bool(
             os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
@@ -147,12 +164,14 @@ def _adapter_runtime_status(adapter: str | None, mode: str) -> tuple[bool, str]:
     return True, "BOUNDED_CHECK_NOT_REPORT_PROOF"
 
 
-def coverage_catalog() -> dict[str, dict[str, Any]]:
+def coverage_catalog(program_handle: str = "") -> dict[str, dict[str, Any]]:
     """Return machine-readable implementation and runtime readiness separately."""
     catalog = {}
     typed_contracts = contract_catalog()
     for name, spec in CLASS_SPECS.items():
-        ready, runtime_status = _adapter_runtime_status(spec.adapter, spec.mode)
+        ready, runtime_status = _adapter_runtime_status(
+            spec.adapter, spec.mode, program_handle, name,
+        )
         if spec.mode == "approved_fixture":
             try:
                 from .approved_fixture_validators import fixture_readiness

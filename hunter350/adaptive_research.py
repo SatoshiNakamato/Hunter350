@@ -82,8 +82,8 @@ def rotate_due_programs(programs: list[dict], last_handle: str) -> list[dict]:
 
 
 
-def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set[str],
-                          already_queued: set[tuple[str, str]] | None = None,
+def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
+                          already_queued: set[tuple[str, str, str]] | None = None,
                           limit: int = 40) -> list[dict]:
     """Keep only new hypotheses bound to endpoints already present in the observed inventory."""
     seen = set(already_queued or ())
@@ -93,16 +93,17 @@ def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set[str],
             continue
         endpoint = _safe_endpoint(task.get("endpoint") or "")
         kind = str(task.get("class") or "").strip().lower()[:80]
-        if not endpoint or endpoint not in known_endpoints or not kind:
+        scope_ref = str(task.get("scope_reference") or "")
+        binding = (endpoint, scope_ref)
+        if (not endpoint or not scope_ref or not kind
+                or (binding not in known_endpoints and endpoint not in known_endpoints)):
             continue
-        key = (endpoint, kind)
+        key = (endpoint, scope_ref, kind)
         if key in seen:
             continue
         seen.add(key)
         selected.append({**task, "endpoint": endpoint, "adaptive_source": "validation_feedback",
                          "proof_status": "NOT_PROVEN"})
-        if len(selected) >= max(1, min(int(limit), 100)):
-            break
     return selected
 
 

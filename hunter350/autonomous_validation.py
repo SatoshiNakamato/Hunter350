@@ -6,14 +6,17 @@ are never promoted to findings without reproducible impact evidence.
 """
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import re
 import secrets
 import tempfile
 import time
+from datetime import datetime, timezone
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .engine import probe_cors
@@ -28,7 +31,7 @@ MAX_BODY = 65536
 MIN_DELAY = 2.0
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
-AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "graphql_or_api"}
+AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
 
 
 def _has_auth_fixture_hint(endpoint: dict) -> bool:
@@ -93,7 +96,8 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
                               "Cache-Control", "Vary", "Age", "X-Cache", "X-Cache-Hits",
                               "X-Frame-Options", "Content-Security-Policy",
                               "Strict-Transport-Security", "Server", "X-Powered-By", "X-Generator", "Via", "Content-Type", "Access-Control-Allow-Origin",
-                              "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods")
+                              "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods",
+                              "Retry-After")
                     if response_headers.get(k)},
         "has_set_cookie": bool(response_headers.get("Set-Cookie")),
         "body": payload.decode("utf-8", errors="replace"),
@@ -103,6 +107,28 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
     }
 
 
+def _retry_after_seconds(response: dict, default: int = 60) -> int:
+    try:
+        status = int(response.get("status"))
+    except (TypeError, ValueError):
+        return 0
+    if status not in {429, 503}:
+        return 0
+    raw = str((response.get("headers") or {}).get("Retry-After") or "").strip()
+    try:
+        return max(1, min(int(raw), 86400))
+    except (TypeError, ValueError):
+        if raw:
+            try:
+                until = parsedate_to_datetime(raw)
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                return max(1, min(int((until - datetime.now(timezone.utc)).total_seconds()), 86400))
+            except (TypeError, ValueError, OverflowError):
+                pass
+    return max(1, min(int(default), 86400))
+
+
 def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     rows, seen = [], set()
     for observation in scan_result.get("observations", []):
@@ -110,16 +136,16 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
         for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", []):
             url = str(endpoint.get("url") or "")
             parsed = urlsplit(url)
+            binding = (url, scope_ref)
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                    or parsed.query or parsed.fragment or url in seen):
+                    or parsed.query or parsed.fragment or binding in seen):
                 continue
-            # OpenAPI can identify write-only routes. Never send generic GET
-            # canaries to endpoints whose declared methods exclude read methods.
+            # Only declared read methods are eligible for generic live probes.
+            # Write-only and unknown-method OpenAPI routes remain incomplete.
             methods = endpoint.get("declared_methods")
-            if isinstance(methods, list) and methods:
+            if isinstance(methods, list):
                 normalized_methods = {str(method).upper() for method in methods}
-                graphql_read_only = "graphql" in parsed.path.lower() or parsed.path.lower().endswith("/gql")
-                if not normalized_methods.intersection({"GET", "HEAD"}) and not graphql_read_only:
+                if not normalized_methods.intersection({"GET", "HEAD"}):
                     continue
             asset = next((a for a in assets if a.scope_reference == scope_ref
                           and url_is_in_scope(url, a)), None)
@@ -127,10 +153,15 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                 continue
             params = endpoint.get("query_parameter_names", [])
             params = [str(p).strip()[:80] for p in params if str(p).strip()] if isinstance(params, list) else []
+            declared_methods = endpoint.get("declared_methods")
             rows.append({"url": url, "scope_reference": scope_ref, "asset": asset,
                          "query_parameter_names": sorted(set(params))[:20],
+                         "declared_methods": (
+                             sorted({str(method).upper() for method in declared_methods})
+                             if isinstance(declared_methods, list) else ["GET"]
+                         ),
                          "class_hints": endpoint.get("class_hints", [])})
-            seen.add(url)
+            seen.add(binding)
             if len(rows) >= limit:
                 return rows
     return rows
@@ -269,14 +300,188 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
             "scope_reference": details.get("scope_reference"),
         }
     except Exception as exc:
+        if getattr(exc, "rate_limited", False):
+            return {
+                "status": "SSRF_RATE_LIMITED",
+                "rate_limited": True,
+                "retry_after_seconds": int(getattr(exc, "retry_after_seconds", 60) or 60),
+                "proof_status": "NOT_PROVEN",
+            }
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
 
+def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
+                                     redirector_results: list[dict] | None = None,
+                                     retained_redirectors: list[dict] | None = None,
+                                     *, max_checks: int = 2, delay: float = MIN_DELAY,
+                                     start_offset: int = 0, cursor_digest: str = "") -> dict:
+    """Resume safe callback-verified SSRF checks across all observed fetcher endpoints.
+
+    A redirector is eligible only after an external Location signal was observed
+    independently or retained from a prior run. Both active components are
+    refreshed against current structured scope immediately before use.
+    """
+    import hashlib
+    import json
+
+    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
+                "coverage_complete": False, "cycle_complete": False}
+    callback = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
+    verifier = os.getenv("H350_SSRF_VERIFIER_URL_TEMPLATE", "").strip()
+
+    try:
+        assets = _current_assets(program)
+    except Exception as exc:
+        return {"status": "SCOPE_REFRESH_FAILED", "checks_run": 0, "results": [],
+                "coverage_complete": False, "cycle_complete": False,
+                "error_type": type(exc).__name__}
+
+    inventory_count = sum(
+        len((observation.get("surface_manifest") or {}).get("endpoints", []))
+        for observation in scan_result.get("observations", [])
+        if isinstance(observation, dict)
+        and isinstance((observation.get("surface_manifest") or {}).get("endpoints", []), list)
+    )
+    endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_count))
+    fetchers = [
+        row for row in endpoints
+        if any(str(param).lower() in SSRF_PARAMS for param in row.get("query_parameter_names", []))
+    ]
+    fetchers.sort(key=lambda row: (row["url"], row["scope_reference"]))
+    redirectors, redirect_seen = [], set()
+    for row in list(redirector_results or []) + list(retained_redirectors or []):
+        if not isinstance(row, dict):
+            continue
+        if row.get("redirector_destination_owned") is not True and str(row.get("latest_status") or "").upper() != "REDIRECT_SIGNAL_OWNED_CALLBACK":
+            continue
+        url = str(row.get("url") or row.get("target_url") or "")
+        scope_ref = str(row.get("scope_reference") or "")
+        parameter = str(row.get("parameter") or "")
+        if not url or not scope_ref or parameter.lower() not in REDIRECT_PARAMS:
+            continue
+        key = (url, scope_ref, parameter)
+        if key not in redirect_seen:
+            redirect_seen.add(key)
+            redirectors.append({"url": url, "scope_reference": scope_ref, "parameter": parameter})
+    redirectors.sort(key=lambda row: (row["url"], row["scope_reference"], row["parameter"]))
+
+    inventory_digest = hashlib.sha256(json.dumps({
+        "fetchers": [[row["url"], row["scope_reference"],
+                      sorted(row.get("query_parameter_names", []))] for row in fetchers],
+        "redirectors": [[row["url"], row["scope_reference"], row["parameter"]]
+                        for row in redirectors],
+        "callback_config_digest": hashlib.sha256((callback + "|" + verifier).encode()).hexdigest(),
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
+    if not fetchers:
+        return {"status": "NO_SSRF_FETCHER_CANDIDATES", "checks_run": 0,
+                "results": [], "coverage_complete": True, "cycle_complete": True,
+                "candidate_fetchers": 0, "processed_fetchers": 0,
+                "inventory_digest": inventory_digest, "next_offset": 0}
+    if not callback or not verifier:
+        return {"status": "SKIPPED_NO_OWNED_SSRF_CALLBACK", "checks_run": 0,
+                "results": [], "coverage_complete": False, "cycle_complete": True,
+                "candidate_fetchers": len(fetchers), "processed_fetchers": 0,
+                "inventory_digest": inventory_digest, "next_offset": 0,
+                "redirector_candidates": len(redirectors)}
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if fetchers and offset >= len(fetchers):
+        offset = 0
+    else:
+        offset = 0 if not fetchers else offset
+
+    def current_asset(url: str, scope_ref: str):
+        return next((
+            asset for asset in assets
+            if asset.scope_reference == scope_ref
+            and asset.eligible_for_bounty and asset.eligible_for_submission
+            and asset_automation_policy_status(
+                asset.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+            and url_is_in_scope(url, asset)
+        ), None)
+
+    limit = max(1, min(int(max_checks), 4))
+    page = fetchers[offset:offset + limit]
+    results, processed, requests = [], 0, 0
+
+    for fetcher in page:
+        fetcher_asset = current_asset(fetcher["url"], fetcher["scope_reference"])
+        if not fetcher_asset:
+            results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                            "status": "BLOCKED_SCOPE_RECHECK", "proof_status": "NOT_PROVEN"})
+            processed += 1
+            continue
+        redirector = next((
+            row for row in redirectors
+            if row["url"] != fetcher["url"]
+            and current_asset(row["url"], row["scope_reference"])
+        ), None)
+        if requests + 8 > limit * 8:
+            results.append({"url": fetcher["url"], "status": "SKIPPED_REQUEST_BUDGET",
+                            "proof_status": "NOT_PROVEN"})
+            break
+        outcome = _run_owned_ssrf_fixture(program, fetcher, redirector)
+        requests += 8
+        if outcome and outcome.get("rate_limited") is True:
+            results.append({
+                "url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                "check": "RATE_LIMIT_GUARD", **outcome,
+            })
+            break
+        if outcome is None:
+            results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                            "status": "SKIPPED_NO_OWNED_SSRF_CALLBACK",
+                            "proof_status": "NOT_PROVEN"})
+        else:
+            results.append({
+                "url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                "check": ("OWNED_SSRF_OPEN_REDIRECT_CHAIN" if redirector
+                          else "OWNED_CALLBACK_SSRF"),
+                "redirector": redirector["url"] if redirector else "",
+                **outcome,
+            })
+        processed += 1
+        if delay:
+            time.sleep(max(1.0, min(float(delay), 10.0)))
+
+    next_offset = offset + processed
+    cycle_complete = next_offset >= len(fetchers)
+    if cycle_complete:
+        next_offset = 0
+    rate_limited = any(row.get("rate_limited") is True for row in results if isinstance(row, dict))
+    retry_after_seconds = max((
+        int(row.get("retry_after_seconds", 60) or 60)
+        for row in results if isinstance(row, dict) and row.get("rate_limited") is True
+    ), default=0)
+    skipped = any(str(row.get("status") or "").upper().startswith(("SKIPPED", "SSRF_VALIDATOR_ERROR"))
+                  for row in results)
+    return {
+        "status": "COMPLETED" if results else "PENDING",
+        "checks_run": requests, "results": results,
+        "candidate_fetchers": len(fetchers), "processed_fetchers": processed,
+        "inventory_digest": inventory_digest, "start_offset": offset,
+        "next_offset": next_offset, "cycle_complete": cycle_complete,
+        "coverage_complete": cycle_complete and not skipped and not rate_limited,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
+        "redirector_candidates": len(redirectors),
+        "note": "Callback proof is required; redirects are not followed, out-of-scope assets are never contacted, and fixture results are not automatically reportable.",
+    }
+
+
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = MAX_ENDPOINTS,
-                               delay: float = MIN_DELAY) -> dict:
+                               delay: float = MIN_DELAY, start_offset: int = 0,
+                               cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
     if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [], "reportable_findings": 0}
+        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
+                "reportable_findings": 0, "coverage_complete": False,
+                "cycle_complete": False, "candidate_endpoints": 0,
+                "processed_endpoints": 0, "deferred_endpoints": 0,
+                "next_offset": 0, "inventory_digest": ""}
 
     limit = max(1, min(int(max_checks), MAX_ENDPOINTS))
     has_inventory = any(
@@ -285,33 +490,78 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         for observation in scan_result.get("observations", [])
     )
     if not has_inventory:
-        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
+        manifests = [
+            observation.get("surface_manifest") or {}
+            for observation in scan_result.get("observations", [])
+            if isinstance(observation, dict)
+        ]
+        complete_empty_inventory = bool(manifests) and all(
+            manifest.get("inventory_truncated") is False
+            for manifest in manifests
+        )
+        no_scope_targets = (
+            not manifests and str(scan_result.get("status") or "").upper() == "COMPLETED"
+        )
+        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
+                "reportable_findings": 0, "coverage_complete": complete_empty_inventory,
+                "candidate_endpoints": 0, "processed_endpoints": 0,
+                "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": "",
+                "cycle_complete": complete_empty_inventory or no_scope_targets}
     assets = _current_assets(program)
-    endpoints = _safe_endpoints(scan_result, assets, limit)
-    if not endpoints:
-        return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [], "reportable_findings": 0}
+    inventory_endpoint_count = sum(
+        len((observation.get("surface_manifest") or {}).get("endpoints", []))
+        for observation in scan_result.get("observations", [])
+        if isinstance((observation.get("surface_manifest") or {}).get("endpoints", []), list)
+    )
+    all_endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_endpoint_count))
+    if not all_endpoints:
+        return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": [],
+                "reportable_findings": 0, "coverage_complete": False,
+                "candidate_endpoints": inventory_endpoint_count,
+                "processed_endpoints": 0, "deferred_endpoints": inventory_endpoint_count,
+                "next_offset": 0, "inventory_digest": "",
+                "cycle_complete": inventory_endpoint_count > 0}
 
+    inventory_digest = hashlib.sha256("\\n".join(
+        str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
+    ).encode("utf-8")).hexdigest()
+    total_endpoints = len(all_endpoints)
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if total_endpoints:
+        offset %= total_endpoints
+    else:
+        offset = 0
+    endpoints = all_endpoints[offset:offset + limit]
     results, requests = [], 0
-    # Scale the total request budget to the selected endpoint count. This keeps
-    # one-endpoint chain revalidation from inheriting the full-cycle request cap.
-    request_limit = max(4, min(MAX_REQUESTS, limit * 8))
-    redirector_candidates = []
-    ssrf_candidates = []
-    auth_fixture_attempted = False
-    ssrf_fixture_attempted = False
+    processed_endpoints = 0
+    # Per-pass request pacing remains bounded. The endpoint cursor below resumes
+    # at the first endpoint that could not be fully processed.
+    request_limit = max(12, min(MAX_REQUESTS, limit * 12))
     pause = max(MIN_DELAY, min(float(delay), 10.0))
 
     def permitted(endpoint: dict) -> bool:
         current = _current_assets(program)
-        return any(a.scope_reference == endpoint["scope_reference"]
-                   and url_is_in_scope(endpoint["url"], a) for a in current)
+        return any(
+            a.scope_reference == endpoint["scope_reference"]
+            and a.eligible_for_bounty and a.eligible_for_submission
+            and asset_automation_policy_status(
+                a.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+            and url_is_in_scope(endpoint["url"], a)
+            for a in current
+        )
 
-    for endpoint in endpoints:
+    rate_limited = False
+    retry_after_seconds = 0
+    for endpoint_index, endpoint in enumerate(endpoints):
         if requests >= request_limit:
             break
         url = endpoint["url"]
         if not permitted(endpoint):
             results.append({"url": url, "status": "BLOCKED_SCOPE_RECHECK"})
+            processed_endpoints += 1
             continue
 
         # OpenAPI path templates are inventory, not literal request paths. They
@@ -319,21 +569,33 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # resource fixture that substitutes a real test identifier.
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
-            if (not auth_fixture_attempted and requests + 4 <= request_limit
-                    and _has_auth_fixture_hint(endpoint) and permitted(endpoint)):
-                auth_result = _run_owned_auth_fixture(program, endpoint)
+            if (_has_auth_fixture_hint(endpoint) and permitted(endpoint)):
+                if requests + 4 <= request_limit:
+                    auth_result = _run_owned_auth_fixture(program, endpoint)
+                else:
+                    auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
+                                   "proof_status": "NOT_PROVEN"}
                 if auth_result:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
-                    if auth_result["status"] not in {"FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
-                                                     "BLOCKED_FIXTURE_TEMPLATE"}:
-                        auth_fixture_attempted = True
+                    if auth_result["status"] not in {
+                        "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                        "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                    }:
                         requests += 4
+                else:
+                    results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
+                                    "status": "SKIPPED_NO_OWNED_FIXTURE",
+                                    "proof_status": "NOT_PROVEN"})
             results.append({
                 "url": url, "check": "OPENAPI_PATH_TEMPLATE",
                 "status": auth_result["status"] if auth_result else "SKIPPED_NO_OWNED_FIXTURE",
                 "proof_status": "NOT_PROVEN",
                 "note": "Literal path placeholders are never requested as concrete target URLs.",
             })
+            if requests < request_limit:
+                processed_endpoints += 1
+            else:
+                break
             continue
 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
@@ -342,6 +604,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if requests < request_limit and permitted(endpoint):
             head = _request(url, method="HEAD", timeout=6)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(head)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": head.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             headers = head.get("headers") or {}
             cache_control = str(headers.get("Cache-Control") or "")
             vary = str(headers.get("Vary") or "")
@@ -369,6 +638,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "has_set_cookie": bool(head.get("has_set_cookie")),
                 "signals": passive_signals,
                 "response_body_collected": False,
+                "response_truncated": head.get("body_truncated") is True,
                 "proof_status": "NOT_PROVEN",
             })
             time.sleep(pause)
@@ -378,6 +648,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if requests < request_limit and permitted(endpoint):
             cors = probe_cors(url, timeout=8)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(cors)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": cors.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "CORS_PREFLIGHT", "http_status": cors.get("status"),
@@ -407,18 +684,28 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
             observed = _request(test_url)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(observed)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             body = observed.pop("body", "")
             reflected = marker in body
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "REFLECTED_INPUT_CANARY", "parameter": param,
-                "http_status": observed.get("status"), "marker_reflected": reflected,
+                "http_status": observed.get("status"), "response_truncated": observed.get("body_truncated") is True,
+                    "marker_reflected": reflected,
                 "body_sha256": __import__("hashlib").sha256(body.encode()).hexdigest(),
                 "status": "REFLECTION_ONLY" if reflected else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN",
                 "note": "No browser execution was attempted; reflection is not XSS proof.",
             })
             time.sleep(pause)
+        if rate_limited:
+            break
 
         # 2b. SQL syntax-error canary: one inert quote perturbation per
         # discovered query parameter. No boolean extraction, time delay, stacked
@@ -433,6 +720,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                        urlencode({param: marker + "'"}), ""))
                 observed = _request(test_url)
                 requests += 1
+                retry_after_seconds = _retry_after_seconds(observed)
+                if retry_after_seconds:
+                    rate_limited = True
+                    results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                    "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                    "retry_after_seconds": retry_after_seconds})
+                    break
                 body = observed.pop("body", "")
                 lowered = body.lower()
                 signatures = ("sql syntax", "syntax error", "mysql_", "postgresql", "sqlite error",
@@ -441,12 +735,15 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 results.append({
                     "url": url, "scope_reference": endpoint["scope_reference"],
                     "check": "SQL_SYNTAX_ERROR_CANARY", "parameter": param,
-                    "http_status": observed.get("status"), "database_error_signal": signal,
+                    "http_status": observed.get("status"), "response_truncated": observed.get("body_truncated") is True,
+                    "database_error_signal": signal,
                     "status": "ERROR_SIGNAL_ONLY" if signal else "NOT_OBSERVED",
                     "proof_status": "NOT_PROVEN", "data_extracted": False,
                     "note": "Single quote canary only; no boolean/time-based extraction or mutation.",
                 })
                 time.sleep(pause)
+        if rate_limited:
+            break
 
         # 2c. Server-side template arithmetic canary. One inert expression is
         # sent only to an observed parameter; no file, object, environment,
@@ -460,43 +757,93 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                        urlencode({param: expression}), ""))
                 observed = _request(test_url)
                 requests += 1
+                retry_after_seconds = _retry_after_seconds(observed)
+                if retry_after_seconds:
+                    rate_limited = True
+                    results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                    "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                    "retry_after_seconds": retry_after_seconds})
+                    break
                 body = observed.pop("body", "")
                 evaluated = expected in body and expression not in body
                 results.append({
                     "url": url, "scope_reference": endpoint["scope_reference"],
                     "check": "TEMPLATE_EXPRESSION_CANARY", "parameter": param,
                     "http_status": observed.get("status"),
+                    "response_truncated": observed.get("body_truncated") is True,
                     "arithmetic_result_observed": evaluated,
                     "status": "EVALUATION_SIGNAL_ONLY" if evaluated else "NOT_OBSERVED",
                     "proof_status": "NOT_PROVEN",
                     "note": "Inert arithmetic only; no server objects, files, environment, or commands accessed.",
                 })
                 time.sleep(pause)
+        if rate_limited:
+            break
 
-        # 3. Redirect parameter check: only discovered parameter names and one
-        # reserved .invalid destination. Redirects are never followed.
+        # 3. Redirect parameter check. Prefer a unique researcher-owned callback
+        # destination so only this verified signal can feed the SSRF chain.
+        # Without callback ownership, retain the inert .invalid canary but never
+        # reuse that redirector in an active chain.
         redirect_params = [p for p in endpoint["query_parameter_names"]
                            if p.lower() in REDIRECT_PARAMS][:1]
         for param in redirect_params:
             if requests >= request_limit or not permitted(endpoint):
                 break
+            callback_template = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
+            callback_token = secrets.token_urlsafe(18)
+            callback_destination = ""
+            callback_host = ""
+            if "{{token}}" in callback_template:
+                candidate_destination = callback_template.replace("{{token}}", callback_token)
+                parsed_callback = urlsplit(candidate_destination)
+                if (parsed_callback.scheme == "https" and parsed_callback.hostname
+                        and not parsed_callback.username and not parsed_callback.password
+                        and parsed_callback.port in (None, 443) and not parsed_callback.fragment):
+                    callback_destination = candidate_destination
+                    callback_host = parsed_callback.hostname.lower().rstrip(".")
+            destination = callback_destination or "https://hunter350.invalid/"
             parsed = urlsplit(url)
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
-                                   urlencode({param: "https://hunter350.invalid/"}), ""))
+                                   urlencode({param: destination}), ""))
             observed = _request(test_url)
             requests += 1
+            retry_after_seconds = _retry_after_seconds(observed)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             location = str((observed.get("headers") or {}).get("Location") or "")
-            external = bool(location and urlsplit(location).hostname == "hunter350.invalid")
-            if external:
-                redirector_candidates.append({"url": url, "scope_reference": endpoint["scope_reference"], "parameter": param})
+            resolved_location = urlsplit(urljoin(url, location)) if location else None
+            external = bool(
+                resolved_location and resolved_location.hostname
+                and resolved_location.hostname.lower().rstrip(".")
+                    in ({callback_host} if callback_host else {"hunter350.invalid"})
+            )
+            owned_destination = bool(
+                callback_destination and external
+                and callback_token in location
+                and resolved_location and resolved_location.scheme == "https"
+            )
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "OPEN_REDIRECT_CANARY", "parameter": param,
-                "http_status": observed.get("status"), "external_location": external,
-                "status": "REDIRECT_SIGNAL" if external else "NOT_OBSERVED",
+                "http_status": observed.get("status"),
+                "response_truncated": observed.get("body_truncated") is True,
+                "external_location": external,
+                "redirector_destination_owned": owned_destination,
+                "status": ("REDIRECT_SIGNAL_OWNED_CALLBACK" if owned_destination
+                           else ("REDIRECT_SIGNAL" if external else "NOT_OBSERVED")),
                 "proof_status": "NOT_PROVEN", "redirects_followed": False,
+                "callback_token_sha256": (
+                    hashlib.sha256(callback_token.encode()).hexdigest()
+                    if owned_destination else ""
+                ),
             })
             time.sleep(pause)
+        if rate_limited:
+            break
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
@@ -505,6 +852,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             observed = _request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
             requests += 1
+            retry_after_seconds = _retry_after_seconds(observed)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": observed.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
             body = observed.pop("body", "")
             try:
                 parsed_body = json.loads(body) if body else {}
@@ -514,6 +868,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "GRAPHQL_TYPENAME_READ_ONLY", "http_status": observed.get("status"),
+                "response_truncated": observed.get("body_truncated") is True,
                 "typename_returned": bool(typename), "status": "READ_ONLY_QUERY_RESPONDED" if typename else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN", "mutation_sent": False, "introspection_sent": False,
             })
@@ -521,57 +876,98 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if (not auth_fixture_attempted and requests + 4 <= request_limit
-                and any(h in {"authorization", "authentication", "api_exposure"} for h in endpoint["class_hints"])):
+        if (_has_auth_fixture_hint(endpoint)
+                or any(h in {"authorization", "authentication", "api_exposure", "idor"}
+                       for h in endpoint["class_hints"])):
             if permitted(endpoint):
-                auth_result = _run_owned_auth_fixture(program, endpoint)
+                if requests + 4 <= request_limit:
+                    auth_result = _run_owned_auth_fixture(program, endpoint)
+                else:
+                    auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
+                                   "proof_status": "NOT_PROVEN"}
                 if auth_result:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
-                    if auth_result["status"] not in {"FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
-                                                     "BLOCKED_FIXTURE_TEMPLATE"}:
-                        auth_fixture_attempted = True
+                    if auth_result["status"] not in {
+                        "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+                        "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                    }:
                         requests += 4
-        if any(p.lower() in SSRF_PARAMS for p in endpoint["query_parameter_names"]):
-            ssrf_candidates.append(endpoint)
+                else:
+                    results.append({
+                        "url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
+                        "status": "SKIPPED_NO_OWNED_FIXTURE",
+                        "proof_status": "NOT_PROVEN",
+                    })
 
         time.sleep(pause)
-
-    # Execute one bounded SSRF chain attempt after both components have been
-    # independently observed: in-scope fetcher -> in-scope open redirect -> owned callback.
-    # Two independent target requests plus up to three verifier polls each.
-    if (not ssrf_fixture_attempted and requests + 8 <= request_limit and ssrf_candidates):
-        fetcher = ssrf_candidates[0]
-        if permitted(fetcher):
-            redirector = next((item for item in redirector_candidates
-                               if item["url"] != fetcher["url"]), None)
-            if redirector:
-                redirector_row = next(row for row in endpoints if row["url"] == redirector["url"])
-                redirector = {**redirector, "parameter": redirector["parameter"]}
-                if permitted(redirector_row):
-                    ssrf_result = _run_owned_ssrf_fixture(program, fetcher, redirector)
-                    if ssrf_result:
-                        ssrf_fixture_attempted = True
-                        requests += 8
-                        results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
-                                        "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
-                                        "redirector": redirector["url"], **ssrf_result})
-            else:
-                ssrf_result = _run_owned_ssrf_fixture(program, fetcher)
-                if ssrf_result:
-                    ssrf_fixture_attempted = True
-                    requests += 8
-                    results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
-                                    "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
+        # If the request budget was reached while this endpoint was being
+        # processed, leave its cursor in place so the next worker cycle retries it
+        # with a fresh per-pass budget. This may repeat safe reads, never skip them.
+        if requests < request_limit or offset + endpoint_index + 1 >= total_endpoints:
+            processed_endpoints += 1
+        else:
+            break
 
     from .application_intelligence import enrich_results
     results = enrich_results(results)
+    next_offset = offset + processed_endpoints
+    cycle_complete = next_offset >= total_endpoints
+    if cycle_complete:
+        next_offset = 0
+    deferred_endpoint_count = max(0, total_endpoints - processed_endpoints - offset)
+    request_budget_exhausted = requests >= request_limit and not cycle_complete
+    scope_or_budget_skips = any(
+        str(row.get("status") or "").upper() in {
+            "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
+            "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
+            "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
+        } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
+        for row in results
+    )
+    response_incomplete = any(
+        row.get("response_truncated") is True
+        or ("http_status" in row and row.get("http_status") is None)
+        for row in results if isinstance(row, dict)
+    )
+    coverage_complete = (
+        cycle_complete and not request_budget_exhausted
+        and not scope_or_budget_skips and not response_incomplete and not rate_limited
+    )
+    if deferred_endpoint_count:
+        results.append({
+            "check": "VALIDATION_CONTINUATION_REQUIRED",
+            "status": "DEFERRED_ENDPOINT_BUDGET",
+            "deferred_endpoints": deferred_endpoint_count,
+            "proof_status": "NOT_PROVEN",
+        })
+    if request_budget_exhausted:
+        results.append({
+            "check": "VALIDATION_CONTINUATION_REQUIRED",
+            "status": "DEFERRED_REQUEST_BUDGET",
+            "request_budget": request_limit,
+            "proof_status": "NOT_PROVEN",
+        })
     return {
-        "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
-        "checks_run": requests, "results": results[:request_limit],
+        "status": ("COMPLETED" if coverage_complete and results
+                   else ("PARTIAL_DEFERRED" if results else "NO_ELIGIBLE_ENDPOINTS")),
+        "checks_run": requests, "results": results,
+        "coverage_complete": coverage_complete,
+        "candidate_endpoints": total_endpoints,
+        "processed_endpoints": processed_endpoints,
+        "deferred_endpoints": deferred_endpoint_count,
+        "inventory_digest": inventory_digest,
+        "start_offset": offset,
+        "next_offset": next_offset,
+        "cycle_complete": cycle_complete,
+        "request_budget": request_limit,
+        "request_budget_exhausted": request_budget_exhausted,
+        "response_incomplete": response_incomplete,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
         "reportable_findings": "Evidence pipeline only; observations/hypotheses are not reportable",
         "adapters": ["cors_preflight", "reflected_input_canary", "sql_syntax_error_canary", "template_expression_canary", "open_redirect_canary",
                      "graphql_read_only", "owned_synthetic_authorization", "owned_callback_ssrf", "ssrf_open_redirect_chain"],
-        "class_coverage": coverage_catalog(),
+        "class_coverage": coverage_catalog(str(program.get("handle") or "")),
         "limitations": {
             "injection": "Current live SQL syntax observation is a lead only; report-grade injection proof is not implemented.",
             "dom_xss": "Reflected XSS execution is checked by a separate isolated browser canary; DOM-XSS source-to-sink proof still requires an owned browser fixture.",

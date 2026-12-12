@@ -2,6 +2,7 @@
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from hunter350.research_memory import ResearchMemory
 from hunter350.research_intelligence import _class_ucb_score, prioritize_tasks
@@ -214,6 +215,253 @@ class ContinuousResearchTests(unittest.TestCase):
             restarted.complete_ai_pending("legacy-program", "PRIMARY_ANALYSIS_PENDING")
             self.assertEqual(ResearchMemory(str(path)).pending_ai_tasks(), [])
 
+
+    def test_zero_offset_scope_cursor_can_remain_incomplete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            saved = memory.set_scope_cursor(
+                "sample-program", "scope-digest", 0, 53, cycle_complete=False,
+            )
+            self.assertFalse(saved["cycle_complete"])
+            restarted = ResearchMemory(path)
+            self.assertFalse(restarted.scope_cursor_for("sample-program")["cycle_complete"])
+            self.assertEqual(restarted.scope_cursor_for("sample-program")["next_offset"], 0)
+
+    def test_phase_work_cursor_resumes_and_resets_when_inventory_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_work_cursor("sample-program", "live_validation",
+                                   "digest-a", 40, 120)
+            restarted = ResearchMemory(path)
+            cursor = restarted.work_cursor_for("sample-program", "live_validation", "digest-a")
+            self.assertEqual(cursor["next_offset"], 40)
+            self.assertEqual(restarted.work_cursor_for(
+                "sample-program", "live_validation", "digest-b"), {})
+            restarted.set_work_cursor("sample-program", "live_validation",
+                                      "digest-a", 120, 120, cycle_complete=True)
+            self.assertTrue(ResearchMemory(path).work_cursor_for(
+                "sample-program", "live_validation", "digest-a")["cycle_complete"])
+
+    def test_surface_cursors_persist_only_offsets_and_reset_on_inventory_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_surface_cursor(
+                "sample-program", "asset-key", "digest-a",
+                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 50},
+            )
+            restarted = ResearchMemory(path)
+            cursor = restarted.surface_cursor_for("sample-program", "asset-key", "digest-a")
+            self.assertEqual(cursor["cursor"]["script_offset"], 3)
+            self.assertEqual(cursor["cursor"]["endpoint_offset"], 50)
+            self.assertEqual(restarted.surface_cursor_for(
+                "sample-program", "asset-key", "digest-b"), {})
+
+    def test_ai_hypotheses_survive_restart_for_later_chain_research(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.record_ai_hypotheses("sample-program", [{
+                "endpoint": "https://example.com/api/users",
+                "scope_reference": "scope-a",
+                "class": "idor",
+                "severity": "high",
+                "priority": "P1",
+                "query_parameter_names": ["user_id"],
+                "proof_status": "EVIDENCE_CAPTURED",
+            }])
+            restarted = ResearchMemory(path)
+            hypotheses = restarted.ai_hypothesis_tasks("sample-program")
+            self.assertEqual(len(hypotheses), 1)
+            self.assertEqual(hypotheses[0]["scope_reference"], "scope-a")
+            self.assertEqual(hypotheses[0]["class"], "idor")
+            self.assertEqual(hypotheses[0]["proof_status"], "NOT_PROVEN")
+
+    def test_program_inventory_is_not_evicted_at_a_fixed_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            for index in range(2005):
+                memory.record_program(
+                    {"handle": f"program-{index}", "name": f"Program {index}"},
+                    "DISCOVERED", 0,
+                )
+            self.assertEqual(len(memory.state["programs"]), 2005)
+
+
+
+
+
+    def test_chain_components_and_context_accumulate_across_scope_pages(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.record_chain_candidates("sample-program", [{
+                "program": "sample-program", "endpoint": "https://app.example/api/users?token=secret",
+                "scope_reference": "scope-a", "class": "authorization",
+                "severity": "high", "declared_methods": ["GET"],
+                "query_parameter_names": ["id"],
+            }])
+            memory.record_chain_candidates("sample-program", [{
+                "program": "sample-program", "endpoint": "https://app.example/api/orders",
+                "scope_reference": "scope-b", "class": "business_logic",
+                "severity": "medium", "declared_methods": ["GET", "POST"],
+            }])
+            components = memory.chain_candidates("sample-program")
+            self.assertEqual(len(components), 2)
+            self.assertFalse(any("secret" in row["endpoint"] for row in components))
+            self.assertEqual(
+                {row["scope_reference"] for row in components},
+                {"scope-a", "scope-b"},
+            )
+
+            memory.record_contextual_dependencies("sample-program", [{
+                "host": "identity.vendor.example",
+                "source_scope_reference": "scope-a",
+                "scope_status": "OUT_OF_SCOPE",
+                "context_only": True, "interaction_allowed": False,
+                "source": "javascript_reference",
+            }, {
+                "host": "blocked.vendor.example",
+                "source_scope_reference": "scope-a",
+                "scope_status": "OUT_OF_SCOPE",
+                "context_only": True, "interaction_allowed": True,
+            }])
+            context = memory.contextual_dependencies_for("sample-program")
+            self.assertEqual(len(context), 1)
+            self.assertEqual(context[0]["host"], "identity.vendor.example")
+            self.assertFalse(context[0]["interaction_allowed"])
+
+
+    def test_chain_component_revalidation_removes_stale_proof_metadata(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            wrapper = {
+                "endpoint": "https://app.example/api/users",
+                "scope_reference": "scope-a", "class": "authorization",
+                "results": [{
+                    "url": "https://app.example/api/users",
+                    "class": "authorization",
+                    "proof_status": "EVIDENCE_CAPTURED",
+                    "evidence_package": {
+                        "validator": "owned_synthetic_authorization",
+                        "scope_reference": "scope-a",
+                        "target": "https://app.example/api/users",
+                        "evidence_artifact": "artifact-ref",
+                    },
+                }],
+            }
+            memory.record_component_proofs("sample-program", [wrapper])
+            self.assertEqual(len(memory.component_proofs_for("sample-program")), 1)
+            memory.record_component_proofs("sample-program", [{
+                "endpoint": "https://app.example/api/users",
+                "scope_reference": "scope-a", "class": "authorization",
+                "results": [], "status": "COMPONENT_REVALIDATION_INCOMPLETE",
+            }])
+            self.assertEqual(memory.component_proofs_for("sample-program"), [])
+
+    def test_component_proof_persistence_stores_hash_not_artifact_reference(self):
+        import hashlib
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            artifact_reference = "/data/evidence/private-report.json"
+            memory.record_component_proofs("sample-program", [{
+                "class": "authorization",
+                "target_url": "https://app.example/api/resource?access_token=secret",
+                "scope_reference": "scope-a",
+                "proof_status": "EVIDENCE_CAPTURED",
+                "fixture_only": False,
+                "evidence_package": {
+                    "validator": "owned_synthetic_authorization",
+                    "scope_reference": "scope-a",
+                    "target": "https://app.example/api/resource",
+                    "evidence_artifact": artifact_reference,
+                },
+            }])
+            proofs = memory.component_proofs_for("sample-program")
+            self.assertEqual(len(proofs), 1)
+            self.assertNotIn(artifact_reference, str(proofs))
+            self.assertEqual(
+                proofs[0]["evidence_package"]["evidence_artifact_sha256"],
+                hashlib.sha256(artifact_reference.encode()).hexdigest(),
+            )
+            self.assertEqual(proofs[0]["evidence_package"]["validator"], "authorization")
+
+    def test_program_rate_limit_gate_prevents_new_scope_requests(self):
+        from hunter350.autonomous import _research_program
+
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {
+                "handle": "sample-program", "name": "Sample",
+                "url": "https://hackerone.com/sample", "policy": "allowed",
+            }
+            memory.set_program_rate_limit("sample-program", 120, "HTTP_429")
+            with patch("hunter350.autonomous.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.autonomous.scan_program") as scan:
+                result = _research_program(memory, program, 1, 1, 1)
+            self.assertEqual(result["status"], "DEFERRED_SERVER_RATE_LIMIT")
+            self.assertEqual(result["target_requests"], 0)
+            scan.assert_not_called()
+
+    def test_surface_cursor_persists_source_failure_recovery_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            failure_key = "a" * 64
+            memory.set_surface_cursor(
+                "sample-program", "asset-key", "b" * 64,
+                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 5,
+                 "source_failures": {
+                     failure_key: {"kind": "javascript", "attempts": 2},
+                     "invalid": {"kind": "bad", "attempts": 9},
+                 }},
+                complete=False,
+            )
+            restored = memory.surface_cursors_for("sample-program")["asset-key"]["cursor"]
+            self.assertEqual(restored["script_offset"], 3)
+            self.assertEqual(restored["source_failures"], {
+                failure_key: {"kind": "javascript", "attempts": 2},
+            })
+
+    def test_unknown_size_work_cursor_persists_json_frontier(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            row = memory.set_work_cursor(
+                "sample-program", "chain_hypotheses", "a" * 64,
+                2, 0, cycle_complete=False, total_items_known=False,
+                cursor_state={"next_start": 1, "stack": [
+                    {"node": 0, "path": [0, 1], "child_offset": 2}
+                ]},
+            )
+            self.assertFalse(row["cycle_complete"])
+            self.assertEqual(row["next_offset"], 2)
+            restored = memory.work_cursor_for("sample-program", "chain_hypotheses")
+            self.assertEqual(restored["cursor_state"]["stack"][0]["path"], [0, 1])
+            completed = memory.set_work_cursor(
+                "sample-program", "chain_hypotheses", "a" * 64,
+                0, 0, cycle_complete=True, total_items_known=False,
+                cursor_state={"next_start": 0, "stack": []},
+            )
+            self.assertTrue(completed["cycle_complete"])
+            self.assertEqual(completed["next_offset"], 0)
+
+    def test_server_rate_limit_survives_program_status_updates(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.record_program(
+                {"handle": "sample-program", "name": "Sample"},
+                "DISCOVERED", 0,
+            )
+            memory.set_program_rate_limit("sample-program", 120, "HTTP_429")
+            self.assertTrue(memory.program_rate_limited("sample-program"))
+            memory.record_program(
+                {"handle": "sample-program", "name": "Sample"},
+                "RESEARCH_INCOMPLETE_NO_CONCLUSION", 1,
+            )
+            self.assertTrue(memory.program_rate_limited("sample-program"))
+            row = memory.state["programs"]["sample-program"]
+            self.assertEqual(row["rate_limit_reason"], "HTTP_429")
 
 
 if __name__ == "__main__":
