@@ -9,6 +9,7 @@ from collections.abc import Callable
 
 from .autonomous import run_autonomous_hunt
 from .ai_analysis import configured_ai_provider_status
+from .capability_audit import build_capability_snapshot
 
 
 def _interval_seconds() -> int:
@@ -28,6 +29,11 @@ def _quota_backoff(previous: int) -> int:
 
 def _startup_ai_healthcheck() -> None:
     """Report configured AI providers without making a billable test request."""
+    capability = build_capability_snapshot()
+    counts = capability.get("class_status_counts", {})
+    print("Vulnerability-class capability inventory: " + str(capability.get("classes_total", 0)) +
+          " classes; " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())) +
+          ". Readiness is not proof; findings require class-specific evidence.", flush=True)
     status = configured_ai_provider_status()
     configured = status.get("configured", [])
     if configured:
