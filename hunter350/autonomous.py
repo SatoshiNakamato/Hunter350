@@ -84,7 +84,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             flush=True,
         )
         memory.record_checkpoint(handle, "SURFACE_DISCOVERED", {
-            "scanned_assets": len(scan_result.get("scanned", [])),\n            "scope_coverage": scan_result.get("scope_coverage", {}),
+            "scanned_assets": len(scan_result.get("scanned", [])),
+            "scope_coverage": scan_result.get("scope_coverage", {}),
             "observations": len(scan_result.get("observations", [])),
         })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
