@@ -1,0 +1,97 @@
+"""Regression tests for resumable live endpoint validation."""
+import unittest
+from unittest.mock import patch
+
+from hunter350.autonomous_validation import run_autonomous_live_checks
+from hunter350.scope import ScopedAsset
+
+
+class LiveValidationPaginationTests(unittest.TestCase):
+    def setUp(self):
+        self.program = {
+            "handle": "sample-program",
+            "policy": "allowed",
+            "research_eligible": True,
+        }
+        self.asset = ScopedAsset(
+            identifier="https://example.com",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=True,
+            instruction="",
+            max_severity="critical",
+            scope_reference="scope-a",
+            program_handle="sample-program",
+        )
+        self.scan = {
+            "observations": [{
+                "url": "https://example.com/",
+                "scope_reference": "scope-a",
+                "surface_manifest": {
+                    "inventory_truncated": False,
+                    "endpoints": [
+                        {"url": f"https://example.com/api/resource-{i}",
+                         "query_parameter_names": [], "class_hints": []}
+                        for i in range(3)
+                    ],
+                },
+            }],
+        }
+
+    def _patches(self):
+        return (
+            patch("hunter350.autonomous_validation.automation_policy_status",
+                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets",
+                  return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request",
+                  return_value={"status": 200, "headers": {}, "body": "",
+                                "has_set_cookie": False}),
+            patch("hunter350.autonomous_validation.probe_cors",
+                  return_value={"status": 204}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+        )
+
+    def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
+        patches = self._patches()
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            first = run_autonomous_live_checks(
+                self.program, self.scan, max_checks=2, delay=0,
+            )
+            second = run_autonomous_live_checks(
+                self.program, self.scan, max_checks=2, delay=0,
+                start_offset=first["next_offset"],
+                cursor_digest=first["inventory_digest"],
+            )
+        self.assertFalse(first["coverage_complete"])
+        self.assertEqual(first["processed_endpoints"], 2)
+        self.assertEqual(first["next_offset"], 2)
+        self.assertTrue(second["coverage_complete"])
+        self.assertEqual(second["processed_endpoints"], 1)
+        self.assertEqual(second["candidate_endpoints"], 3)
+
+    def test_changed_inventory_resets_stale_cursor(self):
+        patches = self._patches()
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            result = run_autonomous_live_checks(
+                self.program, self.scan, max_checks=1, delay=0,
+                start_offset=2, cursor_digest="old-inventory",
+            )
+        self.assertEqual(result["start_offset"], 0)
+
+    def test_complete_empty_surface_is_not_mistaken_for_pending_work(self):
+        result = run_autonomous_live_checks(
+            self.program,
+            {"observations": [{
+                "url": "https://example.com/",
+                "scope_reference": "scope-a",
+                "surface_manifest": {"endpoints": [], "inventory_truncated": False},
+            }]},
+            max_checks=1, delay=0,
+        )
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["candidate_endpoints"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
