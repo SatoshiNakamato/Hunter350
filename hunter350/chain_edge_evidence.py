@@ -86,7 +86,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
         if not isinstance(package, dict):
             continue
         target = str(package.get("target") or row.get("target_url") or row.get("url") or "")
-        kind = str(package.get("validator") or row.get("class") or row.get("check") or "").lower()
+        kind = str(package.get("vulnerability_class") or package.get("class") or row.get("class") or package.get("validator") or row.get("check") or "").lower()
         if _https(target) and kind:
             component_proofs.add((target, kind))
     for edge in candidates:
