@@ -352,9 +352,16 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "page_complete": processed_assets == len(page) and not rate_limited,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
-                "coverage_complete": cycle_complete and not unresolved_wildcards,
+                "coverage_complete": cycle_complete and not unresolved_wildcards and not wildcard_cursor_updates,
                 "unresolved_wildcard_assets": unresolved_wildcards,
+                "wildcard_scope_count": len(wildcard_cursor_updates),
                 "wildcard_discovery_complete": not unresolved_wildcards,
+                "wildcard_coverage_complete": not wildcard_cursor_updates,
+                "wildcard_coverage_status": (
+                    "NOT_APPLICABLE" if not wildcard_cursor_updates else
+                    ("DISCOVERY_PENDING" if unresolved_wildcards else
+                     "PASSIVE_INDEX_CAUGHT_UP_NOT_EXHAUSTIVE")
+                ),
                 "wildcard_discovery_source": "SSLMATE_CERTSPOTTER_CT",
                 "wildcard_hosts_known": sum(len(hosts) for hosts in wildcard_hosts_added.values()),
                 "wildcard_cursor_updates": wildcard_cursor_updates,
