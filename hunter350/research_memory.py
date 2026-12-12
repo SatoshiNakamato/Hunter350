@@ -305,6 +305,10 @@ class ResearchMemory:
                 "BLOCKED_SCOPE_RECHECK", "OPENAPI_PATH_TEMPLATE", "NO_RETAINED_ENDPOINTS",
             }:
                 continue
+            # Approved-fixture results train their separate contextual channel only.
+            # They must never inflate the live-target class UCB reward history.
+            if "fixture" in str(result.get("proof_adapter") or "").lower() or status.startswith("FIXTURE_"):
+                continue
             signals = result.get("signals")
             signal_seen = bool(isinstance(signals, list) and signals)
             signal_seen = signal_seen or any(result.get(field) is True for field in (
