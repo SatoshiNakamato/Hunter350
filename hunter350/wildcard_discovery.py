@@ -11,7 +11,7 @@ import re
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
-from urllib.request import Request
+from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
 
@@ -19,6 +19,11 @@ API_URL = "https://api.certspotter.com/v1/issuances"
 USER_AGENT = "Hunter-350/1.0 (passive-scope-discovery)"
 MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 DEFAULT_TIMEOUT = 20
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 def _root_domain(wildcard_identifier: str) -> str:
@@ -114,7 +119,7 @@ def discover_wildcard_hosts(
         headers["Authorization"] = "Bearer " + str(api_key).strip()
     request = Request(url, headers=headers)
     try:
-        with safe_https_opener(url).open(request, timeout=max(5, min(int(timeout), 30))) as response:
+        with safe_https_opener(url, _NoRedirect()).open(request, timeout=max(5, min(int(timeout), 30))) as response:
             status = int(response.status)
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             retry_after = _retry_after(response.headers)
