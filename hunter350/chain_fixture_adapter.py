@@ -127,7 +127,8 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     if not readiness["ready"]:
         return {"status": readiness["status"], "checks_run": 0, "results": [],
                 "readiness": readiness, "coverage_complete": False,
-                "candidate_edges": 0}
+                "cycle_complete": True, "candidate_edges": 0,
+                "processed_edges": 0, "next_offset": 0}
     fixture_config = _fixture_map()
     mapping = fixture_config.get("chain_edges", [])
     service_url = str(fixture_config.get("service_url") or "").strip()
