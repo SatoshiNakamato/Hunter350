@@ -817,6 +817,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1, 250),
         start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
         cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
+        cursor_state=hypothesis_cursor.get("cursor_state"),
         context_nodes=contextual_dependencies,
     )
     chain_plans = (chain_queue or {}).get("plans", [])
@@ -888,17 +889,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     # Hypothesis traversal is independent of whether an optional owned edge
     # fixture is configured. Missing proof infrastructure keeps coverage
     # incomplete, but must not pin the hypothesis cursor or starve other programs.
-    hypothesis_next_offset = int(
-        chain_queue.get("next_hypothesis_offset", 0)
-        if chain_queue.get("hypothesis_cycle_complete") is True
-        else chain_queue.get("hypothesis_offset", 0)
-    )
+    hypothesis_next_offset = int(chain_queue.get("next_hypothesis_offset", 0) or 0)
     hypothesis_cycle_complete = chain_queue.get("hypothesis_cycle_complete") is True
     memory.set_work_cursor(
         handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
         hypothesis_next_offset,
         int(chain_queue.get("total_hypotheses", 0) or 0),
         cycle_complete=hypothesis_cycle_complete,
+        total_items_known=chain_queue.get("total_hypotheses_known") is True,
+        cursor_state=chain_queue.get("next_cursor_state"),
     )
     chain_fixture_status_counts = {}
     for edge_row in chain_edge_fixture_validation.get("results", []):
