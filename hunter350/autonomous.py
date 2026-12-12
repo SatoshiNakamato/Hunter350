@@ -82,6 +82,27 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
     return outcome
 
 
+def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
+                                       tasks: list[dict], *, limit: int) -> dict:
+    """Resume every configured owned-fixture class across worker cycles."""
+    handle = str(program.get("handle") or "")
+    cursor = memory.work_cursor_for(handle, "approved_class_fixtures")
+    outcome = run_approved_fixture_validators(
+        program, tasks, limit=limit,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+    )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest:
+        memory.set_work_cursor(
+            handle, "approved_class_fixtures", digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_classes", 0) or 0),
+            cycle_complete=outcome.get("cycle_complete") is True,
+        )
+    return outcome
+
+
 def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
                                    scan_result: dict, *, max_pages: int) -> dict:
     """Resume browser page coverage without silently skipping failed pages."""
@@ -487,8 +508,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
-        approved_fixture_validation = run_approved_fixture_validators(
-            selected, list(tasks) + list(adaptive_tasks),
+        approved_fixture_validation = _run_resumable_fixture_validators(
+            memory, selected, list(tasks) + list(adaptive_tasks),
             limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
         )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
