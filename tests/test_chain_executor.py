@@ -35,6 +35,42 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(len(calls), 15)
         self.assertEqual(len(set(calls)), 12)
 
+
+    def test_planner_keeps_every_component_even_when_hypothesis_budget_is_exhausted(self):
+        from hunter350.chain_planner import build_chain_validation_queue
+
+        tasks = [{
+            "id": f"task-{index}",
+            "program": "sample-program",
+            "endpoint": f"https://api-{index}.example.test/v1/resource",
+            "scope_reference": f"scope-{index}",
+            "class": "authorization",
+            "severity": "medium",
+        } for index in range(260)]
+        planned = build_chain_validation_queue(tasks, max_plans=1)
+        component_keys = {
+            (row["endpoint"], row["scope_reference"])
+            for plan in planned["plans"]
+            for row in plan.get("components", [])
+        }
+        expected = {(row["endpoint"], row["scope_reference"]) for row in tasks}
+        self.assertEqual(component_keys, expected)
+        self.assertTrue(planned["hypothesis_combinations_truncated"])
+        self.assertTrue(planned["all_candidates_retained_for_component_revalidation"])
+
+        calls = []
+        def validator(program, inventory, *, max_checks, delay):
+            calls.append(inventory["observations"][0]["url"])
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": []}
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, planned["plans"], validator, delay=0,
+        )
+        self.assertEqual(result["candidate_components"], 260)
+        self.assertEqual(result["components_revalidated"], 260)
+        self.assertEqual(len(set(calls)), 260)
+
+
     def test_invalid_or_cross_program_components_are_not_dispatched(self):
         calls = []
 
