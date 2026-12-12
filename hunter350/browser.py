@@ -237,6 +237,20 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     response = page.goto(seed, wait_until="domcontentloaded",
                                          timeout=NAVIGATION_TIMEOUT_MS)
                     status_code = response.status if response else None
+                    if status_code in {429, 503}:
+                        rate_limited = True
+                        try:
+                            retry_after_seconds = max(1, min(
+                                int((response.headers or {}).get("retry-after", "60")), 86400
+                            ))
+                        except (TypeError, ValueError):
+                            retry_after_seconds = 60
+                        page_results.append({
+                            "url": seed, "status": "BROWSER_RATE_LIMITED",
+                            "http_status": status_code,
+                            "retry_after_seconds": retry_after_seconds,
+                        })
+                        break
                     dom = page.evaluate("""() => ({
                       links: Array.from(document.querySelectorAll('a[href]')).slice(0, 150).map(x => x.href),
                       forms: Array.from(document.forms).slice(0, 50).map(f => ({
@@ -578,7 +592,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     page.close()
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
-                    if page_results[-1].get("status") != "BROWSER_NAVIGATION_FAILED":
+                    if page_results[-1].get("status") not in {
+                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED"
+                    }:
                         processed_pages += 1
                     else:
                         break
@@ -598,13 +614,18 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     return {
         "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
         "pages_rendered": rendered, "endpoints_discovered": discovered,
-        "coverage_complete": cycle_complete and rendered == len(pages),
+        "coverage_complete": cycle_complete and rendered == len(pages) and not rate_limited,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
         "inventory_digest": inventory_digest,
         "next_offset": next_offset,
         "candidate_pages": len(eligible_pages),
         "processed_pages": processed_pages,
         "page_inventory_truncated": not cycle_complete,
-        "browser_endpoint_inventory_truncated": False,
+        "browser_endpoint_inventory_truncated": any(
+            bool(((observation.get("surface_manifest") or {}).get("browser_endpoint_inventory_truncated")))
+            for observation in observations if isinstance(observation, dict)
+        ),
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
         "pages": page_results,
         "proof_adapters": ["isolated_browser_dom_canary"],
