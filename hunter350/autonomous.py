@@ -785,6 +785,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "pending_packages": int(evidence_report.get("pending", 0) or 0),
             "email_sent": evidence_report.get("email_sent") is True,
         })
+        print(
+            f"Evidence hand-off @{handle}: validated={evidence_report.get('validated', 0)}; "
+            f"pending={evidence_report.get('pending', 0)}; "
+            f"email_sent={evidence_report.get('email_sent') is True}; "
+            f"delivery_error={evidence_report.get('error_type', 'none')}; "
+            f"hackerone_submissions=0.",
+            flush=True,
+        )
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
@@ -1066,6 +1074,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "validated": 0, "pending": 0, "email_sent": False,
             "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
         }
+    print(
+        f"Chain evidence hand-off @{handle}: validated={chain_evidence_report.get('validated', 0)}; "
+        f"pending={chain_evidence_report.get('pending', 0)}; "
+        f"email_sent={chain_evidence_report.get('email_sent') is True}; "
+        f"delivery_error={chain_evidence_report.get('error_type', 'none')}; "
+        "hackerone_submissions=0.",
+        flush=True,
+    )
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
     validated_report_count = (
