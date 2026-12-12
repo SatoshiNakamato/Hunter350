@@ -120,7 +120,7 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["components_revalidated"], 0)
         self.assertEqual(result["candidate_components"], 1)
         self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["status"], "NO_CHAIN_COMPONENTS")
+        self.assertEqual(result["status"], "COMPONENTS_REVALIDATION_PENDING")
         self.assertEqual(len(result["pending_components"]), 1)
         self.assertEqual(result["results"][0]["status"], "COMPONENT_REVALIDATION_INCOMPLETE")
 
