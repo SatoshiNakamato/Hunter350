@@ -234,6 +234,9 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "page_complete": discovery.get("page_complete") is True,
                 "status": discovery.get("status", "UNKNOWN"),
                 "retry_after_seconds": discovery.get("retry_after_seconds", 0),
+                "retry_after_until": discovery.get(
+                    "retry_after_until", saved_cursor.get("retry_after_until", "")
+                ),
             }
             wildcard_cursor_updates[wildcard_key] = updated_cursor
             candidate_hosts = set(
