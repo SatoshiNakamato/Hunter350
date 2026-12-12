@@ -59,11 +59,32 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "previous_phase": previous_phase,
             "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY" if previous_phase and previous_phase != "PROGRAM_COMPLETED" else "NEW_INVESTIGATION",
         })
+        asset_cursor = memory.scope_cursor_for(handle)
         scan_result = scan_program(
-            selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 20), delay=delay,
+            selected,
+            max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 100),
+            delay=delay,
+            asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
+            asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
+        )
+        coverage = scan_result.get("scope_coverage") or {}
+        if coverage.get("scope_digest"):
+            memory.set_scope_cursor(
+                handle,
+                str(coverage["scope_digest"]),
+                int(coverage.get("next_offset", 0) or 0),
+                int(coverage.get("total_eligible_targets", 0) or 0),
+                cycle_complete=coverage.get("cycle_complete") is True,
+            )
+        print(
+            f"Scope pagination @{handle}: page={coverage.get('page_start', 0)}:"
+            f"{coverage.get('page_end_exclusive', 0)}/"
+            f"{coverage.get('total_eligible_targets', 0)} eligible targets; "
+            f"cycle_complete={coverage.get('cycle_complete', False)}.",
+            flush=True,
         )
         memory.record_checkpoint(handle, "SURFACE_DISCOVERED", {
-            "scanned_assets": len(scan_result.get("scanned", [])),
+            "scanned_assets": len(scan_result.get("scanned", [])),\n            "scope_coverage": scan_result.get("scope_coverage", {}),
             "observations": len(scan_result.get("observations", [])),
         })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
@@ -428,7 +449,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     })
     memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
         "scan_status": final_status,
-        "target_requests": recon_requests + browser_requests + live_requests,
+        "target_requests": recon_requests + browser_requests + live_requests,\n        "scope_coverage": scan_result.get("scope_coverage", {}),
         "validated_reports": int(evidence_report.get("validated", 0) or 0),
         "chains_candidate_count": len(chain_plans),
     })
