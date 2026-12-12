@@ -57,3 +57,14 @@ results from HackerOne report emails and production findings.
 Use real researcher-owned, class-specific sandbox fixtures when you need to
 validate actual vulnerability behavior in a controlled environment. The bundled
 conformance service is not a substitute for those class-specific environments.
+
+
+## Worker diagnostics
+
+The Northflank worker logs a startup readiness summary for both the class-fixture and chain-edge-fixture adapters. The summary reports configuration state, ready class counts, and blocked-reason counts without printing the configured service URL or acknowledgement value.
+
+For each researched program, the worker logs whether class-fixture validation ran, how many fixture POST requests were attempted, how many synthetic proof packages were captured, and the result-status counts. Programs whose automation policy is not explicitly allowed are logged as skipped before any fixture endpoint is contacted. Chain-edge fixture readiness and execution are reported separately.
+
+`fixture_requests` counts outbound POST attempts to the approved fixture service, including failed/time-out attempts; it does not count a readiness check or a production-target request. A successful response from this bundled service is still synthetic protocol conformance only, never proof of a vulnerability in the bounty target.
+
+These two settings remain runtime configuration for the Northflank worker. They are not required by the GitHub Actions fixture-contract/build workflow.
