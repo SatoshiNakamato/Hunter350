@@ -175,6 +175,9 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
         context_assets.append(asset)
+        if _automation_prohibited(asset.instruction, policy):
+            skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
+            continue
         if asset.asset_type == "WILDCARD":
             unresolved_wildcards.append({
                 "scope_reference": asset.scope_reference,
@@ -182,9 +185,6 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "reason": "WILDCARD_REQUIRES_PASSIVE_CONCRETE_HOST_DISCOVERY",
                 "active_requests_made": 0,
             })
-            continue
-        if _automation_prohibited(asset.instruction, policy):
-            skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
             continue
         try:
             urls = observation_targets(asset)
