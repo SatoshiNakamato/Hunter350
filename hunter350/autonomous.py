@@ -380,7 +380,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             )
         if memory.program_rate_limited(handle):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
-                                     "checks_run": 0, "results:": [],
+                                     "checks_run": 0, "results": [],
                                      "coverage_complete": False, "cycle_complete": False}
         else:
             ssrf_chain_validation = _run_resumable_ssrf_checks(
