@@ -108,7 +108,10 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
 
 
 def _retry_after_seconds(response: dict, default: int = 60) -> int:
-    status = response.get("status")
+    try:
+        status = int(response.get("status"))
+    except (TypeError, ValueError):
+        return 0
     if status not in {429, 503}:
         return 0
     raw = str((response.get("headers") or {}).get("Retry-After") or "").strip()
