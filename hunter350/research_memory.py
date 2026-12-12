@@ -558,13 +558,21 @@ class ResearchMemory:
         root = self.state.setdefault("wildcard_inventory", {}).get(str(handle or "").strip(), {})
         if not isinstance(root, dict):
             return {}
-        return {
-            str(scope_ref): sorted({
-                str(host).strip().lower().rstrip(".")
-                for host in hosts if isinstance(host, str) and host.strip()
-            })
-            for scope_ref, hosts in root.items() if isinstance(hosts, list)
-        }
+        result = {}
+        for scope_ref, hosts in root.items():
+            if not isinstance(hosts, list):
+                continue
+            ordered = []
+            seen = set()
+            for raw_host in hosts:
+                if not isinstance(raw_host, str):
+                    continue
+                host = raw_host.strip().lower().rstrip(".")
+                if host and host not in seen:
+                    seen.add(host)
+                    ordered.append(host)
+            result[str(scope_ref)] = ordered
+        return result
 
     def merge_wildcard_inventory(self, handle: str, scope_reference: str,
                                  hostnames: list[str] | None) -> int:
