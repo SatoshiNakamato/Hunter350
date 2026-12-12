@@ -215,6 +215,49 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(ResearchMemory(str(path)).pending_ai_tasks(), [])
 
 
+    def test_zero_offset_scope_cursor_can_remain_incomplete(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            saved = memory.set_scope_cursor(
+                "sample-program", "scope-digest", 0, 53, cycle_complete=False,
+            )
+            self.assertFalse(saved["cycle_complete"])
+            restarted = ResearchMemory(path)
+            self.assertFalse(restarted.scope_cursor_for("sample-program")["cycle_complete"])
+            self.assertEqual(restarted.scope_cursor_for("sample-program")["next_offset"], 0)
+
+    def test_phase_work_cursor_resumes_and_resets_when_inventory_changes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_work_cursor("sample-program", "live_validation",
+                                   "digest-a", 40, 120)
+            restarted = ResearchMemory(path)
+            cursor = restarted.work_cursor_for("sample-program", "live_validation", "digest-a")
+            self.assertEqual(cursor["next_offset"], 40)
+            self.assertEqual(restarted.work_cursor_for(
+                "sample-program", "live_validation", "digest-b"), {})
+            restarted.set_work_cursor("sample-program", "live_validation",
+                                      "digest-a", 120, 120, cycle_complete=True)
+            self.assertTrue(ResearchMemory(path).work_cursor_for(
+                "sample-program", "live_validation", "digest-a")["cycle_complete"])
+
+    def test_surface_cursors_persist_only_offsets_and_reset_on_inventory_change(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_surface_cursor(
+                "sample-program", "asset-key", "digest-a",
+                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 50},
+            )
+            restarted = ResearchMemory(path)
+            cursor = restarted.surface_cursor_for("sample-program", "asset-key", "digest-a")
+            self.assertEqual(cursor["cursor"]["script_offset"], 3)
+            self.assertEqual(cursor["cursor"]["endpoint_offset"], 50)
+            self.assertEqual(restarted.surface_cursor_for(
+                "sample-program", "asset-key", "digest-b"), {})
+
 
 if __name__ == "__main__":
     unittest.main()
