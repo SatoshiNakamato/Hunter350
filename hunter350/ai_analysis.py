@@ -4,6 +4,7 @@ AI output is untrusted hypothesis data. It cannot authorize traffic, establish p
 or cause a target request. Only sanitized endpoint metadata is sent to providers.
 """
 from __future__ import annotations
+import hashlib
 import json, os, time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
@@ -13,7 +14,7 @@ from .class_validators import CLASS_SPECS
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
 MAX_ENDPOINTS = 30
-MAX_RECOMMENDATIONS = 20
+MAX_RECOMMENDATIONS = 30
 PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
@@ -57,7 +58,7 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
     for row in rows:
         if row["url"] and row["url"] not in seen:
             seen.add(row["url"]); unique.append(row)
-    return unique[:MAX_ENDPOINTS]
+    return unique
 
 
 def _environment_rows(scan_result: dict) -> list[dict]:
@@ -485,16 +486,40 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
 
 
 def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | None = None,
-                    groq_api_key: str | None = None, provider: str | None = None) -> dict:
-    """Analyze through a randomized three-provider pool with quota-aware failover."""
-    endpoints = _endpoint_rows(scan_result)
+                    groq_api_key: str | None = None, provider: str | None = None, *,
+                    start_offset: int = 0, cursor_digest: str = "") -> dict:
+    """Analyze every endpoint in bounded, resumable pages through the provider pool."""
+    all_endpoints = _endpoint_rows(scan_result)
+    inventory_digest = hashlib.sha256(json.dumps([
+        [row["url"], row["scope_reference"]] for row in all_endpoints
+    ], separators=(",", ":")).encode()).hexdigest()
+    total_endpoints = len(all_endpoints)
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if total_endpoints:
+        if offset >= total_endpoints:
+            offset = 0
+    else:
+        offset = 0
+    endpoints = all_endpoints[offset:offset + MAX_ENDPOINTS]
+    base_meta = {
+        "candidate_endpoints": total_endpoints,
+        "inventory_digest": inventory_digest,
+        "start_offset": offset,
+        "next_offset": offset,
+        "cycle_complete": total_endpoints == 0,
+        "coverage_complete": total_endpoints == 0,
+    }
     if not endpoints:
-        return {"status": "SKIPPED_NO_ENDPOINTS", "recommendations": []}
+        return {"status": "SKIPPED_NO_ENDPOINTS", "recommendations": [],
+                "endpoint_count": 0, **base_meta}
 
     candidates, mode = _configured_ai_providers(api_key, model, groq_api_key, provider)
     if not candidates:
         status = "SKIPPED_UNSUPPORTED_PROVIDER" if mode not in {"auto", "random", "lebrel", "gemini", "groq"} else "SKIPPED_NO_API_KEY"
-        return {"status": status, "recommendations": [], "provider": mode, "providers_attempted": []}
+        return {"status": status, "recommendations": [], "provider": mode,
+                "providers_attempted": [], **base_meta}
 
     prompt = _prompt(endpoints, _environment_rows(scan_result),
         scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [])
@@ -529,7 +554,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         # worker cycle automatically retries after the persisted cooldown expires.
         return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
                 "providers_attempted": [], "providers_skipped_cooldown": cooling,
-                "network_actions_from_model": 0}
+                "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta}
 
     errors, attempts_by_provider, attempted = [], {}, []
     for name, key, model_name in eligible:
@@ -540,12 +565,21 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
                 raise ValueError("response schema invalid")
             _clear_provider_failure(name)
+            next_offset = offset + len(endpoints)
+            cycle_complete = next_offset >= total_endpoints
+            if cycle_complete:
+                next_offset = 0
+            page_meta = {
+                **base_meta, "next_offset": next_offset,
+                "cycle_complete": cycle_complete, "coverage_complete": cycle_complete,
+                "processed_endpoints": len(endpoints),
+            }
             return {"status": "ANALYZED", "recommendations": _clean_recommendations(parsed, endpoints),
                     "endpoint_count": len(endpoints), "provider": name, "model": model_name,
                     "base_url": LEBREL_BASE_URL if name == "lebrel" else None,
                     "providers_attempted": attempted, "provider_attempts": {**attempts_by_provider, name: attempts},
                     "provider_errors": errors, "providers_skipped_cooldown": cooling,
-                    "usage": usage, "network_actions_from_model": 0}
+                    "usage": usage, "network_actions_from_model": 0, **page_meta}
         except LebrelDailyLimitReached:
             if name in attempted:
                 attempted.remove(name)
@@ -577,8 +611,8 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     if not attempted and cooling:
         return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
                 "providers_attempted": [], "providers_skipped_cooldown": cooling,
-                "network_actions_from_model": 0}
+                "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta}
     return {"status": "ALL_PROVIDERS_FAILED", "recommendations": [],
             "providers_attempted": attempted, "provider_attempts": attempts_by_provider,
             "providers_skipped_cooldown": cooling, "errors": errors,
-            "network_actions_from_model": 0}
+            "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta}
