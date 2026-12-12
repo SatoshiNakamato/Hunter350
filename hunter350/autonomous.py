@@ -853,21 +853,31 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     # Passive external references are contextual graph nodes only. They are
     # never added to the active component inventory or dispatched to validators.
     contextual_dependencies = list(research_inventory.get("contextual_dependencies", []))
+    memory.record_contextual_dependencies(handle, contextual_dependencies)
 
-    # Page the complete chain-combination frontier and the component inventory
-    # independently. Neither per-cycle budget is a total research cutoff.
+    # Retain every candidate discovered on every scope page. Chain reasoning
+    # must see the program-wide component graph, not only the current asset page.
     retained_tasks = (
         lead_chain_tasks(handle, memory.open_leads(handle))
         + memory.ai_hypothesis_tasks(handle)
     )
+    current_chain_candidates = (
+        list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks
+    )
+    memory.record_chain_candidates(handle, current_chain_candidates)
+    program_chain_candidates = memory.chain_candidates(handle)
+    program_contextual_dependencies = memory.contextual_dependencies_for(handle)
+
+    # Page the complete program-wide chain-combination frontier and component
+    # inventory independently. Per-cycle budgets are continuation budgets only.
     hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
     chain_queue = build_chain_validation_queue(
-        list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks,
+        program_chain_candidates,
         max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1, 250),
         start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
         cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
         cursor_state=hypothesis_cursor.get("cursor_state"),
-        context_nodes=contextual_dependencies,
+        context_nodes=program_contextual_dependencies,
     )
     chain_plans = (chain_queue or {}).get("plans", [])
     component_cursor = memory.work_cursor_for(handle, "chain_components")
