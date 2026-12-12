@@ -146,6 +146,54 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertNotEqual(first["plans"][0]["id"], second["plans"][0]["id"])
         self.assertEqual(first["candidate_digest"], second["candidate_digest"])
 
+
+    def test_chain_hypothesis_frontier_persists_without_replaying_prior_paths(self):
+        from hunter350.chain_planner import build_chain_validation_queue
+
+        classes = ["authorization", "idor", "privilege_escalation",
+                   "information_disclosure", "csrf", "cors"]
+        tasks = [{
+            "id": f"task-{index}", "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a", "class": kind,
+            "severity": "medium",
+        } for index, kind in enumerate(classes)]
+
+        first = build_chain_validation_queue(tasks, max_plans=2)
+        self.assertEqual(first["hypotheses_processed"], 2)
+        self.assertIsNone(first["total_hypotheses"])
+        self.assertTrue(first["next_cursor_state"]["stack"])
+
+        second = build_chain_validation_queue(
+            tasks, max_plans=2,
+            start_offset=first["next_hypothesis_offset"],
+            cursor_digest=first["candidate_digest"],
+            cursor_state=first["next_cursor_state"],
+        )
+        self.assertEqual(second["hypothesis_offset"], first["next_hypothesis_offset"])
+        self.assertEqual(second["candidate_digest"], first["candidate_digest"])
+        self.assertNotEqual(first["plans"][0]["component_task_ids"],
+                            second["plans"][0]["component_task_ids"])
+
+        seen = {
+            tuple(row["component_task_ids"])
+            for row in first["plans"] + second["plans"]
+        }
+        cursor = second
+        for _ in range(100):
+            if cursor["hypothesis_cycle_complete"]:
+                break
+            cursor = build_chain_validation_queue(
+                tasks, max_plans=2,
+                start_offset=cursor["next_hypothesis_offset"],
+                cursor_digest=cursor["candidate_digest"],
+                cursor_state=cursor["next_cursor_state"],
+            )
+            page_keys = {tuple(row["component_task_ids"]) for row in cursor["plans"]}
+            self.assertFalse(seen.intersection(page_keys))
+            seen.update(page_keys)
+        self.assertTrue(cursor["hypothesis_cycle_complete"])
+
     def test_out_of_scope_dependency_is_context_only_never_component(self):
         from hunter350.chain_planner import build_chain_validation_queue
 
