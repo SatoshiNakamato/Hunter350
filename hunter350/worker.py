@@ -10,6 +10,8 @@ from collections.abc import Callable
 from .autonomous import run_autonomous_hunt
 from .ai_analysis import configured_ai_provider_status
 from .capability_audit import build_capability_snapshot
+from .approved_fixture_validators import fixture_readiness
+from .chain_fixture_adapter import chain_fixture_readiness
 
 
 def _interval_seconds() -> int:
@@ -34,6 +36,30 @@ def _startup_ai_healthcheck() -> None:
     print("Vulnerability-class capability inventory: " + str(capability.get("classes_total", 0)) +
           " classes; " + ", ".join(f"{key}={value}" for key, value in sorted(counts.items())) +
           ". Readiness is not proof; findings require class-specific evidence.", flush=True)
+    fixture = fixture_readiness()
+    fixture_ready = len(fixture.get("ready_classes", []))
+    fixture_blocked = fixture.get("blocked_classes", {})
+    blocked_reasons = {}
+    for reason in fixture_blocked.values():
+        blocked_reasons[reason] = blocked_reasons.get(reason, 0) + 1
+    print(
+        "Approved fixture configuration: "
+        f"configured={fixture.get('configured') is True}; "
+        f"auto_configured={fixture.get('auto_configured') is True}; "
+        f"ready_classes={fixture_ready}; "
+        f"blocked_classes={len(fixture_blocked)}; "
+        f"blocked_reasons={blocked_reasons or 'none'}; "
+        "service_url_value=REDACTED.",
+        flush=True,
+    )
+    chain = chain_fixture_readiness()
+    print(
+        "Approved chain-edge fixture configuration: "
+        f"ready={chain.get('ready') is True}; status={chain.get('status')}; "
+        f"configured_edges={chain.get('configured_edges', 0)}; "
+        f"auto_configured={chain.get('auto_configured') is True}.",
+        flush=True,
+    )
     status = configured_ai_provider_status()
     configured = status.get("configured", [])
     if configured:
