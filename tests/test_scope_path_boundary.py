@@ -141,6 +141,44 @@ class ScopePathBoundaryTests(unittest.TestCase):
         )
 
 
+    def test_wildcard_cursor_progress_does_not_reset_declared_asset_queue(self):
+        wildcard = {"id": "wildcard-progress", "attributes": {
+            "asset_type": "WILDCARD", "asset_identifier": "*.example.com",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "max_severity": "high", "reference": "wildcard-progress-ref"}}
+        declared = {"id": "declared-api", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "api.other.example",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "max_severity": "high", "reference": "declared-api-ref"}}
+        observation = {"url": "https://one.example.com/", "status": 200, "headers": {},
+            "observations": [], "elapsed_seconds": 0.1, "observed_at": "2026-12-12T00:00:00Z"}
+        surface = {"inventory_digest": "b" * 64, "next_surface_cursor": {},
+            "surface_complete": True, "surface_cycle_complete": True,
+            "rate_limited": False, "endpoints": [], "external_references": []}
+        first_discovery = {"status": "PAGE_FETCHED", "hosts": ["one.example.com"], "after": "ct-1",
+            "page_complete": False, "rate_limited": False, "source": "SSLMATE_CERTSPOTTER_CT"}
+        next_discovery = {"status": "PAGE_FETCHED", "hosts": ["two.example.com"], "after": "ct-2",
+            "page_complete": False, "rate_limited": False, "source": "SSLMATE_CERTSPOTTER_CT"}
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=[wildcard, declared]), \
+             patch.object(engine, "_automation_prohibited", return_value=False), \
+             patch.object(engine, "observe_url", return_value=dict(observation)) as observe, \
+             patch("hunter350.engine.discover_surface", return_value=surface), \
+             patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
+            with patch.object(engine, "discover_wildcard_hosts", return_value=first_discovery):
+                first = engine.scan_program({"handle": "sample-program",
+                    "policy": "automated testing is permitted", "research_eligible": True}, max_assets=1)
+            with patch.object(engine, "discover_wildcard_hosts", return_value=next_discovery):
+                second = engine.scan_program({"handle": "sample-program",
+                    "policy": "automated testing is permitted", "research_eligible": True}, max_assets=1,
+                    asset_offset=1, asset_cursor_digest=first["scope_coverage"]["scope_digest"],
+                    wildcard_cursors={"wildcard-progress-ref": {"after": "ct-1"}},
+                    wildcard_inventory={"wildcard-progress-ref": ["one.example.com"]})
+        self.assertEqual(first["scope_coverage"]["scope_digest"], second["scope_coverage"]["scope_digest"])
+        self.assertEqual(first["scanned"], ["https://api.other.example/"])
+        self.assertEqual(second["scanned"], ["https://one.example.com/"])
+        self.assertEqual(observe.call_count, 2)
+
     def test_policy_blocked_scope_entry_never_counts_as_complete_coverage(self):
         raw_scope = {
             "id": "blocked-1",
