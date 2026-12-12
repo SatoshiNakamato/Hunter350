@@ -152,7 +152,6 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                     not terminal_skip
                     or outcome.get("rate_limited") is True
                     or outcome.get("request_budget_exhausted") is True
-                    or int(outcome.get("deferred_endpoints", 0) or 0) > 0
                     or outcome.get("response_incomplete") is True
                 )
                 if retryable_incomplete:
