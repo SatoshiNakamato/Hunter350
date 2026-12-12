@@ -11,7 +11,7 @@ The Northflank background worker runs continuously:
 - Processes up to five due programs per cycle in discovery order (configurable up to ten).
 - Skips programs whose policy does not authorize automation and advances to the next.
 - Uses persistent state at /data/research.json when the /data volume is mounted.
-- Repeats after the configured worker interval (default one hour).
+- Repeats after the configured worker interval (default 60 seconds; minimum 60, maximum 24 hours).
 
 A completed or policy-skipped program receives the configured cooldown (default 24 hours). Transient failures receive exponential retry rather than a full cooldown.
 
@@ -21,9 +21,9 @@ Current automatic checks include CORS preflight, reflected-input canaries, SQL s
 
 A headless Chromium browser renders up to two already-discovered in-scope pages per program. It inventories rendered links, forms, field names/types, XHR/fetch routes and console-error hashes. It blocks out-of-scope hosts, non-public DNS, downloads, WebSockets, service workers, form submissions and all write methods. A restricted worker terminal runs fixed DNS and TLS commands (dig and OpenSSL) against validated public in-scope hosts; it does not accept arbitrary AI-generated shell commands. HTML form methods and OpenAPI methods are inventoried; known write-only routes are excluded from generic GET probes. JavaScript static indicators are analyzed with redacted source context.
 
-Not every vulnerability class is universally automatable. Business logic and file-handling proof require researcher-owned sandbox fixtures; browser-executed XSS requires a controlled browser context; deeper injection proof requires class-specific controlled fixtures. Arbitrary vulnerability chains are not claimed as proven: the current executable end-to-end chain adapter is SSRF through an in-scope open redirect. Other combinations remain unproven until their own safe chain adapters exist.
+The worker emits a per-class capability inventory at startup and in the read-only status snapshot. It distinguishes live-target signal adapters, live browser proof, researcher-owned callback paths, approved-fixture-only classes, and classes not yet automated. Runtime readiness means code/configuration is present, not that the class has been exercised or a bug exists. The current browser-executed XSS adapter is classified as a live proof-capable path only when Playwright is available and browser recon is enabled.\n\nNot every vulnerability class is universally automatable. Business logic and file-handling proof require researcher-owned sandbox fixtures; browser-executed XSS requires a controlled browser context; deeper injection proof requires class-specific controlled fixtures. Arbitrary vulnerability chains are not claimed as proven: the current executable end-to-end chain adapter is SSRF through an in-scope open redirect. Other combinations remain unproven until their own safe chain adapters exist.
 
-## Safety and evidence
+## Eight engineering pillars\n\n1. Program discovery and current structured-scope enforcement.\n2. Surface discovery across HTTP, browser routes, forms, JavaScript indicators, and OpenAPI metadata.\n3. Bounded live-target validation using class-specific, non-destructive adapters where policy explicitly permits it.\n4. Researcher-owned account, callback, and sandbox workflows for classes that cannot be safely proven on arbitrary production assets.\n5. Cross-endpoint chain hypothesis generation and independent component revalidation; a chain is proven only with a demonstrated dependency and combined impact.\n6. Reproducible evidence qualification, duplicate review, impact gating, and professional PoC/report preparation.\n7. Durable research state, phase checkpoints, retry queues, provider fallback, and privacy-minimized AI triage.\n8. Capability telemetry and regression tests that distinguish implemented, configured, executed, and evidence-proven states.\n\nThese pillars make the system autonomous within program authorization and technical limits; they do not imply universal vulnerability-class or arbitrary-chain coverage.\n\n## Safety and evidence
 
 - Explicit automated-testing permission at program level is mandatory for active validation.
 - Current structured scope, bounty eligibility, submission eligibility and asset-specific restrictions are rechecked.
@@ -48,7 +48,7 @@ Required:
 Optional:
 - HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)
 - HUNTER350_PROGRAM_COOLDOWN_HOURS (default 24)
-- HUNTER350_WORKER_INTERVAL_SECONDS (default 3600)
+- HUNTER350_WORKER_INTERVAL_SECONDS (default 60; minimum 60)
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)
 - H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization fixtures
