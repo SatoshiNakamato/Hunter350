@@ -552,27 +552,31 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
     validated_report_count = int(evidence_report.get("validated", 0) or 0)
-    research_disposition = (
-        "EVIDENCE_BACKED_FINDING" if validated_report_count
-        else "NO_REPORTABLE_FINDING"
-    )
     scope_cycle_complete = (scan_result.get("scope_coverage") or {}).get("cycle_complete") is True
     ai_triage_complete = (
         str((ai_result or {}).get("status") or "").upper() == "ANALYZED"
         and str((feedback_ai_result or {}).get("status") or "").upper() == "ANALYZED"
     )
     evidence_gate_complete = not bool(evidence_report.get("error_type"))
+    chain_rows = [row for row in (chain_execution.get("results") or []) if isinstance(row, dict)]
     chain_research_complete = (
         str(chain_execution.get("status") or "").upper()
         not in {"ERROR", "FAILED", "EXCEPTION"}
         and int(chain_execution.get("components_revalidated", 0) or 0)
             == int(chain_execution.get("candidate_components", 0) or 0)
+        and not any(str(row.get("status") or "").upper()
+                    in {"REVALIDATION_ERROR", "ERROR", "FAILED"} for row in chain_rows)
     )
     coverage_status = (
         "IN_SCOPE_COVERAGE_COMPLETE" if (
             scope_cycle_complete and ai_triage_complete
             and evidence_gate_complete and chain_research_complete
         ) else "IN_SCOPE_COVERAGE_INCOMPLETE"
+    )
+    research_disposition = (
+        "EVIDENCE_BACKED_FINDING" if validated_report_count
+        else ("NO_REPORTABLE_FINDING" if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
+              else "RESEARCH_INCOMPLETE_NO_CONCLUSION")
     )
     memory.record_program(
         selected, research_disposition, len(scan_result.get("scanned", []))
@@ -708,6 +712,13 @@ def run_autonomous_hunt() -> int:
     researchable_programs = [p for p in programs if p.get("research_eligible") is True]
     due = memory.rank_programs(researchable_programs)
     due = rotate_due_programs(due, memory.program_queue_cursor())
+    # A program whose structured-scope cursor has not completed a full cycle
+    # stays ahead of untouched programs. Do not move on after a partial asset page.
+    due.sort(key=lambda row: (
+        0 if memory.scope_cursor_for(str(row.get("handle") or "")).get("cycle_complete") is False
+        and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1,
+        str(row.get("handle") or "").casefold(),
+    ))
     if not due:
         memory.record_run("NO_AUTOMATION_ELIGIBLE_PROGRAMS", {
             "discovered_programs": len(programs), "researchable_programs": 0,
@@ -723,7 +734,12 @@ def run_autonomous_hunt() -> int:
     # an hour after each program. A strict cap protects worker memory, API quotas,
     # and target request budgets; the next cycle resumes at the next due program.
     batch_size = _bounded_int("HUNTER350_MAX_PROGRAMS_PER_CYCLE", 5, 1, 10)
-    selected_batch = due[:batch_size]
+    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
+    # If the first program is mid-pagination, finish its entire current in-scope
+    # inventory before selecting another program.
+    selected_batch = due[:1] if (
+        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
+    ) else due[:batch_size]
     outcomes = []
     for selected in selected_batch:
         # Persist before processing: even a policy skip or interrupted attempt advances
