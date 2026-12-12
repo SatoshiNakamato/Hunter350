@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "application_context": {}, "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -71,6 +71,9 @@ class ResearchMemory:
         state.setdefault("class_research_stats", {})
         if not isinstance(state["class_research_stats"], dict):
             raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
+        state.setdefault("application_context", {})
+        if not isinstance(state["application_context"], dict):
+            raise MemoryError("Research application context is invalid; refusing to overwrite it.")
         return state
 
     def storage_status(self) -> dict:
@@ -283,6 +286,7 @@ class ResearchMemory:
             "graphql_read_only": "graphql",
             "owned_synthetic_authorization": "authorization",
             "owned_callback_ssrf": "ssrf",
+            "owned_ssrf_open_redirect_chain": "ssrf",
             "isolated_browser_xss_canary": "xss",
         }
         known = {
@@ -362,6 +366,55 @@ class ResearchMemory:
     def contextual_research_stats(self, handle: str) -> dict:
         rows = self.state.setdefault("contextual_research_stats", {}).get(str(handle or ""), {})
         return {str(key): dict(value) for key, value in rows.items() if isinstance(value, dict)}
+
+    def record_application_context(self, handle: str, results: list[dict]) -> dict:
+        """Persist only normalized technology/auth/surface labels keyed by endpoint hash."""
+        from .application_intelligence import endpoint_key
+        handle = str(handle or "").strip()
+        if not handle:
+            raise MemoryError("Program handle is required for application context.")
+        root = self.state.setdefault("application_context", {}).setdefault(handle, {})
+        recorded = 0
+        for row in results or []:
+            if not isinstance(row, dict):
+                continue
+            key = endpoint_key(str(row.get("url") or row.get("target_url") or ""))
+            if not key:
+                continue
+            context = {}
+            for field in ("technology", "auth_state", "surface_kind", "fingerprint_confidence"):
+                value = str(row.get(field) or "").strip().lower()[:80]
+                if value:
+                    context[field] = value
+            if not context:
+                continue
+            root[key] = context
+            recorded += 1
+        if len(root) > 10000:
+            # Deterministic cap prevents unbounded metadata growth; asset discovery
+            # remains fully paginated and this cache can be repopulated on later cycles.
+            for key in list(root)[:-10000]:
+                root.pop(key, None)
+        if recorded:
+            self.save()
+        return {"recorded": recorded, "cached_endpoints": len(root)}
+
+    def enrich_tasks_with_application_context(self, handle: str, tasks: list[dict]) -> list[dict]:
+        """Attach previously observed passive context to task candidates without requests."""
+        from .application_intelligence import endpoint_key
+        root = self.state.setdefault("application_context", {}).get(str(handle or ""), {})
+        output = []
+        for original in tasks or []:
+            if not isinstance(original, dict):
+                continue
+            row = dict(original)
+            context = root.get(endpoint_key(str(row.get("endpoint") or "")), {})
+            if isinstance(context, dict):
+                for field in ("technology", "auth_state", "surface_kind"):
+                    if context.get(field):
+                        row.setdefault(field, context[field])
+            output.append(row)
+        return output
 
     def scope_cursor_for(self, handle: str) -> dict:
         """Return the durable asset-page cursor for a program, if present."""

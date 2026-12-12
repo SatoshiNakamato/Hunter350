@@ -23,6 +23,7 @@ def _class_name(value):
         "graphql_read_only": "graphql",
         "owned_synthetic_authorization": "authorization",
         "owned_callback_ssrf": "ssrf",
+        "owned_ssrf_open_redirect_chain": "ssrf",
         "isolated_browser_xss_canary": "xss",
         "isolated_browser_dom_canary": "xss",
         "approved_class_fixture_sql_injection": "sql_injection",

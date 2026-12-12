@@ -63,7 +63,7 @@ def load_ssrf_plan(path: str) -> dict:
             raise ValidationError("Redirector chain requires an in-scope redirector template and scope reference.")
     return plan
 
-def run_ssrf_plan(path: str) -> int:
+def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     plan = load_ssrf_plan(path)
     programs = discover_programs(max_pages=10, page_size=100)
     program = next((p for p in programs if p.get("handle") == plan["program_handle"]), None)
@@ -304,12 +304,25 @@ def run_ssrf_plan(path: str) -> int:
                 f"redirector host={redirector_host or 'unknown'}"
             ),
         }
-    from .evidence_pipeline import process_evidence_package
-    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
-        json.dump(package, handle)
-        handle.flush()
-        process_evidence_package(handle.name)
+    package["packages"][0]["proof_adapter"] = "owned_callback_ssrf.v1"
+    if redirector_template:
+        edge_artifact = str(package["packages"][0]["chain_evidence"].get("evidence_artifact") or "")
+        package["packages"][0]["chain_evidence"]["evidence_sha256"] = hashlib.sha256(edge_artifact.encode("utf-8")).hexdigest()
+    from .validators import validate_evidence_package
+    qualification = validate_evidence_package(package["packages"][0])
+    if not return_evidence:
+        from .evidence_pipeline import process_evidence_package
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
+            json.dump(package, handle)
+            handle.flush()
+            process_evidence_package(handle.name)
     label = "SSRF redirect chain" if redirector_template else "SSRF"
     print(f"{label} validation: " + ("CALLBACK_CONFIRMED" if verified else "NOT_CONFIRMED")
           + "; two bounded target GETs; no HackerOne submission.")
+    if return_evidence:
+        return {"proof_status": "EVIDENCE_CAPTURED" if qualification.reportable else "NOT_PROVEN",
+                "evidence_package": package["packages"][0],
+                "scope_reference": plan["scope_reference"],
+                "target": safe_target,
+                "qualification_status": qualification.status}
     return 0

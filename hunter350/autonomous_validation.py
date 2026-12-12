@@ -83,9 +83,10 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
                     for k in ("Allow", "Location", "Content-Type", "Content-Disposition",
                               "Cache-Control", "Vary", "Age", "X-Cache", "X-Cache-Hits",
                               "X-Frame-Options", "Content-Security-Policy",
-                              "Strict-Transport-Security", "Access-Control-Allow-Origin",
+                              "Strict-Transport-Security", "Server", "X-Powered-By", "X-Generator", "Via", "Content-Type", "Access-Control-Allow-Origin",
                               "Access-Control-Allow-Credentials", "Access-Control-Allow-Methods")
                     if response_headers.get(k)},
+        "has_set_cookie": bool(response_headers.get("Set-Cookie")),
         "body": payload.decode("utf-8", errors="replace"),
         "body_bytes": len(payload),
         "body_truncated": truncated,
@@ -227,8 +228,15 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".json") as handle:
             json.dump(plan, handle)
             handle.flush()
-            run_ssrf_plan(handle.name)
-        return {"status": "SSRF_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
+            details = run_ssrf_plan(handle.name, return_evidence=True)
+        return {
+            "status": "SSRF_CALLBACK_VALIDATION_COMPLETED",
+            "proof_status": details.get("proof_status", "NOT_PROVEN"),
+            "evidence_package": details.get("evidence_package"),
+            "qualification_status": details.get("qualification_status"),
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "scope_reference": details.get("scope_reference"),
+        }
     except Exception as exc:
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
@@ -327,6 +335,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "cache_indicator": headers.get("X-Cache") or headers.get("X-Cache-Hits"),
                 "frame_protection_observed": bool(frame_policy or "frame-ancestors" in csp.lower()),
                 "content_disposition_observed": bool(disposition),
+                "response_headers": {k: headers.get(k) for k in ("Server", "X-Powered-By", "X-Generator", "Via", "Content-Type") if headers.get(k)},
+                "has_set_cookie": bool(head.get("has_set_cookie")),
                 "signals": passive_signals,
                 "response_body_collected": False,
                 "proof_status": "NOT_PROVEN",
@@ -512,15 +522,19 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if ssrf_result:
                         ssrf_fixture_attempted = True
                         requests += 8
-                        results.append({"url": fetcher["url"], "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
+                        results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                                        "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
                                         "redirector": redirector["url"], **ssrf_result})
             else:
                 ssrf_result = _run_owned_ssrf_fixture(program, fetcher)
                 if ssrf_result:
                     ssrf_fixture_attempted = True
                     requests += 8
-                    results.append({"url": fetcher["url"], "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
+                    results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                                    "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
 
+    from .application_intelligence import enrich_results
+    results = enrich_results(results)
     return {
         "status": "COMPLETED" if results else "NO_ELIGIBLE_ENDPOINTS",
         "checks_run": requests, "results": results[:request_limit],

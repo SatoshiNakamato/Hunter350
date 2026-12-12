@@ -50,6 +50,18 @@ def build_capability_snapshot() -> dict[str, Any]:
         "classes_total": len(rows),
         "class_status_counts": dict(categories),
         "classes": rows,
+        "chain_capabilities": {
+            "ssrf_to_open_redirect_to_owned_callback": {
+                "status": "BOUNDED_CLASS_SPECIFIC_LIVE_EDGE_ADAPTER",
+                "runtime_ready": catalog.get("ssrf_open_redirect_chain", {}).get("runtime_ready") is True,
+                "proof_requirement": "two independent callback-token matches, current scope for both hops, and reproducible combined impact",
+            },
+            "other_dependency_edges": {
+                "status": "EVIDENCE_CONTRACT_ONLY_ADAPTER_REQUIRED",
+                "runtime_ready": False,
+                "proof_requirement": "class-specific edge adapter must independently reproduce the dependency and combined impact; component co-occurrence is insufficient",
+            },
+        },
         "meaning": (
             "Runtime readiness means an adapter or required configuration is present; "
             "it does not mean the class has been exercised against a live target or "

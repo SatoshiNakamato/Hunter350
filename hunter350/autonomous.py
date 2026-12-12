@@ -133,7 +133,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "recommendations": len((ai_result or {}).get("recommendations", [])),
         })
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
-        tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads,
+        raw_tasks = memory.enrich_tasks_with_application_context(
+            handle, (validation_queue or {}).get("tasks", [])
+        )
+        tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
         # The validator refreshes structured scope and policy before every follow-up probe.
@@ -170,6 +173,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             + list(live_validation.get("results", []))
             + browser_evidence_rows
         )
+        memory.record_application_context(handle, combined_live_results)
         memory.record_validation_outcomes(handle, combined_live_results)
         contextual_learning = memory.record_contextual_outcomes(handle, combined_live_results)
         # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
@@ -196,7 +200,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "recommendations": len((feedback_ai_result or {}).get("recommendations", [])),
         })
         feedback_queue = build_validation_queue(selected, research_inventory, feedback_ai_result)
-        feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads,
+        raw_feedback_tasks = memory.enrich_tasks_with_application_context(
+            handle, (feedback_queue or {}).get("tasks", [])
+        )
+        feedback_tasks = prioritize_tasks(raw_feedback_tasks, prior_leads,
                                           class_stats=memory.class_research_stats(handle),
                                           contextual_stats=memory.contextual_research_stats(handle))
         known_endpoints = {
@@ -213,6 +220,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             already_queued=existing_task_keys,
             limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
         )
+        initial_browser_evidence_count = len(browser_evidence_rows)
         # If adaptive reasoning identifies an XSS hypothesis on a route not yet
         # browser-tested, schedule one additional isolated browser proof pass.
         browser_tested_urls = {
@@ -280,7 +288,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 browser_result["allowed_requests"] = int(browser_result.get("allowed_requests", 0) or 0) + int(adaptive_browser_result.get("allowed_requests", 0) or 0)
                 browser_result["blocked_requests"] = int(browser_result.get("blocked_requests", 0) or 0) + int(adaptive_browser_result.get("blocked_requests", 0) or 0)
         tasks = prioritize_tasks(list(tasks) + adaptive_tasks, prior_leads,
-                                 class_stats=memory.class_research_stats(handle))
+                                 class_stats=memory.class_research_stats(handle),
+                                 contextual_stats=memory.contextual_research_stats(handle))
         # Spend remaining validation budget on adaptive hypotheses whose endpoints
         # did not receive an active check in the first pass. This avoids blindly
         # repeating probes while allowing the reasoning pass to advance untouched
@@ -338,7 +347,23 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             selected, list(tasks) + list(adaptive_tasks),
             limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 12, 1, 12),
         )
-        combined_live_results.extend(approved_fixture_validation.get("results", []))
+        adaptive_evidence_results = list(adaptive_validation.get("results", []))
+        adaptive_evidence_results.extend(browser_evidence_rows[initial_browser_evidence_count:])
+        if adaptive_evidence_results:
+            memory.record_validation_outcomes(handle, adaptive_evidence_results)
+            adaptive_contextual_learning = memory.record_contextual_outcomes(handle, adaptive_evidence_results)
+        else:
+            adaptive_contextual_learning = {"recorded": 0, "contexts": 0}
+        fixture_results = list(approved_fixture_validation.get("results", []))
+        combined_live_results.extend(fixture_results)
+        # Persist context learned from every validation phase, including adaptive
+        # follow-up endpoints that ran after the first AI feedback pass.
+        memory.record_application_context(handle, combined_live_results)
+        if fixture_results:
+            memory.record_validation_outcomes(handle, fixture_results)
+            fixture_contextual_learning = memory.record_contextual_outcomes(handle, fixture_results)
+        else:
+            fixture_contextual_learning = {"recorded": 0, "contexts": 0}
         memory.record_checkpoint(handle, "VALIDATION_COMPLETED", {
             "live_checks": int(live_validation.get("checks_run", 0) or 0),
             "followup_checks": int(followup_validation.get("checks_run", 0) or 0),
@@ -485,7 +510,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
         "chain_execution_status": chain_execution.get("status"),
         "chain_edge_assessment": chain_edge_assessment,
-        "contextual_learning": contextual_learning if "contextual_learning" in locals() else {"recorded": 0},
+        "contextual_learning": {
+            **(contextual_learning if "contextual_learning" in locals() else {"recorded": 0}),
+            "fixture_recorded": fixture_contextual_learning.get("recorded", 0),
+            "adaptive_recorded": adaptive_contextual_learning.get("recorded", 0),
+        },
         "chain_components_revalidated": chain_execution.get("components_revalidated", 0),
         "chain_component_results": chain_execution.get("results", [])[:30],
         "chain_execution_note": chain_execution.get("note"),
