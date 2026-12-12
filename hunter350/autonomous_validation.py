@@ -36,6 +36,8 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 def _current_assets(program: dict) -> list:
+    if program.get("research_eligible") is not True:
+        return []
     handle = str(program.get("handle") or "")
     assets = []
     for raw in fetch_structured_scopes(handle):
