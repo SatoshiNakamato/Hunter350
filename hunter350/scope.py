@@ -1,6 +1,7 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
 from dataclasses import dataclass
+import re
 from urllib.parse import unquote, urlparse
 
 class ScopeError(ValueError):
@@ -72,7 +73,8 @@ def _safe_scope_path(path: str) -> str | None:
         if next_value == decoded:
             break
         decoded = next_value
-    if "\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")):
+    if ("\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.I)
+            or any(part in {".", ".."} for part in decoded.split("/"))):
         return None
     if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
         return None
