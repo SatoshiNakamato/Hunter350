@@ -179,11 +179,24 @@ def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) 
 
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                      max_endpoints: int = 50, delay: float = 2.0,
-                     timeout: float = 8.0) -> dict:
-    """Build a privacy-minimal manifest; discovered endpoints are not probed."""
+                     timeout: float = 8.0, *, surface_cursor: dict | None = None,
+                     program_assets: list[ScopedAsset] | None = None) -> dict:
+    """Paginated same-origin surface discovery with passive-only external context.
+
+    Each call advances one endpoint/OpenAPI/script page. Cursor values contain
+    offsets only; target URLs and response bodies are not persisted by this module.
+    """
     if not url_is_in_scope(seed_url, asset):
         return {"status": "BLOCKED_SCOPE", "seed_url": seed_url, "requests": 0,
-                "scripts": [], "endpoints": []}
+                "scripts": [], "endpoints": [], "inventory_truncated": False,
+                "surface_complete": False}
+    cursor = surface_cursor if isinstance(surface_cursor, dict) else {}
+    try:
+        script_offset = max(0, int(cursor.get("script_offset", 0) or 0))
+        openapi_offset = max(0, int(cursor.get("openapi_offset", 0) or 0))
+        endpoint_offset = max(0, int(cursor.get("endpoint_offset", 0) or 0))
+    except (TypeError, ValueError):
+        script_offset = openapi_offset = endpoint_offset = 0
 
     status, html, content_type = _fetch_text(seed_url, timeout)
     requests_made = 1
@@ -191,45 +204,91 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     if html and "html" in content_type:
         parser.feed(html)
 
-    endpoints: dict[str, dict] = {}
     scripts: list[str] = []
-    openapi_urls: list[str] = []
-    for raw, source in parser.references:
-        safe = _safe_candidate(raw, seed_url, asset)
-        if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
-            if safe not in openapi_urls:
-                openapi_urls.append(safe)
-            continue
-        item = _record(raw, seed_url, source, asset)
-        if item:
-            endpoints[item["url"]] = item
-    for form in parser.forms:
-        safe = _safe_candidate(form.get("action", ""), seed_url, asset)
-        if not safe:
-            continue
-        item = endpoints.get(safe)
-        if item is None:
-            item = {"url": safe, "source": "form", "query_parameter_names": [],
-                    "class_hints": _hints(urlsplit(safe).path)}
-            endpoints[safe] = item
-        item["declared_methods"] = [form["method"]]
-        item["form_field_names"] = form["field_names"][:20]
-        item["file_upload"] = bool(form["file_upload"])
-        if form["method"] == "GET":
-            item["query_parameter_names"] = sorted(set(item.get("query_parameter_names", []))
-                                                     | set(form["field_names"]))[:20]
-        if form["file_upload"] and "file_handling" not in item["class_hints"]:
-            item["class_hints"].append("file_handling")
-
     for raw in parser.scripts:
         item = _safe_candidate(raw, seed_url, asset)
         if item and (urlsplit(item).path.lower().endswith(".js") or "/_next/" in urlsplit(item).path):
             if item not in scripts:
                 scripts.append(item)
+    script_cap = max(1, min(int(max_scripts), MAX_SCRIPT_FETCHES))
+    script_page = scripts[script_offset:script_offset + script_cap]
+    script_page_end = script_offset + len(script_page)
+    if script_offset >= len(scripts):
+        script_offset = 0
+        openapi_offset = 0
+        endpoint_offset = 0
+        script_page = scripts[:script_cap]
+        script_page_end = len(script_page)
+
+    endpoints: dict[str, dict] = {}
+    openapi_urls: list[str] = []
+    external_references: dict[tuple[str, str], dict] = []
+    code_signals = []
+
+    def add_external(raw: str, base: str, source: str):
+        candidate = urljoin(base, str(raw or "").strip())
+        parsed = urlsplit(candidate)
+        if (parsed.scheme != "https" or not parsed.hostname
+                or parsed.username or parsed.password):
+            return
+        host = parsed.hostname.lower().rstrip(".")
+        seed_host = (urlsplit(seed_url).hostname or "").lower().rstrip(".")
+        if not host or host == seed_host:
+            return
+        matched = next((item for item in (program_assets or [])
+                       if url_is_in_scope(candidate, item)), None)
+        scope_status = "IN_SCOPE_OTHER_ASSET" if matched else "OUT_OF_SCOPE"
+        key = (host, source)
+        external_references[key] = {
+            "host": host,
+            "scheme": "https",
+            "source": source[:40],
+            "source_scope_reference": str(asset.scope_reference)[:120],
+            "scope_status": scope_status,
+            "context_only": True,
+            "interaction_allowed": False,
+            "relationship": "PASSIVE_REFERENCE_ONLY",
+        }
+
+    # External links and script references are metadata only. No request is made
+    # to any external host by surface discovery.
+    for raw, source in parser.references:
+        add_external(raw, seed_url, source)
+    for raw in parser.scripts:
+        add_external(raw, seed_url, "script_reference")
+
+    # HTML-derived endpoints are emitted only in the first source page, avoiding
+    # duplicate checks while subsequent JavaScript/OpenAPI pages are resumed.
+    if script_offset == 0 and openapi_offset == 0:
+        for raw, source in parser.references:
+            safe = _safe_candidate(raw, seed_url, asset)
+            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+                if safe not in openapi_urls:
+                    openapi_urls.append(safe)
+                continue
+            item = _record(raw, seed_url, source, asset)
+            if item:
+                endpoints[item["url"]] = item
+        for form in parser.forms:
+            safe = _safe_candidate(form.get("action", ""), seed_url, asset)
+            if not safe:
+                continue
+            item = endpoints.get(safe)
+            if item is None:
+                item = {"url": safe, "source": "form", "query_parameter_names": [],
+                        "class_hints": _hints(urlsplit(safe).path)}
+                endpoints[safe] = item
+            item["declared_methods"] = [form["method"]]
+            item["form_field_names"] = form["field_names"][:20]
+            item["file_upload"] = bool(form["file_upload"])
+            if form["method"] == "GET":
+                item["query_parameter_names"] = sorted(set(item.get("query_parameter_names", []))
+                                                         | set(form["field_names"]))[:20]
+            if form["file_upload"] and "file_handling" not in item["class_hints"]:
+                item["class_hints"].append("file_handling")
 
     fetched_scripts = []
-    code_signals = []
-    for script_url in scripts[:max(0, min(int(max_scripts), MAX_SCRIPT_FETCHES))]:
+    for script_url in script_page:
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
         js_status, js_text, js_type = _fetch_text(script_url, timeout)
@@ -240,21 +299,20 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             continue
         code_signals.extend(_javascript_signals(js_text, script_url, max_signals=20))
         for raw in JS_ROUTE.findall(js_text):
+            add_external(raw, script_url, "javascript_reference")
             safe = _safe_candidate(raw, script_url, asset)
             if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
                 if safe not in openapi_urls:
                     openapi_urls.append(safe)
                 continue
-            item = _record(raw, script_url, "javascript", asset)
-            if item:
-                endpoints[item["url"]] = item
-                if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
-                    break
-        if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
-            break
+            if openapi_offset == 0:
+                item = _record(raw, script_url, "javascript", asset)
+                if item:
+                    endpoints[item["url"]] = item
 
     openapi_documents = []
-    for spec_url in openapi_urls[:MAX_OPENAPI_FETCHES]:
+    if openapi_offset < len(openapi_urls):
+        spec_url = openapi_urls[openapi_offset]
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
         spec_status, spec_text, spec_type = _fetch_text(spec_url, timeout)
@@ -276,9 +334,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                     method.upper() for method in operations
                     if method.lower() in {"get", "head", "options", "post", "put", "patch", "delete"}
                 ) if isinstance(operations, dict) else []
-                parameter_names = set()
-                path_parameter_names = set()
-                request_content_types = set()
+                parameter_names, path_parameter_names, request_content_types = set(), set(), set()
                 file_upload = False
                 if isinstance(operations, dict):
                     parameter_groups = [operations.get("parameters", [])]
@@ -305,15 +361,15 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
                             elif parameter.get("in") == "path":
                                 path_parameter_names.add(name)
                 endpoints[safe] = {
-                    "url": safe, "source": "openapi", "query_parameter_names": sorted(parameter_names)[:20],
-                    "class_hints": _hints(urlsplit(safe).path), "declared_methods": methods,
+                    "url": safe, "source": "openapi",
+                    "query_parameter_names": sorted(parameter_names)[:20],
+                    "class_hints": _hints(urlsplit(safe).path),
+                    "declared_methods": methods,
                     "path_parameter_names": sorted(path_parameter_names)[:20],
                     "request_content_types": sorted(request_content_types),
                     "file_upload": file_upload,
                 }
                 discovered += 1
-                if len(endpoints) >= max(1, min(int(max_endpoints), MAX_ENDPOINTS)):
-                    break
         openapi_documents.append({
             "url": spec_url, "status": spec_status, "content_type": spec_type[:100],
             "paths_discovered": discovered,
@@ -321,29 +377,63 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
 
     rows = sorted(endpoints.values(), key=lambda row: (row["url"], row["source"]))
     endpoint_cap = max(1, min(int(max_endpoints), MAX_ENDPOINTS))
-    script_cap = max(0, min(int(max_scripts), MAX_SCRIPT_FETCHES))
-    endpoint_inventory_truncated = len(endpoints) >= endpoint_cap
-    script_inventory_truncated = len(scripts) > script_cap
-    openapi_inventory_truncated = len(openapi_urls) > MAX_OPENAPI_FETCHES
-    inventory_truncated = (
-        endpoint_inventory_truncated or script_inventory_truncated
-        or openapi_inventory_truncated
+    page_rows = rows[endpoint_offset:endpoint_offset + endpoint_cap]
+    endpoint_page_end = endpoint_offset + len(page_rows)
+    endpoint_inventory_truncated = endpoint_page_end < len(rows)
+
+    if endpoint_inventory_truncated:
+        next_cursor = {
+            "script_offset": script_offset,
+            "openapi_offset": openapi_offset,
+            "endpoint_offset": endpoint_page_end,
+        }
+    elif openapi_offset + 1 < len(openapi_urls):
+        next_cursor = {
+            "script_offset": script_offset,
+            "openapi_offset": openapi_offset + 1,
+            "endpoint_offset": 0,
+        }
+    elif script_page_end < len(scripts):
+        next_cursor = {
+            "script_offset": script_page_end,
+            "openapi_offset": 0,
+            "endpoint_offset": 0,
+        }
+    else:
+        next_cursor = {"script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0}
+
+    surface_complete = (
+        not endpoint_inventory_truncated
+        and not (openapi_offset + 1 < len(openapi_urls))
+        and not (script_page_end < len(scripts))
     )
-    rows = rows[:endpoint_cap]
+    inventory_digest = hashlib.sha256(
+        (seed_url + "\n" + "\n".join(scripts)).encode("utf-8")
+    ).hexdigest()
     return {
-        "schema_version": "1.0",
+        "schema_version": "1.1",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "status": "COMPLETED" if status and 200 <= status < 400 else "PARTIAL",
         "seed_url": seed_url,
         "http_status": status,
         "requests": requests_made,
         "scripts": fetched_scripts,
+        "script_total": len(scripts),
+        "script_offset": script_offset,
         "openapi_documents": openapi_documents,
-        "endpoints": rows,
+        "openapi_total": len(openapi_urls),
+        "openapi_offset": openapi_offset,
+        "endpoints": page_rows,
+        "endpoint_total_in_page": len(rows),
+        "endpoint_offset": endpoint_offset,
         "endpoint_inventory_truncated": endpoint_inventory_truncated,
-        "script_inventory_truncated": script_inventory_truncated,
-        "openapi_inventory_truncated": openapi_inventory_truncated,
-        "inventory_truncated": inventory_truncated,
+        "script_inventory_truncated": script_page_end < len(scripts),
+        "openapi_inventory_truncated": openapi_offset + 1 < len(openapi_urls),
+        "inventory_truncated": not surface_complete,
+        "surface_complete": surface_complete,
+        "inventory_digest": inventory_digest,
+        "next_surface_cursor": next_cursor,
+        "external_references": list(external_references.values())[:500],
         "code_signals": code_signals[:100],
         "code_signal_count": len(code_signals),
         "endpoint_requests_made": 0,
