@@ -315,7 +315,8 @@ def run_validation_plan(path: str) -> int:
     return run_validation_plan_data(load_plan(path))
 
 
-def run_validation_plan_data(plan: dict) -> int:
+def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
+                             token_b_override: str | None = None) -> int:
     if not isinstance(plan, dict):
         raise ValidationError("Validation plan must be a JSON object.")
     programs = discover_programs(page_size=100)
@@ -345,8 +346,8 @@ def run_validation_plan_data(plan: dict) -> int:
     if not assets:
         raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
 
-    token_a = os.getenv(plan["account_a_token_env"], "")
-    token_b = os.getenv(plan["account_b_token_env"], "")
+    token_a = token_a_override if token_a_override is not None else os.getenv(plan["account_a_token_env"], "")
+    token_b = token_b_override if token_b_override is not None else os.getenv(plan["account_b_token_env"], "")
     result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"])
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
     package = {
