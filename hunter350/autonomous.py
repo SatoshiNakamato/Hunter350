@@ -19,7 +19,9 @@ from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .adaptive_research import sanitize_validation_feedback
 from .evidence_pipeline import process_live_evidence_results
-from .approved_fixture_validators import run_approved_fixture_validators\nfrom .account_access import account_request_summary\nfrom .alerts import send_account_setup_request
+from .approved_fixture_validators import run_approved_fixture_validators
+from .account_access import account_request_summary
+from .alerts import send_account_setup_request
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
