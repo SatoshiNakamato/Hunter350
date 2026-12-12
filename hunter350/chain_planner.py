@@ -61,6 +61,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
     depth_limit = max(2, min(int(max_depth), MAX_CHAIN_DEPTH))
     limit = max(1, min(int(max_plans), MAX_CHAIN_PLANS))
     plans = []
+    truncated_hypotheses = False
     for depth in range(2, depth_limit + 1):
         for group in combinations(candidates, depth):
             if len({item["program"] for item in group}) != 1:
@@ -114,8 +115,52 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 ],
             })
             if len(plans) >= limit:
-                return {"status": "READY", "plans": plans,
-                        "candidate_count": len(candidates),
-                        "low_and_unrated_included": True}
+                truncated_hypotheses = True
+                break
+        if truncated_hypotheses:
+            break
+
+    # The hypothesis-combination budget must never discard an in-scope endpoint
+    # from component revalidation. Add a one-component plan for every candidate
+    # not already represented in the prioritized multi-component hypotheses.
+    represented = {
+        (str(component.get("endpoint") or ""), str(component.get("scope_reference") or ""))
+        for plan in plans for component in plan.get("components", [])
+        if isinstance(component, dict)
+    }
+    for item in candidates:
+        key = (str(item["endpoint"]), str(item["scope_reference"]))
+        if key in represented:
+            continue
+        plans.append({
+            "id": "component-" + str(len(plans) + 1),
+            "program": item["program"],
+            "scope_references": [item["scope_reference"]],
+            "component_task_ids": [str(item.get("id") or "")],
+            "component_classes": [item["class"]],
+            "component_severities": [item["severity"]],
+            "components": [{
+                "task_id": str(item.get("id") or ""),
+                "endpoint": item["endpoint"],
+                "scope_reference": item["scope_reference"],
+                "class": item["class"],
+                "severity": item["severity"],
+                "parameter_names": (
+                    [str(item.get("parameter"))[:80]]
+                    if item.get("parameter") else
+                    [str(value)[:80] for value in item.get("query_parameter_names", [])
+                     if str(value).strip()][:10]
+                ),
+            }],
+            "endpoints": [item["endpoint"]],
+            "status": "COMPONENT_REVALIDATION_ONLY",
+            "proof_status": "NOT_PROVEN",
+        })
+        represented.add(key)
     return {"status": "READY" if plans else "EMPTY", "plans": plans,
-            "candidate_count": len(candidates), "low_and_unrated_included": True}
+            "candidate_count": len(candidates),
+            "low_and_unrated_included": True,
+            "hypothesis_combinations_truncated": truncated_hypotheses,
+            "all_candidates_retained_for_component_revalidation": len(represented) == len({
+                (str(item["endpoint"]), str(item["scope_reference"])) for item in candidates
+            })}
