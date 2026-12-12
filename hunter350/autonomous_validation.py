@@ -14,7 +14,7 @@ import secrets
 import tempfile
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode, urlsplit, urlunsplit
+from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .engine import probe_cors
@@ -325,7 +325,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     for row in list(redirector_results or []) + list(retained_redirectors or []):
         if not isinstance(row, dict):
             continue
-        if row.get("external_location") is not True and str(row.get("latest_status") or "").upper() != "REDIRECT_SIGNAL":
+        if row.get("redirector_destination_owned") is not True and str(row.get("latest_status") or "").upper() != "REDIRECT_SIGNAL_OWNED_CALLBACK":
             continue
         url = str(row.get("url") or row.get("target_url") or "")
         scope_ref = str(row.get("scope_reference") or "")
@@ -670,26 +670,57 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 })
                 time.sleep(pause)
 
-        # 3. Redirect parameter check: only discovered parameter names and one
-        # reserved .invalid destination. Redirects are never followed.
+        # 3. Redirect parameter check. Prefer a unique researcher-owned callback
+        # destination so only this verified signal can feed the SSRF chain.
+        # Without callback ownership, retain the inert .invalid canary but never
+        # reuse that redirector in an active chain.
         redirect_params = [p for p in endpoint["query_parameter_names"]
                            if p.lower() in REDIRECT_PARAMS][:1]
         for param in redirect_params:
             if requests >= request_limit or not permitted(endpoint):
                 break
+            callback_template = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
+            callback_token = secrets.token_urlsafe(18)
+            callback_destination = ""
+            callback_host = ""
+            if "{{token}}" in callback_template:
+                candidate_destination = callback_template.replace("{{token}}", callback_token)
+                parsed_callback = urlsplit(candidate_destination)
+                if (parsed_callback.scheme == "https" and parsed_callback.hostname
+                        and not parsed_callback.username and not parsed_callback.password
+                        and parsed_callback.port in (None, 443) and not parsed_callback.fragment):
+                    callback_destination = candidate_destination
+                    callback_host = parsed_callback.hostname.lower().rstrip(".")
+            destination = callback_destination or "https://hunter350.invalid/"
             parsed = urlsplit(url)
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
-                                   urlencode({param: "https://hunter350.invalid/"}), ""))
+                                   urlencode({param: destination}), ""))
             observed = _request(test_url)
             requests += 1
             location = str((observed.get("headers") or {}).get("Location") or "")
-            external = bool(location and urlsplit(location).hostname == "hunter350.invalid")
+            resolved_location = urlsplit(urljoin(url, location)) if location else None
+            external = bool(
+                resolved_location and resolved_location.hostname
+                and resolved_location.hostname.lower().rstrip(".")
+                    in ({callback_host} if callback_host else {"hunter350.invalid"})
+            )
+            owned_destination = bool(
+                callback_destination and external
+                and callback_token in location
+                and resolved_location and resolved_location.scheme == "https"
+            )
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "OPEN_REDIRECT_CANARY", "parameter": param,
                 "http_status": observed.get("status"), "external_location": external,
-                "status": "REDIRECT_SIGNAL" if external else "NOT_OBSERVED",
+                "redirector_destination_owned": owned_destination,
+                "status": ("REDIRECT_SIGNAL_OWNED_CALLBACK" if owned_destination
+                           else ("REDIRECT_SIGNAL" if external else "NOT_OBSERVED")),
                 "proof_status": "NOT_PROVEN", "redirects_followed": False,
+                "callback_token_sha256": (
+                    hashlib.sha256(callback_token.encode()).hexdigest()
+                    if owned_destination else ""
+                ),
             })
             time.sleep(pause)
 
