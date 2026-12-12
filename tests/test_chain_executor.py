@@ -42,9 +42,10 @@ class ChainExecutorTests(unittest.TestCase):
         tasks = [{
             "id": f"task-{index}",
             "program": "sample-program",
-            "endpoint": f"https://api-{index}.example.test/v1/resource",
-            "scope_reference": f"scope-{index}",
-            "class": "authorization",
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a",
+            "class": ("authorization" if index % 3 == 0 else
+                      "idor" if index % 3 == 1 else "privilege_escalation"),
             "severity": "medium",
         } for index in range(260)]
         planned = build_chain_validation_queue(tasks, max_plans=1)
@@ -127,12 +128,13 @@ class ChainExecutorTests(unittest.TestCase):
     def test_chain_hypothesis_frontier_resumes_without_losing_combinations(self):
         from hunter350.chain_planner import build_chain_validation_queue
 
+        classes = ["authorization", "idor", "privilege_escalation", "information_disclosure"]
         tasks = [{
             "id": f"task-{index}", "program": "sample-program",
-            "endpoint": f"https://api-{index}.example.test/v1/resource",
-            "scope_reference": f"scope-{index}", "class": "authorization",
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a", "class": kind,
             "severity": "medium",
-        } for index in range(4)]
+        } for index, kind in enumerate(classes)]
         first = build_chain_validation_queue(tasks, max_plans=2)
         self.assertEqual(first["hypotheses_processed"], 2)
         self.assertTrue(first["hypothesis_combinations_truncated"])
