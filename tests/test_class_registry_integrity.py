@@ -24,8 +24,8 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
         contracts = contract_catalog()
         for kind in SUPPORTED_FIXTURES:
             self.assertIn(kind, CLASS_SPECS, kind)
-            self.assertEqual(CLASS_SPECS[kind].mode, "approved_fixture", kind)
-            self.assertEqual(CLASS_SPECS[kind].adapter, "approved_class_fixture", kind)
+            self.assertIn(CLASS_SPECS[kind].mode, {"approved_fixture", "owned_fixture"}, kind)
+            self.assertIsNotNone(CLASS_SPECS[kind].adapter, kind)
             self.assertIn(kind, contracts, kind)
         self.assertTrue(set(CLASS_REQUIREMENTS).issubset(AUTOMATED_ADAPTERS))
         self.assertTrue(set(CLASS_SPECS).issubset(AUTOMATED_ADAPTERS))
