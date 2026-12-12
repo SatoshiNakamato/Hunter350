@@ -270,11 +270,11 @@ class ResearchMemory:
         return self.program_rate_limit_info(program).get("rate_limited") is True
 
     @staticmethod
-    def _work_rate_limit_key(phase: str, asset: str = "", scope_reference: str = "") -> str:
-        """Key a server backoff by phase and, when known, exact origin + scope asset."""
+    def _work_rate_limit_keys(phase: str, asset: str = "", scope_reference: str = "") -> list[str]:
+        """Return origin-wide and exact scope-asset keys for one phase."""
         phase_key = str(phase or "").strip()[:100]
         if not asset:
-            return phase_key
+            return [phase_key] if phase_key else []
         parsed = urlsplit(str(asset))
         try:
             port = parsed.port
@@ -284,50 +284,55 @@ class ResearchMemory:
                   + ((":" + str(port)) if port else ""))
         if parsed.scheme not in {"http", "https"} or not parsed.hostname:
             origin = str(asset).strip().lower()[:300]
-        material = origin + "\n" + str(scope_reference or "").strip()[:200]
-        digest = hashlib.sha256(material.encode("utf-8")).hexdigest()[:32]
-        return phase_key + "::" + digest
+        origin_digest = hashlib.sha256(origin.encode("utf-8")).hexdigest()[:32]
+        asset_digest = hashlib.sha256((origin + "\n" + str(scope_reference or "").strip()[:200]).encode("utf-8")).hexdigest()[:32]
+        return [phase_key + "::origin::" + origin_digest, phase_key + "::asset::" + asset_digest]
 
     def set_work_rate_limit(self, program: str, phase: str, retry_after_seconds: int,
                             reason: str = "HTTP_RATE_LIMIT", *, asset: str = "",
                             scope_reference: str = "") -> dict:
-        """Persist independent server backoffs per program, phase, origin and scope asset."""
+        """Persist origin-wide and asset-specific server backoffs independently."""
         handle = str(program or "").strip()
-        key = self._work_rate_limit_key(phase, asset, scope_reference)
-        if not handle or not key:
+        keys = self._work_rate_limit_keys(phase, asset, scope_reference)
+        if not handle or not keys:
             raise MemoryError("Program and phase are required for a work rate limit.")
         seconds = max(1, min(int(retry_after_seconds), 86400))
         root = self.state.setdefault("work_rate_limits", {}).setdefault(handle, {})
         until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
-        root[key] = {"until": until, "reason": str(reason or "HTTP_RATE_LIMIT")[:80],
-                     "asset_scope_hash": key.rsplit("::", 1)[-1] if asset else ""}
+        for key in keys:
+            root[key] = {"until": until, "reason": str(reason or "HTTP_RATE_LIMIT")[:80]}
         self.save()
-        return {"rate_limited": True, "phase": str(phase)[:100],
+        return {"rate_limited": True, "phase": str(phase)[:100], "origin_scoped": bool(asset),
                 "asset_scoped": bool(asset), "retry_after_seconds": seconds, "until": until}
 
     def work_rate_limit_info(self, program: str, phase: str, *, asset: str = "",
                              scope_reference: str = "") -> dict:
         root = self.state.setdefault("work_rate_limits", {}).get(str(program or ""), {})
-        key = self._work_rate_limit_key(phase, asset, scope_reference)
-        row = root.get(key, {}) if isinstance(root, dict) else {}
-        value = str(row.get("until") or "") if isinstance(row, dict) else ""
-        if not value:
+        keys = self._work_rate_limit_keys(phase, asset, scope_reference)
+        rows = [root.get(key, {}) for key in keys] if isinstance(root, dict) else []
+        active = []
+        for row in rows:
+            value = str(row.get("until") or "") if isinstance(row, dict) else ""
+            if not value:
+                continue
+            try:
+                until = datetime.fromisoformat(value)
+                if until.tzinfo is None:
+                    until = until.replace(tzinfo=timezone.utc)
+                remaining = int((until - datetime.now(timezone.utc)).total_seconds())
+            except (TypeError, ValueError):
+                continue
+            if remaining > 0:
+                active.append((remaining, str(row.get("reason") or "")))
+        if not active:
             return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
-        try:
-            until = datetime.fromisoformat(value)
-            if until.tzinfo is None:
-                until = until.replace(tzinfo=timezone.utc)
-            remaining = int((until - datetime.now(timezone.utc)).total_seconds())
-        except (TypeError, ValueError):
-            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
-        return {"rate_limited": remaining > 0, "retry_after_seconds": max(0, remaining),
-                "reason": str(row.get("reason") or "")}
+        remaining, reason = max(active, key=lambda item: item[0])
+        return {"rate_limited": True, "retry_after_seconds": remaining, "reason": reason}
 
     def work_rate_limited(self, program: str, phase: str, *, asset: str = "",
                           scope_reference: str = "") -> bool:
-        return self.work_rate_limit_info(
-            program, phase, asset=asset, scope_reference=scope_reference
-        ).get("rate_limited") is True
+        return self.work_rate_limit_info(program, phase, asset=asset,
+                                         scope_reference=scope_reference).get("rate_limited") is True
 
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
