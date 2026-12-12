@@ -145,7 +145,8 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                              "from_class": source_class, "to_class": target_class,
                              "dependency": str(edge["dependency"])[:1200],
                              "combined_impact": str(edge["combined_impact"])[:1200],
-                             "evidence_sha256": artifact_hash})
+                             "evidence_sha256": artifact_hash,
+                             "proof_origin": str(edge.get("proof_origin") or "CLASS_SPECIFIC_EDGE_ADAPTER")})
                 proven.append(item)
             else:
                 rejected.append(item)
