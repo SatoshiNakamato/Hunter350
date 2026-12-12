@@ -185,11 +185,26 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     if cycle_complete:
         next_offset = 0
     results = []
+    program_assets = list({item.scope_reference: item for item, _ in assets}.values())
+    surface_cursors = surface_cursors if isinstance(surface_cursors, dict) else {}
     for index, (asset, url) in enumerate(page):
         result = observe_url(url)
+        asset_key = hashlib.sha256(
+            f"{asset.scope_reference}|{url}".encode("utf-8")
+        ).hexdigest()[:24]
+        surface_cursor_row = surface_cursors.get(asset_key, {})
         result["surface_manifest"] = discover_surface(
-            url, asset, max_scripts=3, max_endpoints=50, delay=delay
+            url, asset, max_scripts=3, max_endpoints=50, delay=delay,
+            surface_cursor=surface_cursor_row, program_assets=program_assets,
         )
+        result["surface_cursor_key"] = asset_key
+        result["surface_cursor_start"] = (
+            dict(surface_cursor_row.get("cursor") or {})
+            if isinstance(surface_cursor_row, dict) else {}
+        )
+        result["surface_cursor_digest"] = result["surface_manifest"].get("inventory_digest", "")
+        result["surface_cursor_next"] = result["surface_manifest"].get("next_surface_cursor", {})
+        result["surface_complete"] = result["surface_manifest"].get("surface_complete") is True
         from .terminal import run_terminal_recon
         try:
             result["terminal_recon"] = run_terminal_recon(url, asset)
