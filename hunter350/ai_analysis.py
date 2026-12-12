@@ -43,7 +43,11 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
                         "key_name": str(signal.get("key_name") or "")[:80],
                         "value_sha256": str(signal.get("value_sha256") or "")[:64],
                         "status": str(signal.get("status") or "")[:80],
-                        "snippet": str(signal.get("snippet") or "")[:240],
+                        # Free-tier providers may log prompts. Source excerpts are
+                        # withheld by default; enable only after reviewing provider terms.
+                        **({"snippet": str(signal.get("snippet") or "")[:240]}
+                           if os.getenv("HUNTER350_AI_SHARE_CODE_SNIPPETS", "false").strip().lower() == "true"
+                           else {}),
                     }
                     for signal in (manifest.get("code_signals") or [])[:20]
                     if isinstance(signal, dict)
@@ -284,6 +288,31 @@ def configured_ai_provider_status() -> dict:
             ) if os.getenv(env_name, "").strip()
         ],
     }
+
+def provider_runtime_status(now: float | None = None) -> dict:
+    """Read-only provider health snapshot; never sends inference or exposes API keys."""
+    current = time.time() if now is None else float(now)
+    configured = configured_ai_provider_status()
+    state = _load_provider_state()
+    providers = {}
+    for name in ("gemini", "groq", "lebrel"):
+        row = state.get("providers", {}).get(name, {})
+        retry_at = float(row.get("retry_at", 0) or 0)
+        providers[name] = {
+            "configured": name in configured["configured"],
+            "cooling_down": retry_at > current,
+            "retry_in_seconds": max(0, int(retry_at - current)) if retry_at > current else 0,
+            "consecutive_failures": max(0, int(row.get("failures", 0) or 0)),
+            "last_error": str(row.get("last_error") or "")[:80],
+        }
+    return {
+        "mode": configured["mode"],
+        "configured": configured["configured"],
+        "providers": providers,
+        "lebrel_text_budget": _lebrel_daily_text_budget_status(current),
+        "healthcheck_network_requests": 0,
+    }
+
 
 
 

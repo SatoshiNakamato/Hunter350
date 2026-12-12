@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -62,6 +62,9 @@ class ResearchMemory:
         state.setdefault("checkpoints", {})
         if not isinstance(state["checkpoints"], dict):
             raise MemoryError("Research checkpoint ledger is invalid; refusing to overwrite it.")
+        state.setdefault("checkpoint_events", [])
+        if not isinstance(state["checkpoint_events"], list):
+            raise MemoryError("Research checkpoint event journal is invalid; refusing to overwrite it.")
         return state
 
     def storage_status(self) -> dict:
@@ -206,13 +209,24 @@ class ResearchMemory:
         safe = {}
         for key, value in (details or {}).items():
             name = str(key)[:80]
-            if isinstance(value, (str, int, float, bool)) or value is None:
+            lowered = name.lower()
+            sensitive_key = any(term in lowered for term in (
+                "body", "content", "token", "secret", "password", "cookie",
+                "authorization", "payload", "snippet", "poc", "raw",
+            ))
+            if not sensitive_key and (isinstance(value, (str, int, float, bool)) or value is None):
                 safe[name] = value if not isinstance(value, str) else value[:300]
-        self.state["checkpoints"][handle] = {
+        event = {
+            "program": handle,
             "phase": str(phase or "UNKNOWN")[:80],
             "at": _now(),
             "details": safe,
         }
+        self.state["checkpoints"][handle] = event
+        journal = self.state.setdefault("checkpoint_events", [])
+        journal.append(dict(event))
+        # Keep a bounded audit trail; the latest checkpoint remains separately indexed.
+        self.state["checkpoint_events"] = journal[-1000:]
         if len(self.state["checkpoints"]) > MAX_PROGRAMS:
             self.state["checkpoints"] = dict(list(self.state["checkpoints"].items())[-MAX_PROGRAMS:])
         self.save()
@@ -220,6 +234,19 @@ class ResearchMemory:
     def checkpoint_for(self, program: str) -> dict:
         row = self.state.get("checkpoints", {}).get(str(program or ""), {})
         return dict(row) if isinstance(row, dict) else {}
+
+    def incomplete_checkpoints(self) -> list[dict]:
+        """Return programs whose last durable phase is not a terminal completion."""
+        terminal = {"PROGRAM_COMPLETED", "PROGRAM_SKIPPED_POLICY"}
+        rows = []
+        for program, row in self.state.get("checkpoints", {}).items():
+            if not isinstance(row, dict):
+                continue
+            phase = str(row.get("phase") or "UNKNOWN")
+            if phase not in terminal:
+                rows.append({"program": str(program), **dict(row)})
+        rows.sort(key=lambda item: str(item.get("at") or ""))
+        return rows
 
     def rank_programs(self, programs: list[dict]) -> list[dict]:
         """Fair scheduling independent of bounty size; resume oldest/new programs first."""

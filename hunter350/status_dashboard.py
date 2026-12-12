@@ -9,6 +9,7 @@ from pathlib import Path
 from .research_memory import DEFAULT_PATH
 from .class_validators import coverage_catalog
 from .approved_fixture_validators import fixture_readiness
+from .ai_analysis import provider_runtime_status
 
 
 def build_status_snapshot(path: str | None = None) -> dict:
@@ -34,6 +35,17 @@ def build_status_snapshot(path: str | None = None) -> dict:
                            for row in leads.values() if isinstance(row, dict))
     open_leads = [row for row in leads.values() if isinstance(row, dict)
                   and row.get("investigation_status") != "CLOSED_FALSE_POSITIVE"]
+    pending_ai = state.get("ai_pending") if isinstance(state.get("ai_pending"), dict) else {}
+    checkpoints = state.get("checkpoints") if isinstance(state.get("checkpoints"), dict) else {}
+    checkpoint_events = state.get("checkpoint_events") if isinstance(state.get("checkpoint_events"), list) else []
+    terminal_phases = {"PROGRAM_COMPLETED", "PROGRAM_SKIPPED_POLICY"}
+    incomplete_checkpoints = [
+        {"program": str(program), "phase": str(row.get("phase") or "UNKNOWN"),
+         "at": str(row.get("at") or "")}
+        for program, row in checkpoints.items()
+        if isinstance(row, dict) and str(row.get("phase") or "") not in terminal_phases
+    ]
+    provider_health = provider_runtime_status()
     recent = []
     for row in runs[-10:]:
         if not isinstance(row, dict):
@@ -75,6 +87,15 @@ def build_status_snapshot(path: str | None = None) -> dict:
         "open_leads": len(open_leads),
         "lead_classes": dict(lead_classes.most_common(25)),
         "runs": len(runs),
+        "ai_provider_health": provider_health,
+        "pending_ai_tasks": len(pending_ai),
+        "pending_ai_phases": dict(Counter(
+            str(row.get("phase") or "UNKNOWN")
+            for row in pending_ai.values() if isinstance(row, dict)
+        )),
+        "incomplete_investigations": len(incomplete_checkpoints),
+        "incomplete_investigation_details": incomplete_checkpoints[-20:],
+        "checkpoint_events_retained": len(checkpoint_events),
         "adaptive_validation_checks_total": sum(
             int((row.get("details") or {}).get("adaptive_validation_checks_run", 0) or 0)
             for row in runs if isinstance(row, dict)
@@ -85,7 +106,7 @@ def build_status_snapshot(path: str | None = None) -> dict:
         ),
         "recent_runs": recent,
         "report_submission_enabled": False,
-        "note": "Lead counts are observations/hypotheses, not confirmed vulnerabilities. Reports require a separately validated evidence package and manual review.",
+        "note": "Provider health is read-only and sends no inference requests. Lead counts are observations/hypotheses, not confirmed vulnerabilities. Interrupted programs restart with fresh scope/policy discovery; stale target inventories are not replayed. Reports require a separately validated evidence package and manual review.",
     }
 
 

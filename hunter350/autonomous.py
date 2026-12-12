@@ -51,9 +51,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
 
     delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
     try:
+        previous_checkpoint = memory.checkpoint_for(handle)
+        previous_phase = str(previous_checkpoint.get("phase") or "")
         memory.record_checkpoint(handle, "PROGRAM_STARTED", {
             "sequence_number": sequence_number,
             "discovered_programs": discovered_count,
+            "previous_phase": previous_phase,
+            "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY" if previous_phase and previous_phase != "PROGRAM_COMPLETED" else "NEW_INVESTIGATION",
         })
         scan_result = scan_program(
             selected, max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 20), delay=delay,
@@ -72,6 +76,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             except Exception as exc:
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                   "pages_rendered": 0, "endpoints_discovered": 0}
+        memory.record_checkpoint(handle, "BROWSER_RECON_COMPLETED", {
+            "status": str(browser_result.get("status") or "UNKNOWN"),
+            "pages_rendered": int(browser_result.get("pages_rendered", 0) or 0),
+            "endpoints_discovered": int(browser_result.get("endpoints_discovered", 0) or 0),
+        })
         # Feed retained leads back into reasoning so previous discoveries influence
         # new hypotheses, rather than being stored and forgotten.
         prior_leads = memory.open_leads(handle)
@@ -94,6 +103,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "resume_strategy": "rediscover_and_reanalyze_latest_inventory",
             })
             print(f"AI analysis for @{handle} deferred; deterministic validation continues and the AI task is queued for retry.")
+        memory.record_checkpoint(handle, "PRIMARY_AI_TRIAGE_COMPLETED", {
+            "status": str((ai_result or {}).get("status") or "UNKNOWN"),
+            "provider": str((ai_result or {}).get("provider") or "none"),
+            "endpoint_count": int((ai_result or {}).get("endpoint_count", 0) or 0),
+            "recommendations": len((ai_result or {}).get("recommendations", [])),
+        })
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
         tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads)
         # The validator refreshes structured scope and policy before every follow-up probe.
@@ -148,6 +163,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "resume_strategy": "rediscover_and_reanalyze_latest_inventory",
             })
             print(f"AI feedback analysis for @{handle} deferred; evidence processing continues and the task remains queued.")
+        memory.record_checkpoint(handle, "FEEDBACK_AI_TRIAGE_COMPLETED", {
+            "status": str((feedback_ai_result or {}).get("status") or "UNKNOWN"),
+            "provider": str((feedback_ai_result or {}).get("provider") or "none"),
+            "recommendations": len((feedback_ai_result or {}).get("recommendations", [])),
+        })
         feedback_queue = build_validation_queue(selected, research_inventory, feedback_ai_result)
         feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads)
         known_endpoints = {
@@ -302,6 +322,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
                                "hackerone_submissions": 0}
+        memory.record_checkpoint(handle, "EVIDENCE_GATE_COMPLETED", {
+            "validated_packages": int(evidence_report.get("validated", 0) or 0),
+            "pending_packages": int(evidence_report.get("pending", 0) or 0),
+            "email_sent": evidence_report.get("email_sent") is True,
+        })
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
@@ -356,6 +381,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             })
             retained_lead_count += 1
     except Exception as exc:
+        previous = memory.checkpoint_for(handle)
+        memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
+            "error_type": type(exc).__name__,
+            "interrupted_after_phase": str(previous.get("phase") or "UNKNOWN"),
+            "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY",
+        })
         retry = memory.record_failure(selected, type(exc).__name__)
         memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
             "sequence_number": sequence_number, "selected_program": handle,
@@ -394,6 +425,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "chain_plans": len(chain_plans),
         "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
         "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
+    })
+    memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
+        "scan_status": final_status,
+        "target_requests": recon_requests + browser_requests + live_requests,
+        "validated_reports": int(evidence_report.get("validated", 0) or 0),
+        "chains_candidate_count": len(chain_plans),
     })
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
