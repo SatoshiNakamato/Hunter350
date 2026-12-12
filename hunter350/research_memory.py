@@ -46,7 +46,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "class_research_stats": {}, "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -68,6 +68,9 @@ class ResearchMemory:
         state.setdefault("scope_cursors", {})
         if not isinstance(state["scope_cursors"], dict):
             raise MemoryError("Research scope cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("class_research_stats", {})
+        if not isinstance(state["class_research_stats"], dict):
+            raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
         return state
 
     def storage_status(self) -> dict:
@@ -250,6 +253,85 @@ class ResearchMemory:
                 rows.append({"program": str(program), **dict(row)})
         rows.sort(key=lambda item: str(item.get("at") or ""))
         return rows
+
+    def class_research_stats(self, handle: str) -> dict:
+        """Return per-program class trial/reward counts for adaptive task selection."""
+        rows = self.state.setdefault("class_research_stats", {}).get(str(handle or ""), {})
+        result = {str(kind): dict(row) for kind, row in rows.items() if isinstance(row, dict)}
+        result["_total_attempts"] = sum(
+            max(0, int(row.get("attempts", 0) or 0)) for row in result.values()
+        )
+        return result
+
+    def record_validation_outcomes(self, handle: str, results: list[dict]) -> dict:
+        """Persist validator outcomes; signals are weak rewards, proof packages are strong rewards."""
+        handle = str(handle or "").strip()
+        if not handle:
+            raise MemoryError("Program handle is required for class research statistics.")
+        aliases = {
+            "cors_preflight": "cors",
+            "reflected_input_canary": "xss",
+            "sql_syntax_error_canary": "sql_injection",
+            "template_expression_canary": "template_injection",
+            "open_redirect_canary": "open_redirect",
+            "graphql_read_only": "graphql",
+            "owned_synthetic_authorization": "authorization",
+            "owned_callback_ssrf": "ssrf",
+            "isolated_browser_xss_canary": "xss",
+        }
+        known = {
+            "authorization", "authentication", "idor", "privilege_escalation",
+            "api_exposure", "ssrf", "oauth", "jwt", "business_logic",
+            "injection", "sql_injection", "nosql_injection", "command_injection",
+            "xxe", "file_handling", "path_traversal", "dom_xss", "xss", "csrf",
+            "race_condition", "request_smuggling", "cache_poisoning",
+            "cache_deception", "graphql", "websocket", "template_injection",
+            "information_disclosure", "open_redirect", "cors", "clickjacking",
+            "http_host_header", "prototype_pollution", "deserialization",
+        }
+        program_rows = self.state.setdefault("class_research_stats", {}).setdefault(handle, {})
+        recorded = 0
+        for result in results or []:
+            if not isinstance(result, dict):
+                continue
+            raw_kind = str(result.get("class") or result.get("check") or "").strip().lower()
+            kind = aliases.get(raw_kind, raw_kind)
+            if kind.startswith("approved_class_fixture_"):
+                kind = kind.removeprefix("approved_class_fixture_")
+            if kind not in known:
+                continue
+            status = str(result.get("status") or "").upper()
+            if status.startswith("SKIPPED") or status in {
+                "BLOCKED_SCOPE_RECHECK", "OPENAPI_PATH_TEMPLATE", "NO_RETAINED_ENDPOINTS",
+            }:
+                continue
+            signals = result.get("signals")
+            signal_seen = bool(isinstance(signals, list) and signals)
+            signal_seen = signal_seen or any(result.get(field) is True for field in (
+                "marker_reflected", "database_error_signal", "arithmetic_result_observed",
+                "external_location", "typename_returned", "callback_observed",
+            ))
+            proof_seen = str(result.get("proof_status") or "").upper() == "EVIDENCE_CAPTURED"
+            if proof_seen:
+                reward = 1.0
+            elif signal_seen:
+                reward = 0.5
+            else:
+                reward = 0.0
+            row = program_rows.setdefault(kind, {
+                "attempts": 0, "signal_count": 0, "proof_count": 0, "reward_sum": 0.0,
+            })
+            row["attempts"] = max(0, int(row.get("attempts", 0) or 0)) + 1
+            row["signal_count"] = max(0, int(row.get("signal_count", 0) or 0)) + int(signal_seen)
+            row["proof_count"] = max(0, int(row.get("proof_count", 0) or 0)) + int(proof_seen)
+            row["reward_sum"] = round(float(row.get("reward_sum", 0.0) or 0.0) + reward, 4)
+            row["updated_at"] = _now()
+            recorded += 1
+        if recorded:
+            self.save()
+        stats = self.class_research_stats(handle)
+        return {"recorded_attempts": recorded, "total_attempts": stats["_total_attempts"],
+                "classes_observed": len([key for key in stats if not key.startswith("_")])}
 
     def scope_cursor_for(self, handle: str) -> dict:
         """Return the durable asset-page cursor for a program, if present."""
