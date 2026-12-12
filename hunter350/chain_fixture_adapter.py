@@ -79,7 +79,9 @@ def _component_proofs(results: list[dict]) -> dict:
         package = row.get("evidence_package")
         if not isinstance(package, dict):
             continue
-        target = str(package.get("target") or row.get("url") or "")
+        # Fixture proof is keyed to its declared subject endpoint for adapter
+        # compatibility checks, never treated as proof that the subject is vulnerable.
+        target = str(row.get("target_url") or package.get("target") or row.get("url") or "")
         kind = str(package.get("validator") or row.get("class") or "").lower()
         scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "")
         if target and kind and scope_ref:
