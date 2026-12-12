@@ -6,6 +6,7 @@ has already rechecked current program policy and scope.
 """
 from __future__ import annotations
 import re
+import hashlib
 from urllib.parse import urlsplit
 
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
@@ -17,7 +18,7 @@ def _https(value):
                 and p.port in (None, 443))
 
 
-def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict]) -> dict:
+def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict], component_observations: list[dict] | None = None) -> dict:
     handle = str((program or {}).get("handle") or "")
     candidates = []
     for row in observations or []:
@@ -28,6 +29,17 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
         if isinstance(edge, dict):
             candidates.append(edge)
     proven, rejected = [], []
+    component_proofs = set()
+    for row in component_observations or []:
+        if not isinstance(row, dict) or str(row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED":
+            continue
+        package = row.get("evidence_package")
+        if not isinstance(package, dict):
+            continue
+        target = str(package.get("target") or row.get("target_url") or row.get("url") or "")
+        kind = str(package.get("validator") or row.get("class") or row.get("check") or "").lower()
+        if _https(target) and kind:
+            component_proofs.add((target, kind))
     for plan in plans or []:
         if not isinstance(plan, dict) or plan.get("program") != handle:
             continue
@@ -41,16 +53,25 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             target_class = str(edge.get("to_class") or "").lower()
             a, b = by_endpoint.get((source, source_class)), by_endpoint.get((target, target_class))
             artifact_hash = str(edge.get("evidence_sha256") or "").lower()
+            artifact_text = str(edge.get("evidence_artifact") or "")
+            artifact_hash_matches = bool(
+                artifact_text and _SHA256.fullmatch(artifact_hash)
+                and hashlib.sha256(artifact_text.encode("utf-8")).hexdigest() == artifact_hash
+            )
             checks = {
                 "program_match": edge.get("program") == handle,
                 "both_components_in_plan": bool(a and b and a is not b),
+                "both_components_independently_proven": (
+                    (source, source_class) in component_proofs
+                    and (target, target_class) in component_proofs
+                ),
                 "source_scope_match": bool(a and edge.get("from_scope_reference") == a.get("scope_reference")),
                 "target_scope_match": bool(b and edge.get("to_scope_reference") == b.get("scope_reference")),
                 "https_endpoints": _https(source) and _https(target),
                 "dependency_explicitly_proven": edge.get("dependency_proven") is True,
                 "combined_impact_reproduced": edge.get("combined_impact_reproduced") is True,
                 "reproduction_repeatable": edge.get("reproducible") is True,
-                "artifact_sha256_valid": bool(_SHA256.fullmatch(artifact_hash)),
+                "artifact_sha256_valid": artifact_hash_matches,
                 "dependency_description_present": bool(str(edge.get("dependency") or "").strip()),
                 "impact_description_present": bool(str(edge.get("combined_impact") or "").strip()),
             }
