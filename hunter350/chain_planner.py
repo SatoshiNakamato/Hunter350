@@ -24,19 +24,54 @@ def _severity_rank(value: str) -> int:
     )
 
 
+CHAIN_CLASS_COMPATIBILITY = {
+    "ssrf": {"information_disclosure", "privilege_escalation", "authorization", "idor", "file_handling"},
+    "ssrf_open_redirect_chain": {"information_disclosure", "authorization", "privilege_escalation"},
+    "open_redirect": {"oauth", "ssrf", "authentication", "jwt"},
+    "authorization": {"idor", "privilege_escalation", "business_logic", "information_disclosure", "api_exposure"},
+    "authentication": {"authorization", "idor", "privilege_escalation", "api_exposure", "oauth", "jwt"},
+    "api_exposure": {"authorization", "idor", "information_disclosure"},
+    "idor": {"privilege_escalation", "business_logic", "information_disclosure"},
+    "sql_injection": {"information_disclosure", "privilege_escalation", "business_logic"},
+    "nosql_injection": {"information_disclosure", "privilege_escalation", "business_logic"},
+    "injection": {"information_disclosure", "privilege_escalation"},
+    "command_injection": {"information_disclosure", "privilege_escalation"},
+    "template_injection": {"xss", "dom_xss", "information_disclosure"},
+    "xxe": {"ssrf", "information_disclosure", "path_traversal"},
+    "path_traversal": {"information_disclosure", "file_handling"},
+    "file_handling": {"xss", "deserialization", "path_traversal"},
+    "xss": {"csrf", "business_logic", "authentication"},
+    "dom_xss": {"csrf", "business_logic", "authentication"},
+    "csrf": {"business_logic", "authorization"},
+    "oauth": {"authentication", "authorization", "jwt"},
+    "jwt": {"authentication", "authorization", "privilege_escalation"},
+    "cache_poisoning": {"cache_deception", "information_disclosure", "xss"},
+    "cache_deception": {"information_disclosure"},
+    "request_smuggling": {"cache_poisoning", "cache_deception"},
+    "graphql": {"authorization", "idor", "information_disclosure"},
+    "race_condition": {"business_logic", "authorization", "privilege_escalation"},
+    "websocket": {"authorization", "authentication"},
+    "prototype_pollution": {"deserialization", "privilege_escalation"},
+    "deserialization": {"command_injection", "privilege_escalation"},
+    "clickjacking": {"csrf", "business_logic"},
+    "cors": {"information_disclosure", "authentication", "authorization"},
+    "http_host_header": {"oauth", "authentication", "information_disclosure"},
+}
+
+
 def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAIN_PLANS,
                                  max_depth: int | None = None, start_offset: int = 0,
                                  cursor_digest: str = "", context_nodes: list[dict] | None = None) -> dict:
-    """Page through every same-program component combination without dropping candidates.
+    """Page every semantically compatible simple chain path; no fixed depth ceiling.
 
     The per-call plan count is a throughput budget, not a total search ceiling.
-    Component inventory is returned separately so its own revalidation cursor can
-    advance independently of the hypothesis-combination frontier.
+    Components are returned separately and paginated by the live revalidation executor.
+    Out-of-scope references are passive context nodes and are never graph vertices
+    that can be sent to an active validator.
     """
     import hashlib
     import json
     from itertools import islice
-    from math import comb
 
     if not isinstance(tasks, list):
         raise ValueError("tasks must be a list")
@@ -67,37 +102,57 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         str(row.get("scope_reference") or ""),
     ))
     canonical = [
-        [str(row["program"]), str(row["scope_reference"]), str(row["endpoint"]), str(row["class"]),
-         str(row.get("severity") or "unrated")]
+        [str(row["program"]), str(row["scope_reference"]), str(row["endpoint"]),
+         str(row["class"]), str(row.get("severity") or "unrated")]
         for row in candidates
     ]
     candidate_digest = hashlib.sha256(
         json.dumps(canonical, separators=(",", ":"), ensure_ascii=True).encode()
     ).hexdigest()
-    if cursor_digest and cursor_digest != candidate_digest:
-        start_offset = 0
+
+    # Build a directed compatibility graph. Components on unrelated hosts and
+    # different scope references are not combined without an explicit shared scope.
+    adjacency: dict[int, list[int]] = {index: [] for index in range(len(candidates))}
+    for left_index, left in enumerate(candidates):
+        allowed_next = CHAIN_CLASS_COMPATIBILITY.get(str(left["class"]), set())
+        if not allowed_next:
+            continue
+        left_host = urlsplit(str(left["endpoint"])).hostname
+        for right_index, right in enumerate(candidates):
+            if left_index == right_index or left["program"] != right["program"]:
+                continue
+            if str(right["class"]) not in allowed_next:
+                continue
+            right_host = urlsplit(str(right["endpoint"])).hostname
+            if left_host != right_host and left["scope_reference"] != right["scope_reference"]:
+                continue
+            adjacency[left_index].append(right_index)
+        adjacency[left_index].sort()
+
+    def path_generator():
+        for start_index in range(len(candidates)):
+            stack = [(start_index, [start_index], iter(adjacency[start_index]))]
+            while stack:
+                current, path, children = stack[-1]
+                try:
+                    next_index = next(children)
+                except StopIteration:
+                    stack.pop()
+                    continue
+                if next_index in path:
+                    continue
+                next_path = path + [next_index]
+                yield [candidates[index] for index in next_path]
+                stack.append((next_index, next_path, iter(adjacency[next_index])))
+
+    total_hypotheses = sum(1 for _ in path_generator())
     offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != candidate_digest:
+        offset = 0
+    if offset >= total_hypotheses:
+        offset = 0
     limit = max(1, min(int(max_plans), MAX_CHAIN_PLANS))
-    grouped: dict[str, list[dict]] = {}
-    for item in candidates:
-        grouped.setdefault(str(item["program"]), []).append(item)
-
-    if max_depth is None:
-        depth_limit = max((len(rows) for rows in grouped.values()), default=1)
-    else:
-        depth_limit = max(2, int(max_depth))
-    total_hypotheses = 0
-    for rows in grouped.values():
-        for depth in range(2, min(depth_limit, len(rows)) + 1):
-            total_hypotheses += comb(len(rows), depth)
-
-    def hypothesis_groups():
-        for program in sorted(grouped):
-            rows = grouped[program]
-            for depth in range(2, min(depth_limit, len(rows)) + 1):
-                yield from combinations(rows, depth)
-
-    selected_groups = list(islice(hypothesis_groups(), offset, offset + limit))
+    selected_groups = list(islice(path_generator(), offset, offset + limit))
     next_offset = offset + len(selected_groups)
     cycle_complete = next_offset >= total_hypotheses
     if cycle_complete:
@@ -116,13 +171,11 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
                 or node.get("scope_status") not in {"OUT_OF_SCOPE", "IN_SCOPE_OTHER_ASSET"}):
             continue
         safe = {
-            "host": host[:253],
-            "scheme": "https",
+            "host": host[:253], "scheme": "https",
             "source": str(node.get("source") or "reference")[:40],
             "source_scope_reference": scope_ref[:120],
             "scope_status": str(node.get("scope_status")),
-            "context_only": True,
-            "interaction_allowed": False,
+            "context_only": True, "interaction_allowed": False,
             "relationship": "PASSIVE_REFERENCE_ONLY",
         }
         context_by_scope.setdefault(program + "::" + scope_ref, []).append(safe)
@@ -161,15 +214,15 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
             "severity_assessment": "UNRATED_PENDING_COMBINED_IMPACT_EVIDENCE",
             "priority_score": sum(_severity_rank(value) for value in severities),
             "test_objective": (
-                "Investigate whether the components share a trust boundary or form "
-                "a reproducible path to greater confidentiality, integrity, or "
-                "availability impact. Re-check each asset and policy before action. "
-                "Contextual dependency nodes are passive-only and are never targets."
+                "Investigate whether adjacent, semantically compatible components share "
+                "a trust boundary or form a reproducible path to greater confidentiality, "
+                "integrity, or availability impact. Re-check every active component's "
+                "current program scope and policy. Contextual dependency nodes are passive-only."
             ),
             "required_evidence": [
                 "Current program eligibility, policy, and scope for every active component",
                 "Independent reproduction of each component",
-                "A demonstrated dependency or shared trust boundary between components",
+                "A demonstrated dependency or shared trust boundary between adjacent components",
                 "A reproducible combined security consequence",
                 "Alternative explanations and duplicate/root-cause overlap reviewed",
                 "Combined severity assessed against the program rubric",
