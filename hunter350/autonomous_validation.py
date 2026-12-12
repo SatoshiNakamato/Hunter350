@@ -476,9 +476,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.
     request_limit = max(12, min(MAX_REQUESTS, limit * 12))
-    redirector_candidates = []
-    ssrf_candidates = []
-    ssrf_fixture_attempted = False
     pause = max(MIN_DELAY, min(float(delay), 10.0))
 
     def permitted(endpoint: dict) -> bool:
@@ -680,8 +677,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             requests += 1
             location = str((observed.get("headers") or {}).get("Location") or "")
             external = bool(location and urlsplit(location).hostname == "hunter350.invalid")
-            if external:
-                redirector_candidates.append({"url": url, "scope_reference": endpoint["scope_reference"], "parameter": param})
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "OPEN_REDIRECT_CANARY", "parameter": param,
@@ -728,8 +723,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
                     }:
                         requests += 4
-        if any(p.lower() in SSRF_PARAMS for p in endpoint["query_parameter_names"]):
-            ssrf_candidates.append(endpoint)
 
         time.sleep(pause)
         # If the request budget was reached while this endpoint was being
@@ -739,33 +732,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             processed_endpoints += 1
         else:
             break
-
-    # Execute one bounded SSRF chain attempt after both components have been
-    # independently observed: in-scope fetcher -> in-scope open redirect -> owned callback.
-    # Two independent target requests plus up to three verifier polls each.
-    if (not ssrf_fixture_attempted and requests + 8 <= request_limit and ssrf_candidates):
-        fetcher = ssrf_candidates[0]
-        if permitted(fetcher):
-            redirector = next((item for item in redirector_candidates
-                               if item["url"] != fetcher["url"]), None)
-            if redirector:
-                redirector_row = next(row for row in endpoints if row["url"] == redirector["url"])
-                redirector = {**redirector, "parameter": redirector["parameter"]}
-                if permitted(redirector_row):
-                    ssrf_result = _run_owned_ssrf_fixture(program, fetcher, redirector)
-                    if ssrf_result:
-                        ssrf_fixture_attempted = True
-                        requests += 8
-                        results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
-                                        "check": "OWNED_SSRF_OPEN_REDIRECT_CHAIN",
-                                        "redirector": redirector["url"], **ssrf_result})
-            else:
-                ssrf_result = _run_owned_ssrf_fixture(program, fetcher)
-                if ssrf_result:
-                    ssrf_fixture_attempted = True
-                    requests += 8
-                    results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
-                                    "check": "OWNED_CALLBACK_SSRF", **ssrf_result})
 
     from .application_intelligence import enrich_results
     results = enrich_results(results)
