@@ -10,9 +10,6 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_PATH = ".hunter350-state/research.json"
-MAX_PROGRAMS = 2000
-MAX_FINDINGS = 5000
-MAX_LEADS = 20000
 
 class MemoryError(RuntimeError):
     pass
@@ -46,7 +43,7 @@ class ResearchMemory:
 
     def _load(self):
         if not self.path.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError) as exc:
@@ -74,6 +71,9 @@ class ResearchMemory:
         state.setdefault("surface_cursors", {})
         if not isinstance(state["surface_cursors"], dict):
             raise MemoryError("Research surface cursor ledger is invalid; refusing to overwrite it.")
+        state.setdefault("ai_hypotheses", {})
+        if not isinstance(state["ai_hypotheses"], dict):
+            raise MemoryError("AI hypothesis ledger is invalid; refusing to overwrite it.")
         state.setdefault("class_research_stats", {})
         if not isinstance(state["class_research_stats"], dict):
             raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
@@ -220,10 +220,6 @@ class ResearchMemory:
             "last_status": str(status)[:80],
             "scope_count": max(0, int(scope_count)),
         }
-        if len(self.state["programs"]) > MAX_PROGRAMS:
-            ordered = sorted(self.state["programs"].items(),
-                             key=lambda kv: kv[1].get("last_checked", ""), reverse=True)
-            self.state["programs"] = dict(ordered[:MAX_PROGRAMS])
 
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
@@ -251,8 +247,6 @@ class ResearchMemory:
         journal.append(dict(event))
         # Keep a bounded audit trail; the latest checkpoint remains separately indexed.
         self.state["checkpoint_events"] = journal[-1000:]
-        if len(self.state["checkpoints"]) > MAX_PROGRAMS:
-            self.state["checkpoints"] = dict(list(self.state["checkpoints"].items())[-MAX_PROGRAMS:])
         self.save()
 
     def checkpoint_for(self, program: str) -> dict:
@@ -456,11 +450,6 @@ class ResearchMemory:
         }
         cursors = self.state.setdefault("scope_cursors", {})
         cursors[handle] = row
-        if len(cursors) > MAX_PROGRAMS:
-            ordered = sorted(cursors.items(),
-                             key=lambda item: str((item[1] or {}).get("updated_at", "")),
-                             reverse=True)
-            self.state["scope_cursors"] = dict(ordered[:MAX_PROGRAMS])
         self.save()
         return dict(row)
 
@@ -497,11 +486,6 @@ class ResearchMemory:
         }
         cursors = self.state.setdefault("work_cursors", {})
         cursors[key] = row
-        if len(cursors) > 20000:
-            ordered = sorted(cursors.items(),
-                             key=lambda item: str((item[1] or {}).get("updated_at", "")),
-                             reverse=True)
-            self.state["work_cursors"] = dict(ordered[:20000])
         self.save()
         return dict(row)
 
@@ -547,11 +531,6 @@ class ResearchMemory:
         }
         cursors = self.state.setdefault("surface_cursors", {})
         cursors[key] = row
-        if len(cursors) > 20000:
-            ordered = sorted(cursors.items(),
-                             key=lambda item: str((item[1] or {}).get("updated_at", "")),
-                             reverse=True)
-            self.state["surface_cursors"] = dict(ordered[:20000])
         self.save()
         return dict(row)
 
@@ -640,10 +619,6 @@ class ResearchMemory:
             }
             self.state["findings"][key] = record
             result = {"disposition": "NEW_FINGERPRINT", "fingerprint": key, "seen_count": 1}
-        if len(self.state["findings"]) > MAX_FINDINGS:
-            ordered = sorted(self.state["findings"].items(),
-                             key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
-            self.state["findings"] = dict(ordered[:MAX_FINDINGS])
         return result
 
 
@@ -698,10 +673,6 @@ class ResearchMemory:
             }
             self.state["leads"][key] = row
             disposition = "LEAD_RETAINED"
-        if len(self.state["leads"]) > MAX_LEADS:
-            ordered = sorted(self.state["leads"].items(),
-                             key=lambda kv: kv[1].get("last_seen", ""), reverse=True)
-            self.state["leads"] = dict(ordered[:MAX_LEADS])
         self.save()
         return {"disposition": disposition, "fingerprint": key,
                 "seen_count": row["seen_count"]}
