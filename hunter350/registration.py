@@ -10,7 +10,8 @@ from __future__ import annotations
 import json
 import os
 import re
-import string
+import secrets
+from datetime import datetime, timezone
 from dataclasses import dataclass, field
 from html.parser import HTMLParser
 from typing import Callable, Protocol
@@ -216,7 +217,8 @@ class ExplicitRestJsonAdapter:
     def provision(self, *, program_handle: str, account_label: str,
                   endpoint: str, policy_status: str, signup_permission: str,
                   multiple_accounts_allowed: bool, consent: bool,
-                  scope_check: Callable[[str], bool], timeout: int = 10) -> RegistrationResult:
+                  scope_check: Callable[[str], bool], timeout: int = 10,
+                  idempotency_key: str = "") -> RegistrationResult:
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
@@ -287,6 +289,7 @@ class ExplicitRestJsonAdapter:
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
+            **({"Idempotency-Key": idempotency_key} if idempotency_key else {}),
         })
         try:
             with build_opener(_NoRedirect).open(request, timeout=max(3, min(int(timeout), 15))) as response:
@@ -372,3 +375,106 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
         "verification_bypass": False,
         "discovery_submits_forms": False,
     }
+
+
+def provision_configured_program_accounts(program: dict) -> dict:
+    """Create explicitly authorized REST accounts once and store tokens encrypted.
+
+    PENDING states are never retried automatically because a network interruption
+    may have happened after the remote application created an account.
+    """
+    handle = str(program.get("handle") or "").strip()
+    if not handle:
+        return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
+    env_handle = re.sub(r"[^A-Z0-9]+", "_", handle.upper()).strip("_")[:48]
+    if os.getenv(f"H350_REG_{env_handle}_ENABLED", "").lower() != "true":
+        return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
+    if program.get("research_eligible") is not True:
+        return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
+    from .account_vault import AccountVault, AccountVaultError
+    from .account_access import signup_permission_status
+    from .hackerone import fetch_structured_scopes
+    from .policy import automation_policy_status, asset_automation_policy_status
+    from .scope import scope_asset_from_api, url_is_in_scope
+
+    policy = str(program.get("policy") or "")
+    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_PROGRAM_POLICY", "created": 0}
+    if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
+    if os.getenv(f"H350_REG_{env_handle}_CONSENT", "").lower() != "true":
+        return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
+    endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
+    if not endpoint:
+        return {"status": "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED", "created": 0}
+    try:
+        vault = AccountVault()
+    except AccountVaultError:
+        return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
+    try:
+        raw_scopes = fetch_structured_scopes(handle)
+    except Exception as exc:
+        return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
+    eligible_assets = []
+    for raw in raw_scopes:
+        asset = scope_asset_from_api(raw, handle)
+        if not asset or not asset.eligible_for_submission or not asset.eligible_for_bounty:
+            continue
+        if asset_automation_policy_status(str(asset.instruction or ""), policy) != "AUTOMATION_ALLOWED":
+            continue
+        if not url_is_in_scope(endpoint, asset):
+            continue
+        if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+            continue
+        eligible_assets.append(asset)
+    if not eligible_assets:
+        return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
+
+    adapter = ExplicitRestJsonAdapter()
+    created = 0
+    outcomes = {}
+    for label in ("A", "B"):
+        previous = vault.get(handle, label)
+        if previous.get("status") == "CREATED" and previous.get("access_token"):
+            outcomes[label] = "ALREADY_CREATED"
+            continue
+        if previous:
+            outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
+            return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
+        idempotency_key = secrets.token_urlsafe(24)
+        vault.put(handle, label, {
+            "status": "PENDING", "created_at": datetime.now(timezone.utc).isoformat(),
+            "idempotency_key": idempotency_key,
+        })
+        try:
+            result = adapter.provision(
+                program_handle=handle, account_label=label, endpoint=endpoint,
+                policy_status="AUTOMATION_ALLOWED",
+                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                multiple_accounts_allowed=True, consent=True,
+                scope_check=lambda candidate: candidate == endpoint and any(
+                    url_is_in_scope(candidate, asset) for asset in eligible_assets
+                ),
+                idempotency_key=idempotency_key,
+            )
+        except Exception as exc:
+            outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
+            return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
+                    "accounts": outcomes, "error_type": type(exc).__name__}
+        if result.status == "CREATED_EPHEMERAL" and result.token:
+            vault.put(handle, label, {
+                "status": "CREATED", "access_token": result.token,
+                "account_id": result.account_id,
+                "created_at": datetime.now(timezone.utc).isoformat(),
+                "idempotency_key": idempotency_key,
+            })
+            outcomes[label] = "CREATED"
+            created += 1
+            continue
+        vault.put(handle, label, {
+            "status": result.status, "created_at": datetime.now(timezone.utc).isoformat(),
+            "detail": result.detail[:300], "idempotency_key": idempotency_key,
+        })
+        outcomes[label] = result.status
+        return {"status": result.status, "created": created, "accounts": outcomes}
+    return {"status": "ACCOUNTS_READY", "created": created, "accounts": outcomes}
