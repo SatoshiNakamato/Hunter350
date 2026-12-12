@@ -62,8 +62,10 @@ class _PinnedHTTPSHandler(HTTPSHandler):
 
     def https_open(self, request):
         parsed = urlsplit(request.full_url)
-        if (parsed.hostname or "").rstrip(".").lower() != self._pinned_host:
-            raise URLError("Pinned HTTPS handler cannot be reused for another host")
+        if ((parsed.hostname or "").rstrip(".").lower() != self._pinned_host
+                or parsed.scheme.lower() != "https"
+                or parsed.port not in (None, 443)):
+            raise URLError("Pinned HTTPS handler cannot be reused for another host or port")
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPSConnection(
                 host, pinned_ip=self._pinned_ip, **kwargs
