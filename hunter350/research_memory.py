@@ -689,7 +689,7 @@ class ResearchMemory:
         )
 
     def record_component_proofs(self, handle: str, results: list[dict]) -> dict:
-        """Retain only minimal hashes for independent production component proofs."""
+        """Retain only current, minimal hashes for independent production component proofs."""
         program = str(handle or "").strip()[:120]
         if not program:
             raise MemoryError("Program handle is required for component proofs.")
@@ -705,30 +705,26 @@ class ResearchMemory:
             "owned_callback_ssrf": "ssrf",
             "isolated_browser_xss_canary": "xss",
         }
-        recorded = 0
-        for result in results or []:
-            if (not isinstance(result, dict)
-                    or str(result.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED"
-                    or result.get("fixture_only") is True
-                    or str(result.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
-                continue
-            package = result.get("evidence_package")
-            if not isinstance(package, dict):
-                continue
-            target = str(result.get("target_url") or package.get("target") or result.get("url") or "")
+        recorded, removed = 0, 0
+
+        def _store(target: str, scope_ref: str, kind: str, proof_row: dict) -> bool:
+            package = proof_row.get("evidence_package")
+            if (not isinstance(package, dict)
+                    or str(proof_row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED"
+                    or proof_row.get("fixture_only") is True
+                    or str(proof_row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
+                return False
             parsed = urlsplit(target)
-            scope_ref = str(package.get("scope_reference") or result.get("scope_reference") or "").strip()
-            raw_kind = str(package.get("validator") or result.get("class") or "").strip().lower()[:80]
-            kind = aliases.get(raw_kind, raw_kind)
             artifact = str(package.get("evidence_artifact_sha256") or package.get("evidence_artifact") or "")
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                     or parsed.port not in (None, 443) or not scope_ref or not kind or not artifact):
-                continue
+                return False
             safe_target = parsed._replace(query="", fragment="").geturl()[:1000]
+            artifact_value = artifact.removeprefix("sha256:")
             artifact_digest = (
-                artifact.removeprefix("sha256:").lower()
-                if len(artifact.removeprefix("sha256:")) == 64
-                and all(char in "0123456789abcdef" for char in artifact.removeprefix("sha256:").lower())
+                artifact_value.lower()
+                if len(artifact_value) == 64
+                and all(char in "0123456789abcdef" for char in artifact_value.lower())
                 else hashlib.sha256(artifact.encode("utf-8")).hexdigest()
             )
             key = hashlib.sha256(
@@ -738,7 +734,7 @@ class ResearchMemory:
                 "program": program, "target_url": safe_target,
                 "scope_reference": scope_ref, "class": kind,
                 "proof_status": "EVIDENCE_CAPTURED",
-                "proof_origin": str(result.get("proof_origin") or "LIVE_VALIDATOR")[:80],
+                "proof_origin": str(proof_row.get("proof_origin") or "LIVE_VALIDATOR")[:80],
                 "fixture_only": False,
                 "evidence_package": {
                     "target": safe_target, "validator": kind,
@@ -747,10 +743,73 @@ class ResearchMemory:
                 },
                 "updated_at": _now(),
             }
-            recorded += 1
-        if recorded:
+            return True
+
+        for result in results or []:
+            if not isinstance(result, dict):
+                continue
+            # Chain executor wrapper rows identify a component that was actually
+            # revalidated in this pass. Remove stale proof metadata when that
+            # component no longer produces independent evidence.
+            is_component_row = (
+                isinstance(result.get("results"), list)
+                and bool(result.get("endpoint"))
+                and bool(result.get("scope_reference"))
+                and bool(result.get("class"))
+            )
+            if is_component_row:
+                target = str(result.get("endpoint") or "")
+                scope_ref = str(result.get("scope_reference") or "").strip()
+                raw_kind = str(result.get("class") or "").strip().lower()[:80]
+                kind = aliases.get(raw_kind, raw_kind)
+                parsed = urlsplit(target)
+                safe_target = parsed._replace(query="", fragment="").geturl() if parsed.scheme == "https" else ""
+                key = hashlib.sha256(
+                    "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
+                ).hexdigest()
+                stored = False
+                for proof_row in result.get("results", []):
+                    if not isinstance(proof_row, dict):
+                        continue
+                    package = proof_row.get("evidence_package")
+                    package_kind = (
+                        aliases.get(str(package.get("validator") or "").strip().lower(),
+                                    str(package.get("validator") or "").strip().lower())
+                        if isinstance(package, dict) else ""
+                    )
+                    if package_kind and package_kind != kind:
+                        continue
+                    proof_target = str(
+                        proof_row.get("target_url")
+                        or (package.get("target") if isinstance(package, dict) else "")
+                        or target
+                    )
+                    if _store(proof_target, scope_ref, kind, proof_row):
+                        stored = True
+                        recorded += 1
+                        break
+                if not stored and key in root:
+                    root.pop(key, None)
+                    removed += 1
+                continue
+
+            # Also accept a direct validator row for callers outside the chain executor.
+            if str(result.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED":
+                continue
+            package = result.get("evidence_package")
+            if not isinstance(package, dict):
+                continue
+            target = str(result.get("target_url") or package.get("target") or result.get("url") or "")
+            scope_ref = str(package.get("scope_reference") or result.get("scope_reference") or "").strip()
+            raw_kind = str(package.get("validator") or result.get("class") or "").strip().lower()[:80]
+            kind = aliases.get(raw_kind, raw_kind)
+            if _store(target, scope_ref, kind, result):
+                recorded += 1
+
+        if recorded or removed:
             self.save()
-        return {"recorded": recorded, "component_proofs": len(root)}
+        return {"recorded": recorded, "removed_stale": removed,
+                "component_proofs": len(root)}
 
     def component_proofs_for(self, handle: str) -> list[dict]:
         """Return sanitized proof metadata for cross-page chain-edge correlation."""
