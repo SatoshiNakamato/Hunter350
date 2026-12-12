@@ -866,6 +866,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         start_offset=int(edge_cursor.get("next_offset", 0) or 0),
         cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
     )
+    if chain_edge_fixture_validation.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(chain_edge_fixture_validation.get("retry_after_seconds", 60) or 60),
+            "HTTP_CHAIN_EDGE_FIXTURE_RATE_LIMIT",
+        )
     edge_digest = str(chain_edge_fixture_validation.get("inventory_digest") or "")
     if edge_digest:
         memory.set_work_cursor(
