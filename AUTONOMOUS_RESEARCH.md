@@ -13,7 +13,8 @@
 9. Send sanitized inventory, browser-discovered endpoints and redacted code indicators to Gemini/Groq for vulnerability hypotheses and remediation guidance.
 10. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
 11. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
-11a. Revalidate up to eight distinct chain components per program by default (HUNTER350_MAX_CHAIN_ENDPOINTS, range 1–12); if the candidate inventory exceeds the bounded budget or a component check errors, record partial coverage rather than claiming the chain pass is complete.\n12. When bounded validation and available chain checks finish without reportable evidence, record `NO_REPORTABLE_FINDING`, persist coverage completeness and the next review time, then continue to the next due program automatically. The status means no finding was proven by that pass, not that the platform is bug-free. Hunter350 never submits reports to HackerOne.
+11a. Revalidate up to eight distinct chain components per program by default (HUNTER350_MAX_CHAIN_ENDPOINTS, range 1–12); if the candidate inventory exceeds the bounded budget or a component check errors, record partial coverage rather than claiming the chain pass is complete.
+12. When bounded validation and available chain checks finish without reportable evidence, record `NO_REPORTABLE_FINDING`, persist coverage completeness and the next review time, then continue to the next due program automatically. The status means no finding was proven by that pass, not that the platform is bug-free. Hunter350 never submits reports to HackerOne.
 
 ## Automated validation coverage
 
