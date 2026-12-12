@@ -84,6 +84,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
         ai_result = analyze_surface(research_inventory)
+        if str((ai_result or {}).get("status", "")).upper() == "ANALYZED":
+            memory.complete_ai_pending(handle)
+        elif str((ai_result or {}).get("status", "")).upper() in {
+            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+        }:
+            memory.record_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING", {
+                "status": (ai_result or {}).get("status"),
+                "endpoint_count": (ai_result or {}).get("endpoint_count", 0),
+                "resume_strategy": "rediscover_and_reanalyze_latest_inventory",
+            })
+            print(f"AI analysis for @{handle} deferred; deterministic validation continues and the AI task is queued for retry.")
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
         tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads)
         # The validator refreshes structured scope and policy before every follow-up probe.
@@ -127,6 +138,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "validation_feedback": sanitize_validation_feedback(combined_live_results),
         }
         feedback_ai_result = analyze_surface(feedback_inventory)
+        if str((feedback_ai_result or {}).get("status", "")).upper() == "ANALYZED":
+            memory.complete_ai_pending(handle)
+        elif str((feedback_ai_result or {}).get("status", "")).upper() in {
+            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
+        }:
+            memory.record_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING", {
+                "status": (feedback_ai_result or {}).get("status"),
+                "endpoint_count": (feedback_ai_result or {}).get("endpoint_count", 0),
+                "resume_strategy": "rediscover_and_reanalyze_latest_inventory",
+            })
+            print(f"AI feedback analysis for @{handle} deferred; evidence processing continues and the task remains queued.")
         feedback_queue = build_validation_queue(selected, research_inventory, feedback_ai_result)
         feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads)
         known_endpoints = {
@@ -468,15 +490,12 @@ def run_autonomous_hunt() -> int:
         print("No public, open-submission bounty programs matched discovery filters.")
         return 0
 
-    cooldown_hours = _bounded_int("HUNTER350_PROGRAM_COOLDOWN_HOURS", 24, 1, 168)
-    due = [p for p in programs if memory.program_due(str(p.get("handle") or ""), cooldown_hours)]
-    due = memory.rank_programs(due)
-    if not due:
-        memory.record_run("PROGRAM_COOLDOWN_NO_DUE_PROGRAMS", {
-            "discovered_programs": len(programs), "cooldown_hours": cooldown_hours, "target_requests": 0,
-        })
-        print(f"All {len(programs)} discovered programs are inside the {cooldown_hours}-hour cooldown.")
-        return 0
+    # No program-level cooldown: every currently eligible program remains in
+    # the rotating queue. Fair ranking and per-check deduplication prevent waste.
+    due = memory.rank_programs(programs)
+    pending_ai = memory.pending_ai_tasks()
+    if pending_ai:
+        print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
 
     # A single worker cycle advances through the ordered queue instead of sleeping
     # an hour after each program. A strict cap protects worker memory, API quotas,

@@ -101,21 +101,40 @@ class ResearchMemory:
                 os.unlink(tmp)
 
     def program_due(self, handle: str, interval_hours: int = 24) -> bool:
-        item = self.state["programs"].get(handle)
-        if not item:
-            return True
-        retry_at = item.get("retry_at")
-        if retry_at:
-            try:
-                return datetime.now(timezone.utc) >= datetime.fromisoformat(retry_at)
-            except (TypeError, ValueError):
-                # Invalid retry metadata must not permanently block a program.
-                return True
-        try:
-            last = datetime.fromisoformat(item["last_checked"])
-            return (datetime.now(timezone.utc) - last).total_seconds() >= max(1, interval_hours) * 3600
-        except (KeyError, TypeError, ValueError):
-            return True
+        """Programs are continuously eligible; deduplication belongs to task/endpoint state.
+
+        Keep the argument for backwards compatibility with existing callers, but
+        deliberately do not impose a time-based program cooldown or failure retry gate.
+        """
+        return True
+
+    def record_ai_pending(self, handle: str, phase: str, details: dict | None = None):
+        """Persist AI-dependent work for automatic retry after provider quota recovery."""
+        handle = str(handle or "").strip()
+        if not handle:
+            raise MemoryError("AI pending program handle is required.")
+        row = self.state.setdefault("ai_pending", {}).get(handle, {})
+        safe = {}
+        for key, value in (details or {}).items():
+            if isinstance(value, (str, int, float, bool)) or value is None:
+                safe[str(key)[:80]] = value if not isinstance(value, str) else value[:300]
+        self.state["ai_pending"][handle] = {
+            "phase": str(phase or "AI_ANALYSIS_PENDING")[:80],
+            "updated_at": _now(),
+            "attempts": int(row.get("attempts", 0)) + 1,
+            "details": safe,
+        }
+        self.save()
+
+    def complete_ai_pending(self, handle: str):
+        """Clear a deferred AI task only after an AI analysis succeeds."""
+        pending = self.state.setdefault("ai_pending", {})
+        if str(handle or "") in pending:
+            pending.pop(str(handle), None)
+            self.save()
+
+    def pending_ai_tasks(self) -> list[dict]:
+        return [{"program": handle, **dict(row)} for handle, row in self.state.setdefault("ai_pending", {}).items()]
 
     def record_failure(self, program: dict, error_type: str, *, base_delay_minutes: int = 5,
                        max_delay_minutes: int = 360) -> dict:
