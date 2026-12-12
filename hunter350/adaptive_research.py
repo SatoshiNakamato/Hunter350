@@ -80,6 +80,40 @@ def rotate_due_programs(programs: list[dict], last_handle: str) -> list[dict]:
     return rows[start:] + rows[:start]
 
 
+
+def filter_programs_in_recheck_cooldown(programs: list[dict], memory_state: dict,
+                                        now: datetime | None = None) -> list[dict]:
+    """Defer recently completed clean investigations without permanently suppressing programs.
+
+    Only the explicit NO_REPORTABLE_FINDING disposition is cooled down. Policy
+    skips, interrupted runs, findings, and legacy records remain eligible.
+    Invalid/missing timestamps fail open so a bad state value cannot starve a target.
+    """
+    current = now or datetime.now(timezone.utc)
+    if current.tzinfo is None:
+        current = current.replace(tzinfo=timezone.utc)
+    known = (memory_state or {}).get("programs", {})
+    known = known if isinstance(known, dict) else {}
+    due = []
+    for program in programs or []:
+        if not isinstance(program, dict):
+            continue
+        handle = str(program.get("handle") or "")
+        previous = known.get(handle, {}) if isinstance(known.get(handle), dict) else {}
+        if str(previous.get("last_status") or "") == "NO_REPORTABLE_FINDING":
+            raw = str(previous.get("next_review_after") or "")
+            try:
+                next_review = datetime.fromisoformat(raw.replace("Z", "+00:00"))
+                if next_review.tzinfo is None:
+                    next_review = next_review.replace(tzinfo=timezone.utc)
+                if next_review > current:
+                    continue
+            except (TypeError, ValueError, OverflowError):
+                pass
+        due.append(program)
+    return due
+
+
 def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set[str],
                           already_queued: set[tuple[str, str]] | None = None,
                           limit: int = 40) -> list[dict]:
