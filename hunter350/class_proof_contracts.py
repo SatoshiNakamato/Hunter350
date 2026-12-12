@@ -48,14 +48,15 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
         "introspection_sent": (bool,), "security_boundary_failure": (bool,),
     },
     "ssrf": {
-        "callback_event_count": (int,), "callback_token_sha256": (str,),
-        "callback_host": (str,), "target_request_count": (int,),
+        "callback_event_count": (int,), "independent_token_matches": (int,),
+        "callback_token_sha256": (str,), "callback_host": (str,), "target_request_count": (int,),
         "researcher_callback_owned": (bool,), "local_file_read": (bool,),
         "internal_network_access": (bool,), "third_party_data_accessed": (bool,),
     },
     "ssrf_open_redirect_chain": {
-        "callback_event_count": (int,), "callback_token_sha256": (str,),
-        "redirector_scope_reference": (str,), "redirector_dependency_verified": (bool,),
+        "callback_event_count": (int,), "independent_token_matches": (int,),
+        "callback_token_sha256": (str,), "redirector_scope_reference": (str,),
+        "redirector_dependency_verified": (bool,),
         "combined_impact_reproduced": (bool,), "researcher_callback_owned": (bool,),
         "local_file_read": (bool,), "internal_network_access": (bool,),
         "third_party_data_accessed": (bool,),
@@ -281,7 +282,7 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
     if required_true or required_false:
         invalid.extend("must_be_true:" + field for field in required_true)
         invalid.extend("must_be_false:" + field for field in required_false)
-    for field in ("callback_event_count", "target_request_count", "concurrency_level", "repetitions"):
+    for field in ("callback_event_count", "independent_token_matches", "target_request_count", "concurrency_level", "repetitions"):
         if field in proof and (type(proof[field]) is not int or proof[field] < 1):
             invalid.append(field + ":must_be_positive_integer")
     for field in ("baseline_sha256", "true_case_sha256", "false_case_sha256",
@@ -299,6 +300,9 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
                                       for code in proof[field])):
             invalid.append(field + ":must_contain_two_http_statuses")
     kind_name = str(kind or "").strip().lower()
+    if kind_name in {"ssrf", "ssrf_open_redirect_chain"}:
+        if proof.get("independent_token_matches") != 2:
+            invalid.append("independent_token_matches:must_equal_two")
     if kind_name in {"authorization", "idor"}:
         for field in ("account_a_statuses", "account_b_owner_statuses"):
             statuses = proof.get(field)
