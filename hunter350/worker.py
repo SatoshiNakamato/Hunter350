@@ -176,6 +176,7 @@ def run_worker(
     heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
         heartbeat_thread.start()
+        print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
         _startup_ai_healthcheck()
         _startup_vault_healthcheck()
         _startup_browser_healthcheck()
