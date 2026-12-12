@@ -1,0 +1,96 @@
+"""Regression tests for checkpoint recovery, provider health, and AI prompt privacy."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hunter350 import ai_analysis
+from hunter350.research_memory import ResearchMemory
+
+
+class RecoveryAndHealthTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.state_path = str(Path(self.temp.name) / "ai-state.json")
+        self.env = patch.dict(os.environ, {
+            "HUNTER350_AI_STATE_PATH": self.state_path,
+            "HUNTER350_AI_PROVIDER": "auto",
+            "GEMINI_API_KEY": "test-gemini",
+            "GROQ_API_KEY": "test-groq",
+            "LEBREL_API_KEY": "test-lebrel",
+            "HUNTER350_AI_SHARE_CODE_SNIPPETS": "false",
+        }, clear=True)
+        self.env.start()
+        ai_analysis._AI_STATE_CACHE["providers"] = {}
+        ai_analysis._AI_STATE_CACHE["daily_usage"] = {}
+
+    def tearDown(self):
+        self.env.stop()
+        self.temp.cleanup()
+        ai_analysis._AI_STATE_CACHE["providers"] = {}
+        ai_analysis._AI_STATE_CACHE["daily_usage"] = {}
+
+    def test_checkpoint_journal_survives_restart_and_marks_interrupted_work(self):
+        path = str(Path(self.temp.name) / "research.json")
+        memory = ResearchMemory(path)
+        memory.record_checkpoint("program-a", "SURFACE_DISCOVERED", {
+            "endpoint_count": 4,
+            "private_body": "must not be stored",
+        })
+        restarted = ResearchMemory(path)
+        self.assertEqual(len(restarted.state["checkpoint_events"]), 1)
+        event = restarted.state["checkpoint_events"][0]
+        self.assertEqual(event["phase"], "SURFACE_DISCOVERED")
+        self.assertNotIn("private_body", event["details"])
+        pending = restarted.incomplete_checkpoints()
+        self.assertEqual([row["program"] for row in pending], ["program-a"])
+
+    def test_completed_checkpoint_is_not_reported_as_incomplete(self):
+        path = str(Path(self.temp.name) / "research.json")
+        memory = ResearchMemory(path)
+        memory.record_checkpoint("program-a", "PROGRAM_STARTED")
+        memory.record_checkpoint("program-a", "PROGRAM_COMPLETED", {"target_requests": 8})
+        self.assertEqual(memory.incomplete_checkpoints(), [])
+
+    def test_provider_health_is_read_only_and_reports_quota_without_keys(self):
+        status = ai_analysis.provider_runtime_status(now=1_800_000_000)
+        self.assertEqual(status["configured"], ["lebrel", "gemini", "groq"])
+        self.assertEqual(status["healthcheck_network_requests"], 0)
+        self.assertEqual(status["lebrel_text_budget"]["limit"], 20)
+        self.assertNotIn("api_key", json.dumps(status).lower())
+        self.assertNotIn("test-gemini", json.dumps(status))
+
+    def test_ai_inventory_withholds_source_snippets_by_default(self):
+        scan = {"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {
+                "endpoints": [{"url": "https://example.test/api", "source": "fixture"}],
+                "code_signals": [{
+                    "type": "dangerous_sink", "line": 10, "key_name": "sink",
+                    "value_sha256": "abc123", "status": "candidate",
+                    "snippet": "SECRET_INTERNAL_SOURCE_EXCERPT",
+                }],
+            },
+        }]}
+        rows = ai_analysis._endpoint_rows(scan)
+        self.assertEqual(len(rows), 1)
+        self.assertNotIn("snippet", rows[0]["static_code_signals"][0])
+        self.assertNotIn("SECRET_INTERNAL_SOURCE_EXCERPT", json.dumps(rows))
+
+    def test_source_snippet_sharing_requires_explicit_opt_in(self):
+        with patch.dict(os.environ, {"HUNTER350_AI_SHARE_CODE_SNIPPETS": "true"}):
+            scan = {"observations": [{
+                "scope_reference": "approved-program",
+                "surface_manifest": {
+                    "endpoints": [{"url": "https://example.test/api", "source": "fixture"}],
+                    "code_signals": [{"type": "sink", "snippet": "sample excerpt"}],
+                },
+            }]}
+            rows = ai_analysis._endpoint_rows(scan)
+        self.assertEqual(rows[0]["static_code_signals"][0]["snippet"], "sample excerpt")
+
+
+if __name__ == "__main__":
+    unittest.main()
