@@ -18,3 +18,5 @@ jobs:
           python-version: "3.12"
       - name: Run continuous scheduling regression tests
         run: python -m unittest discover -s tests -p "test_continuous_research.py" -v
+      - name: Run AI provider quota and failover tests
+        run: python -m unittest discover -s tests -p "test_ai_provider_failover.py" -v
