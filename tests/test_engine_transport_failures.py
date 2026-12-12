@@ -20,6 +20,16 @@ class EngineTransportFailureTests(unittest.TestCase):
         self.assertEqual(result["status"], None)
         self.assertEqual(result["error"], "URLError")
 
+    def test_cors_rate_limit_preserves_retry_after_seconds(self):
+        with patch.object(engine, "safe_https_opener") as opener_factory:
+            response = type("Response", (), {
+                "status": 429, "headers": {"Retry-After": "180"},
+                "__enter__": lambda self: self, "__exit__": lambda self, *args: False,
+            })()
+            opener_factory.return_value.open.return_value = response
+            result = engine.probe_cors("https://example.com/")
+        self.assertEqual(result["retry_after_seconds"], 180)
+
     def test_response_secrets_and_redirect_locations_are_redacted(self):
         headers = Message()
         headers["Server"] = "nginx"
