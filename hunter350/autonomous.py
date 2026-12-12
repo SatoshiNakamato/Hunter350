@@ -1009,6 +1009,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "live_validation_complete": live_validation_complete,
         "surface_inventory_complete": surface_inventory_complete,
         "browser_inventory_complete": browser_inventory_complete,
+        "adaptive_browser_complete": adaptive_browser_complete,
         "candidate_class_count": len(candidate_classes),
         "class_coverage_complete": class_coverage_complete,
         "fixture_validation_complete": fixture_validation_complete,
