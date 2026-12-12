@@ -10,6 +10,7 @@ import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request
+from urllib.parse import urlsplit
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
@@ -168,7 +169,8 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
                  wildcard_cursors: dict | None = None,
-                 wildcard_inventory: dict | None = None) -> dict:
+                 wildcard_inventory: dict | None = None,
+                 origin_rate_limits: dict | None = None) -> dict:
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
@@ -306,7 +308,27 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             seen_assets.add(key)
             unique_assets.append((asset, url))
     assets = unique_assets
-    # Hash declared scope only. Passive CT cursor and host growth are a separate
+    # Respect server Retry-After independently for each origin and scope asset.
+    # A blocked asset is left out of this pass, but remains in declared scope and
+    # becomes eligible again automatically when its persisted backoff expires.
+    active_limits = origin_rate_limits if isinstance(origin_rate_limits, dict) else {}
+    rate_limited_assets = []
+    eligible_assets = []
+    for asset, url in assets:
+        host = (urlsplit(str(url)).hostname or "").lower().rstrip(".")
+        blocked_keys = set(str(value) for value in active_limits.get(host, []))
+        if "*" in blocked_keys or str(asset.scope_reference) in blocked_keys:
+            rate_limited_assets.append({
+                "scope_reference": str(asset.scope_reference),
+                "origin": host,
+                "asset_identifier": str(asset.identifier)[:200],
+            })
+        else:
+            eligible_assets.append((asset, url))
+    assets = eligible_assets
+    # Hash declared scope plus active backoff membership so a changed set of
+    # temporarily blocked assets safely resets the numeric pagination cursor.
+    # Passive CT cursor and host growth are a separate queue frontier.
     # queue frontier and must not reset the target pagination cursor.
     scope_digest = hashlib.sha256("\\n".join(
         sorted(
@@ -317,6 +339,10 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         + sorted(
             f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
             for row in scope_inventory_gaps
+        )
+        + sorted(
+            f"RATE_LIMITED|{row.get('scope_reference', '')}|{row.get('origin', '')}"
+            for row in rate_limited_assets
         )
     ).encode("utf-8")).hexdigest()
     total_assets = len(assets)
@@ -422,7 +448,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "page_complete": processed_assets == len(page) and not rate_limited,
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
-                "coverage_complete": cycle_complete and not unresolved_wildcards and not wildcard_cursor_updates and not scope_inventory_gaps,
+                "coverage_complete": cycle_complete and not unresolved_wildcards and not wildcard_cursor_updates and not scope_inventory_gaps and not rate_limited_assets,
                 "unresolved_wildcard_assets": unresolved_wildcards,
                 "scope_inventory_gaps": scope_inventory_gaps,
                 "wildcard_scope_count": wildcard_scope_count,
@@ -438,6 +464,8 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 "wildcard_cursor_updates": wildcard_cursor_updates,
                 "wildcard_inventory_updates": wildcard_hosts_added,
                 "coverage_mode": "FAIR_PERSISTENT_PAGINATION_WITH_PASSIVE_CT_DISCOVERY",
+                "rate_limited_assets": rate_limited_assets,
+                "rate_limited_asset_count": len(rate_limited_assets),
             }}
 
 
