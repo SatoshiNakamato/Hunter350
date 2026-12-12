@@ -311,7 +311,7 @@ class ResearchMemory:
         phase_key = str(phase or "").strip()[:100]
         parsed = urlsplit(str(origin or "") if "://" in str(origin or "") else "https://" + str(origin or ""))
         host = (parsed.hostname or "").lower().rstrip(".")
-        if not handle or not phase_key or not host or parsed.username or parsed.password:
+        if not handle or not phase_key or parsed.scheme != "https" or not host or parsed.username or parsed.password:
             raise MemoryError("Valid program, phase and origin are required for an origin rate limit.")
         try:
             if parsed.port not in (None, 443):
