@@ -78,6 +78,18 @@ class GranularRateLimitTests(unittest.TestCase):
                     self.assertEqual(runtime_health.health_status()["status"], "UNHEALTHY")
 
 
+    def test_worker_starts_and_stops_heartbeat_thread(self):
+        from hunter350 import worker
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            with patch.dict(os.environ, {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \\
+                 patch.object(worker, "_startup_ai_healthcheck"), \\
+                 patch.object(worker, "_startup_vault_healthcheck"), \\
+                 patch.object(worker, "_startup_browser_healthcheck"), \\
+                 patch.object(worker, "_startup_notification_healthcheck"):
+                self.assertEqual(worker.run_worker(max_cycles=1, hunt_fn=lambda: 0), 0)
+            self.assertTrue(heartbeat.exists())
+
     def test_worker_scheduler_ignores_long_environment_override(self):
         from hunter350.worker import _interval_seconds
         with patch.dict(os.environ, {"HUNTER350_WORKER_INTERVAL_SECONDS": "60"}):
