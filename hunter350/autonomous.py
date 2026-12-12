@@ -42,7 +42,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     handle = str(selected.get("handle") or "")
     status = automation_policy_status(str(selected.get("policy") or ""))
     if status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
-        memory.record_program(selected, f"SKIPPED_{status}", 0)
         memory.record_run("PROGRAM_SKIPPED_POLICY", {
             "discovered_programs": discovered_count, "sequence_number": sequence_number,
             "selected_program": handle, "policy_status": status, "target_requests": 0,
@@ -85,7 +84,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
         ai_result = analyze_surface(research_inventory)
         if str((ai_result or {}).get("status", "")).upper() == "ANALYZED":
-            memory.complete_ai_pending(handle)
+            memory.complete_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING")
         elif str((ai_result or {}).get("status", "")).upper() in {
             "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
         }:
@@ -139,7 +138,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         }
         feedback_ai_result = analyze_surface(feedback_inventory)
         if str((feedback_ai_result or {}).get("status", "")).upper() == "ANALYZED":
-            memory.complete_ai_pending(handle)
+            memory.complete_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING")
         elif str((feedback_ai_result or {}).get("status", "")).upper() in {
             "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
         }:

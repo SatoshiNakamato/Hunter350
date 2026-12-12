@@ -109,32 +109,56 @@ class ResearchMemory:
         return True
 
     def record_ai_pending(self, handle: str, phase: str, details: dict | None = None):
-        """Persist AI-dependent work for automatic retry after provider quota recovery."""
+        """Persist each AI phase independently so success cannot erase another phase."""
         handle = str(handle or "").strip()
+        phase = str(phase or "AI_ANALYSIS_PENDING")[:80]
         if not handle:
             raise MemoryError("AI pending program handle is required.")
-        row = self.state.setdefault("ai_pending", {}).get(handle, {})
+        task_id = handle + "::" + phase
+        pending = self.state.setdefault("ai_pending", {})
+        row = pending.get(task_id, {})
+        # Migrate the original one-task-per-program entry without losing its attempt count.
+        legacy = pending.get(handle, {})
+        if not row and isinstance(legacy, dict) and legacy.get("phase") == phase:
+            row = legacy
+            pending.pop(handle, None)
         safe = {}
         for key, value in (details or {}).items():
             if isinstance(value, (str, int, float, bool)) or value is None:
                 safe[str(key)[:80]] = value if not isinstance(value, str) else value[:300]
-        self.state["ai_pending"][handle] = {
-            "phase": str(phase or "AI_ANALYSIS_PENDING")[:80],
-            "updated_at": _now(),
-            "attempts": int(row.get("attempts", 0)) + 1,
-            "details": safe,
+        pending[task_id] = {
+            "program": handle, "phase": phase, "updated_at": _now(),
+            "attempts": int(row.get("attempts", 0)) + 1, "details": safe,
         }
         self.save()
 
-    def complete_ai_pending(self, handle: str):
-        """Clear a deferred AI task only after an AI analysis succeeds."""
+    def complete_ai_pending(self, handle: str, phase: str | None = None):
+        """Clear only the successfully completed AI phase; preserve other queued phases."""
+        handle = str(handle or "").strip()
         pending = self.state.setdefault("ai_pending", {})
-        if str(handle or "") in pending:
-            pending.pop(str(handle), None)
+        if not handle:
+            return
+        if phase is None:
+            keys = [key for key, row in pending.items()
+                    if key == handle or (isinstance(row, dict) and row.get("program") == handle)]
+        else:
+            phase = str(phase)[:80]
+            keys = [key for key, row in pending.items()
+                    if (key == handle and isinstance(row, dict) and row.get("phase") == phase)
+                    or key == handle + "::" + phase]
+        for key in keys:
+            pending.pop(key, None)
+        if keys:
             self.save()
 
     def pending_ai_tasks(self) -> list[dict]:
-        return [{"program": handle, **dict(row)} for handle, row in self.state.setdefault("ai_pending", {}).items()]
+        tasks = []
+        for task_id, row in self.state.setdefault("ai_pending", {}).items():
+            if not isinstance(row, dict):
+                continue
+            program = str(row.get("program") or task_id.split("::", 1)[0])
+            tasks.append({"task_id": task_id, "program": program, **dict(row)})
+        return tasks
 
     def record_failure(self, program: dict, error_type: str, *, base_delay_minutes: int = 5,
                        max_delay_minutes: int = 360) -> dict:
