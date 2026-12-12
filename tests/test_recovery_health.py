@@ -91,6 +91,55 @@ class RecoveryAndHealthTests(unittest.TestCase):
             rows = ai_analysis._endpoint_rows(scan)
         self.assertEqual(rows[0]["static_code_signals"][0]["snippet"], "sample excerpt")
 
+    def test_browser_runtime_healthcheck_can_be_disabled_without_launch(self):
+        from hunter350.browser import browser_runtime_healthcheck
+        with patch.dict(os.environ, {"HUNTER350_BROWSER_ENABLED": "false"}):
+            result = browser_runtime_healthcheck()
+        self.assertEqual(result["status"], "DISABLED")
+        self.assertTrue(result["sandbox_requested"])
+
+    def test_browser_runtime_healthcheck_requests_chromium_sandbox(self):
+        import sys
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+        from hunter350.browser import browser_runtime_healthcheck
+
+        browser = MagicMock()
+        browser.version = "test-chromium"
+        chromium = MagicMock()
+        chromium.launch.return_value = browser
+        manager = MagicMock()
+        manager.__enter__.return_value.chromium = chromium
+        manager.__exit__.return_value = False
+        fake_playwright = SimpleNamespace(sync_playwright=lambda: manager)
+        with patch.dict(sys.modules, {
+            "playwright": SimpleNamespace(sync_api=fake_playwright),
+            "playwright.sync_api": fake_playwright,
+        }), patch.dict(os.environ, {"HUNTER350_BROWSER_ENABLED": "true"}):
+            result = browser_runtime_healthcheck()
+        self.assertEqual(result["status"], "READY")
+        self.assertEqual(result["version"], "test-chromium")
+        self.assertTrue(chromium.launch.call_args.kwargs["chromium_sandbox"])
+        browser.close.assert_called_once()
+
+    def test_startup_email_healthcheck_reports_config_without_sending(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+        from hunter350.worker import _startup_notification_healthcheck
+        env = {
+            "SMTP_HOST": "smtp.example.test",
+            "SMTP_USER": "researcher@example.test",
+            "SMTP_APP_PASSWORD": "test-only-secret",
+            "SMTP_PORT": "587",
+            "ALERT_TO": "alerts@example.test",
+        }
+        output = StringIO()
+        with patch.dict(os.environ, env, clear=True), redirect_stdout(output):
+            _startup_notification_healthcheck()
+        self.assertIn("configured=True", output.getvalue())
+        self.assertIn("delivery=NOT_TESTED", output.getvalue())
+        self.assertNotIn("test-only-secret", output.getvalue())
+
 
 if __name__ == "__main__":
     unittest.main()
