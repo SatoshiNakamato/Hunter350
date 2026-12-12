@@ -1,0 +1,76 @@
+"""Program-scoped researcher test-account readiness and safe provisioning policy.
+
+Credentials are deployment secrets only. This module never stores or logs values.
+Generic signup automation is intentionally not attempted: applications require
+site-specific adapters and may require human verification or prohibit duplicates.
+"""
+from __future__ import annotations
+import os
+import re
+from urllib.parse import urlsplit
+
+AUTH_CLASSES = {"authorization", "authentication", "api_exposure", "idor",
+                "privilege_escalation", "oauth", "websocket", "csrf"}
+
+def credential_env_names(program_handle: str) -> dict[str, str]:
+    handle = re.sub(r"[^A-Z0-9]+", "_", str(program_handle or "").upper()).strip("_")[:48].strip("_")
+    if not handle:
+        raise ValueError("A program handle is required.")
+    prefix = "H350_ACCT_" + handle
+    return {"account_a": prefix + "_A_TOKEN", "account_b": prefix + "_B_TOKEN",
+            "owner": prefix + "_OWNER_TOKEN"}
+
+def account_credentials_status(program_handle: str) -> dict:
+    names = credential_env_names(program_handle)
+    a, b, owner = (os.getenv(names[key], "").strip() for key in ("account_a", "account_b", "owner"))
+    return {"program_scoped_two_account_ready": bool(a and b and a != b),
+            "program_scoped_one_account_ready": bool(owner),
+            "distinct_accounts": bool(a and b and a != b),
+            "configured_secret_names": [names[key] for key, value in
+                (("account_a", a), ("account_b", b), ("owner", owner)) if value],
+            "required_secret_names": names}
+
+def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
+    names = credential_env_names(program_handle)
+    a, b = os.getenv(names["account_a"], "").strip(), os.getenv(names["account_b"], "").strip()
+    if not a or not b or a == b:
+        return "", ""
+    return a, b
+
+def signup_permission_status(program_policy: str, asset_instruction: str = "") -> str:
+    """Only explicit permission for signup AND multiple accounts enables provisioning."""
+    text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
+    text = re.sub(r"\s+", " ", text)
+    prohibited = (
+        r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden)",
+        r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
+        r"one account per (?:person|researcher|user)",
+    )
+    if any(re.search(p, text) for p in prohibited):
+        return "ACCOUNT_CREATION_PROHIBITED"
+    signup = re.search(r"(?:account )?(?:registration|sign.?up) (?:is )?(?:permitted|allowed)", text)
+    multiple = re.search(r"(?:multiple|two|2) (?:test )?accounts? (?:are )?(?:permitted|allowed)", text)
+    if signup and multiple:
+        return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+    return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
+
+def account_request_summary(program: dict, tasks: list[dict]) -> dict:
+    handle = str(program.get("handle") or "").strip()
+    if not handle:
+        return {"needed": False, "reason": "PROGRAM_HANDLE_MISSING"}
+    relevant = [row for row in (tasks or []) if isinstance(row, dict)
+                and str(row.get("class") or "").lower() in AUTH_CLASSES]
+    if not relevant:
+        return {"needed": False, "reason": "NO_AUTHORIZATION_TASKS"}
+    origins = sorted({urlsplit(str(row.get("endpoint") or "")).netloc.lower()
+                      for row in relevant if urlsplit(str(row.get("endpoint") or "")).scheme == "https"
+                      and urlsplit(str(row.get("endpoint") or "")).netloc})[:10]
+    status = account_credentials_status(handle)
+    if status["program_scoped_two_account_ready"] or status["program_scoped_one_account_ready"]:
+        return {"needed": False, "reason": "PROGRAM_CREDENTIALS_CONFIGURED",
+                "credentials": status, "origins": origins}
+    return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
+            "origins": origins, "classes": sorted({str(row.get("class")) for row in relevant})[:20],
+            "signup_permission": signup_permission_status(str(program.get("policy") or "")),
+            "secret_names": status["required_secret_names"], "credentials": status,
+            "reason": "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED"}
