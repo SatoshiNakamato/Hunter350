@@ -484,8 +484,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 combined_live_results.extend(adaptive_validation.get("results", []))
         # Advance a surface source cursor only after every validation pass for
         # its current endpoint page has completed. This keeps route pages resumable.
-        all_live_phases_complete = all(
-            result.get("coverage_complete") is True
+        all_live_phase_pages_traversed = all(
+            (
+                result.get("cycle_complete") is True
+                or (
+                    result.get("coverage_complete") is True
+                    and int(result.get("candidate_endpoints", 0) or 0) == 0
+                )
+            )
             for result in (followup_validation, live_validation, adaptive_validation)
             if isinstance(result, dict)
         )
@@ -498,7 +504,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 continue
             next_cursor = observation.get("surface_cursor_next") or {}
             start_cursor = observation.get("surface_cursor_start") or {}
-            if all_live_phases_complete:
+            if all_live_phase_pages_traversed:
                 memory.set_surface_cursor(
                     handle, asset_key, digest, next_cursor,
                     complete=observation.get("surface_complete") is True,
