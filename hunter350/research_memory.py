@@ -688,6 +688,74 @@ class ResearchMemory:
             ),
         )
 
+    def record_component_proofs(self, handle: str, results: list[dict]) -> dict:
+        """Retain only minimal hashes for independent production component proofs."""
+        program = str(handle or "").strip()[:120]
+        if not program:
+            raise MemoryError("Program handle is required for component proofs.")
+        root = self.state.setdefault("component_proofs", {}).setdefault(program, {})
+        recorded = 0
+        for result in results or []:
+            if (not isinstance(result, dict)
+                    or str(result.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED"
+                    or result.get("fixture_only") is True
+                    or str(result.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
+                continue
+            package = result.get("evidence_package")
+            if not isinstance(package, dict):
+                continue
+            target = str(result.get("target_url") or package.get("target") or result.get("url") or "")
+            parsed = urlsplit(target)
+            scope_ref = str(package.get("scope_reference") or result.get("scope_reference") or "").strip()
+            kind = str(package.get("validator") or result.get("class") or "").strip().lower()[:80]
+            artifact = str(package.get("evidence_artifact_sha256") or package.get("evidence_artifact") or "")
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+                    or parsed.port not in (None, 443) or not scope_ref or not kind or not artifact):
+                continue
+            safe_target = parsed._replace(query="", fragment="").geturl()[:1000]
+            artifact_digest = (
+                artifact.removeprefix("sha256:").lower()
+                if len(artifact.removeprefix("sha256:")) == 64
+                and all(char in "0123456789abcdef" for char in artifact.removeprefix("sha256:").lower())
+                else hashlib.sha256(artifact.encode("utf-8")).hexdigest()
+            )
+            key = hashlib.sha256(
+                "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
+            ).hexdigest()
+            root[key] = {
+                "program": program, "target_url": safe_target,
+                "scope_reference": scope_ref, "class": kind,
+                "proof_status": "EVIDENCE_CAPTURED",
+                "proof_origin": str(result.get("proof_origin") or "LIVE_VALIDATOR")[:80],
+                "fixture_only": False,
+                "evidence_package": {
+                    "target": safe_target, "validator": kind,
+                    "scope_reference": scope_ref,
+                    "evidence_artifact_sha256": artifact_digest,
+                },
+                "updated_at": _now(),
+            }
+            recorded += 1
+        if recorded:
+            self.save()
+        return {"recorded": recorded, "component_proofs": len(root)}
+
+    def component_proofs_for(self, handle: str) -> list[dict]:
+        """Return sanitized proof metadata for cross-page chain-edge correlation."""
+        root = self.state.setdefault("component_proofs", {}).get(str(handle or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return sorted(
+            (dict(row) for row in root.values() if isinstance(row, dict)
+             and row.get("proof_status") == "EVIDENCE_CAPTURED"
+             and row.get("fixture_only") is False),
+            key=lambda row: (
+                str(row.get("target_url") or ""),
+                str(row.get("class") or ""),
+                str(row.get("scope_reference") or ""),
+            ),
+        )
+
     def record_contextual_dependencies(self, handle: str, nodes: list[dict]) -> dict:
         """Persist passive-only dependency metadata; never promote it to an active asset."""
         program = str(handle or "").strip()[:120]
