@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import tempfile
 from datetime import datetime, timezone
 from pathlib import Path
@@ -27,6 +28,29 @@ class AccountVault:
         self.path = Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
+    def health_status(self) -> dict:
+        """Check key, persistent mount, permissions and existing ciphertext without writing."""
+        data_root = Path("/data")
+        requires_mount = self.path == data_root or data_root in self.path.parents
+        mount_active = data_root.is_mount() if requires_mount else None
+        parent_exists = self.path.parent.exists()
+        writable = parent_exists and os.access(self.path.parent, os.W_OK)
+        file_exists = self.path.is_file()
+        base = {
+            "path": str(self.path), "key_valid": True,
+            "requires_data_mount": requires_mount, "data_mount_active": mount_active,
+            "parent_exists": parent_exists, "writable": writable,
+            "vault_file_exists": file_exists,
+        }
+        if requires_mount and not mount_active:
+            return {**base, "decryptable": None, "file_mode": None, "status": "PERSISTENT_VOLUME_NOT_MOUNTED"}
+        if not parent_exists or not writable:
+            return {**base, "decryptable": None, "file_mode": None, "status": "VAULT_PATH_NOT_WRITABLE"}
+        # _read decrypts and validates existing ciphertext; a missing file is not created.
+        self._read()
+        mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
+        return {**base, "decryptable": True if file_exists else None, "file_mode": mode,
+                "status": "READY" if file_exists else "READY_FOR_FIRST_IMPORT"}
     def _read(self) -> dict:
         if not self.path.exists():
             return {"version": 1, "programs": {}}
