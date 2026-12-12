@@ -60,6 +60,16 @@ class WildcardMemoryTests(unittest.TestCase):
                 deadline,
             )
 
+    def test_inventory_preserves_existing_queue_order_when_new_hosts_arrive(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.merge_wildcard_inventory("program-a", "scope-ref",
+                                            ["z.example.com", "a.example.com"])
+            memory.merge_wildcard_inventory("program-a", "scope-ref",
+                                            ["b.example.com", "z.example.com"])
+            self.assertEqual(memory.wildcard_inventory_for("program-a")["scope-ref"],
+                             ["z.example.com", "a.example.com", "b.example.com"])
+
     def test_invalid_legacy_wildcard_state_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
