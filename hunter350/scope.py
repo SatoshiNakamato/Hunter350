@@ -1,7 +1,7 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
 from dataclasses import dataclass
-from urllib.parse import urlparse
+from urllib.parse import unquote, urlparse
 
 class ScopeError(ValueError):
     pass
@@ -64,6 +64,21 @@ def target_url(asset: ScopedAsset) -> str:
         return "https://" + _host(asset.identifier) + "/"
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
 
+def _safe_scope_path(path: str) -> str | None:
+    """Decode path separators before scope comparison and reject traversal forms."""
+    decoded = str(path or "/")
+    for _ in range(4):
+        next_value = unquote(decoded)
+        if next_value == decoded:
+            break
+        decoded = next_value
+    if "\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")):
+        return None
+    if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+        return None
+    return decoded
+
+
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
         parsed = urlparse(url)
@@ -81,8 +96,12 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
             return False
         if asset.asset_type == "DOMAIN":
             return True
-        base_path = base.path or "/"
-        return parsed.path == base_path or parsed.path.startswith(base_path.rstrip("/") + "/")
+        candidate_path = _safe_scope_path(parsed.path)
+        base_path = _safe_scope_path(base.path or "/")
+        if candidate_path is None or base_path is None:
+            return False
+        return (candidate_path == base_path
+                or candidate_path.startswith(base_path.rstrip("/") + "/")
     except (ScopeError, ValueError):
         return False
 
