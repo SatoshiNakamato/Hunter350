@@ -64,6 +64,20 @@ def rank_due_programs(programs: list[dict], memory_state: dict) -> list[dict]:
     return sorted((row for row in programs if isinstance(row, dict)), key=key)
 
 
+def rotate_due_programs(programs: list[dict], last_handle: str) -> list[dict]:
+    """Start immediately after the last attempted handle, including policy-skipped programs."""
+    rows = [row for row in programs if isinstance(row, dict)]
+    handle = str(last_handle or "").strip().casefold()
+    if not rows or not handle:
+        return rows
+    previous = next((index for index, row in enumerate(rows)
+                     if str(row.get("handle") or "").strip().casefold() == handle), None)
+    if previous is None:
+        return rows
+    start = (previous + 1) % len(rows)
+    return rows[start:] + rows[:start]
+
+
 def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set[str],
                           already_queued: set[tuple[str, str]] | None = None,
                           limit: int = 40) -> list[dict]:
