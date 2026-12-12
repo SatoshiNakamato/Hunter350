@@ -117,12 +117,26 @@ def _startup_browser_healthcheck() -> None:
 
 
 def _startup_notification_healthcheck() -> None:
-    """Verify SMTP auth at startup without sending an unsolicited message."""
+    """Report SMTP configuration and optionally verify transport/auth without sending."""
     required = ("SMTP_HOST", "SMTP_USER", "SMTP_APP_PASSWORD")
     missing = [name for name in required if not os.getenv(name, "").strip()]
-    if missing:
-        print("Email configuration: NOT_READY; missing=" + ",".join(missing) +
+    try:
+        port = int(os.getenv("SMTP_PORT", "587"))
+        valid_port = 1 <= port <= 65535
+    except (TypeError, ValueError):
+        valid_port = False
+    recipient_ready = bool(os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com").strip())
+    configured = not missing and valid_port and recipient_ready
+    if not configured:
+        print("Email configuration: configured=False; missing=" +
+              (",".join(missing) if missing else "none") +
+              "; port_valid=" + str(valid_port) +
+              "; recipient_configured=" + str(recipient_ready) +
               "; delivery=NOT_TESTED.", flush=True)
+        return
+    if os.getenv("HUNTER350_SMTP_PROBE", "false").strip().lower() != "true":
+        print("Email configuration: configured=True; transport_probe=DISABLED; "
+              "delivery=NOT_TESTED (no startup email sent).", flush=True)
         return
     try:
         result = smtp_healthcheck()
@@ -131,8 +145,6 @@ def _startup_notification_healthcheck() -> None:
     except Exception as exc:
         print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
               "; message_sent=false.", flush=True)
-
-
 
 
 def run_worker(
