@@ -2,7 +2,7 @@
 import socket
 import unittest
 from urllib.error import URLError
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from hunter350.safe_http import (\n    _PinnedHTTPSConnection, resolve_public_https_target, safe_https_opener,\n)
 
@@ -51,7 +51,7 @@ class SafeHttpTests(unittest.TestCase):
         self.assertEqual(proxy.proxies, {})
 
     def test_connection_uses_the_pinned_ip_without_resolving_hostname_again(self):
-        context = unittest.mock.Mock()
+        context = Mock()
         connection = _PinnedHTTPSConnection(
             "target.example", pinned_ip="93.184.216.34",
             timeout=4, context=context,
