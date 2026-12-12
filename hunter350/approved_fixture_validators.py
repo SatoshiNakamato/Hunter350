@@ -296,9 +296,11 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     handle = str(program.get("handle") or "")
     scheduled = [{"class": kind, "program": handle}
                  for kind in sorted(readiness["ready_classes"])]
-    inventory_digest = hashlib.sha256(json.dumps(
-        [row["class"] for row in scheduled], separators=(",", ":")
-    ).encode()).hexdigest()
+    fixture_config = _fixture_map()
+    inventory_digest = hashlib.sha256(json.dumps({
+        "classes": [row["class"] for row in scheduled],
+        "service_url": str(fixture_config.get("service_url") or ""),
+    }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
