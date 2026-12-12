@@ -143,6 +143,8 @@ class SSRFChainPaginationTests(unittest.TestCase):
         patches = [
             patch("hunter350.autonomous_validation.automation_policy_status",
                   return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation.asset_automation_policy_status",
+                  return_value="AUTOMATION_ALLOWED"),
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
             patch("hunter350.autonomous_validation._safe_endpoints",
