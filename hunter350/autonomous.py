@@ -14,6 +14,7 @@ from .autonomous_validation import run_autonomous_live_checks
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
+from .chain_edge_evidence import assess_chain_edges
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .adaptive_research import sanitize_validation_feedback
 from .evidence_pipeline import process_live_evidence_results
@@ -133,7 +134,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         })
         validation_queue = build_validation_queue(selected, research_inventory, ai_result)
         tasks = prioritize_tasks((validation_queue or {}).get("tasks", []), prior_leads,
-                                 class_stats=memory.class_research_stats(handle))
+                                 class_stats=memory.class_research_stats(handle),
+                                 contextual_stats=memory.contextual_research_stats(handle))
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": []}
         if followup_inventory.get("observations"):
@@ -169,6 +171,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             + browser_evidence_rows
         )
         memory.record_validation_outcomes(handle, combined_live_results)
+        contextual_learning = memory.record_contextual_outcomes(handle, combined_live_results)
         # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
         # AI provider. It may revise hypotheses and remediation, never authorize probes.
         feedback_inventory = {
@@ -194,7 +197,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         })
         feedback_queue = build_validation_queue(selected, research_inventory, feedback_ai_result)
         feedback_tasks = prioritize_tasks((feedback_queue or {}).get("tasks", []), prior_leads,
-                                          class_stats=memory.class_research_stats(handle))
+                                          class_stats=memory.class_research_stats(handle),
+                                          contextual_stats=memory.contextual_research_stats(handle))
         known_endpoints = {
             str(endpoint.get("url") or "")
             for observation in research_inventory.get("observations", [])
@@ -444,6 +448,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         max_endpoints=_bounded_int("HUNTER350_MAX_CHAIN_ENDPOINTS", 4, 1, 8),
         delay=delay,
     )
+    chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results)
     evidence_summary = summarize_evidence_states(combined_live_results)
     memory.record_program(selected, f"SEQUENTIALLY_SELECTED_{final_status}",
                            len(scan_result.get("scanned", [])))
@@ -479,6 +484,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
         "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
         "chain_execution_status": chain_execution.get("status"),
+        "chain_edge_assessment": chain_edge_assessment,
+        "contextual_learning": contextual_learning if "contextual_learning" in locals() else {"recorded": 0},
         "chain_components_revalidated": chain_execution.get("components_revalidated", 0),
         "chain_component_results": chain_execution.get("results", [])[:30],
         "chain_execution_note": chain_execution.get("note"),
@@ -509,7 +516,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "live_validation_limitations": live_validation.get("limitations", {}),
         "retained_leads": len(memory.open_leads(handle)),
         "new_leads_retained_this_cycle": retained_lead_count,
-        "chain_test_execution": "Low, medium, high, critical, and unrated leads are retained for cross-endpoint chain investigation; plans remain hypotheses until the dependency and combined impact are reproduced.",
+        "chain_test_execution": "Components are revalidated; dependency edges are assessed only from explicit artifact-backed proof. No AI-generated chain claim is promoted.",
+        "chain_edge_status": chain_edge_assessment.get("status"),
         "hackerone_submissions": 0,
     })
     print(
