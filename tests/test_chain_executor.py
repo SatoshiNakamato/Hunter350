@@ -1,11 +1,11 @@
-"""Regression tests for bounded chain component revalidation."""
+"""Regression tests for complete in-scope chain component revalidation."""
 import unittest
 
 from hunter350.chain_executor import execute_chain_revalidation
 
 
 class ChainExecutorTests(unittest.TestCase):
-    def test_revalidation_covers_up_to_twelve_valid_components(self):
+    def test_revalidation_covers_every_valid_component_without_arbitrary_cap(self):
         components = [
             {
                 "endpoint": f"https://api-{index}.example.test/v1/resource",
@@ -26,14 +26,13 @@ class ChainExecutorTests(unittest.TestCase):
             {"handle": "sample-program"},
             [{"program": "sample-program", "components": components}],
             validator,
-            max_endpoints=99,
             delay=2.0,
         )
 
         self.assertEqual(result["status"], "COMPONENTS_REVALIDATED")
         self.assertEqual(result["candidate_components"], 15)
-        self.assertEqual(result["components_revalidated"], 12)
-        self.assertEqual(len(calls), 12)
+        self.assertEqual(result["components_revalidated"], 15)
+        self.assertEqual(len(calls), 15)
         self.assertEqual(len(set(calls)), 12)
 
     def test_invalid_or_cross_program_components_are_not_dispatched(self):
@@ -54,7 +53,7 @@ class ChainExecutorTests(unittest.TestCase):
             ]},
         ]
         result = execute_chain_revalidation(
-            {"handle": "sample-program"}, plans, validator, max_endpoints=12,
+            {"handle": "sample-program"}, plans, validator,
         )
         self.assertEqual(result["status"], "NO_CHAIN_COMPONENTS")
         self.assertEqual(result["candidate_components"], 0)
