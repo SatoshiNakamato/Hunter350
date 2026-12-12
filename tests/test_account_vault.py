@@ -83,6 +83,31 @@ class AccountVaultTests(unittest.TestCase):
         self.assertTrue(request["credentials_ready"])
         self.assertEqual(request["reason"], "RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED")
 
+    def test_manual_runtime_pair_is_imported_once_and_removed_from_environment(self):
+        with tempfile.TemporaryDirectory() as directory:
+            key = Fernet.generate_key().decode()
+            path = str(Path(directory) / "vault.bin")
+            names = account_access.credential_env_names("sample-program")
+            env = {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": path,
+                names["account_a"]: "manual-token-a",
+                names["account_b"]: "manual-token-b",
+            }
+            with patch.dict(os.environ, env, clear=False):
+                self.assertEqual(account_access.load_program_bearer_tokens("sample-program"),
+                                 ("manual-token-a", "manual-token-b"))
+                self.assertNotIn(names["account_a"], os.environ)
+                self.assertNotIn(names["account_b"], os.environ)
+                encrypted = Path(path).read_bytes()
+                self.assertNotIn(b"manual-token-a", encrypted)
+                self.assertNotIn(b"manual-token-b", encrypted)
+                self.assertEqual(account_access.load_program_bearer_tokens("sample-program"),
+                                 ("manual-token-a", "manual-token-b"))
+            vault = AccountVault(path=path, key=key)
+            self.assertEqual(vault.get("sample-program", "A")["source"], "RESEARCHER_MANUAL_IMPORT")
+            self.assertEqual(vault.get("sample-program", "B")["source"], "RESEARCHER_MANUAL_IMPORT")
+
     def test_pending_or_single_account_never_returns_two_tokens(self):
         with tempfile.TemporaryDirectory() as directory:
             vault = AccountVault(path=str(Path(directory) / "vault.bin"),

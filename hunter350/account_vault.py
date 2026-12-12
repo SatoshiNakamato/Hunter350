@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+from datetime import datetime, timezone
 from pathlib import Path
 
 
@@ -73,6 +74,23 @@ class AccountVault:
         program = value["programs"].setdefault(str(program_handle), {})
         program[account_label] = dict(row)
         self._write(value)
+
+    def import_manual_pair(self, program_handle: str, token_a: str, token_b: str) -> bool:
+        """Atomically import two researcher-supplied bearer tokens once; never overwrite existing state."""
+        if (not isinstance(token_a, str) or not isinstance(token_b, str)
+                or not token_a.strip() or not token_b.strip() or token_a.strip() == token_b.strip()):
+            raise AccountVaultError("Two non-empty, distinct account tokens are required.")
+        value = self._read()
+        program = value["programs"].setdefault(str(program_handle), {})
+        if program.get("A") or program.get("B"):
+            return False
+        imported_at = datetime.now(timezone.utc).isoformat()
+        program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
+                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+        program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
+                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+        self._write(value)
+        return True
 
     def tokens(self, program_handle: str) -> tuple[str, str]:
         a, b = self.get(program_handle, "A"), self.get(program_handle, "B")

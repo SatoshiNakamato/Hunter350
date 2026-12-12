@@ -79,10 +79,12 @@ def send_account_setup_request(request: dict) -> None:
         lines.append("Two distinct target-application account credentials are already available in the encrypted account vault.")
     else:
         lines.extend([
-            "Add these as secrets to the existing Northflank WORKER service (not GitHub repository variables):",
-            f"  Account A Bearer token: {names.get('account_a', '')}",
-            f"  Account B Bearer token: {names.get('account_b', '')}",
-            f"  Optional owner-only Bearer token: {names.get('owner', '')}",
+            "One-time secure import: add the two program-scoped Bearer tokens as secrets to the existing Northflank WORKER service (not GitHub variables):",
+            f"  Account A bootstrap token: {names.get('account_a', '')}",
+            f"  Account B bootstrap token: {names.get('account_b', '')}",
+            "With HUNTER350_ACCOUNT_VAULT_KEY configured, Hunter350 imports a complete distinct A/B pair into the encrypted persistent vault on its next research cycle and removes the values from its process environment.",
+            "After the email/log confirms encrypted-vault readiness, remove the two bootstrap token variables from Northflank; the persistent /data vault is then the credential source.",
+            f"  Optional owner-only token (not part of the two-account vault import): {names.get('owner', '')}",
         ])
     lines.extend([
         f"  Researcher-owned synthetic resource ID: {names.get('resource_id', '')}",
@@ -93,7 +95,7 @@ def send_account_setup_request(request: dict) -> None:
         "The registration adapter supports only explicitly configured REST JSON signup endpoints that return an access token. Browser forms, OAuth discovery, and OpenAPI discovery do not submit registrations.",
         "CAPTCHA, MFA, email/phone verification, rate limits and program restrictions are never bypassed. Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
         "",
-        "Never email credentials or put them in GitHub source, research.json, logs or report content. Credentials are read only from runtime secrets or the encrypted vault.",
+        "Never email credentials or put them in GitHub source, research.json, logs or report content. Runtime token variables are bootstrap inputs only; when the vault key is configured, the worker imports the complete pair into the encrypted persistent vault. Remove bootstrap variables after confirming import.",
         "These are accounts on the target application, NOT additional HackerOne accounts.",
     ])
 

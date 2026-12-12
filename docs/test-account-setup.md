@@ -9,7 +9,7 @@ program's target application, not to HackerOne.
   request for missing researcher-owned test credentials.
 - It records only program handle, target origin, class names and secret *names*
   in `research.json`. It never writes credential values there.
-- Credentials are read from the Northflank worker's runtime environment.
+- Manual A/B Bearer-token pairs can be bootstrapped through Northflank runtime secrets and are imported once into the encrypted persistent vault when the vault key is configured.
 - The current authorization adapter accepts API Bearer tokens and uses them
   only with a program-scoped researcher-owned synthetic resource/template flow.
   It does not treat a password or browser cookie as a Bearer token.
@@ -27,7 +27,15 @@ the existing Hunter350 WORKER service:
 - Optional: `H350_ACCT_EXAMPLE_PROGRAM_OWNER_TOKEN`
 
 Use two different accounts that you own or are explicitly authorized to use.
-Set the account values to API Bearer tokens issued by the target application.
+Set the account values temporarily to API Bearer tokens issued by the target application.
+With `HUNTER350_ACCOUNT_VAULT_KEY` configured and persistent `/data` mounted,
+the next worker research cycle atomically imports the complete distinct pair into
+`/data/account_vault.bin` and removes the token values from that process's
+environment. The worker then reads the encrypted vault. Once the email/log
+confirms vault readiness, remove the two bootstrap token variables from
+Northflank; do not leave duplicate long-lived copies there. If the vault key is
+missing/invalid, the pair is partial, or the vault already contains partial
+account state, import fails closed. Never send tokens by email or chat.
 Create a private synthetic object using Account B (or the owner account), store
 a unique harmless marker in it, and set the resource ID and exact API template.
 The two-account template must contain `{{resource_id_b}}`; the owner-only
@@ -35,7 +43,9 @@ template must contain `{{resource_id}}`. The endpoint must match a currently
 discovered OpenAPI path and be in current eligible scope.
 
 Do not put values in GitHub source, GitHub repository variables, email, logs,
-or `/data/research.json`. Restart/redeploy the worker after changing secrets.
+or `/data/research.json`. Restart/redeploy the worker after adding bootstrap secrets. Keep the Fernet
+vault key stable across deployments and never delete the persistent `/data`
+volume; losing the key or volume makes the stored credentials unrecoverable.
 
 These program-specific variables are separate from the existing global
 `H350_ACCOUNT_A_TOKEN`, `H350_ACCOUNT_B_TOKEN`, and `H350_OWNER_TOKEN`
