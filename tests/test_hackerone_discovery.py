@@ -30,7 +30,7 @@ class HackerOneDiscoveryTests(unittest.TestCase):
         ]
         self.assertEqual(len(rows), 4)
         eligible = {row["handle"] for row in rows if row["research_eligible"]}
-        self.assertEqual(eligible, {"open-bounty", "private"})
+        self.assertEqual(eligible, {"open-bounty", "no-bounty", "private"})
 
     def test_discovery_follows_more_than_ten_pages(self):
         def page_payload(url):
