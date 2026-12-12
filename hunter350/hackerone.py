@@ -172,13 +172,15 @@ def format_digest(programs: list[dict]) -> str:
     return "\n".join(lines)
 
 
-def fetch_structured_scopes(handle: str, max_pages: int = 10) -> list[dict]:
-    """Fetch current program asset scope. Never infer scope from the open_scope flag."""
+def fetch_structured_scopes(handle: str, max_pages: int | None = None) -> list[dict]:
+    """Fetch every current program scope page; never infer scope from open_scope."""
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", handle):
         raise HackerOneError("Invalid HackerOne program handle.")
-    max_pages = max(1, min(int(max_pages), 10))
+    if max_pages is not None:
+        max_pages = max(1, int(max_pages))
     assets = []
-    for page in range(1, max_pages + 1):
+    page = 1
+    while max_pages is None or page <= max_pages:
         query = urlencode({"page[number]": page, "page[size]": 100})
         payload = _get_json(f"https://api.hackerone.com/v1/hackers/programs/{handle}/structured_scopes?{query}")
         rows = payload.get("data", [])
@@ -188,5 +190,6 @@ def fetch_structured_scopes(handle: str, max_pages: int = 10) -> list[dict]:
         links = payload.get("links") or {}
         if not rows or (not links.get("next") and len(rows) < 100):
             break
+        page += 1
         time.sleep(1.25)
     return assets
