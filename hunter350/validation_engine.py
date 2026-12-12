@@ -89,6 +89,10 @@ def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
                 known[(url, scope_ref)] = {
                     "scope_reference": scope_ref,
                     "source": str(endpoint.get("source") or "recon"),
+                    "declared_methods": (
+                        [str(value).upper() for value in endpoint.get("declared_methods", [])]
+                        if isinstance(endpoint.get("declared_methods"), list) else ["GET"]
+                    ),
                     "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints", []), list) else [],
                     "query_parameter_names": (
                         [str(value).strip()[:80] for value in endpoint.get("query_parameter_names", [])
@@ -136,6 +140,7 @@ def build_validation_queue(program: dict, scan_result: dict,
             "endpoint": endpoint,
             "scope_reference": scope_ref,
             "source": row["source"],
+            "declared_methods": list(row["declared_methods"]),
             "class": kind,
             "parameter": str(recommendation.get("parameter") or "")[:80],
             "query_parameter_names": row["query_parameter_names"],
@@ -174,6 +179,7 @@ def build_validation_queue(program: dict, scan_result: dict,
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
                 "source": row["source"],
+                "declared_methods": list(row["declared_methods"]),
                 "class": kind,
                 "query_parameter_names": row["query_parameter_names"],
                 "severity": "unrated",
