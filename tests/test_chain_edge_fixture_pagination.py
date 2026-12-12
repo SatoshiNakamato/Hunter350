@@ -2,10 +2,33 @@
 import unittest
 from unittest.mock import patch
 
-from hunter350.chain_fixture_adapter import run_approved_chain_edge_fixtures
+from hunter350.chain_fixture_adapter import (
+    _component_proofs, _proof_artifact_digest, run_approved_chain_edge_fixtures,
+)
 
 
 class ChainEdgeFixturePaginationTests(unittest.TestCase):
+
+    def test_persisted_hash_only_component_proofs_join_to_chain_components(self):
+        digest = "a" * 64
+        rows = [{
+            "target_url": "https://example.com/api/users",
+            "class": "authorization",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "fixture_only": False,
+            "evidence_package": {
+                "target": "https://example.com/api/users",
+                "validator": "owned_synthetic_authorization",
+                "scope_reference": "scope-a",
+                "evidence_artifact_sha256": digest,
+            },
+        }]
+        proofs = _component_proofs(rows)
+        package = proofs[("https://example.com/api/users", "authorization", "scope-a")]
+        self.assertEqual(_proof_artifact_digest(package), digest)
+        self.assertNotIn("evidence_artifact", package)
+
     def test_all_candidate_edges_resume_across_fixture_pages(self):
         program = {"handle": "sample-program", "policy": "allowed"}
         components = [{
