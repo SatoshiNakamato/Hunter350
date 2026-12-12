@@ -170,7 +170,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
-    assets, skipped, context_assets, unresolved_wildcards = [], [], [], []
+    assets, wildcard_target_assets, skipped, context_assets, unresolved_wildcards = [], [], [], [], []
     scope_inventory_gaps = []
     wildcard_scope_count = 0
     wildcard_cursors = wildcard_cursors if isinstance(wildcard_cursors, dict) else {}
@@ -239,17 +239,19 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 ),
             }
             wildcard_cursor_updates[wildcard_key] = updated_cursor
-            candidate_hosts = set(
-                str(host).strip().lower().rstrip(".")
-                for host in wildcard_inventory.get(wildcard_key, [])
-                if isinstance(host, str) and host.strip()
-            )
-            candidate_hosts.update(discovery.get("hosts", []))
-            known_hosts = {
-                hostname for hostname in candidate_hosts
-                if url_is_in_scope("https://" + hostname + "/", asset)
-            }
-            wildcard_hosts_added[wildcard_key] = sorted(known_hosts)
+            # Keep append-only order: a new CT page must not shift existing queue slots.
+            candidate_hosts = []
+            seen_candidate_hosts = set()
+            for raw_host in list(wildcard_inventory.get(wildcard_key, [])) + list(discovery.get("hosts", [])):
+                if not isinstance(raw_host, str):
+                    continue
+                hostname = raw_host.strip().lower().rstrip(".")
+                if (hostname and hostname not in seen_candidate_hosts
+                        and url_is_in_scope("https://" + hostname + "/", asset)):
+                    seen_candidate_hosts.add(hostname)
+                    candidate_hosts.append(hostname)
+            known_hosts = candidate_hosts
+            wildcard_hosts_added[wildcard_key] = list(known_hosts)
             if discovery.get("page_complete") is not True:
                 unresolved_wildcards.append({
                     "scope_reference": asset.scope_reference,
@@ -265,7 +267,9 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                 if not url_is_in_scope(candidate_url, asset):
                     continue
                 concrete_asset = replace(asset, identifier=hostname, asset_type="DOMAIN")
-                assets.extend((concrete_asset, target) for target in observation_targets(concrete_asset))
+                wildcard_target_assets.extend(
+                    (concrete_asset, target) for target in observation_targets(concrete_asset)
+                )
             continue
         try:
             urls = observation_targets(asset)
@@ -273,6 +277,9 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             skipped.append(f"{asset.identifier}: {exc}")
             continue
         assets.extend((asset, url) for url in urls)
+    # Append passive wildcard targets after declared assets. New CT names then
+    # cannot shift the offsets of later declared in-scope targets.
+    assets.extend(wildcard_target_assets)
     # Stable deduplication is essential for a resumable cursor: duplicate scope
     # records must not consume page slots or starve later eligible assets.
     unique_assets, seen_assets = [], set()
@@ -282,12 +289,18 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             seen_assets.add(key)
             unique_assets.append((asset, url))
     assets = unique_assets
+    # Hash declared scope only. Passive CT cursor and host growth are a separate
+    # queue frontier and must not reset the target pagination cursor.
     scope_digest = hashlib.sha256("\\n".join(
-        [f"{asset.scope_reference}|{url}" for asset, url in assets]
-        + [f"{row.get('scope_reference', '')}|WILDCARD|{row.get('asset_identifier', '')}|{row.get('after', '')}"
-           for row in unresolved_wildcards]
-        + [f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
-           for row in scope_inventory_gaps]
+        sorted(
+            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
+            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
+            for asset in context_assets
+        )
+        + sorted(
+            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
+            for row in scope_inventory_gaps
+        )
     ).encode("utf-8")).hexdigest()
     total_assets = len(assets)
     try:
