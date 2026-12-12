@@ -107,7 +107,11 @@ def _fetch_text(url: str, timeout: float) -> tuple[int | None, str, str]:
             status = response.status
             content_range = str(response.headers.get("Content-Range", ""))
     except HTTPError as exc:
-        return exc.code, "", str((exc.headers or {}).get("Content-Type", "")).lower()
+        content_type = str((exc.headers or {}).get("Content-Type", "")).lower()
+        if exc.code in {429, 503}:
+            retry_after = str((exc.headers or {}).get("Retry-After", "60"))
+            content_type += "; hunter350-rate-limited=" + retry_after
+        return exc.code, "", content_type
     except (URLError, TimeoutError, OSError):
         return None, "", ""
     truncated = len(body) > MAX_DOCUMENT_BYTES
@@ -212,6 +216,15 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     requests_made = 1
     document_truncated = "hunter350-truncated" in content_type
     source_fetch_failed = not (status is not None and 200 <= status < 400)
+    rate_limited = status in {429, 503} or "hunter350-rate-limited=" in content_type
+    retry_after_seconds = 60
+    if "hunter350-rate-limited=" in content_type:
+        try:
+            retry_after_seconds = max(1, min(
+                int(content_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
+            ))
+        except (TypeError, ValueError):
+            retry_after_seconds = 60
     source_fetch_failures = []
     if source_fetch_failed:
         source_fetch_failures.append({"source": "seed_html", "status": status})
@@ -330,6 +343,14 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         requests_made += 1
         if "hunter350-truncated" in js_type:
             document_truncated = True
+        if js_status in {429, 503} or "hunter350-rate-limited=" in js_type:
+            rate_limited = True
+            try:
+                retry_after_seconds = max(1, min(
+                    int(js_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
+                ))
+            except (IndexError, TypeError, ValueError):
+                retry_after_seconds = 60
         if (js_status is None or not 200 <= js_status < 400
                 or not any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))):
             source_fetch_failed = True
@@ -367,6 +388,14 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             spec = {}
             source_fetch_failed = True
             source_fetch_failures.append({"source": "openapi_json", "status": spec_status})
+        if spec_status in {429, 503} or "hunter350-rate-limited=" in spec_type:
+            rate_limited = True
+            try:
+                retry_after_seconds = max(1, min(
+                    int(spec_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
+                ))
+            except (IndexError, TypeError, ValueError):
+                retry_after_seconds = 60
         if (spec_status is None or not 200 <= spec_status < 400
                 or not isinstance(spec, dict)):
             source_fetch_failed = True
@@ -457,9 +486,9 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         and not (openapi_offset + 1 < len(openapi_urls))
         and not (script_page_end < len(scripts))
         and not document_truncated
-        and not source_fetch_failed
+        and not source_fetch_failed and not rate_limited
     )
-    if source_fetch_failed or document_truncated:
+    if source_fetch_failed or document_truncated or rate_limited:
         next_cursor = {
             "script_offset": script_offset,
             "openapi_offset": openapi_offset,
@@ -491,6 +520,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "surface_complete": surface_complete,
         "document_content_truncated": document_truncated,
         "source_fetch_failures": source_fetch_failures,
+        "rate_limited": rate_limited,
+        "retry_after_seconds": retry_after_seconds,
         "inventory_digest": inventory_digest,
         "next_surface_cursor": next_cursor,
         "external_references": list(external_references.values()),
