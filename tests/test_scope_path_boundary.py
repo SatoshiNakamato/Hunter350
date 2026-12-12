@@ -40,6 +40,17 @@ class ScopePathBoundaryTests(unittest.TestCase):
             with self.subTest(candidate=candidate):
                 self.assertFalse(url_is_in_scope(candidate, self.asset))
 
+    def test_wildcard_scope_normalizes_idn_and_rejects_suffix_confusion(self):
+        asset = ScopedAsset(
+            identifier="*.xn--bcher-kva.de", asset_type="WILDCARD",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="high", scope_reference="idn-wildcard",
+            program_handle="sample-program",
+        )
+        self.assertTrue(url_is_in_scope("https://shop.xn--bcher-kva.de/", asset))
+        self.assertTrue(url_is_in_scope("https://shop.bücher.de/", asset))
+        self.assertFalse(url_is_in_scope("https://shop.xn--bcher-kva.de.evil/", asset))
+
     def test_wildcard_scope_completes_only_after_passive_index_exhaustion(self):
         raw_scope = {
             "id": "wildcard-1",
