@@ -17,7 +17,7 @@ from .browser import browser_runtime_healthcheck
 
 
 def _interval_seconds() -> int:
-    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "60")
+    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "1")
     try:
         value = int(raw)
     except (TypeError, ValueError) as exc:
