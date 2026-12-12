@@ -1014,6 +1014,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         total_items_known=chain_queue.get("total_hypotheses_known") is True,
         cursor_state=chain_queue.get("next_cursor_state"),
     )
+    if hypothesis_cycle_complete:
+        # All hypotheses represented by the current component inventory have
+        # completed their edge-fixture pass. Start a fresh component proof cycle
+        # before the next complete hypothesis traversal.
+        memory.set_work_cursor(
+            handle, "chain_components", component_digest, 0,
+            len(component_inventory), cycle_complete=False,
+            cursor_state=None,
+        )
     chain_fixture_status_counts = {}
     for edge_row in chain_edge_fixture_validation.get("results", []):
         edge_status = str(edge_row.get("status") or "UNKNOWN")
