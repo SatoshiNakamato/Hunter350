@@ -833,6 +833,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             start_offset=int(component_cursor.get("next_offset", 0) or 0),
             max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
         )
+    if chain_execution.get("rate_limited") is True:
+        memory.set_program_rate_limit(
+            handle, int(chain_execution.get("retry_after_seconds", 60) or 60),
+            "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
+        )
     memory.set_work_cursor(
         handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
         int(chain_execution.get("next_offset", 0) or 0),
