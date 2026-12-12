@@ -147,10 +147,11 @@ def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
 
 
 def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
-                                   scan_result: dict, *, max_pages: int) -> dict:
+                                   scan_result: dict, *, max_pages: int,
+                                   phase: str = "browser_recon") -> dict:
     """Resume browser page coverage without silently skipping failed pages."""
     handle = str(program.get("handle") or "")
-    cursor = memory.work_cursor_for(handle, "browser_recon")
+    cursor = memory.work_cursor_for(handle, phase)
     outcome = run_browser_recon(
         program, scan_result, max_pages=max_pages,
         start_offset=int(cursor.get("next_offset", 0) or 0),
@@ -167,7 +168,7 @@ def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
     digest = str(outcome.get("inventory_digest") or "")
     if digest:
         memory.set_work_cursor(
-            handle, "browser_recon", digest,
+            handle, phase, digest,
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_pages", 0) or 0),
             cycle_complete=outcome.get("coverage_complete") is True,
@@ -499,12 +500,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         adaptive_xss_urls = {
             str(task.get("endpoint") or "") for task in adaptive_tasks
             if str(task.get("class") or "").lower() == "xss"
-            and str(task.get("endpoint") or "") not in browser_tested_urls
         }
         adaptive_browser_result = {
             "status": "NO_ADAPTIVE_XSS_TASKS", "pages_rendered": 0,
             "endpoints_discovered": 0, "pages": [], "xss_proof_packages": 0,
             "allowed_requests": 0, "blocked_requests": 0,
+            "coverage_complete": True, "cycle_complete": True,
         }
         if (adaptive_xss_urls and not memory.program_rate_limited(handle)
                 and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
@@ -522,11 +523,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     })
             if adaptive_browser_observations:
                 try:
-                    adaptive_browser_result = run_browser_recon(
-                        selected,
+                    adaptive_browser_result = _run_resumable_browser_recon(
+                        memory, selected,
                         {"status": "ADAPTIVE_XSS_REASSESSMENT", "scanned": [],
                          "observations": adaptive_browser_observations},
-                        max_pages=1,
+                        max_pages=1, phase="adaptive_browser_recon",
                     )
                 except Exception as browser_exc:
                     adaptive_browser_result = {
