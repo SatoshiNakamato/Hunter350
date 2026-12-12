@@ -17,7 +17,7 @@ Google's free-tier terms say submitted content may be used to improve its produc
 ## What the agent may do
 
 - Inspect the public Python source context selected by the script.
-- Create new top-level Python modules or update allowed non-security-critical modules.
+- Create new top-level Python modules, add new test files, or update only the read-only status dashboard.
 - Add new test files (it cannot edit existing tests).
 - Run compilation and the complete unittest suite in a separate step that receives no model or GitHub credentials.
 - Create a separate branch and open a pull request only after checks pass. The GitHub token is provided only to the final publishing step; checkout credential persistence is disabled.
