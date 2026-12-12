@@ -22,8 +22,8 @@ def _host(value: str) -> str:
     parsed = urlparse(value if "://" in value else "https://" + value)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
-    if parsed.scheme not in ("https", "http") or parsed.port not in (None, 80, 443):
-        raise ScopeError("Unsupported scope scheme or port.")
+    if parsed.scheme != "https" or parsed.port not in (None, 443):
+        raise ScopeError("Only HTTPS scope hosts on the default port are supported.")
     host = parsed.hostname.lower().rstrip(".")
     try:
         return host.encode("idna").decode("ascii")
