@@ -70,7 +70,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     ))
     inventory_digest = hashlib.sha256(json.dumps([
         [row["endpoint"], row["scope_reference"], str(row.get("class") or ""),
-         str(row.get("severity") or "unrated")]
+         str(row.get("severity") or "unrated"),
+         sorted(str(value).upper() for value in row.get("declared_methods", ["GET"]))]
         for row in components
     ], separators=(",", ":")).encode()).hexdigest()
     total = len(components)
