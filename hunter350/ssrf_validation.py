@@ -31,12 +31,26 @@ def _public_origin(url: str) -> tuple[str, str, int]:
         raise ValidationError("Callback service must resolve only to public IP addresses.")
     return ("https", host, 443)
 
+class RateLimitedError(ValidationError):
+    def __init__(self, retry_after_seconds: int):
+        self.rate_limited = True
+        self.retry_after_seconds = max(1, min(int(retry_after_seconds), 86400))
+        super().__init__("Server requested a rate-limit wait; no further SSRF requests were sent.")
+
+
 def _get(url: str, json_expected: bool = False) -> tuple[int, bytes]:
     req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
     try:
         with build_opener(_NoRedirect).open(req, timeout=8) as response:
             status, body = response.status, response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
+        if exc.code in {429, 503}:
+            raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+            try:
+                retry_after = max(1, min(int(raw_retry), 86400))
+            except (TypeError, ValueError):
+                retry_after = 60
+            raise RateLimitedError(retry_after) from exc
         status, body = exc.code, exc.read(MAX_RESPONSE + 1)
     except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
         raise ValidationError(f"Bounded request failed: {type(exc).__name__}") from exc
