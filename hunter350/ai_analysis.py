@@ -177,60 +177,6 @@ def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
 
 
 
-EXPERIENTIAL_BASE_URL = "https://api.experientiallabs.ai/v1"
-EXPERIENTIAL_MODEL = "gpt-6.3-astra"
-
-
-def _call_experiential(messages: list[dict], key: str, max_tokens: int = 4096) -> tuple[str, dict]:
-    payload = {"model": EXPERIENTIAL_MODEL, "messages": messages, "temperature": 0.1,
-               "max_tokens": max_tokens, "response_format": {"type": "json_object"}}
-    req = Request(EXPERIENTIAL_BASE_URL + "/chat/completions",
-                  data=json.dumps(payload).encode(),
-                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
-                  method="POST")
-    with urlopen(req, timeout=90) as response:
-        envelope = json.loads(response.read(1_000_000).decode())
-    choices = envelope.get("choices") or []
-    if not choices or not isinstance(choices[0].get("message"), dict):
-        raise ValueError("Experiential returned no Chat Completions message.")
-    content = choices[0]["message"].get("content")
-    if not isinstance(content, str):
-        raise ValueError("Experiential returned a non-text assistant message.")
-    raw_usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
-    usage = {name: int(raw_usage.get(source) or 0) for name, source in (
-        ("prompt_tokens", "prompt_tokens"), ("completion_tokens", "completion_tokens"),
-        ("total_tokens", "total_tokens"))}
-    return content, usage
-
-
-def test_experiential_connection() -> dict:
-    """Make one minimal gateway request and return its reply and token usage."""
-    key = os.getenv("EXPLABS_API_KEY", "").strip()
-    if not key:
-        raise RuntimeError("EXPLABS_API_KEY is not configured.")
-    payload = {"model": EXPERIENTIAL_MODEL, "messages": [
-        {"role": "system", "content": "You are a connectivity test. Reply in one short sentence."},
-        {"role": "user", "content": "Reply exactly: Experiential gateway connection confirmed."}],
-        "max_tokens": 48}
-    req = Request(EXPERIENTIAL_BASE_URL + "/chat/completions",
-                  data=json.dumps(payload).encode(),
-                  headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
-                  method="POST")
-    with urlopen(req, timeout=45) as response:
-        http_status = int(getattr(response, "status", 200))
-        envelope = json.loads(response.read(1_000_000).decode())
-    choices = envelope.get("choices") or []
-    if not choices or not isinstance(choices[0].get("message"), dict):
-        raise ValueError("Experiential returned no Chat Completions message.")
-    raw_usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
-    return {"provider": "experiential", "model": EXPERIENTIAL_MODEL,
-            "base_url": EXPERIENTIAL_BASE_URL, "http_status": http_status,
-            "reply": str(choices[0]["message"].get("content") or ""),
-            "usage": {name: int(raw_usage.get(source) or 0) for name, source in (
-                ("prompt_tokens", "prompt_tokens"), ("completion_tokens", "completion_tokens"),
-                ("total_tokens", "total_tokens"))}}
-
-
 LEBREL_BASE_URL = "https://attested.lebrel.ai/v1"
 LEBREL_MODEL = "lebrel/deepseek-v4.1-flash-uncensored"
 
