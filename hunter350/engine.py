@@ -135,7 +135,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
-    assets, skipped = [], []
+    assets, skipped, context_assets = [], [], []
     for raw in raw_assets:
         asset = scope_asset_from_api(raw, handle)
         if asset is None:
@@ -144,6 +144,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         if not asset.eligible_for_submission or not asset.eligible_for_bounty:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
+        context_assets.append(asset)
         if _automation_prohibited(asset.instruction, policy):
             skipped.append(f"{asset.identifier}: asset-specific instruction prohibits automated testing")
             continue
@@ -185,7 +186,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
     if cycle_complete:
         next_offset = 0
     results = []
-    program_assets = list({item.scope_reference: item for item, _ in assets}.values())
+    program_assets = list({item.scope_reference: item for item in context_assets}.values())
     surface_cursors = surface_cursors if isinstance(surface_cursors, dict) else {}
     for index, (asset, url) in enumerate(page):
         result = observe_url(url)
