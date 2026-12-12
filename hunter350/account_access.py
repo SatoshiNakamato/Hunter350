@@ -11,7 +11,7 @@ from urllib.parse import urlsplit
 
 AUTH_CLASSES = {"authorization", "authentication", "api_exposure", "idor",
                 "privilege_escalation", "oauth", "websocket", "csrf"}
-TWO_ACCOUNT_CLASSES = {"authorization", "api_exposure", "idor", "privilege_escalation", "oauth", "websocket"}
+TWO_ACCOUNT_CLASSES = {"authorization", "authentication", "idor", "privilege_escalation", "oauth", "websocket"}
 
 def credential_env_names(program_handle: str) -> dict[str, str]:
     handle = re.sub(r"[^A-Z0-9]+", "_", str(program_handle or "").upper()).strip("_")[:48].strip("_")
