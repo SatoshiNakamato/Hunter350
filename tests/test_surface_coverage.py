@@ -110,6 +110,14 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertTrue(result["inventory_truncated"])
         self.assertTrue(result["source_fetch_failures"])
 
+    def test_surface_stops_and_reports_retry_after_on_rate_limit(self):
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(429, "", "text/html; hunter350-rate-limited=120")):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertTrue(result["rate_limited"])
+        self.assertEqual(result["retry_after_seconds"], 120)
+        self.assertFalse(result["surface_complete"])
+
 
 if __name__ == "__main__":
     unittest.main()
