@@ -14,7 +14,7 @@ Replace `example.com` with the exact in-scope registrable domain. Search results
 
 ## 2. Large local web-content wordlist
 
-Hunter350 vendors SecLists' `raft-large-words.txt` at `resources/wordlists/raft-large-words.txt`. The upstream file currently contains **119,600 lines** (about 1.05 MB). It is loaded locally by `hunter350/research_resources.py`; candidate generation takes its entries first and still marks each result `CANDIDATE_NOT_REQUESTED`. It does not itself authorize or send requests.
+Hunter350 vendors SecLists' `raft-large-words.txt` at `resources/wordlists/raft-large-words.txt`. The upstream file currently contains **119,600 lines** (about 1.05 MB). The runtime now pages the combined large/common path dictionaries in batches of 500, carries a wordlist offset and content digest in the existing persistent surface cursor, and resumes after worker restarts. A changed dictionary digest resets the cursor so entries are not silently skipped. Each page remains a scope-bound candidate inventory; this pagination does not itself prove that every candidate has been actively requested or tested.
 
 - [Upstream file and line count](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/raft-large-words.txt)
 - [SecLists license](https://github.com/danielmiessler/SecLists/blob/master/LICENSE)
@@ -82,26 +82,22 @@ First inspect template IDs and metadata. Do not run an unreviewed fuzzing direct
 nuclei -tl -tags misconfig,exposure,cors,redirect
 ```
 
-Conservative broad template pass against the already scope-filtered URL list. This runs the installed default template set, except excluded tags; it is not universal coverage and still requires reviewing the installed templates and program policy:
+Broad Nuclei execution with no global tag exclusions. Use a locally reviewed template directory containing the checks permitted by the current program policy. This supports reviewed fuzzing, headless browser and OAST templates when their prerequisites are configured, without blindly running destructive or denial-of-service templates:
 
 ```bash
+export H350_INTERACTSH_URL="https://interactsh.your-owned-domain.example"
 nuclei -l historical_in_scope_urls.txt \
+  -t ./approved_nuclei_templates \
   -severity info,low,medium,high,critical \
   -rl 1 -c 1 -bs 1 -retries 0 -timeout 8 \
-  -exclude-tags dos,fuzz,intrusive,bruteforce \
-  -no-interactsh -jsonl -o nuclei_reviewed_templates.jsonl
+  -headless -interactsh-url "$H350_INTERACTSH_URL" \
+  -jsonl -o nuclei_reviewed_templates.jsonl
 ```
 
-Run a vulnerability-family template only after reviewing its exact YAML, request methods, payloads, redirects, interaction requirements and potential side effects. For example, a reviewed, non-destructive template file can be run explicitly:
+The directory must contain reviewed templates, not a blind copy of every upstream template. Review request methods, payload volume, callback destinations, redirects, authentication, and possible state changes before adding a template. Headless and OAST support are enabled in this command; OAST must point to infrastructure you control. Keep the runner's low request rate and honor every `Retry-After`. Do not run destructive, denial-of-service, brute-force, credential-theft, data-extraction, or out-of-scope templates. These are policy/safety gates, not arbitrary vulnerability-family exclusions.
 
-```bash
-nuclei -l historical_in_scope_urls.txt \
-  -t /path/to/reviewed-template.yaml \
-  -rl 1 -c 1 -bs 1 -retries 0 -timeout 8 \
-  -no-interactsh -jsonl -o nuclei_single_template.jsonl
-```
+Nuclei does not prove a finding by itself. Every match must be independently reproduced by a Hunter350 class-specific validator, bound to the exact current HackerOne scope reference, and supported by evidence of impact. Templates that need unsupported adapters remain leads rather than being silently represented as validated. Nuclei is not allowed to submit HackerOne reports.
 
-The earlier tagged example (`-tags misconfig,exposure,cors,redirect`) is a **narrow subset**, not a complete vulnerability scan. The broad command above removes that tag restriction, but it is still not a guarantee of complete coverage: templates not installed, excluded by Nuclei defaults, requiring headless/OAST support, or needing DAST fuzzing will not be covered. Do not use `-t fuzzing-templates` as a blanket command. Template tags and folder names do not guarantee safe behavior. Exclude destructive/DoS, brute-force, intrusive, credential theft, data extraction, and out-of-scope checks. Nuclei findings remain leads until Hunter350 independently validates evidence and binds it to the exact scope reference. Nuclei is not allowed to submit HackerOne reports.
 
 ## 6. Your supplied techniques added to the catalog
 
