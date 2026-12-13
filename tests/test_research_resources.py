@@ -1,4 +1,5 @@
 import unittest
+from urllib.parse import urlsplit
 
 from hunter350.scope import ScopedAsset
 from hunter350.research_resources import (
