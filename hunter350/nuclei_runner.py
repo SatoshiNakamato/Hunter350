@@ -710,19 +710,6 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": False, "coverage_complete": False}
-    private_index = next((
-        index for index, row in enumerate(page)
-        if _is_explicit_private_ip_target(row)
-    ), None)
-    private_ip_page = False
-    if private_index is not None:
-        if private_index == 0:
-            page = page[:1]
-            page_size = 1
-            private_ip_page = True
-        else:
-            page = page[:private_index]
-            page_size = len(page)
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
