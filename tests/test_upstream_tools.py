@@ -15,10 +15,24 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertRegex("https://example.com/api/v1", pattern)
         self.assertNotRegex("https://example.com/admin", pattern)
 
+    def test_domain_crawl_regex_binds_scheme_and_default_port(self):
+        import re
+        pattern = _katana_scope_regex(self.domain)
+        self.assertRegex("https://example.com/", pattern)
+        self.assertRegex("http://example.com/", pattern)
+        self.assertNotRegex("http://example.com:443/", pattern)
+        self.assertNotRegex("https://example.com:80/", pattern)
+
     def test_wildcard_passive_results_require_subdomain_boundary(self):
         self.assertTrue(_domain_in_scope("api.example.com", self.wild))
         self.assertFalse(_domain_in_scope("notexample.com", self.wild))
         self.assertFalse(_domain_in_scope("example.com", self.wild))
+
+    def test_tls_inventory_does_not_probe_path_scoped_url_assets(self):
+        from hunter350.upstream_tools import run_tlsx_inventory
+        result = run_tlsx_inventory(self.path, ["https://example.com/api"])
+        self.assertEqual(result["status"], "SKIPPED_PATH_SCOPED_URL_ASSET")
+        self.assertEqual(result["results"], [])
 
     def test_tool_status_is_inventory_only(self):
         self.assertTrue(all(row["role"] == "SIGNAL_ONLY" for row in tool_status().values()))
