@@ -33,6 +33,11 @@ class NucleiRunnerTests(unittest.TestCase):
             "url": "https://example.com/api/users",
             "scope_reference": "scope-a",
         }]
+        self._fresh_program_patcher = patch(
+            "hunter350.hackerone.fetch_program_details", return_value=self.program
+        )
+        self._fresh_program_patcher.start()
+        self.addCleanup(self._fresh_program_patcher.stop)
 
     def _write_safe_template(self, directory, filename="safe.yaml", method="GET", tags="intrusive, xss"):
         Path(directory, filename).write_text("\n".join([
