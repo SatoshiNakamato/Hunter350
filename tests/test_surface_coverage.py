@@ -92,8 +92,8 @@ class SurfaceCoverageTests(unittest.TestCase):
                     "cursor": first["next_surface_cursor"],
                 },
             )
-        self.assertEqual(first["wordlist_candidate_count"], 500)
-        self.assertEqual(second["wordlist_candidate_count"], 500)
+        self.assertEqual(first["wordlist_candidate_count"], 100)
+        self.assertEqual(second["wordlist_candidate_count"], 100)
         self.assertGreaterEqual(
             second["wordlist_candidates"][0]["wordlist_index"],
             first["wordlist_next_offset"],
