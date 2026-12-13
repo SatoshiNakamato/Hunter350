@@ -414,28 +414,29 @@ def nuclei_template_fingerprint() -> dict:
 
 
 def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
-    """Honor an explicit program RPS/RPM ceiling; otherwise use the configured rate."""
+    """Honor explicit RPS/RPM or per-N-second limits without imposing a hidden ceiling."""
     text = re.sub(r"\s+", " ", str(policy or "").lower())
-    matches = re.findall(
-        r"(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
-        r"(?:maximum|max|no more than|not exceed|up to)?\s*"
-        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*(?:per|/)\s*"
-        r"(second|seconds|sec|s|minute|minutes|min|m)\b",
-        text,
+    pattern = re.compile(
+        r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
+        r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
+        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*"
+        r"(?:per|/|every)\s*(?:(\d+)\s*)?"
+        r"(second|seconds|sec|s|minute|minutes|min|m)\b"
     )
-    per_second = []
-    per_minute = []
-    for raw_count, unit in matches:
-        count = max(1, int(raw_count))
-        if unit in {"second", "seconds", "sec", "s"}:
-            per_second.append(count)
-        else:
-            per_minute.append(count)
-    if per_minute and (not per_second or min(per_minute) < min(per_second) * 60):
-        return min(configured_rate * 60, min(per_minute)), "1m"
-    if per_second:
-        return min(configured_rate, min(per_second)), "1s"
-    return configured_rate, "1s"
+    limits = []
+    for match in pattern.finditer(text):
+        count = max(1, int(match.group(1)))
+        interval = int(match.group(2) or 1)
+        unit = match.group(3)
+        multiplier = 60 if unit in {"minute", "minutes", "min", "m"} else 1
+        duration = interval * multiplier
+        limits.append((count / duration, count, duration))
+    if not limits:
+        return max(1, int(configured_rate)), "1s"
+    _, count, duration = min(limits, key=lambda item: item[0])
+    if count / duration < max(1, int(configured_rate)):
+        return count, f"{duration}s"
+    return max(1, int(configured_rate)), "1s"
 
 
 def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_digest: str, home: str) -> bool:
