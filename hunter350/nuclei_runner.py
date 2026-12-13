@@ -23,6 +23,16 @@ from .hackerone import fetch_structured_scopes
 from .scope import scope_asset_from_api, url_is_in_scope
 
 
+def _int_setting(name: str, default: int, minimum: int = 1,
+                 maximum: int | None = None) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    value = max(minimum, value)
+    return min(value, maximum) if maximum is not None else value
+
+
 def _current_assets(program: dict) -> list:
     handle = str(program.get("handle") or "")
     assets = []
@@ -309,7 +319,7 @@ def nuclei_template_fingerprint() -> dict:
 
 def run_nuclei_batch(
     program: dict, targets: list[dict], *, start_offset: int = 0,
-    cursor_digest: str = "", max_targets: int = 5,
+    cursor_digest: str = "", max_targets: int = 25,
 ) -> dict:
     """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
     if (program.get("research_eligible") is not True
@@ -332,7 +342,7 @@ def run_nuclei_batch(
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": True}
-    page_size = max(1, min(int(max_targets), 10))
+    page_size = max(1, min(int(max_targets), 1000))
     page = rows[offset:offset + page_size]
     # Isolate only the current explicitly in-scope private-IP page. Public
     # targets retain the configured page size and private-network restriction.
@@ -371,9 +381,11 @@ def run_nuclei_batch(
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False,
                 "template_update": update}
-    rate = max(1, min(int(os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "1")), 5))
-    timeout = max(3, min(int(os.getenv("HUNTER350_NUCLEI_REQUEST_TIMEOUT", "8")), 20))
-    process_timeout = max(60, min(int(os.getenv("HUNTER350_NUCLEI_PROCESS_TIMEOUT", "600")), 1800))
+    rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 5, 1)
+    timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
+    process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
+    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 1, 1, 100)
+    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 1, 1, 100)
     results = []
     # Keep every input, staged template, output and Nuclei resume file on the
     # persistent volume. Nuclei writes its resume state after SIGINT.
@@ -418,7 +430,7 @@ def run_nuclei_batch(
         "-resume", str(resume_file),
         "-severity", "info,low,medium,high,critical",
         "-type", "http",
-        "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
+        "-rate-limit", str(rate), "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", "0", "-timeout", str(timeout),
         "-disable-redirects",
         "-include-tags", "fuzz,local,txt-service,intrusive,unsafe" + (",oast" if interactsh else ""),
