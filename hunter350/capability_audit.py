@@ -95,7 +95,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "default_retries": _safe_int_env("HUNTER350_NUCLEI_RETRIES", 1, 0, 5),
             "rate_limit_default": _safe_int_env("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1),
             "rate_limit_hard_cap": None,
-            "max_targets_per_cycle_default": _safe_int_env("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1),
+            "max_targets_per_cycle_default": _safe_int_env("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
             "max_targets_per_cycle_hard_cap": None,
             "concurrency_default": _safe_int_env("HUNTER350_NUCLEI_CONCURRENCY", 10, 1),
             "concurrency_configurable": True,
