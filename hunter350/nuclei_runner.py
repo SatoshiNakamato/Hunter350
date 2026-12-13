@@ -315,7 +315,7 @@ def run_nuclei_batch(
         "-disable-redirects",
         "-include-tags", "fuzz,local",
         "-exclude-tags", "dos,denial-of-service,bruteforce,brute-force,destructive,credential-stuffing",
-        "-dast", "-fuzz-aggression", "low",
+        "-dast", "-fuzz-aggression", "high",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
         "-output", str(output_file),
     ]

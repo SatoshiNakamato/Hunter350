@@ -143,6 +143,8 @@ class NucleiRunnerTests(unittest.TestCase):
                 command = runner.call_args.args[0]
 
         self.assertIn("-dast", command)
+        self.assertIn("-fuzz-aggression", command)
+        self.assertIn("high", command)
         self.assertIn("-disable-redirects", command)
         self.assertIn("-restrict-local-network-access", command)
         self.assertIn("-resume", command)
