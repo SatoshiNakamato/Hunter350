@@ -757,7 +757,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # its current endpoint page has completed. This keeps route pages resumable.
         all_live_phase_pages_traversed = all(
             (
-                result.get("cycle_complete") is True
+                (
+                    result.get("cycle_complete") is True
+                    and result.get("rate_limited") is not True
+                    and result.get("response_incomplete") is not True
+                    and result.get("request_budget_exhausted") is not True
+                )
                 or (
                     result.get("coverage_complete") is True
                     and int(result.get("candidate_endpoints", 0) or 0) == 0
