@@ -404,10 +404,6 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]):
-             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
-             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
-             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
             result = engine.scan_program({
                 "handle": "sample-program",
                 "policy": "automated testing is permitted",
