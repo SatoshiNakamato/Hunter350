@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import patch
 from hunter350.scope import ScopedAsset, url_is_in_scope
@@ -5,6 +6,9 @@ from hunter350.upstream_tools import _katana_scope_regex, _domain_in_scope, tool
 
 class UpstreamToolTests(unittest.TestCase):
     def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
         self.domain = ScopedAsset("example.com", "DOMAIN", True, True, "", "high", "scope-1", "demo")
         self.path = ScopedAsset("https://example.com/api", "URL", True, True, "", "high", "scope-2", "demo")
         self.wild = ScopedAsset("*.example.com", "WILDCARD", True, True, "", "high", "scope-3", "demo")
