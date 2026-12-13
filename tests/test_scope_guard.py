@@ -1,0 +1,68 @@
+"""Tests for fail-closed current program/scope authorization refresh."""
+import unittest
+from unittest.mock import patch
+
+from hunter350.scope import ScopedAsset
+from hunter350.scope_guard import ScopeAuthorizationGuard
+
+
+class ScopeAuthorizationGuardTests(unittest.TestCase):
+    def setUp(self):
+        self.program = {"handle": "sample-program", "policy": "allowed", "research_eligible": True}
+        self.asset = ScopedAsset(
+            identifier="https://example.com/api", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=False,
+            instruction="", max_severity="high", scope_reference="scope-a",
+            program_handle="sample-program",
+        )
+
+    def _patch_allowed(self):
+        return (
+            patch("hunter350.hackerone.fetch_program_details", return_value=self.program),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+        )
+
+    def test_current_program_and_exact_scope_authorize_request(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        patches = self._patch_allowed()
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
+
+    def test_policy_revocation_blocks_request(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with patch("hunter350.hackerone.fetch_program_details",
+                   return_value=dict(self.program, policy="manual only")), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_BLOCKED"):
+            self.assertFalse(guard(force=True))
+            self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+
+    def test_scope_revocation_blocks_request(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with patch("hunter350.hackerone.fetch_program_details", return_value=self.program), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]), \
+             patch("hunter350.scope_guard.scope_asset_from_api", return_value=None), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+            self.assertFalse(guard(force=True))
+            self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
+
+    def test_authorization_refresh_failure_fails_closed(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with patch("hunter350.hackerone.fetch_program_details", side_effect=RuntimeError("offline")):
+            self.assertFalse(guard(force=True))
+            self.assertTrue(guard.reason.startswith("AUTHORIZATION_REFRESH_"))
+
+    def test_repeated_requests_use_five_second_refresh_cache(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        patches = self._patch_allowed()
+        with patches[0] as details, patches[1], patches[2], patches[3], patches[4]:
+            self.assertTrue(guard(force=True))
+            self.assertTrue(guard())
+            details.assert_called_once()
+
+
+if __name__ == "__main__":
+    unittest.main()
