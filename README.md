@@ -78,13 +78,14 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)
+- All currently due, policy-eligible programs are processed each worker cycle; there is no program-count batch ceiling. Per-program asset, endpoint, browser, Nuclei and chain cursors resume unfinished pages.
 - Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling.
 - Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
-- HUNTER350_WORKER_INTERVAL_SECONDS (default 1; minimum 1 second; maximum 24 hours)
+- HUNTER350_WORKER_INTERVAL_SECONDS (fixed one-second cooperative yield between completed cycles; not a target-request delay)
 - HUNTER350_BROWSER_ENABLED (default true)
-- HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)
-- H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization fixtures
+- HUNTER350_BROWSER_MAX_PAGES (default 10; persistent cursor continues through all eligible pages)
+- HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_MAX_FOLLOWUP_CHECKS, HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE, HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE and related throughput variables (positive integer page sizes; no fixed total-coverage ceiling)
+- H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization validation
 - H350_SSRF_CALLBACK_URL_TEMPLATE and H350_SSRF_VERIFIER_URL_TEMPLATE for SSRF validation
 
 Optional approved fixture conformance service:
