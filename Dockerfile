@@ -36,6 +36,7 @@ RUN apt-get update \
     && nuclei -h 2>&1 | grep -q -- "-resume" \
     && nuclei -h 2>&1 | grep -q -- "-include-tags" \
     && nuclei -h 2>&1 | grep -q -- "-fuzz-aggression" \
+    && nuclei -h 2>&1 | grep -q -- "-rate-limit-duration" \
     && rm -f /tmp/nuclei.zip \
     && pip install --no-cache-dir -r requirements.txt \
     && python -m playwright install-deps chromium \

@@ -317,6 +317,31 @@ def nuclei_template_fingerprint() -> dict:
             "template_update": update, "template_directory": str(template_root)}
 
 
+def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
+    """Honor an explicit program RPS/RPM ceiling; otherwise use the configured rate."""
+    text = re.sub(r"\s+", " ", str(policy or "").lower())
+    matches = re.findall(
+        r"(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
+        r"(?:maximum|max|no more than|not exceed|up to)?\s*"
+        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*(?:per|/)\s*"
+        r"(second|seconds|sec|s|minute|minutes|min|m)\b",
+        text,
+    )
+    per_second = []
+    per_minute = []
+    for raw_count, unit in matches:
+        count = max(1, int(raw_count))
+        if unit in {"second", "seconds", "sec", "s"}:
+            per_second.append(count)
+        else:
+            per_minute.append(count)
+    if per_minute and (not per_second or min(per_minute) < min(per_second) * 60):
+        return min(configured_rate * 60, min(per_minute)), "1m"
+    if per_second:
+        return min(configured_rate, min(per_second)), "1s"
+    return configured_rate, "1s"
+
+
 def run_nuclei_batch(
     program: dict, targets: list[dict], *, start_offset: int = 0,
     cursor_digest: str = "", max_targets: int = 25,
@@ -381,7 +406,8 @@ def run_nuclei_batch(
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False,
                 "template_update": update}
-    rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 5, 1)
+    configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 5, 1)
+    rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
     concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 1, 1, 100)
@@ -430,7 +456,8 @@ def run_nuclei_batch(
         "-resume", str(resume_file),
         "-severity", "info,low,medium,high,critical",
         "-type", "http",
-        "-rate-limit", str(rate), "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
+        "-rate-limit", str(rate), "-rate-limit-duration", rate_duration,
+        "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", "0", "-timeout", str(timeout),
         "-disable-redirects",
         "-include-tags", "fuzz,local,txt-service,intrusive,unsafe" + (",oast" if interactsh else ""),

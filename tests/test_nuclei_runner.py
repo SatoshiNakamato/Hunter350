@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, _safe_targets, _template_is_scope_safe, owned_interactsh_url, run_nuclei_batch,
+    _prepare_scope_safe_templates, _policy_rate_limit, _safe_targets, _template_is_scope_safe, owned_interactsh_url, run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -221,6 +221,45 @@ http:
             "HUNTER350_NUCLEI_INTERACTSH_OWNED": "true",
         }, clear=False):
             self.assertEqual(owned_interactsh_url(), "https://oast.example.net")
+
+    def test_explicit_program_rate_limit_overrides_configured_rate(self):
+        def fake_popen(command, **kwargs):
+            output = Path(command[command.index("-output") + 1])
+            output.write_text("", encoding="utf-8")
+            return type("Process", (), {
+                "returncode": 0,
+                "communicate": lambda self, timeout=None: ("", ""),
+            })()
+
+        with tempfile.TemporaryDirectory() as template_directory:
+            self._write_safe_template(template_directory)
+            env = {
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_RATE_LIMIT": "20",
+                "HUNTER350_NUCLEI_CONCURRENCY": "3",
+                "HUNTER350_NUCLEI_BULK_SIZE": "2",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }
+            program = dict(self.program, policy="Automated testing allowed; maximum 2 requests per second.")
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
+                run_nuclei_batch(program, self.targets, max_targets=1)
+                command = runner.call_args.args[0]
+        self.assertEqual(command[command.index("-rate-limit") + 1], "2")
+        self.assertEqual(command[command.index("-rate-limit-duration") + 1], "1s")
+        self.assertEqual(command[command.index("-concurrency") + 1], "3")
+        self.assertEqual(command[command.index("-bulk-size") + 1], "2")
+
+    def test_program_per_minute_limit_is_enforced(self):
+        self.assertEqual(_policy_rate_limit("Maximum 12 requests per minute", 5), (12, "1m"))
 
     def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
         def fake_popen(command, **kwargs):
