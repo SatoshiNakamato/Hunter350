@@ -254,7 +254,7 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertTrue(ResearchMemory(path).work_cursor_for(
                 "sample-program", "live_validation", "digest-a")["cycle_complete"])
 
-    def test_surface_cursors_persist_only_offsets_and_reset_on_inventory_change(self):
+    def test_surface_cursors_persist_wordlist_progress_and_reset_on_inventory_change(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
             memory = ResearchMemory(path)
