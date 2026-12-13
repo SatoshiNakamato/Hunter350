@@ -785,9 +785,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             # advancing past untested wordlist candidates when the validator's
             # per-cycle request budget requires several worker cycles.
             if all_live_phase_pages_traversed:
+                # Preserve the terminal wordlist offset as a completed
+                # checkpoint; resetting it here would restart the 119k scan
+                # from entry zero on every later worker cycle.
                 memory.set_surface_cursor(
-                    handle, asset_key, digest, next_cursor,
-                    complete=observation.get("surface_complete") is True,
+                    handle, asset_key, digest, next_cursor, complete=False,
                 )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
