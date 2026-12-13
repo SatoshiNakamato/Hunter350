@@ -1,5 +1,6 @@
 import unittest
 
+from hunter350.scope import ScopedAsset
 from hunter350.research_resources import (
     load_payload_catalog,
     load_wordlists,

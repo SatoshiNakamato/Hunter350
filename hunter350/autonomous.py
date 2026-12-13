@@ -1326,6 +1326,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     surface_inventory_complete = all(
         isinstance(observation.get("surface_manifest"), dict)
         and (observation.get("surface_manifest") or {}).get("surface_complete") is True
+        and (observation.get("surface_manifest") or {}).get("wordlist_complete") is True
         and not bool((observation.get("surface_manifest") or {}).get("inventory_truncated"))
         for observation in scan_result.get("observations", [])
         if isinstance(observation, dict)

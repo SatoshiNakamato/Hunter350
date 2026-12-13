@@ -554,7 +554,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         and not (openapi_offset + 1 < len(openapi_urls))
         and not (script_page_end < len(scripts))
         and not document_truncated and not source_fetch_failed
-        and not rate_limited and not source_failures and wordlist_page["complete"]
+        and not rate_limited and not source_failures
     )
     return {
         "schema_version": "1.2",
@@ -584,6 +584,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "openapi_inventory_truncated": openapi_offset + 1 < len(openapi_urls),
         "inventory_truncated": not surface_complete,
         "surface_complete": surface_complete,
+        "full_inventory_complete": surface_complete and wordlist_page["complete"],
         "surface_cycle_complete": surface_cycle_complete,
         "unresolved_source_failures": len(source_failures),
         "document_content_truncated": document_truncated,

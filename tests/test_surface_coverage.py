@@ -88,7 +88,8 @@ class SurfaceCoverageTests(unittest.TestCase):
                    return_value=(200, html, "text/html")), \
              patch("hunter350.surface.wordlist_candidate_page", return_value=incomplete):
             result = discover_surface("https://example.com/", self.asset, delay=0)
-        self.assertFalse(result["surface_complete"])
+        self.assertTrue(result["surface_complete"])
+        self.assertFalse(result["full_inventory_complete"])
         self.assertTrue(result["wordlist_inventory_truncated"])
         self.assertTrue(result["inventory_truncated"])
 
