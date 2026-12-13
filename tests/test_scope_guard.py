@@ -56,6 +56,21 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertTrue(guard.reason.startswith("AUTHORIZATION_REFRESH_"))
 
+    def test_existing_guard_observes_revocation_refreshed_by_another_guard(self):
+        first = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        second = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        patches = self._patch_allowed()
+        with patches[0], patches[1], patches[2], patches[3], patches[4]:
+            self.assertTrue(first(force=True))
+            self.assertTrue(second())
+
+        with patch("hunter350.hackerone.fetch_program_details",
+                   return_value=dict(self.program, policy="manual only")), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_BLOCKED"):
+            self.assertFalse(second(force=True))
+        self.assertFalse(first())
+        self.assertEqual(first.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+
     def test_repeated_requests_use_five_second_refresh_cache(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         patches = self._patch_allowed()
