@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, run_nuclei_batch,
+    _prepare_scope_safe_templates, _safe_targets, run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -60,6 +60,15 @@ class NucleiRunnerTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "NO_ELIGIBLE_TARGETS")
         self.assertTrue(result["coverage_complete"])
+
+    def test_query_parameter_targets_are_kept_for_dast_fuzzing(self):
+        with patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]):
+            rows, _ = _safe_targets(self.program, [{
+                "url": "https://example.com/search?q=marker",
+                "scope_reference": "scope-a",
+            }])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["url"], "https://example.com/search?q=marker")
 
     def test_missing_binary_is_reported_without_claiming_a_scan(self):
         with patch("hunter350.nuclei_runner.automation_policy_status",

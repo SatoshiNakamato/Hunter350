@@ -81,7 +81,7 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         scope_ref = str(row.get("scope_reference") or "").strip()
         parsed = urlsplit(url)
         if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
-                or parsed.password or parsed.fragment or parsed.query):
+                or parsed.password or parsed.fragment):
             continue
         asset = next((
             item for item in assets
@@ -282,13 +282,20 @@ def run_nuclei_batch(
     safe_template_dir = state_root / "scope-safe-templates"
     target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
     interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
-    safe_template_count = _prepare_scope_safe_templates(
-        template_root, safe_template_dir, owned_oast=bool(interactsh)
-    ) if not safe_template_dir.exists() else sum(
-        1 for item in safe_template_dir.rglob("*")
-        if item.is_file() or item.is_symlink()
-        if item.suffix.lower() in {".yaml", ".yml"}
-    )
+    ready_marker = safe_template_dir / ".hunter350-ready"
+    if safe_template_dir.exists() and not ready_marker.is_file():
+        shutil.rmtree(safe_template_dir)
+    if not safe_template_dir.exists():
+        safe_template_count = _prepare_scope_safe_templates(
+            template_root, safe_template_dir, owned_oast=bool(interactsh)
+        )
+        ready_marker.write_text(template_digest.hexdigest(), encoding="utf-8")
+    else:
+        safe_template_count = sum(
+            1 for item in safe_template_dir.rglob("*")
+            if (item.is_file() or item.is_symlink())
+            and item.suffix.lower() in {".yaml", ".yml"}
+        )
     if safe_template_count == 0:
         return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
                 "checks_run": 0, "candidate_endpoints": total,
