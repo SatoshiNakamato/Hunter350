@@ -1,0 +1,242 @@
+"""Scope-rechecked Nuclei adapter for resumable HTTP template validation.
+
+Scanner matches are leads only. Raw request/response material is never retained.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import shutil
+import subprocess
+import tempfile
+import time
+from pathlib import Path
+from urllib.parse import urlsplit
+
+from .policy import automation_policy_status, asset_automation_policy_status
+from .hackerone import fetch_structured_scopes
+from .scope import scope_asset_from_api, url_is_in_scope
+
+
+def _current_assets(program: dict) -> list:
+    handle = str(program.get("handle") or "")
+    assets = []
+    if program.get("research_eligible") is not True:
+        return assets
+    for raw in fetch_structured_scopes(handle):
+        asset = scope_asset_from_api(raw, handle)
+        if not asset or not asset.eligible_for_bounty or not asset.eligible_for_submission:
+            continue
+        if asset_automation_policy_status(
+            asset.instruction, str(program.get("policy") or "")
+        ) != "AUTOMATION_ALLOWED":
+            continue
+        assets.append(asset)
+    return assets
+
+
+def _template_update(binary: str, timeout: int = 300) -> dict:
+    """Refresh official templates at most once per day in persistent HOME."""
+    home = Path(os.getenv("HOME", "/data"))
+    marker = home / ".hunter350" / "nuclei-template-update.json"
+    now = int(time.time())
+    try:
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+        updated_at = int(previous.get("updated_at", 0))
+    except (OSError, ValueError, TypeError):
+        updated_at = 0
+    if now - updated_at < 86400:
+        return {"status": "CURRENT", "updated_at": updated_at}
+    try:
+        result = subprocess.run(
+            [binary, "-update-templates"], capture_output=True, text=True,
+            timeout=timeout, check=False,
+            env={**os.environ, "HOME": str(home)},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "UPDATE_FAILED", "error_type": type(exc).__name__}
+    if result.returncode != 0:
+        return {"status": "UPDATE_FAILED", "returncode": result.returncode}
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        temp = marker.with_suffix(".tmp")
+        temp.write_text(json.dumps({"updated_at": now}), encoding="utf-8")
+        os.replace(temp, marker)
+    except OSError:
+        # Template update succeeded; a missing marker only causes a later refresh.
+        pass
+    return {"status": "UPDATED", "updated_at": now}
+
+
+def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
+    assets = _current_assets(program)
+    safe, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        scope_ref = str(row.get("scope_reference") or "").strip()
+        parsed = urlsplit(url)
+        if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+                or parsed.password or parsed.fragment or parsed.query):
+            continue
+        asset = next((
+            item for item in assets
+            if item.scope_reference == scope_ref and url_is_in_scope(url, item)
+        ), None)
+        if not asset:
+            continue
+        key = (url, scope_ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        safe.append({"url": url, "scope_reference": scope_ref})
+    safe.sort(key=lambda item: (item["scope_reference"], item["url"]))
+    return safe, assets
+
+
+def run_nuclei_batch(
+    program: dict, targets: list[dict], *, start_offset: int = 0,
+    cursor_digest: str = "", max_targets: int = 5,
+) -> dict:
+    """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
+    if (program.get("research_eligible") is not True
+            or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"):
+        return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,
+                "candidate_endpoints": 0, "processed_endpoints": 0,
+                "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
+    rows, assets = _safe_targets(program, targets or [])
+    digest = hashlib.sha256("\n".join(
+        row["scope_reference"] + "|" + row["url"] for row in rows
+    ).encode("utf-8")).hexdigest()
+    total = len(rows)
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != digest:
+        offset = 0
+    if total and offset >= total:
+        offset = 0
+    if not total:
+        return {"status": "NO_ELIGIBLE_TARGETS", "results": [], "checks_run": 0,
+                "candidate_endpoints": 0, "processed_endpoints": 0,
+                "next_offset": 0, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": True}
+    page_size = max(1, min(int(max_targets), 10))
+    page = rows[offset:offset + page_size]
+    if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
+        return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False}
+    binary = shutil.which("nuclei")
+    if not binary:
+        return {"status": "NUCLEI_BINARY_UNAVAILABLE", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False}
+    update = _template_update(binary)
+    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
+    if custom_templates and not Path(custom_templates).is_dir():
+        return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False,
+                "template_update": update}
+    rate = max(1, min(int(os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "1")), 5))
+    timeout = max(3, min(int(os.getenv("HUNTER350_NUCLEI_REQUEST_TIMEOUT", "8")), 20))
+    process_timeout = max(60, min(int(os.getenv("HUNTER350_NUCLEI_PROCESS_TIMEOUT", "600")), 1800))
+    home = os.getenv("HOME", "/data")
+    results = []
+    try:
+        with tempfile.TemporaryDirectory(prefix="hunter350-nuclei-") as directory:
+            root = Path(directory)
+            target_file = root / "targets.txt"
+            output_file = root / "matches.jsonl"
+            target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
+            command = [
+                binary, "-l", str(target_file),
+                "-severity", "info,low,medium,high,critical",
+                "-type", "http",
+                "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
+                "-retries", "0", "-timeout", str(timeout),
+                "-disable-redirects", "-restrict-local-network-access",
+                "-exclude-tags", "dos,bruteforce,destructive",
+                "-dast", "-fuzz-aggression", "low",
+                "-jsonl", "-omit-raw", "-omit-template", "-silent",
+                "-output", str(output_file),
+            ]
+            if custom_templates:
+                command.extend(["-templates", custom_templates])
+            interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+            interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
+            if interactsh:
+                command.extend(["-interactsh-server", interactsh])
+                if interactsh_token:
+                    command.extend(["-interactsh-token", interactsh_token])
+            else:
+                command.append("-no-interactsh")
+            completed = subprocess.run(
+                command, capture_output=True, text=True, timeout=process_timeout,
+                check=False, env={**os.environ, "HOME": home},
+            )
+            if output_file.exists():
+                for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                    try:
+                        match = json.loads(line)
+                    except json.JSONDecodeError:
+                        continue
+                    matched_at = str(match.get("matched-at") or match.get("host") or "")
+                    parsed = urlsplit(matched_at if "://" in matched_at else "https://" + matched_at)
+                    matched_url = matched_at if "://" in matched_at else (
+                        "https://" + matched_at if parsed.hostname else ""
+                    )
+                    asset = next((
+                        item for item in assets
+                        if url_is_in_scope(matched_url, item)
+                        and any(item.scope_reference == row["scope_reference"]
+                                and urlsplit(row["url"]).hostname == parsed.hostname
+                                for row in page)
+                    ), None)
+                    if not asset:
+                        continue
+                    info = match.get("info") if isinstance(match.get("info"), dict) else {}
+                    results.append({
+                        "url": matched_url[:1000],
+                        "scope_reference": asset.scope_reference,
+                        "check": "NUCLEI_TEMPLATE_MATCH",
+                        "template_id": str(match.get("template-id") or "")[:160],
+                        "name": str(info.get("name") or "")[:240],
+                        "severity": str(info.get("severity") or "unknown")[:40].lower(),
+                        "tags": [str(tag)[:60] for tag in (info.get("tags") or [])[:30]],
+                        "matcher_name": str(match.get("matcher-name") or "")[:120],
+                        "status": "MATCH_REQUIRES_INDEPENDENT_VALIDATION",
+                        "proof_status": "NOT_PROVEN",
+                        "raw_response_retained": False,
+                        "report_submitted": False,
+                    })
+            if completed.returncode != 0:
+                return {"status": "NUCLEI_EXECUTION_FAILED", "results": results,
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "returncode": completed.returncode,
+                        "template_update": update}
+    except subprocess.TimeoutExpired:
+        return {"status": "NUCLEI_TIMEOUT", "results": results, "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": False, "coverage_complete": False,
+                "template_update": update}
+    processed = len(page)
+    next_offset = offset + processed
+    cycle_complete = next_offset >= total
+    if cycle_complete:
+        next_offset = 0
+    return {"status": "COMPLETED" if cycle_complete else "PARTIAL",
+            "results": results, "checks_run": processed,
+            "candidate_endpoints": total, "processed_endpoints": processed,
+            "next_offset": next_offset, "start_offset": offset,
+            "inventory_digest": digest, "cycle_complete": cycle_complete,
+            "coverage_complete": cycle_complete, "template_update": update,
+            "template_matches": len(results), "redirects_followed": False,
+            "raw_responses_retained": False, "out_of_scope_matches_dropped": True}
