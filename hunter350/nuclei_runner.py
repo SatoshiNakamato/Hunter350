@@ -108,7 +108,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         return False
     if re.search(r"(?im)^\s*unsafe\s*:\s*true\b", source):
         return False
-    if re.search(r"(?im)^\s*method\s*:\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\b", source):
+    if re.search(r"(?im)^\s*(?:-\s*)?method\s*:\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\b", source):
         return False
     if re.search(r"(?im)^\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\s+/", source):
         return False
