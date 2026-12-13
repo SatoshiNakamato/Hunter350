@@ -18,6 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
+from .research_resources import wordlist_candidate_urls
 
 MAX_DOCUMENT_BYTES = 256 * 1024
 MAX_SCRIPT_FETCHES = 3
@@ -543,8 +544,9 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         and not document_truncated and not source_fetch_failed
         and not rate_limited and not source_failures
     )
+    wordlist_candidates = wordlist_candidate_urls(seed_url, asset, limit=50)
     return {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "status": "COMPLETED" if status and 200 <= status < 400 else "PARTIAL",
         "seed_url": seed_url,
@@ -557,6 +559,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "openapi_total": len(openapi_urls),
         "openapi_offset": openapi_offset,
         "endpoints": page_rows,
+        "wordlist_candidates": wordlist_candidates,
+        "wordlist_candidate_count": len(wordlist_candidates),
         "endpoint_total_in_page": len(rows),
         "endpoint_offset": endpoint_offset,
         "endpoint_inventory_truncated": endpoint_inventory_truncated,
