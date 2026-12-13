@@ -475,46 +475,38 @@ http:
 """, encoding="utf-8")
             self.assertTrue(_template_is_scope_safe(path, owned_oast=False))
 
-    def test_private_ip_literal_is_only_accepted_when_explicitly_scoped_url_asset(self):
+    def test_private_ip_literal_is_rejected_even_when_explicitly_scoped(self):
         private_asset = ScopedAsset(
             identifier="http://10.20.30.40/",
-            asset_type="URL",
-            eligible_for_submission=True,
-            eligible_for_bounty=False,
-            instruction="",
-            max_severity="critical",
-            scope_reference="private-scope",
-            program_handle="sample-program",
+            asset_type="URL", eligible_for_submission=True,
+            eligible_for_bounty=False, instruction="", max_severity="critical",
+            scope_reference="private-scope", program_handle="sample-program",
         )
         with patch("hunter350.nuclei_runner._current_assets", return_value=[private_asset]):
             rows, _ = _safe_targets(self.program, [{
-                "url": "http://10.20.30.40/admin",
-                "scope_reference": "private-scope",
+                "url": "http://10.20.30.40/admin", "scope_reference": "private-scope",
             }])
-            outside, _ = _safe_targets(self.program, [{
-                "url": "http://10.20.30.41/admin",
-                "scope_reference": "private-scope",
-            }])
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(outside, [])
+        self.assertEqual(rows, [])
 
-    def test_private_ip_page_does_not_enable_blanket_local_network_block(self):
+    def test_private_ip_in_mixed_page_never_disables_local_network_restriction(self):
         private_asset = ScopedAsset(
             identifier="http://10.20.30.40/",
-            asset_type="URL",
-            eligible_for_submission=True,
-            eligible_for_bounty=False,
-            instruction="",
-            max_severity="critical",
-            scope_reference="private-scope",
-            program_handle="sample-program",
+            asset_type="URL", eligible_for_submission=True,
+            eligible_for_bounty=False, instruction="", max_severity="critical",
+            scope_reference="private-scope", program_handle="sample-program",
         )
+        assets = [private_asset, self.asset]
+        captured = {}
         def fake_popen(command, **kwargs):
+            target_file = Path(command[command.index("-l") + 1])
+            captured["targets"] = target_file.read_text(encoding="utf-8").splitlines()
+            captured["command"] = command
             Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
             return type("Process", (), {
                 "returncode": 0,
                 "communicate": lambda self, timeout=None: ("", ""),
             })()
+
         with tempfile.TemporaryDirectory() as template_directory:
             self._write_safe_template(template_directory)
             env = {
@@ -524,20 +516,25 @@ http:
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
             }
             with patch.dict(os.environ, env, clear=False), \
-                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
-                 patch("hunter350.nuclei_runner._current_assets", return_value=[private_asset]), \
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=assets), \
                  patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}), \
                  patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
-                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen):
                 outcome = run_nuclei_batch(
                     self.program,
-                    [{"url": "http://10.20.30.40/admin", "scope_reference": "private-scope"}],
-                    max_targets=1,
+                    [
+                        {"url": "http://10.20.30.40/admin", "scope_reference": "private-scope"},
+                        {"url": "https://example.com/api/users", "scope_reference": "scope-a"},
+                    ],
+                    max_targets=2,
                 )
-                command = runner.call_args.args[0]
+        self.assertIn("-restrict-local-network-access", captured["command"])
+        self.assertEqual(len(captured["targets"]), 1)
+        self.assertIn("https://example.com/api/users", captured["targets"][0])
         self.assertTrue(outcome["coverage_complete"])
-        self.assertNotIn("-restrict-local-network-access", command)
 
     def test_malformed_yaml_template_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
