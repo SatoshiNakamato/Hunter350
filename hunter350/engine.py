@@ -22,6 +22,7 @@ from .wildcard_discovery import discover_wildcard_hosts
 from .upstream_tools import enrich_scoped_asset, run_passive_subfinder, run_passive_amass, UpstreamToolError
 from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
+from .research_resources import safe_payload_marker
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -49,7 +50,7 @@ def _cookie_observations(headers) -> list[str]:
 
 def probe_cors(url: str, timeout: int = 8) -> dict:
     """Send a single non-mutating OPTIONS preflight with a researcher-controlled origin."""
-    origin = "https://hunter350.invalid"
+    origin = safe_payload_marker("cors-origin-canary", "https://hunter350.invalid")
     request = Request(url, method="OPTIONS", headers={
         "User-Agent": "Hunter-350/1.1 (authorized-scope CORS posture check)",
         "Origin": origin,
