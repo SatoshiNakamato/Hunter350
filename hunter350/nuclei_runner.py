@@ -543,6 +543,17 @@ def run_nuclei_batch(
                     "inventory_digest": digest, "cycle_complete": False,
                     "coverage_complete": False, "returncode": process.returncode,
                     "template_update": update}
+        if re.search(
+            r"(?i)(?:dial tcp|connection refused|connection reset|i/o timeout|"
+            r"context deadline exceeded|no such host|network is unreachable|"
+            r"tls: handshake failure|x509: certificate)",
+            str(stderr or ""),
+        ):
+            return {"status": "NUCLEI_INCOMPLETE_NETWORK_ERRORS", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "template_update": update}
         if output_file.exists():
             seen_matches = set()
             for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():
