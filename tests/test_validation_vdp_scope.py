@@ -97,6 +97,8 @@ class ValidationVDPScopeTests(unittest.TestCase):
                  "handle": "sample-program", "research_eligible": True,
                  "policy": "automated testing is allowed"}), \
              patch("hunter350.validation.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.validation.ScopeAuthorizationGuard", return_value=lambda **kwargs: True), \
+             patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"}), \
              patch("hunter350.validation.fetch_structured_scopes", return_value=[{}]), \
              patch("hunter350.validation.scope_asset_from_api", return_value=self.asset), \
              patch("hunter350.validation._asset_matches_submission_scope", return_value=True), \
