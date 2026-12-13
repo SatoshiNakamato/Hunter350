@@ -71,6 +71,26 @@ class ScopePathBoundaryTests(unittest.TestCase):
         from hunter350.scope import target_url
         self.assertEqual(target_url(asset), "https://example.com/app")
 
+    def test_explicit_http_url_scope_is_scanned_without_becoming_https(self):
+        asset = engine.scope_asset_from_api({
+            "id": "http-url",
+            "attributes": {
+                "asset_type": "URL",
+                "asset_identifier": "http://example.com/app",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "max_severity": "high",
+                "reference": "http-scope-ref",
+            },
+        }, "sample-program")
+        self.assertIsNotNone(asset)
+        from hunter350.scope import target_url
+        self.assertEqual(target_url(asset), "http://example.com/app")
+        self.assertTrue(url_is_in_scope("http://example.com/app/users", asset))
+        self.assertFalse(url_is_in_scope("https://example.com/app/users", asset))
+        self.assertFalse(url_is_in_scope("http://example.com:8080/app/users", asset))
+
     def test_http_or_nonstandard_port_domain_scope_is_not_promoted_to_https(self):
         self.assertIsNone(engine.scope_asset_from_api({
             "id": "http-domain",
