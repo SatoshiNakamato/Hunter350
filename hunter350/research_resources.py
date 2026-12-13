@@ -4,7 +4,7 @@ from __future__ import annotations
 import hashlib
 import json
 from pathlib import Path
-from urllib.parse import urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 
 from .scope import ScopedAsset, url_is_in_scope
 
@@ -50,7 +50,11 @@ def wordlist_candidate_page(
     while index < len(words) and len(rows) < page_size:
         word = words[index]
         index += 1
-        path = "/" + word.lstrip("/")
+        clean_word = word.strip("/")
+        if (not clean_word or any(part in {".", ".."} for part in clean_word.split("/"))
+                or any(ord(char) < 32 for char in clean_word)):
+            continue
+        path = "/" + quote(clean_word, safe="/-._~")
         url = urlunsplit(("https", parsed.netloc, path, "", ""))
         if url in seen or not url_is_in_scope(url, asset):
             continue
