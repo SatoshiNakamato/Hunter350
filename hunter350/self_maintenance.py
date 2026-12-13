@@ -311,9 +311,6 @@ def validate() -> int:
     diff_status = _run(["git", "diff", "--name-status", "HEAD"]).splitlines()
     if any(line.startswith(("D\\t", "R", "C", "T")) for line in diff_status):
         raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
-    diff_status = _run(["git", "diff", "--name-status", "HEAD"]).splitlines()
-    if any(line.startswith(("D\\t", "R", "C", "T")) for line in diff_status):
-        raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
     _assert_snapshot_unchanged(expected_file_digests)
 
     if _run(["git", "rev-parse", "HEAD"]) != expected_head:
