@@ -632,6 +632,28 @@ http:
         run.assert_not_called()
         self.assertEqual(outcome["status"], "INVENTORY_ALREADY_SCANNED")
 
+    def test_raw_nuclei_output_is_sanitized_before_persistent_storage(self):
+        from hunter350.nuclei_runner import _append_sanitized_nuclei_output
+        with tempfile.TemporaryDirectory() as directory:
+            raw = Path(directory, "raw.jsonl")
+            safe = Path(directory, "safe.jsonl")
+            raw.write_text(json.dumps({
+                "template-id": "example-check",
+                "matched-at": "https://example.com/",
+                "matcher-name": "confirmed",
+                "info": {"name": "Example", "severity": "high", "tags": ["xss"]},
+                "extracted-results": ["secret-value"],
+                "request": "GET / HTTP/1.1",
+                "response": "private response body",
+            }) + "\n", encoding="utf-8")
+            self.assertEqual(_append_sanitized_nuclei_output(raw, safe), 1)
+            persisted = safe.read_text(encoding="utf-8")
+            self.assertIn("example-check", persisted)
+            self.assertNotIn("secret-value", persisted)
+            self.assertNotIn("private response body", persisted)
+            self.assertNotIn('"request"', persisted)
+            self.assertFalse(raw.exists())
+
     def test_scope_is_rechecked_after_scan_before_matches_are_retained(self):
         calls = {"count": 0}
         def current_assets(_program):

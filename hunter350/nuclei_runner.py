@@ -411,6 +411,73 @@ def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_d
     return True
 
 
+
+def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
+    """Persist only match metadata; never retain extracted values or raw HTTP material."""
+    sanitized = []
+    try:
+        raw_lines = raw_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        raw_lines = []
+    for line in raw_lines:
+        try:
+            match = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(match, dict):
+            continue
+        info = match.get("info") if isinstance(match.get("info"), dict) else {}
+        tags = info.get("tags") or []
+        if isinstance(tags, str):
+            tags = [item.strip() for item in tags.split(",") if item.strip()]
+        if not isinstance(tags, list):
+            tags = []
+        safe = {
+            "template-id": str(match.get("template-id") or "")[:160],
+            "matched-at": str(match.get("matched-at") or "")[:1000],
+            "host": str(match.get("host") or "")[:300],
+            "matcher-name": str(match.get("matcher-name") or "")[:120],
+            "type": str(match.get("type") or "")[:40],
+            "info": {
+                "name": str(info.get("name") or "")[:240],
+                "severity": str(info.get("severity") or "unknown")[:40],
+                "tags": [str(tag)[:60] for tag in tags[:30]],
+            },
+        }
+        if safe["template-id"] and (safe["matched-at"] or safe["host"]):
+            sanitized.append(safe)
+    if sanitized:
+        existing = []
+        try:
+            for line in safe_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    row = json.loads(line)
+                    if isinstance(row, dict):
+                        existing.append(row)
+                except json.JSONDecodeError:
+                    continue
+        except OSError:
+            pass
+        seen = {json.dumps(row, sort_keys=True) for row in existing}
+        for row in sanitized:
+            key = json.dumps(row, sort_keys=True)
+            if key not in seen:
+                existing.append(row)
+                seen.add(key)
+        safe_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = safe_path.with_suffix(".tmp")
+        temp.write_text(
+            "".join(json.dumps(row, sort_keys=True) + "\n" for row in existing),
+            encoding="utf-8",
+        )
+        os.replace(temp, safe_path)
+    try:
+        raw_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return len(sanitized)
+
+
 def run_nuclei_batch(
     program: dict, targets: list[dict], *, start_offset: int = 0,
     cursor_digest: str = "", max_targets: int = 25,
@@ -505,6 +572,7 @@ def run_nuclei_batch(
     state_root.mkdir(parents=True, exist_ok=True)
     target_file = state_root / "targets.txt"
     output_file = state_root / "matches.jsonl"
+    raw_output_file = Path("/tmp") / f"hunter350-nuclei-{state_key}.raw.jsonl"
     resume_file = state_root / "resume.cfg"
     safe_template_dir = state_root / "scope-safe-templates"
     target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
@@ -551,7 +619,7 @@ def run_nuclei_batch(
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast", "-fuzz-aggression", "high",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
-        "-output", str(output_file),
+        "-output", str(raw_output_file),
     ]
     if not private_ip_page:
         command.append("-restrict-local-network-access")
@@ -575,6 +643,7 @@ def run_nuclei_batch(
             except subprocess.TimeoutExpired:
                 process.kill()
                 stdout, stderr = process.communicate()
+            _append_sanitized_nuclei_output(raw_output_file, output_file)
             if resume_file.exists():
                 return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
                         "checks_run": 0, "candidate_endpoints": total,
@@ -588,6 +657,7 @@ def run_nuclei_batch(
                     "cycle_complete": False, "coverage_complete": False,
                     "resume_state_saved": False, "template_update": update}
         if process.returncode != 0 and resume_file.exists():
+            _append_sanitized_nuclei_output(raw_output_file, output_file)
             return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
                     "checks_run": 0, "candidate_endpoints": total,
                     "processed_endpoints": 0, "next_offset": offset,
@@ -595,12 +665,14 @@ def run_nuclei_batch(
                     "coverage_complete": False, "resume_state_saved": True,
                     "returncode": process.returncode, "template_update": update}
         if process.returncode != 0:
+            _append_sanitized_nuclei_output(raw_output_file, output_file)
             return {"status": "NUCLEI_EXECUTION_FAILED", "results": [],
                     "checks_run": 0, "candidate_endpoints": total,
                     "processed_endpoints": 0, "next_offset": offset,
                     "inventory_digest": digest, "cycle_complete": False,
                     "coverage_complete": False, "returncode": process.returncode,
                     "template_update": update}
+        _append_sanitized_nuclei_output(raw_output_file, output_file)
         if re.search(
             r"(?i)(?:dial tcp|connection refused|connection reset|i/o timeout|"
             r"context deadline exceeded|no such host|network is unreachable|"
@@ -679,6 +751,10 @@ def run_nuclei_batch(
         resume_file.unlink(missing_ok=True)
         shutil.rmtree(state_root, ignore_errors=True)
     except (OSError, ValueError) as exc:
+        try:
+            raw_output_file.unlink(missing_ok=True)
+        except OSError:
+            pass
         return {"status": "NUCLEI_LAUNCH_FAILED", "results": results, "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
