@@ -246,7 +246,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             """)
             for observation, seed, asset in pages:
                 authorization_guard = ScopeAuthorizationGuard(program, asset, seed)
-                if not authorization_guard(force=True):
+                if not authorization_guard():
                     page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                          "authorization_revoked": True})
                     break
