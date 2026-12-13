@@ -50,8 +50,12 @@ COPY --from=upstream-tools /licenses/ /usr/share/licenses/hunter350-upstream/
 COPY requirements.txt ./
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu curl unzip \
-    && NUCLEI_ARCH="$(case "${TARGETARCH:-amd64}" in arm64) echo arm64 ;; *) echo amd64 ;; esac)" \
+    && NUCLEI_ARCH="$(case "${TARGETARCH:-amd64}" in arm64) echo arm64 ;; arm) echo arm ;; 386) echo 386 ;; *) echo amd64 ;; esac)" \
+    && curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_checksums.txt" -o /tmp/nuclei_checksums.txt \
     && curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}.zip" -o /tmp/nuclei.zip \
+    && CHECKSUM_LINE="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}\\.zip$" /tmp/nuclei_checksums.txt)" \
+    && test -n "$CHECKSUM_LINE" \
+    && printf '%s\\n' "$CHECKSUM_LINE" | sha256sum -c - \
     && unzip -p /tmp/nuclei.zip nuclei > /usr/local/bin/nuclei \
     && chmod 0755 /usr/local/bin/nuclei \
     && nuclei -version 2>&1 | grep -q "v${NUCLEI_VERSION}" \
@@ -61,7 +65,7 @@ RUN apt-get update \
     && nuclei -h 2>&1 | grep -q -- "-include-tags" \
     && nuclei -h 2>&1 | grep -q -- "-fuzz-aggression" \
     && nuclei -h 2>&1 | grep -q -- "-rate-limit-duration" \
-    && rm -f /tmp/nuclei.zip \
+    && rm -f /tmp/nuclei.zip /tmp/nuclei_checksums.txt \
     && pip install --no-cache-dir -r requirements.txt \
     && python -m playwright install-deps chromium \
     && python -m playwright install --only-shell chromium \
