@@ -126,8 +126,9 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
             for item in re.findall(r"[a-z0-9_-]+", tag_match.group(0).lower())
         }
     blocked_tags = {
-        "dos", "denial-of-service", "bruteforce", "brute-force",
-        "destructive", "credential-stuffing",
+        "dos", "denial-of-service", "stress", "flood", "load-test",
+        "bruteforce", "brute-force", "password-spray", "destructive",
+        "credential-stuffing",
     }
     if tags.intersection(blocked_tags):
         return False
@@ -313,8 +314,8 @@ def run_nuclei_batch(
         "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
         "-retries", "0", "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service",
-        "-exclude-tags", "dos,denial-of-service,bruteforce,brute-force,destructive,credential-stuffing",
+        "-include-tags", "fuzz,local,txt-service,intrusive,oast",
+        "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast", "-fuzz-aggression", "high",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
         "-output", str(output_file),
