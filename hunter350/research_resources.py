@@ -112,3 +112,47 @@ def load_payload_catalog() -> dict:
             seen.add(identifier)
             entries.append({**row, "catalog_origin": origin})
     return {"schema_version": 1, "entries": entries, "entry_count": len(entries)}
+
+
+SAFE_LIVE_PAYLOAD_TYPES = {
+    "inert_expression", "controlled_origin_validation",
+    "controlled_cache_behavior_check", "inert_reflection_marker",
+    "owned_destination_canary", "origin_header_comparison",
+    "passive_error_observation",
+}
+SAFE_LIVE_PAYLOAD_STATUSES = {"signal_only", "controlled_signal_only"}
+UNSAFE_PAYLOAD_MARKER = re.compile(
+    r"(?i)(?:<\\s*script|javascript:|data:text/html|file://|gopher://|"
+    r"127\\.0\\.0\\.1|localhost|169\\.254\\.169\\.254|/etc/passwd|"
+    r";|&&|\\|\\||\\$\\(|`|sleep\\s*\\(|drop\\s+table|union\\s+select|"
+    r"onerror\\s*=|document\\.cookie)"
+)
+
+
+def load_safe_live_payloads() -> list[dict]:
+    """Return only inert, explicitly reviewed markers safe for live signal checks.
+
+    Third-party repositories are reference sources, not executable trust roots.
+    Custom entries must pass the same narrow type/status/marker checks as built-ins.
+    """
+    catalog = load_payload_catalog()
+    safe = []
+    for row in catalog["entries"]:
+        marker = row.get("marker")
+        if (row.get("type") not in SAFE_LIVE_PAYLOAD_TYPES
+                or row.get("status") not in SAFE_LIVE_PAYLOAD_STATUSES
+                or not isinstance(marker, str) or not marker.strip()
+                or len(marker) > 512 or UNSAFE_PAYLOAD_MARKER.search(marker)):
+            continue
+        if "{{" in marker and "}}" in marker and row.get("type") != "inert_expression":
+            continue
+        safe.append(row)
+    return safe
+
+
+def safe_payload_marker(identifier: str, fallback: str) -> str:
+    """Resolve a reviewed marker by stable ID; never execute arbitrary custom text."""
+    for row in load_safe_live_payloads():
+        if row.get("id") == identifier:
+            return str(row["marker"])
+    return fallback
