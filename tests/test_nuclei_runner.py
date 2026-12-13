@@ -163,8 +163,12 @@ class NucleiRunnerTests(unittest.TestCase):
                 returncode = 1
                 def __init__(self, command):
                     self.resume_path = Path(command[command.index("-resume") + 1])
+                    self.calls = 0
                 def communicate(self, timeout=None):
-                    raise __import__("subprocess").TimeoutExpired("nuclei", timeout)
+                    self.calls += 1
+                    if self.calls == 1:
+                        raise __import__("subprocess").TimeoutExpired("nuclei", timeout)
+                    return ("", "")
                 def send_signal(self, sig):
                     self.resume_path.write_text("resume-state", encoding="utf-8")
                 def kill(self):
