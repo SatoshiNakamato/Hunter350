@@ -14,6 +14,8 @@ class LiveProofRegistryTests(unittest.TestCase):
         snapshot = build_capability_snapshot()
         self.assertGreater(snapshot["active_discovery"]["wordlist_entries"], 10000)
         self.assertEqual(snapshot["active_discovery"]["page_size"], 100)
+        self.assertEqual(snapshot["active_discovery"]["surface_endpoint_page_size"], 250)
+        self.assertEqual(snapshot["active_discovery"]["javascript_script_page_size"], 20)
         self.assertTrue(snapshot["active_discovery"]["persistent_resume"])
         self.assertTrue(snapshot["nuclei"]["dast_fuzzing_enabled"])
         self.assertTrue(snapshot["nuclei"]["query_parameter_fuzzing_templates_enabled"])
