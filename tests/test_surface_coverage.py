@@ -77,6 +77,25 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertFalse(result["endpoint_inventory_truncated"])
         self.assertTrue(result["surface_complete"])
 
+    def test_wordlist_cursor_pages_forward_independently_of_surface_cursor(self):
+        html = '<a href="/api/users?id=1">users</a>'
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")):
+            first = discover_surface("https://example.com/", self.asset, delay=0)
+            second = discover_surface(
+                "https://example.com/", self.asset, delay=0,
+                surface_cursor={
+                    "inventory_digest": first["inventory_digest"],
+                    "cursor": first["next_surface_cursor"],
+                },
+            )
+        self.assertEqual(first["wordlist_candidate_count"], 500)
+        self.assertEqual(second["wordlist_candidate_count"], 500)
+        self.assertEqual(first["wordlist_next_offset"], second["wordlist_candidates"][0]["wordlist_index"] + 500)
+        self.assertGreater(second["wordlist_next_offset"], first["wordlist_next_offset"])
+        self.assertEqual(first["wordlist_digest"], second["wordlist_digest"])
+        self.assertFalse(second["wordlist_complete"])
+
     def test_external_dependency_is_passive_context_only(self):
         html = '<a href="https://identity.vendor.test/oauth/authorize">identity</a>'
         with patch("hunter350.surface._fetch_text",
