@@ -411,7 +411,8 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 1.0,
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
         result["surface_manifest"] = discover_surface(
-            url, asset, max_scripts=3, max_endpoints=50, delay=delay,
+            url, asset, max_scripts=max(1, int(os.getenv("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", "20"))),
+            max_endpoints=max(1, int(os.getenv("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", "250"))), delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
         )
         result["surface_cursor_key"] = asset_key
