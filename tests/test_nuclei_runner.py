@@ -62,7 +62,7 @@ class NucleiRunnerTests(unittest.TestCase):
                 "info": {"name": "Test match", "severity": "medium",
                          "tags": ["intrusive", "xss"]},
                 "extracted-results": ["SECRET-MUST-NOT-BE-RETAINED"],
-            }) + "\\n", encoding="utf-8")
+            }), encoding="utf-8")
             return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
 
         env = {
