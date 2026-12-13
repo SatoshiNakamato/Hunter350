@@ -1,33 +1,46 @@
-# Upstream integration roadmap
+# Upstream integration status and proof-adapter roadmap
 
-This roadmap identifies mature upstream tools that can improve Hunter350's asset discovery and coverage. None of these tools' findings should bypass the existing class-specific proof pipeline.
+All five reconnaissance tools below are already integrated into Hunter350's production image as pinned upstream executables. Their output remains inventory or vulnerability leads; none bypasses the evidence pipeline.
 
-## Priority 1 — discovery breadth
+## Integrated upstream tools
 
-- **ProjectDiscovery Subfinder v2.17.0**: passive subdomain enumeration for wildcard assets. Persist source results, then require exact current HackerOne scope membership before any active request.
-- **ProjectDiscovery Katana v1.9.0**: crawl in-scope pages and JavaScript routes, export headless traffic, and discover forms and lazy-loaded endpoints. Disable form submission by default and enforce the scope guard on every navigation, resource and redirect.
+| Tool | Pinned release | Runtime behavior |
+|---|---:|---|
+| ProjectDiscovery Katana | 1.9.0 | Whole-domain scope-filtered crawl; depth 2, low concurrency/rate; no form submission; skipped for path-limited URL assets where redirect containment cannot be guaranteed. |
+| ProjectDiscovery Subfinder | 2.17.0 | Passive-only subdomain discovery; results must pass exact current wildcard scope checks before active use. |
+| ProjectDiscovery httpx | 1.13.1 | Exact in-scope URL inventory; no redirect following; metadata only. |
+| ProjectDiscovery tlsx | 1.4.0 | TLS certificate/SAN/protocol/cipher inventory for domain-scoped assets; path-scoped URL assets are skipped. |
+| OWASP Amass | 5.1.1 | Installed but disabled by default; enable with `HUNTER350_AMASS_ENABLED=true` after reviewing provider configuration and resource use. Passive-only. |
 
-## Priority 2 — HTTP and TLS inventory
-
-- **ProjectDiscovery httpx v1.13.1**: HTTP metadata and technology inventory. Use JSONL target input with explicit target-IP pinning, no redirect following, and policy-derived request rates. Keep output as observations only.
-- **ProjectDiscovery tlsx v1.4.0**: certificate/SAN, TLS protocol and cipher inventory for explicitly in-scope TLS endpoints. Metadata alone is not a finding.
-
-## Priority 3 — optional passive graph
-
-- **OWASP Amass v5.1.1**: consider after Subfinder is stable. It overlaps with passive subdomain enumeration but offers a larger asset graph and durable backlog; avoid running both without source deduplication and a shared scope gate.
+Source licenses and notices are preserved in the production image. See [the integration details](UPSTREAM_TOOL_INTEGRATION.md) and `LICENSES/UPSTREAM_NOTICES.md`.
 
 ## Required integration contract
 
 Every adapter must provide:
 
 1. Exact program handle and HackerOne scope reference for each result.
-2. A fresh structured-scope and policy check before active requests and before retaining observations.
-3. Per-tool persistent pagination/resume; no permanent stop after a fixed batch.
+2. Fresh structured-scope and policy checks before active requests and before retaining observations.
+3. Persistent per-tool pagination/resume; no permanent stop after a fixed batch.
 4. Program-policy rate limiting, no redirects into unapproved hosts, and no DNS rebinding into private networks unless the exact private IP is itself explicitly in scope.
 5. Ephemeral raw output and allowlisted, sanitized persistent metadata.
-6. Tests proving that out-of-scope hosts, redirects, private-network resolutions and scope changes are rejected.
+6. Tests proving out-of-scope hosts, redirects, private-network resolutions and scope changes are rejected.
 7. Findings routed to the existing evidence pipeline as leads. Only registered live proof adapters with reproducible PoCs and demonstrated impact can promote findings or trigger an email report.
 
-## Proof-adapter development priority
+## Next proof-adapter development priorities
 
-The current production live proof registry covers SSRF and XSS; the live chain edge covers SSRF-to-open-redirect. The next high-value class adapters should be built around controlled evidence sources: BOLA/IDOR using two independently provisioned test accounts and a researcher-owned synthetic object; SQL injection using non-destructive differential proof; SSTI using inert arithmetic plus a controlled marker; XXE using an owned callback; and authorization bypass using distinct account roles. Each needs a separate validator, scope-bound evidence package, reproducible PoC and negative-control tests before it is registered.
+The current production live proof registry covers SSRF and isolated-browser XSS. The registered production chain edge covers SSRF through an in-scope open redirect to a researcher-owned callback. Other classes remain signal-only or fixture-only until their own validators are independently tested.
+
+Recommended next adapters:
+
+- **BOLA/IDOR and authorization**: two independently provisioned researcher-owned accounts and a synthetic object created by account A; prove account B's access without touching real-user records.
+- **SQL injection**: non-destructive differential checks with negative controls and typed evidence; syntax errors alone remain leads.
+- **SSTI**: numeric arithmetic canaries with repeated controls; no command execution or sensitive-object access.
+- **CORS**: browser-origin proof in a fresh context, demonstrating readable cross-origin content without accessing user data.
+- **Open redirect**: two independent reserved `.invalid` canaries, no redirect following, and a typed proof package before registering the chain edge.
+- **XXE**: only an owned callback verifier and synthetic harmless entity; no filesystem or metadata-service reads.
+
+Each new class needs a separate validator, exact scope binding, negative controls, evidence package, reproducible PoC, demonstrated impact and regression tests before it is registered. Do not expand the registry merely because a scanner or payload matched.
+
+## Public payload intelligence
+
+Public sources are pinned and indexed for sanitized methodology learning. Only reviewed inert markers are used by live canary adapters. Full public payload collections remain reference-only or fixture-only; do not replay them wholesale against live targets.
