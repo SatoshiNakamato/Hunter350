@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import hashlib
 
 from .hackerone import discover_programs
 from .research_memory import ResearchMemory
@@ -187,7 +188,19 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
             if url and scope_ref and key not in seen:
                 seen.add(key)
                 targets.append({"url": url, "scope_reference": scope_ref})
+    targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
+    target_digest = hashlib.sha256("\\n".join(
+        item["scope_reference"] + "|" + item["url"] for item in targets
+    ).encode("utf-8")).hexdigest()
     cursor = memory.work_cursor_for(handle, "nuclei_validation")
+    if (cursor.get("inventory_digest") == target_digest
+            and cursor.get("cycle_complete") is True):
+        return {
+            "status": "INVENTORY_ALREADY_SCANNED", "results": [], "checks_run": 0,
+            "candidate_endpoints": len(targets), "processed_endpoints": 0,
+            "next_offset": 0, "inventory_digest": target_digest,
+            "cycle_complete": True, "coverage_complete": True,
+        }
     outcome = run_nuclei_batch(
         program, targets,
         start_offset=int(cursor.get("next_offset", 0) or 0),
