@@ -37,6 +37,11 @@ LIVE_CHAIN_EDGE_ADAPTERS: dict[str, LiveChainEdgeAdapter] = {
 
 
 LIVE_PROOF_ADAPTERS: dict[str, LiveProofAdapter] = {
+    "owned_synthetic_authorization.v1": LiveProofAdapter(
+        adapter_id="owned_synthetic_authorization.v1",
+        vulnerability_classes=frozenset({"authorization", "idor", "api_exposure"}),
+        evidence_origin="RESEARCHER_OWNED_SYNTHETIC_RESOURCE",
+    ),
     "owned_callback_ssrf.v1": LiveProofAdapter(
         adapter_id="owned_callback_ssrf.v1",
         vulnerability_classes=frozenset({"ssrf"}),
