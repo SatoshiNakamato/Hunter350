@@ -29,6 +29,13 @@ ALLOWED_HOSTS = {
 }
 SEED_REPORTS = (
     "https://hackerone.com/reports/806055",
+    "https://portswigger.net/web-security/access-control/idor",
+    "https://portswigger.net/web-security/ssrf",
+    "https://portswigger.net/web-security/cross-site-scripting",
+    "https://portswigger.net/web-security/sql-injection",
+    "https://portswigger.net/web-security/xxe",
+    "https://owasp.org/www-community/attacks/Server_Side_Request_Forgery",
+    "https://owasp.org/www-community/attacks/SQL_Injection",
 )
 STORE_PATH = Path(os.getenv("HUNTER350_POC_INTELLIGENCE_PATH", "/data/poc-intelligence.json"))
 REFRESH_INTERVAL_SECONDS = 86400
