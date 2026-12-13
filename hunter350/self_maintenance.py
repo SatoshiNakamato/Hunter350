@@ -49,34 +49,43 @@ class MaintenanceError(RuntimeError):
 
 
 def allowed_change(path_text: str, action: str) -> Path:
+    """Allow approved creates and source updates; deletion is never an action."""
     if not isinstance(path_text, str) or not path_text or "\\" in path_text:
         raise MaintenanceError("Invalid output path.")
     candidate = Path(path_text)
     if candidate.is_absolute() or any(part in ("", ".", "..") for part in candidate.parts):
         raise MaintenanceError("Path traversal or absolute paths are not allowed.")
-    if candidate.suffix != ".py":
-        raise MaintenanceError("Only Python source/test files may be changed.")
-    if len(candidate.parts) != 2:
-        raise MaintenanceError("Only top-level package modules and test files are allowed.")
-    if candidate.parts[0] == "hunter350":
+    if action not in {"create", "update"}:
+        raise MaintenanceError("Deletion and all unsupported file actions are forbidden.")
+    parts = candidate.parts
+    if len(parts) != 2:
+        raise MaintenanceError("Only approved top-level repository directories are writable.")
+    if parts[0] == "hunter350":
+        if candidate.suffix != ".py":
+            raise MaintenanceError("Only Python package modules may be created or updated.")
         if candidate.name in PROTECTED:
             raise MaintenanceError(f"Protected security-critical module: {candidate.name}")
-        if action not in ("create", "update"):
-            raise MaintenanceError("Unsupported source change action.")
-    elif candidate.parts[0] == "tests":
-        if not re.fullmatch(r"test_[a-zA-Z0-9_]+\.py", candidate.name):
+    elif parts[0] == "tests":
+        if candidate.suffix != ".py" or not re.fullmatch(r"test_[a-zA-Z0-9_]+\\.py", candidate.name):
             raise MaintenanceError("New tests must use the test_*.py naming convention.")
         if action != "create":
             raise MaintenanceError("Existing tests cannot be modified by the agent.")
+    elif parts[0] == "docs":
+        if candidate.suffix != ".md" or action != "create":
+            raise MaintenanceError("The agent may create new Markdown documentation only.")
+    elif parts[0] == "resources":
+        if (candidate.suffix != ".json" or action != "create"
+                or not candidate.as_posix().startswith("resources/poc_intelligence/")):
+            raise MaintenanceError("The agent may create new public learning JSON files only.")
     else:
-        raise MaintenanceError("Changes are restricted to hunter350/*.py and new tests/*.py.")
+        raise MaintenanceError("Only approved source, test, documentation and learning-data paths are writable.")
     full = (ROOT / candidate).resolve()
     if ROOT not in full.parents:
         raise MaintenanceError("Output path escapes repository root.")
     exists = full.exists()
     if action == "create" and exists:
         raise MaintenanceError("Create action cannot overwrite an existing file.")
-    if action == "update" and (not exists or candidate.parts[0] != "hunter350"):
+    if action == "update" and (not exists or parts[0] != "hunter350"):
         raise MaintenanceError("Update is permitted only for an existing allowed package module.")
     return full
 
@@ -110,8 +119,9 @@ Rules:
 - Do not add arbitrary scanning, subdomain/path enumeration, credential attacks, brute force, destructive actions, unauthorized access, or automatic HackerOne submissions.
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use only researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, README, or existing tests.
-- You may update only existing non-protected top-level hunter350/*.py modules or create new top-level hunter350/*.py modules.
-- You may add new tests/test_*.py files, but never modify existing tests.
+- You may update only existing non-protected top-level hunter350/*.py modules.
+- You may create new hunter350/*.py modules, tests/test_*.py files, docs/*.md files, and resources/poc_intelligence/*.json files. Existing tests, docs, resources, and all other files must never be modified.
+- Deletion, rename, move, and file-type changes are forbidden.
 - Do not include secrets, tokens, private URLs, or user data.
 - Prefer small, testable changes over broad rewrites. If no safe useful improvement is justified, return an empty changes array.
 - Maximum 6 files. Each file must be complete, syntactically valid Python.
@@ -293,6 +303,9 @@ def validate() -> int:
     _run([sys.executable, "-m", "compileall", "-q", "hunter350", "tests"])
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
     _run(["git", "diff", "--check"])
+    diff_status = _run(["git", "diff", "--name-status", "HEAD"]).splitlines()
+    if any(line.startswith(("D\\t", "R", "C", "T")) for line in diff_status):
+        raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
     _assert_snapshot_unchanged(expected_file_digests)
 
     if _run(["git", "rev-parse", "HEAD"]) != expected_head:
@@ -369,7 +382,7 @@ def publish() -> int:
         + str(metadata.get("summary") or "Automated maintenance proposal") + "\n\n"
         + "Changed files:\n" + "\n".join(f"- `{p}`" for p in changed)
         + "\n\nPython compilation, the complete unittest suite, diff checks, and the changed-file allowlist passed before this PR was opened. "
-        "The agent cannot modify workflows, permissions, secrets, protected security modules, or existing tests. "
+        "The agent cannot delete or rename files, modify workflows, permissions, secrets, protected security modules, or existing tests. "
         "No automatic merge or HackerOne submission is performed. Review the diff before merging."
     )
     output = _run([
