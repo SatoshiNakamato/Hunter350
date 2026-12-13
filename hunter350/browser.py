@@ -14,6 +14,7 @@ from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 from .surface import _hints
+from .scope_guard import ScopeAuthorizationGuard
 from .registration import discover_browser_form_metadata
 
 DEFAULT_PAGE_COUNT = 10
@@ -244,6 +245,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 })();
             """)
             for observation, seed, asset in pages:
+                authorization_guard = ScopeAuthorizationGuard(program, asset, seed)
+                if not authorization_guard(force=True):
+                    page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
+                                         "authorization_revoked": True})
+                    break
+                authorization_revoked = False
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                 page_assets = assets
@@ -253,7 +260,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
                 def route_request(route):
-                    nonlocal blocked_requests, allowed_requests
+                    nonlocal blocked_requests, allowed_requests, authorization_revoked
+                    if not authorization_guard():
+                        authorization_revoked = True
+                        blocked_requests += 1
+                        route.abort()
+                        return
                     request = route.request
                     method = request.method.upper()
                     parsed = urlsplit(request.url)
@@ -284,6 +296,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 try:
                     response = page.goto(seed, wait_until="domcontentloaded",
                                          timeout=NAVIGATION_TIMEOUT_MS)
+                    if authorization_revoked:
+                        page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
+                                             "authorization_revoked": True})
+                        break
                     status_code = response.status if response else None
                     if status_code in {429, 503}:
                         rate_limited = True
@@ -366,7 +382,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
                                 for _attempt in range(2):
-                                    # Refresh the program's structured scope before each active canary request.
+                                    # Recheck current program policy and scope before each active canary.
+                                    if not authorization_guard(force=True):
+                                        page_xss_result = {"status": "BLOCKED_AUTHORIZATION",
+                                                           "proof_status": "NOT_PROVEN"}
+                                        break
                                     latest_raw = fetch_structured_scopes(str(program.get("handle") or ""))
                                     latest_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
                                                      for raw in latest_raw]
@@ -430,6 +450,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     )
 
                                     def xss_route(route):
+                                        if not authorization_guard():
+                                            xss_requests["blocked"] += 1
+                                            route.abort()
+                                            return
                                         request = route.request
                                         request_url = urlsplit(request.url)
                                         request_origin = (
