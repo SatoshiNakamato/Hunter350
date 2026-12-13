@@ -1630,6 +1630,34 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
             blocked[status] = blocked.get(status, 0) + 1
     return eligible, blocked
 
+def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+    """Select the full due queue, or resume one incomplete scope page without starvation."""
+    ranked = memory.rank_programs(programs)
+    rotated = rotate_due_programs(ranked, memory.program_queue_cursor())
+    rate_limited = [
+        str(row.get("handle") or "") for row in rotated
+        if memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+    due = [
+        row for row in rotated
+        if not memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+
+    def scope_page_incomplete(row: dict) -> bool:
+        cursor = memory.scope_cursor_for(str(row.get("handle") or ""))
+        return bool(cursor.get("scope_digest") and cursor.get("cycle_complete") is False)
+
+    # Finish an in-progress structured-scope page before starting untouched programs.
+    due.sort(key=lambda row: 0 if scope_page_incomplete(row) else 1)
+    if not due:
+        return [], due, rate_limited
+    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
+    selected = due[:1] if (
+        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
+    ) else due
+    return selected, due, rate_limited
+
+
 def run_autonomous_hunt() -> int:
     """Process every due program in discovery order; no per-target plans are required."""
     memory = ResearchMemory()
@@ -1674,22 +1702,9 @@ def run_autonomous_hunt() -> int:
             + "; no target requests sent to excluded programs.",
             flush=True,
         )
-    due = memory.rank_programs(researchable_programs)
-    due = rotate_due_programs(due, memory.program_queue_cursor())
-    rate_limited_handles = [
-        str(row.get("handle") or "") for row in due
-        if memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
-    due = [
-        row for row in due
-        if not memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
-    # A program whose structured-scope cursor has not completed a full cycle
-    # stays ahead of untouched programs. Do not move on after a partial asset page.
-    due.sort(key=lambda row: (
-        0 if memory.scope_cursor_for(str(row.get("handle") or "")).get("cycle_complete") is False
-        and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1
-    ))
+    selected_batch, due, rate_limited_handles = _select_due_programs(
+        memory, researchable_programs,
+    )
     if not due:
         waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
         memory.record_run(waiting_status, {
@@ -1712,13 +1727,6 @@ def run_autonomous_hunt() -> int:
     # Process every currently due program in this cycle. Per-program asset,
     # endpoint, browser, Nuclei and chain cursors remain resumable; no program-count
     # ceiling silently defers the rest of the eligible queue.
-    batch_size = len(due)
-    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
-    # Finish the current program's in-progress structured-scope page before moving
-    # to other programs, then process the rest of the due queue.
-    selected_batch = due[:1] if (
-        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
-    ) else due
     selected_handles = [str(row.get("handle") or "") for row in selected_batch]
     print(
         "Program queue state: "
