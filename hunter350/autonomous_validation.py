@@ -644,6 +644,40 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             })
             time.sleep(pause)
 
+        # 0b. Host-header origin handling: a single unauthenticated HEAD with
+        # reserved invalid host values. Redirects are never followed and no
+        # password-reset action is triggered. This is a lead, not proof.
+        if requests < request_limit and permitted(endpoint):
+            host_probe = _request(url, method="HEAD", timeout=6, headers={
+                "Host": "hunter350.invalid",
+                "X-Forwarded-Host": "hunter350.invalid",
+                "X-Original-Host": "hunter350.invalid",
+                "Cache-Control": "no-store",
+                "Pragma": "no-cache",
+            })
+            requests += 1
+            retry_after_seconds = _retry_after_seconds(host_probe)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": host_probe.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
+            location = str((host_probe.get("headers") or {}).get("Location") or "")
+            location_host = (urlsplit(urljoin(url, location)).hostname or "").lower().rstrip(".") if location else ""
+            reflected_host = location_host == "hunter350.invalid"
+            results.append({
+                "url": url, "scope_reference": endpoint["scope_reference"],
+                "check": "HOST_HEADER_ORIGIN_CANARY",
+                "http_status": host_probe.get("status"),
+                "reserved_host_reflected_in_location": reflected_host,
+                "location_host": location_host if reflected_host else "",
+                "status": "ORIGIN_INPUT_REFLECTED_SIGNAL_ONLY" if reflected_host else "NOT_OBSERVED",
+                "proof_status": "NOT_PROVEN", "redirects_followed": False,
+                "password_reset_triggered": False, "credentials_sent": False,
+            })
+            time.sleep(pause)
+
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
         if requests < request_limit and permitted(endpoint):
