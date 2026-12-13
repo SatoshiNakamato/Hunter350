@@ -199,7 +199,10 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": False}
     update = _template_update(binary)
     custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
-    if custom_templates and not Path(custom_templates).is_dir():
+    template_root = Path(custom_templates or os.getenv(
+        "NUCLEI_TEMPLATES_DIR", str(Path(home) / "nuclei-templates")
+    ))
+    if not template_root.is_dir():
         return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
@@ -216,8 +219,20 @@ def run_nuclei_batch(
             target_file = root / "targets.txt"
             output_file = root / "matches.jsonl"
             target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
+            safe_template_dir = root / "scope-safe-templates"
+            interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+            safe_template_count = _prepare_scope_safe_templates(
+                template_root, safe_template_dir, owned_oast=bool(interactsh)
+            )
+            if safe_template_count == 0:
+                return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": True,
+                        "coverage_complete": False, "template_update": update}
             command = [
                 binary, "-l", str(target_file),
+                "-templates", str(safe_template_dir),
                 "-severity", "info,low,medium,high,critical",
                 "-type", "http",
                 "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
@@ -228,9 +243,6 @@ def run_nuclei_batch(
                 "-jsonl", "-omit-raw", "-omit-template", "-silent",
                 "-output", str(output_file),
             ]
-            if custom_templates:
-                command.extend(["-templates", custom_templates])
-            interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
             interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
             if interactsh:
                 command.extend(["-interactsh-server", interactsh])
@@ -306,5 +318,6 @@ def run_nuclei_batch(
             "next_offset": next_offset, "start_offset": offset,
             "inventory_digest": digest, "cycle_complete": cycle_complete,
             "coverage_complete": cycle_complete, "template_update": update,
-            "template_matches": len(results), "redirects_followed": False,
+            "template_matches": len(results), "templates_loaded": safe_template_count,
+            "redirects_followed": False,
             "raw_responses_retained": False, "out_of_scope_matches_dropped": True}
