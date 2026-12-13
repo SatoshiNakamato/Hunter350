@@ -67,6 +67,7 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertEqual(_policy_rate_limit("maximum 10 requests per minute", 10), (10, "1m"))
         self.assertEqual(_policy_rate_limit("limit 2 req/s", 10), (2, "1s"))
         self.assertEqual(_policy_rate_limit("maximum 20 requests per 10 seconds", 10), (20, "10s"))
+        self.assertEqual(_policy_rate_limit("1 request every 0 seconds", 10), (1, "1s"))
         self.assertEqual(_policy_rate_limit("automated testing allowed", 10), (10, "1s"))
 
     def test_query_parameter_targets_are_kept_for_dast_fuzzing(self):

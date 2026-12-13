@@ -426,7 +426,7 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
     limits = []
     for match in pattern.finditer(text):
         count = max(1, int(match.group(1)))
-        interval = int(match.group(2) or 1)
+        interval = max(1, int(match.group(2) or 1))
         unit = match.group(3)
         multiplier = 60 if unit in {"minute", "minutes", "min", "m"} else 1
         duration = interval * multiplier
