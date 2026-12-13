@@ -48,7 +48,7 @@ class ContinuousResearchTests(unittest.TestCase):
                  patch.object(autonomous, "discover_programs", return_value=[
                      {"handle": "sample-program", "policy": "automated testing allowed"}
                  ]) as discover, \
-                 patch.object(autonomous.time, "monotonic", side_effect=[100.0, 200.0, 401.0]):
+                 patch.object(autonomous.time, "monotonic", side_effect=[100.0, 120.0, 161.0]):
                 first = autonomous._discover_program_inventory()
                 first[0]["handle"] = "mutated-copy"
                 second = autonomous._discover_program_inventory()
