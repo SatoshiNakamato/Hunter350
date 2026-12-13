@@ -9,7 +9,7 @@
 5. Require explicit program-level automated-testing permission for active validation. Scanner-rate limits alone authorize reconnaissance only. An asset instruction can narrow, never broaden, program permission.
 6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
 7. Run a restricted command-line toolkit inside the worker container for DNS and TLS metadata, using fixed `dig` and `openssl s_client` commands with no shell and no AI-generated commands.
-8. Launch a headless Chromium browser to render up to two discovered scoped pages per program. The browser inventories rendered routes, forms, input names/types, XHR/fetch endpoints and console-error hashes. It does not submit forms or allow write methods.
+8. Launch a headless Chromium browser to render up to ten discovered scoped pages per program. The browser inventories rendered routes, forms, input names/types, XHR/fetch endpoints and console-error hashes. It does not submit forms or allow write methods.
 9. Send sanitized inventory, browser-discovered endpoints and redacted code indicators to Gemini/Groq for vulnerability hypotheses and remediation guidance.
 10. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
 11. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
@@ -63,11 +63,13 @@ Required repository/service variables:
 - HackerOne API credentials: HACKERONE_USERNAME, HACKERONE_API_TOKEN.
 - SMTP: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_APP_PASSWORD.
 
-Optional queue controls:
-- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10).
-- HUNTER350_WORKER_INTERVAL_SECONDS (default 60, range 60–86400).
-- HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_REQUEST_DELAY.
-- HUNTER350_BROWSER_ENABLED (default true) and HUNTER350_BROWSER_MAX_PAGES (default 2, max 2).
+Runtime throughput and recovery settings (all work cursors are resumable; per-cycle page sizes are not permanent coverage ceilings):
+- Worker scheduler yield is fixed at 1 second in `hunter350/worker.py`; `HUNTER350_WORKER_INTERVAL_SECONDS` is not read by the current worker.
+- `HUNTER350_MAX_ASSETS` (default 100 per program pass) and `HUNTER350_MAX_LIVE_CHECKS` (default 100 per pass) control resumable batches, not total research coverage.
+- `HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE` (default 250) controls a resumable Nuclei batch.
+- `HUNTER350_BROWSER_ENABLED` (default true) and `HUNTER350_BROWSER_MAX_PAGES` (default 10) control resumable browser batches.
+- `HUNTER350_REQUEST_DELAY` (default 0.1 seconds, bounded to 0.1–60 seconds) is combined with the program's published request-rate policy.
+- `HUNTER350_QUOTA_MAX_BACKOFF_SECONDS` (default 86400, bounded to 60–172800 seconds) caps exponential retry delay only when a quota failure escapes the full research cycle. Provider-specific cooldowns remain isolated in the AI provider router.
 
 Optional researcher-owned authorization fixture:
 - H350_SYNTHETIC_RESOURCE_ID
