@@ -338,6 +338,22 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(restarted.surface_cursor_for(
                 "sample-program", "asset-key", "digest-b"), {})
 
+    def test_terminal_wordlist_offset_survives_completion_checkpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_surface_cursor(
+                "sample-program", "asset-key", "inventory",
+                {"script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0,
+                 "wordlist_offset": 119600, "wordlist_digest": "b" * 64},
+                complete=False,
+            )
+            cursor = ResearchMemory(path).surface_cursor_for(
+                "sample-program", "asset-key", "inventory"
+            )
+            self.assertEqual(cursor["cursor"]["wordlist_offset"], 119600)
+            self.assertEqual(cursor["cursor"]["wordlist_digest"], "b" * 64)
+
     def test_ai_hypotheses_survive_restart_for_later_chain_research(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
