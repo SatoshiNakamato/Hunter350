@@ -649,6 +649,39 @@ class ContinuousResearchTests(unittest.TestCase):
         self.assertEqual(blocked["POLICY_PERMISSION_UNCLEAR"], 1)
         self.assertEqual(blocked["AUTOMATION_PROHIBITED"], 1)
 
+    def test_policy_queue_and_execution_gate_share_one_policy_interpreter(self):
+        from hunter350.autonomous import _policy_eligible_programs, _program_policy_status
+        programs = [
+            {"handle": "allowed", "research_eligible": True,
+             "policy": "Automated security testing is permitted within scope."},
+            {"handle": "unclear", "research_eligible": True, "policy": "Be respectful."},
+            {"handle": "missing", "research_eligible": True, "policy": ""},
+        ]
+        eligible, blocked = _policy_eligible_programs(programs)
+        self.assertEqual([row["handle"] for row in eligible], ["allowed"])
+        self.assertEqual(_program_policy_status(eligible[0]), "AUTOMATION_ALLOWED")
+        self.assertEqual(blocked["POLICY_PERMISSION_UNCLEAR"], 1)
+        self.assertEqual(blocked["POLICY_MISSING"], 1)
+        for row in eligible:
+            self.assertIn(_program_policy_status(row), {
+                "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
+            })
+
+    def test_queue_filter_does_not_restore_legacy_five_program_cap(self):
+        from hunter350.autonomous import _policy_eligible_programs
+        programs = [
+            {"handle": f"allowed-{index}", "research_eligible": True,
+             "policy": "Automated security testing is permitted within scope."}
+            for index in range(12)
+        ]
+        programs.extend([
+            {"handle": f"unclear-{index}", "research_eligible": True, "policy": "Be respectful."}
+            for index in range(3)
+        ])
+        eligible, blocked = _policy_eligible_programs(programs)
+        self.assertEqual(len(eligible), 12)
+        self.assertEqual(sum(blocked.values()), 3)
+
     def test_policy_skip_is_a_terminal_checkpoint_and_never_scans(self):
         from hunter350.autonomous import _research_program
         with tempfile.TemporaryDirectory() as directory:
