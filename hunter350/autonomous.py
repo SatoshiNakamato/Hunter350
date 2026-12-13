@@ -13,7 +13,7 @@ from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
-from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint
+from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint, nuclei_scope_fingerprint
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
@@ -191,12 +191,13 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
         item["scope_reference"] + "|" + item["url"] for item in targets
     ).encode("utf-8")).hexdigest()
     template_state = nuclei_template_fingerprint()
+    scope_state = nuclei_scope_fingerprint(program)
     interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
     scan_digest = hashlib.sha256(
         (target_digest + "|" + str(template_state.get("digest") or "")
-         + "|" + oast_fingerprint).encode("utf-8")
+         + "|" + str(scope_state.get("digest") or "") + "|" + oast_fingerprint).encode("utf-8")
     ).hexdigest()
     cursor = memory.work_cursor_for(handle, "nuclei_validation")
     cursor_matches = cursor.get("inventory_digest") == scan_digest
@@ -243,6 +244,7 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
             cursor_state={
                 "target_inventory_digest": target_digest,
                 "template_digest": str(template_state.get("digest") or ""),
+                "scope_digest": str(scope_state.get("digest") or ""),
                 "template_fingerprint_status": str(template_state.get("status") or ""),
                 "oast_configuration_digest": oast_fingerprint,
                 "status": str(outcome.get("status") or "")[:80],

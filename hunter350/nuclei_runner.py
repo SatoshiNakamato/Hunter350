@@ -40,6 +40,23 @@ def _current_assets(program: dict) -> list:
     return assets
 
 
+def nuclei_scope_fingerprint(program: dict) -> dict:
+    """Fingerprint the current eligible scope records before honoring a completed scan cursor."""
+    assets = _current_assets(program)
+    material = "\n".join(sorted(
+        "|".join((
+            str(asset.scope_reference), str(asset.asset_type), str(asset.identifier),
+            str(asset.instruction), str(asset.eligible_for_bounty),
+            str(asset.eligible_for_submission),
+        ))
+        for asset in assets
+    ))
+    return {
+        "digest": hashlib.sha256(material.encode("utf-8")).hexdigest(),
+        "eligible_assets": len(assets),
+    }
+
+
 def _template_update(binary: str, timeout: int = 300) -> dict:
     """Refresh official templates at most once per day in persistent HOME."""
     home = Path(os.getenv("HOME", "/data"))
