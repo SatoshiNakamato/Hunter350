@@ -19,6 +19,7 @@ This directory contains Hunter350-owned, reviewable starter resources. It is int
 ## Local layout
 
 - `wordlists/common_paths.txt`: small starter list for candidate path discovery.
+- `wordlists/raft-large-words.txt`: vendored SecLists RAFT large web-content wordlist (119,600 lines; see upstream attribution and license).
 - `wordlists/api_parameters.txt`: parameter-name candidates only; values are not guessed.
 - `payloads/payload_catalog.json`: class-tagged benign validation markers and test procedures.
 - `payloads/custom_payloads.json`: user-maintained extension point. Add entries here; do not edit upstream files.
@@ -31,4 +32,4 @@ The starter wordlists are not yet a claim of complete discovery coverage. A word
 
 ## Attribution and licensing
 
-Third-party collections remain at their upstream repositories and retain their own licenses. SecLists, PayloadsAllTheThings and Nuclei Templates identify MIT licensing in their repositories. Check the current upstream LICENSE and individual template metadata before copying any third-party content into this repository. Keep attribution and license notices with any imported material.
+The vendored `raft-large-words.txt` is from [SecLists](https://github.com/danielmiessler/SecLists), licensed under MIT; see the [upstream LICENSE](https://github.com/danielmiessler/SecLists/blob/master/LICENSE). Third-party collections remain at their upstream repositories and retain their own licenses. SecLists, PayloadsAllTheThings and Nuclei Templates identify MIT licensing in their repositories. Check the current upstream LICENSE and individual template metadata before copying any third-party content into this repository. Keep attribution and license notices with any imported material.
