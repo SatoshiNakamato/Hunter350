@@ -342,6 +342,27 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
     return configured_rate, "1s"
 
 
+def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_digest: str, home: str) -> bool:
+    """Validate every staged template once per exact template/OAST inventory."""
+    marker_root = Path(home) / ".hunter350" / "nuclei-template-validation"
+    marker_root.mkdir(parents=True, exist_ok=True)
+    marker = marker_root / (validation_digest + ".ok")
+    if marker.is_file():
+        return True
+    try:
+        result = subprocess.run(
+            [binary, "-validate", "-t", str(template_dir), "-include-templates", str(template_dir), "-silent"],
+            capture_output=True, text=True, timeout=300,
+            env={**os.environ, "HOME": home},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode != 0:
+        return False
+    marker.write_text(validation_digest, encoding="utf-8")
+    return True
+
+
 def run_nuclei_batch(
     program: dict, targets: list[dict], *, start_offset: int = 0,
     cursor_digest: str = "", max_targets: int = 25,
@@ -449,6 +470,14 @@ def run_nuclei_batch(
                 "processed_endpoints": 0, "next_offset": offset,
                 "inventory_digest": digest, "cycle_complete": True,
                 "coverage_complete": False, "template_update": update}
+    validation_digest = hashlib.sha256((template_digest_value + "|" + oast_fingerprint).encode()).hexdigest()
+    if not _validate_scope_safe_templates(binary, safe_template_dir, validation_digest, home):
+        return {"status": "NUCLEI_TEMPLATE_VALIDATION_FAILED", "results": [],
+                "checks_run": 0, "candidate_endpoints": total,
+                "processed_endpoints": 0, "next_offset": offset,
+                "inventory_digest": digest, "cycle_complete": False,
+                "coverage_complete": False, "template_validation": "FAILED",
+                "template_update": update}
     command = [
         binary, "-l", str(target_file),
         "-templates", str(safe_template_dir),
