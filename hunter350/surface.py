@@ -155,7 +155,7 @@ def _redacted_js_line(line: str) -> str:
     return re.sub(r"""(['"]).*?\1""", '"[STRING_REDACTED]"', line)[:240]
 
 
-def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) -> list[dict]:
+def _javascript_signals(source: str, script_url: str) -> list[dict]:
     """Extract privacy-minimal static indicators; never retain source or secret values."""
     patterns = (
         ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.I)),
@@ -171,8 +171,6 @@ def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) 
                     "line": line_number, "status": "STATIC_SIGNAL_ONLY",
                     "line_sha256": hashlib.sha256(line.encode("utf-8", errors="replace")).hexdigest(),
                 })
-                if len(results) >= max_signals:
-                    return results
         for match in re.finditer(
             r"(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['\"]([^'\"]{12,})['\"]",
             line,
@@ -184,8 +182,6 @@ def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) 
                 "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
                 "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
             })
-            if len(results) >= max_signals:
-                return results
     return results
 
 
@@ -393,7 +389,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             break
         if not js_text:
             continue
-        code_signals.extend(_javascript_signals(js_text, script_url, max_signals=20))
+        code_signals.extend(_javascript_signals(js_text, script_url))
         for raw in JS_ROUTE.findall(js_text):
             add_external(raw, script_url, "javascript_reference")
             safe = _safe_candidate(raw, script_url, asset)
