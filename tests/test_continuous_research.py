@@ -254,6 +254,59 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertTrue(ResearchMemory(path).work_cursor_for(
                 "sample-program", "live_validation", "digest-a")["cycle_complete"])
 
+    def test_live_validation_queue_includes_wordlist_candidates(self):
+        from hunter350.autonomous import _run_resumable_live_checks
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {"handle": "sample-program", "policy": "automated scanning allowed",
+                       "research_eligible": True}
+            candidate = {
+                "url": "https://example.com/admin", "source": "hunter350_wordlist",
+                "word": "admin", "wordlist_index": 7, "scope_reference": "scope-a",
+                "status": "CANDIDATE_NOT_REQUESTED",
+            }
+            inventory = {"observations": [{
+                "url": "https://example.com/", "scope_reference": "scope-a",
+                "surface_manifest": {"endpoints": [], "wordlist_candidates": [candidate]},
+            }]}
+            expected = {"status": "COMPLETED", "results": [], "checks_run": 2,
+                        "coverage_complete": True, "cycle_complete": True,
+                        "candidate_endpoints": 1, "processed_endpoints": 1,
+                        "inventory_digest": "digest", "next_offset": 0}
+            with patch("hunter350.autonomous.run_autonomous_live_checks",
+                       return_value=expected) as runner:
+                outcome = _run_resumable_live_checks(
+                    memory, program, inventory, phase="live_validation",
+                    max_checks=40, delay=0,
+                )
+            passed = runner.call_args.args[1]
+            queued = passed["observations"][0]["surface_manifest"]["endpoints"]
+            self.assertEqual(len(queued), 1)
+            self.assertTrue(queued[0]["wordlist_candidate"])
+            self.assertEqual(queued[0]["declared_methods"], ["GET", "HEAD"])
+            self.assertEqual(outcome["cycle_complete"], True)
+
+    def test_rate_limited_wordlist_candidate_prevents_surface_page_acknowledgement(self):
+        from hunter350.autonomous import _run_resumable_live_checks
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {"handle": "sample-program", "policy": "automated scanning allowed",
+                       "research_eligible": True}
+            candidate = {"url": "https://example.com/admin",
+                         "source": "hunter350_wordlist", "scope_reference": "scope-a"}
+            inventory = {"observations": [{
+                "url": "https://example.com/", "scope_reference": "scope-a",
+                "surface_manifest": {"endpoints": [], "wordlist_candidates": [candidate]},
+            }]}
+            with patch.object(memory, "work_rate_limited", return_value=True):
+                outcome = _run_resumable_live_checks(
+                    memory, program, inventory, phase="live_validation",
+                    max_checks=40, delay=0,
+                )
+            self.assertFalse(outcome["cycle_complete"])
+            self.assertFalse(outcome["coverage_complete"])
+            self.assertEqual(outcome["rate_limited_assets"], 1)
+
     def test_surface_cursors_persist_wordlist_progress_and_reset_on_inventory_change(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
