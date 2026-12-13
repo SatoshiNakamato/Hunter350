@@ -140,14 +140,14 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         opener = MagicMock()
         opener.open.return_value = response
         with patch("hunter350.chain_fixture_adapter.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \\
+                   return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.chain_fixture_adapter.chain_fixture_readiness",
-                   return_value={"ready": True}), \\
+                   return_value={"ready": True}), \
              patch("hunter350.chain_fixture_adapter._fixture_map",
-                   return_value={"service_url": "https://fixture.example"}), \\
+                   return_value={"service_url": "https://fixture.example"}), \
              patch("hunter350.chain_fixture_adapter.fetch_structured_scopes",
-                   return_value=scopes), \\
-             patch("hunter350.chain_fixture_adapter._public_host", return_value=True), \\
+                   return_value=scopes), \
+             patch("hunter350.chain_fixture_adapter._public_host", return_value=True), \
              patch("hunter350.chain_fixture_adapter.safe_https_opener", return_value=opener):
             result = run_approved_chain_edge_fixtures(program, [plan], proofs, limit=1)
         self.assertEqual(result["checks_run"], 1)
