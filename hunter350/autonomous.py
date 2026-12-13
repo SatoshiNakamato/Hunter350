@@ -45,7 +45,7 @@ def _discover_program_inventory() -> list[dict]:
         return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
     # Never fall back to stale policy/scope eligibility when the API is unavailable.
     # A failed refresh raises and pauses target work rather than risking stale scope.
-    programs = _discover_program_inventory()
+    programs = discover_programs(page_size=100)
     if not isinstance(programs, list):
         raise RuntimeError("HackerOne program discovery returned an invalid inventory.")
     _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
@@ -1653,7 +1653,7 @@ def run_autonomous_hunt() -> int:
         return 0
 
     # Enumerate every page visible to this API account; do not truncate inventory.
-    programs = discover_programs(page_size=100)
+    programs = _discover_program_inventory()
     if not programs:
         memory.record_run("NO_OPEN_SUBMISSION_PROGRAMS", {"discovered_programs": len(programs), "target_requests": 0})
         print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
