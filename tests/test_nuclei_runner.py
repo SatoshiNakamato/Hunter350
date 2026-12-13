@@ -204,6 +204,82 @@ class NucleiRunnerTests(unittest.TestCase):
             self.assertEqual(result["next_offset"], 0)
             self.assertFalse(result["coverage_complete"])
 
+    def test_completed_nuclei_inventory_is_rescanned_after_refresh_interval(self):
+        from datetime import datetime, timedelta, timezone
+        from hunter350.autonomous import _run_resumable_nuclei
+
+        class Memory:
+            def __init__(self, cursor):
+                self.cursor = cursor
+                self.saved = None
+            def work_cursor_for(self, handle, phase):
+                return dict(self.cursor)
+            def set_work_cursor(self, *args, **kwargs):
+                self.saved = (args, kwargs)
+
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
+        }]}
+        target_digest = __import__("hashlib").sha256(
+            "scope-a|https://example.com/api".encode()
+        ).hexdigest()
+        memory = Memory({
+            "inventory_digest": "old-scan-digest", "next_offset": 0,
+            "cycle_complete": True,
+            "updated_at": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+        })
+        completed = {
+            "status": "COMPLETED", "results": [], "checks_run": 1,
+            "candidate_endpoints": 1, "processed_endpoints": 1,
+            "next_offset": 0, "inventory_digest": target_digest,
+            "cycle_complete": True, "coverage_complete": True,
+        }
+        with patch("hunter350.autonomous.nuclei_template_fingerprint",
+                   return_value={"status": "READY", "digest": "template-v2"}), \
+             patch("hunter350.autonomous.run_nuclei_batch", return_value=completed) as run:
+            outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
+        run.assert_called_once()
+        self.assertEqual(outcome["status"], "COMPLETED")
+        self.assertIsNotNone(memory.saved)
+        self.assertTrue(memory.saved[1]["cycle_complete"])
+
+    def test_unchanged_recent_nuclei_inventory_is_skipped_until_refresh_due(self):
+        from datetime import datetime, timezone
+        from hunter350.autonomous import _run_resumable_nuclei
+
+        class Memory:
+            def __init__(self, cursor):
+                self.cursor = cursor
+            def work_cursor_for(self, handle, phase):
+                return dict(self.cursor)
+            def set_work_cursor(self, *args, **kwargs):
+                raise AssertionError("recent completed scan should not be rewritten")
+
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
+        }]}
+        target_digest = __import__("hashlib").sha256(
+            "scope-a|https://example.com/api".encode()
+        ).hexdigest()
+        template_digest = "template-v1"
+        oast_digest = __import__("hashlib").sha256(b"|").hexdigest()
+        scan_digest = __import__("hashlib").sha256(
+            (target_digest + "|" + template_digest + "|" + oast_digest).encode()
+        ).hexdigest()
+        memory = Memory({
+            "inventory_digest": scan_digest, "next_offset": 0,
+            "cycle_complete": True,
+            "updated_at": datetime.now(timezone.utc).isoformat(),
+        })
+        with patch("hunter350.autonomous.nuclei_template_fingerprint",
+                   return_value={"status": "READY", "digest": template_digest}), \
+             patch("hunter350.autonomous.run_nuclei_batch") as run:
+            outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
+        run.assert_not_called()
+        self.assertEqual(outcome["status"], "INVENTORY_ALREADY_SCANNED")
+
     def test_public_interactsh_is_not_used_without_owned_server(self):
         def fake_popen(command, **kwargs):
             return type("Process", (), {

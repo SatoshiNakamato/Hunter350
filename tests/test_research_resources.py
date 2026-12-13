@@ -67,6 +67,21 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertEqual(offset, page["total_words"])
         self.assertTrue(page["complete"])
 
+    def test_wordlist_candidates_preserve_http_seed_scheme(self):
+        http_asset = ScopedAsset(
+            identifier="http://example.com",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=True,
+            instruction="",
+            max_severity="critical",
+            scope_reference="scope-http",
+            program_handle="test-program",
+        )
+        rows = wordlist_candidate_urls("http://example.com/", http_asset, limit=5)
+        self.assertTrue(rows)
+        self.assertTrue(all(row["url"].startswith("http://example.com/") for row in rows))
+
     def test_out_of_scope_seed_returns_no_candidates(self):
         self.assertEqual(wordlist_candidate_urls("https://outside.test/", self.asset), [])
 
