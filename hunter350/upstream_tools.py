@@ -196,8 +196,8 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
             continue
         results.append({
             "host": host, "common_name": str(row.get("subject_cn") or row.get("cn") or "")[:200],
-            "sans": [str(x)[:200] for x in row.get("sans", [])[:30]]
-                if isinstance(row.get("sans"), list) else [],
+            "sans": [str(x)[:200] for x in (row.get("subject_an") or row.get("sans") or [])[:30]]
+                if isinstance(row.get("subject_an") or row.get("sans") or [], list) else [],
             "tls_version": str(row.get("tls_version") or row.get("version") or "")[:80],
             "cipher": str(row.get("cipher") or "")[:120],
             "source": "tlsx", "scope_reference": asset.scope_reference,
