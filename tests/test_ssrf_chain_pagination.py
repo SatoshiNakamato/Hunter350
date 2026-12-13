@@ -13,7 +13,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
             identifier="https://example.com",
             asset_type="URL",
             eligible_for_submission=True,
-            eligible_for_bounty=True,
+            eligible_for_bounty=False,
             instruction="",
             max_severity="critical",
             scope_reference="scope-a",
