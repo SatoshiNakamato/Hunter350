@@ -569,9 +569,17 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
 
 
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
-    """Fail closed when policy or current structured scope changes during a scan."""
+    """Fail closed when current program policy or structured scope changes."""
     try:
-        fresh_rows, fresh_assets = _safe_targets(program, page)
+        from .hackerone import fetch_program_details
+        handle = str(program.get("handle") or "").strip()
+        fresh_program = fetch_program_details(handle)
+        if (fresh_program.get("handle") != handle
+                or fresh_program.get("research_eligible") is not True
+                or automation_policy_status(str(fresh_program.get("policy") or ""))
+                   != "AUTOMATION_ALLOWED"):
+            return False
+        fresh_rows, fresh_assets = _safe_targets(fresh_program, page)
         material = "\n".join(sorted(
             "|".join((str(asset.scope_reference), str(asset.asset_type),
                       str(asset.identifier), str(asset.instruction),
@@ -580,8 +588,7 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
         ))
         digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
         return (
-            automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED"
-            and digest == expected_digest
+            digest == expected_digest
             and {(row["url"], row["scope_reference"]) for row in fresh_rows}
                 == {(row["url"], row["scope_reference"]) for row in page}
         )
