@@ -117,7 +117,7 @@ These techniques are represented in `resources/payloads/payload_catalog.json`. A
 ## 7. Current coverage gaps that must not be disguised as findings
 
 - Scope asset types actively supported: URL, DOMAIN, WILDCARD. Explicit HTTP or HTTPS URL assets are supported, and DOMAIN/WILDCARD assets are scanned on both default HTTP and HTTPS ports.
-- Not yet actively supported: IP_ADDRESS, CIDR, Android/iOS app assets, source-code assets, and other non-web asset types. Non-default ports and IP_ADDRESS/CIDR scope records are not yet supported end-to-end. An explicitly listed private IP expressed as a URL asset is supported by Nuclei on an isolated one-target page; other live validators still use public-only DNS-pinned transport. The worker never disables local-network protection for hostnames or unlisted IPs.
+- Not yet supported end-to-end: native IP_ADDRESS/CIDR scope records, non-default ports, Android/iOS app assets, source-code assets, and other non-web asset types. A private IP explicitly listed as a URL asset is supported by Nuclei on an isolated one-target page; other live validators still use public-only DNS-pinned transport. The worker never disables local-network protection for hostnames or unlisted IPs.
 - Nuclei execution is HTTP-only. DNS, TCP, SSL, WebSocket, file, code, and Nuclei workflow templates are not currently run. Headless browser checks use the separate scope-aware Playwright stage.
 - Registered live component proof adapters currently cover SSRF and XSS. The registered chain-edge adapter covers the SSRF-to-open-redirect chain only. Other vulnerability classes remain signal-only or fixture-only until independent class-specific live validators and evidence adapters are implemented.
 - Do not expand this coverage by relaxing proof gates. Every new class needs a trusted adapter, origin-bound evidence, fresh scope verification, a reproducible PoC, and demonstrated impact.
@@ -136,3 +136,16 @@ These techniques are represented in `resources/payloads/payload_catalog.json`. A
 - [Nuclei official running guide](https://docs.projectdiscovery.io/tools/nuclei/running)
 
 Do not copy entire upstream repositories into the Hunter350 image. Pin imported revisions, preserve licenses, select only relevant lists/templates, and review updates before use.
+
+
+## 9. Recommended upstream integrations for the next development phase
+
+These are recommended additions, not yet enabled in Hunter350. Import tools as pinned, reviewed binaries and route every output through the same current-scope guard. Their matches remain leads, not proof.
+
+1. **ProjectDiscovery Katana v1.9.0 — endpoint discovery first.** Add scope-aware crawling for JavaScript routes, forms and lazy-loaded content, using its headless traffic export. Keep form submission disabled by default; never crawl or request an external host just because a page links to it.
+2. **ProjectDiscovery httpx v1.13.1 — HTTP inventory and target pinning.** Use JSONL input/output with the exact target IP pinned, no redirect following, and program-policy rate limits. Keep its output as surface metadata, not vulnerability evidence.
+3. **ProjectDiscovery Subfinder v2.17.0 — passive wildcard discovery.** Run passive sources for wildcard assets, then compare every hostname against current structured scope before active probing. Keep API keys in runtime secrets, never repository variables or logs.
+4. **ProjectDiscovery tlsx v1.4.0 — TLS inventory.** Add certificate, SAN, protocol and cipher metadata for explicitly in-scope TLS endpoints; do not treat certificate details alone as a vulnerability.
+5. **OWASP Amass v5.1.1 — optional passive asset graph.** Consider only after Subfinder is integrated and durable cursor/state handling is proven; it overlaps with passive discovery and adds operational weight.
+
+Recommended order: Subfinder + Katana first, httpx target pinning second, tlsx third. Before enabling any tool, add a per-tool persistent cursor, exact scope-reference propagation, redirect/DNS controls, raw-output sanitization, policy-aware rate limiting, and regression tests for out-of-scope rejection. Keep each tool's output in the observation/signal layer; only independent class-specific validators may create report-grade evidence.
