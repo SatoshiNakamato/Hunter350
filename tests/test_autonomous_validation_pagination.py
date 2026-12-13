@@ -52,6 +52,8 @@ class LiveValidationPaginationTests(unittest.TestCase):
             patch("hunter350.autonomous_validation.probe_cors",
                   return_value={"status": 204}),
             patch("hunter350.autonomous_validation.time.sleep"),
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
         )
 
     def test_current_assets_includes_submission_eligible_non_bounty_vdp_assets(self):
@@ -82,7 +84,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             first = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=2, delay=0,
             )
@@ -207,6 +209,8 @@ class LiveValidationPaginationTests(unittest.TestCase):
         with patch("hunter350.autonomous_validation.automation_policy_status",
                    return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
+             patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                   side_effect=lambda *args, **kwargs: (lambda: True)), \
              patch("hunter350.autonomous_validation.asset_automation_policy_status",
                    return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.autonomous_validation._request", return_value=response) as request, \
@@ -265,7 +269,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }],
         }
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], \
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], \
              patch("hunter350.autonomous_validation._has_auth_fixture_hint", return_value=True), \
              patch("hunter350.autonomous_validation._run_owned_auth_fixture", return_value=None):
             result = run_autonomous_live_checks(
