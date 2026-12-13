@@ -21,7 +21,7 @@ class ClassSpec:
 
 
 # Coverage describes what the worker can actually validate today, not every bug it
-# can imagine. "fixture" means a researcher-owned isolated app/account is required.
+# can imagine. Owned live proofs require researcher-owned accounts and synthetic resources.
 CLASS_SPECS: dict[str, ClassSpec] = {
     "authorization": ClassSpec("owned_synthetic_authorization", "owned_live_proof",
         ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
