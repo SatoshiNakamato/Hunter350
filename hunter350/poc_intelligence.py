@@ -143,14 +143,16 @@ def _classify(text: str) -> dict:
 
 def _safe_reference_summary(value: str) -> str:
     """Summarize public methodology while dropping executable/code examples."""
-    text = re.sub(r"(?s)```.*?```", " ", str(value or ""))
-    text = re.sub(r"`[^`]*`", " ", text)
+    tick = chr(96)
+    fence = tick * 3
+    text = re.sub(r"(?s)" + re.escape(fence) + r".*?" + re.escape(fence), " ", str(value or ""))
+    text = re.sub(re.escape(tick) + r"[^" + re.escape(tick) + r"]*" + re.escape(tick), " ", text)
     text = re.sub(
-        r"(?im)^.*(?:javascript:|file://|gopher://|<\\s*script|onerror\\s*=|"
-        r"drop\\s+table|union\\s+select|/etc/passwd|169\\.254\\.169\\.254).*$",
+        r"(?im)^.*(?:javascript:|file://|gopher://|<\s*script|onerror\s*=|"
+        r"drop\s+table|union\s+select|/etc/passwd|169\.254\.169\.254).*$",
         " ", text,
     )
-    text = re.sub(r"https?://[^\\s]+", "[public link omitted]", text)
+    text = re.sub(r"https?://[^\s]+", "[public link omitted]", text)
     return " ".join(text.split())[:1200]
 
 def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
@@ -188,7 +190,7 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
     clean = _redact(" ".join([title, description, text_content]))
     taxonomy = _classify(clean)
     digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
-    summary_source = description or title or _safe_reference_summary(decoded)
+    summary_source = description or title or _safe_reference_summary(text_content)
     return {
         "status": "INGESTED" if taxonomy["vulnerability_classes"] else "INGESTED_UNCLASSIFIED",
         "source_url": url, "source_domain": urlsplit(url).hostname,
