@@ -76,7 +76,8 @@ class ValidationVDPScopeTests(unittest.TestCase):
         def capture(path):
             captured.update(json.loads(Path(path).read_text(encoding="utf-8")))
         anonymous = {"status": 200, "marker_present": True, "body_bytes": 20,
-                     "body_sha256": "a" * 64, "headers": {},\n                     "authorization_header_present": False}
+                     "body_sha256": "a" * 64, "headers": {},
+                     "authorization_header_present": False}
         owner = {"status": 200, "marker_present": True, "body_bytes": 20,
                  "body_sha256": "b" * 64, "headers": {},
                  "authorization_header_present": True}
