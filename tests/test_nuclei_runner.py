@@ -89,23 +89,37 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["processed_endpoints"], 0)
 
-    def test_template_preflight_keeps_intrusive_http_methods_but_blocks_dangerous_tags(self):
+    def test_template_preflight_allows_only_non_mutating_bounded_http_requests(self):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
             self._write_safe_template(source, "safe.yaml", "GET", "intrusive, xss")
-            self._write_safe_template(source, "post-intrusive.yaml", "POST", "intrusive, xss")
-            self._write_safe_template(source, "patch-intrusive.yaml", "PATCH", "intrusive, fuzz")
-            self._write_safe_template(source, "put-intrusive.yaml", "PUT", "intrusive, xss")
+            self._write_safe_template(source, "head.yaml", "HEAD", "intrusive, xss")
+            self._write_safe_template(source, "options.yaml", "OPTIONS", "intrusive, xss")
+            self._write_safe_template(source, "post.yaml", "POST", "intrusive, xss")
+            self._write_safe_template(source, "patch.yaml", "PATCH", "intrusive, xss")
+            self._write_safe_template(source, "put.yaml", "PUT", "intrusive, xss")
             self._write_safe_template(source, "dos.yaml", "GET", "dos, intrusive")
+            self._write_safe_template(source, "fuzz-tag.yaml", "GET", "fuzz, intrusive")
             self._write_safe_template(source, "delete.yaml", "DELETE", "intrusive, xss")
-            Path(source, "external.yaml").write_text("\n".join([
+            Path(source, "external.yaml").write_text("\\n".join([
                 "id: external", "info:", "  name: External host", "  author: test",
                 "  severity: info", "  tags: misconfig", "http:",
                 "  - method: GET", "    path:", '      - "https://outside.example/"',
             ]), encoding="utf-8")
-            unsafe_raw = Path(source, "unsafe-raw.yaml")
-            unsafe_raw.write_text("""id: unsafe-raw
+            Path(source, "safe-raw.yaml").write_text("""id: safe-raw
 info:
-  name: Scoped raw request
+  name: Single safe raw request
+  author: test
+  severity: info
+  tags: intrusive,xss
+http:
+  - raw:
+      - |-
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+""", encoding="utf-8")
+            Path(source, "unsafe-raw.yaml").write_text("""id: unsafe-raw
+info:
+  name: Unsafe raw request
   author: test
   severity: info
   tags: unsafe,intrusive
@@ -116,20 +130,60 @@ http:
         GET / HTTP/1.1
         Host: {{Hostname}}
 """, encoding="utf-8")
+            Path(source, "fuzzing.yaml").write_text("""id: fuzzing
+info:
+  name: Expanded fuzzing request
+  author: test
+  severity: info
+  tags: intrusive,xss
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    fuzzing:
+      - part: query
+        type: replace
+        fuzz: ["a", "b", "c"]
+""", encoding="utf-8")
+            Path(source, "payloads.yaml").write_text("""id: payloads
+info:
+  name: Expanded payload list
+  author: test
+  severity: info
+  tags: intrusive,xss
+payloads:
+  value: ["a", "b", "c"]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+""", encoding="utf-8")
+            Path(source, "pipelined-raw.yaml").write_text("""id: pipelined-raw
+info:
+  name: Multiple raw requests
+  author: test
+  severity: info
+  tags: intrusive,xss
+http:
+  - raw:
+      - |-
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+        GET /second HTTP/1.1
+        Host: {{Hostname}}
+""", encoding="utf-8")
             count = _prepare_scope_safe_templates(
-                Path(source), Path(destination), owned_oast=False,
+                Path(source), Path(destination), owned_oast=False, asset=self.asset,
             )
-            self.assertEqual(count, 5)
-            self.assertTrue(Path(destination, "safe.yaml").exists())
-            self.assertTrue(Path(destination, "post-intrusive.yaml").exists())
-            self.assertTrue(Path(destination, "patch-intrusive.yaml").exists())
-            self.assertTrue(Path(destination, "put-intrusive.yaml").exists())
-            self.assertTrue(Path(destination, "unsafe-raw.yaml").exists())
-            self.assertFalse(Path(destination, "dos.yaml").exists())
-            self.assertFalse(Path(destination, "delete.yaml").exists())
-            self.assertFalse(Path(destination, "external.yaml").exists())
+            self.assertEqual(count, 4)
+            for name in ("safe.yaml", "head.yaml", "options.yaml", "safe-raw.yaml"):
+                self.assertTrue(Path(destination, name).exists())
+            for name in ("post.yaml", "patch.yaml", "put.yaml", "dos.yaml", "fuzz-tag.yaml",
+                         "delete.yaml", "external.yaml", "unsafe-raw.yaml", "fuzzing.yaml",
+                         "payloads.yaml", "pipelined-raw.yaml"):
+                self.assertFalse(Path(destination, name).exists())
 
-    def test_scoped_http_pipeline_templates_are_not_globally_excluded(self):
+    def test_http_pipelining_templates_are_rejected_to_prevent_request_bursts(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "pipeline.yaml")
             path.write_text("""id: scoped-pipeline
@@ -137,15 +191,14 @@ info:
   name: Scoped HTTP pipeline check
   author: test
   severity: info
-  tags: intrusive,unsafe
+  tags: intrusive,xss
 http:
   - method: GET
     pipeline: true
     path:
       - "{{BaseURL}}/"
 """, encoding="utf-8")
-            self.assertTrue(_template_is_scope_safe(path, owned_oast=False))
-
+            self.assertFalse(_template_is_scope_safe(path, owned_oast=False, asset=self.asset))
     def test_state_changing_webdav_methods_remain_blocked(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "purge.yaml")
