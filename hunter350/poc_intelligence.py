@@ -41,6 +41,7 @@ STORE_PATH = Path(os.getenv("HUNTER350_POC_INTELLIGENCE_PATH", "/data/poc-intell
 REFRESH_INTERVAL_SECONDS = 86400
 MAX_SOURCE_BYTES = 1_500_000
 MAX_RECORDS = 5000
+SEED_FILE = Path(__file__).resolve().parents[1] / "resources" / "poc_intelligence" / "seeds.json"
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -197,9 +198,21 @@ def _state_path() -> Path:
     return STORE_PATH.with_suffix(".state.json")
 
 
-def refresh_public_poc_intelligence(urls: tuple[str, ...] = SEED_REPORTS,
+def _seed_urls() -> tuple[str, ...]:
+    try:
+        data = json.loads(SEED_FILE.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return SEED_REPORTS
+    rows = data.get("public_sources", []) if isinstance(data, dict) else []
+    urls = tuple(str(row.get("url") or "") for row in rows
+                 if isinstance(row, dict) and _safe_public_url(str(row.get("url") or "")))
+    return urls or SEED_REPORTS
+
+
+def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
                                     *, force: bool = False) -> dict:
-    """Refresh public seed disclosures at most daily; unavailable pages remain pending."""
+    """Refresh configured public seed disclosures at most daily; unavailable pages remain pending."""
+    urls = tuple(urls) if urls is not None else _seed_urls()
     now = datetime.now(timezone.utc)
     state_path = _state_path()
     try:
