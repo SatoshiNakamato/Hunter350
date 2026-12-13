@@ -5,9 +5,14 @@ This directory contains Hunter350-owned, reviewable starter resources. It is int
 ## Upstream wordlists and payload research
 
 - [SecLists](https://github.com/danielmiessler/SecLists) — URL, directory, parameter, discovery and fuzzing wordlists (MIT).
+  - [Web Content common.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/common.txt)
+  - [raft-medium-words.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/raft-medium-words.txt)
+  - [Web Content wordlist directory](https://github.com/danielmiessler/SecLists/tree/master/Discovery/Web-Content)
 - [Assetnote Wordlists](https://wordlists.assetnote.io/) — regularly refreshed content-discovery and subdomain wordlists.
 - [FuzzDB](https://github.com/fuzzdb-project/fuzzdb) — discovery and application fault-injection dictionaries.
 - [PayloadsAllTheThings](https://github.com/swisskyrepo/PayloadsAllTheThings) — vulnerability-specific techniques and payload references (MIT).
+  - [Server-Side Template Injection references](https://github.com/swisskyrepo/PayloadsAllTheThings/tree/master/Server%20Side%20Template%20Injection)
+  - [Web Cache Deception references](https://github.com/swisskyrepo/PayloadsAllTheThings/tree/master/Web%20Cache%20Deception)
 - [ProjectDiscovery Nuclei Templates](https://github.com/projectdiscovery/nuclei-templates) — community detection templates (MIT).
 - [Nuclei CLI](https://github.com/projectdiscovery/nuclei) and [official usage documentation](https://docs.projectdiscovery.io/tools/nuclei/running).
 
