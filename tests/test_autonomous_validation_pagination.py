@@ -54,6 +54,32 @@ class LiveValidationPaginationTests(unittest.TestCase):
             patch("hunter350.autonomous_validation.time.sleep"),
         )
 
+    def test_current_assets_includes_submission_eligible_non_bounty_vdp_assets(self):
+        from hunter350.autonomous_validation import _current_assets
+        raw = {
+            "id": "vdp-scope",
+            "attributes": {
+                "asset_type": "DOMAIN",
+                "asset_identifier": "vdp.example.com",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "max_severity": "high",
+                "reference": "vdp-scope-ref",
+            },
+        }
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
+             patch("hunter350.autonomous_validation.asset_automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"):
+            assets = _current_assets({
+                "handle": "sample-program",
+                "policy": "automated testing is permitted",
+                "research_eligible": True,
+            })
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0].scope_reference, "vdp-scope-ref")
+        self.assertFalse(assets[0].eligible_for_bounty)
+
     def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
         patches = self._patches()
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
