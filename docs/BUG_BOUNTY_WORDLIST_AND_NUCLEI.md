@@ -88,7 +88,7 @@ The autonomous runner rechecks structured scope and program policy after each Nu
 
 Live-template preflight is deliberately non-mutating: it accepts only GET, HEAD and OPTIONS; at most five HTTP request blocks and ten paths per block; and at most one raw request line per raw block. It rejects POST/PUT/PATCH and other state-changing methods, request bodies, redirect following, HTTP pipelining, payload dictionaries, attack modes, fuzzing blocks, flow/unsafe templates, external authorities, and DoS/brute-force/destructive tags. This prevents a community template from turning into a state-changing or high-volume test merely because its URL is in scope. The bot's reviewed inert canaries in `resources/payloads/payload_catalog.json` are the live payload path; deeper stateful checks require a class-specific validator or an owned fixture.
 
-The runner explicitly stages the reviewed same-target HTTP templates and uses `-include-tags local,txt-service,intrusive` (adding `oast` only when an operator-owned Interactsh server is explicitly configured). `intrusive` metadata alone does not override the method/body/fuzzing checks. It uses `-dast` without high-aggression fuzz mode, does not follow redirects, and does not use public Interactsh by default. The separate Hunter350 Playwright stage provides headless browser research with its own scope-aware request controls.
+  -include-tags local,txt-service,intrusive \
 
 For a manual run using the same policy:
 
@@ -100,9 +100,9 @@ nuclei -l historical_in_scope_urls.txt \
   -rate-limit 1 -concurrency 1 -bulk-size 1 \
   -retries 0 -timeout 8 -disable-redirects \
   -restrict-local-network-access \
-  -include-tags fuzz,local,txt-service,intrusive \
+  -include-tags local,txt-service,intrusive \
   -exclude-tags dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing \
-  -dast -fuzz-aggression high -no-interactsh \
+  -dast -no-interactsh \
   -jsonl -omit-raw -omit-template -o nuclei_reviewed_templates.jsonl
 ```
 
