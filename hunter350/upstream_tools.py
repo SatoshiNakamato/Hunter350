@@ -172,6 +172,8 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
 def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                        timeout: int = 180) -> dict:
     """Collect TLS metadata only for exact in-scope HTTPS endpoints."""
+    if asset.asset_type == "URL":
+        return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
     hosts = set()
     for url in urls:
         if not isinstance(url, str) or not url_is_in_scope(url, asset):
@@ -184,8 +186,9 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
     with tempfile.TemporaryDirectory(prefix="hunter350-tlsx-") as temp:
         source = Path(temp) / "hosts.txt"
         source.write_text("\n".join(sorted(hosts)) + "\n", encoding="utf-8")
-        raw = _run("tlsx", ["-l", str(source), "-json", "-silent",
-                            "-san", "-cn", "-version", "-cipher"], timeout=timeout)
+        raw = _run("tlsx", ["-l", str(source), "-j", "-silent", "-nc",
+                            "-san", "-cn", "-tv", "-cipher", "-c", "1",
+                            "-timeout", "8", "-retry", "0", "-delay", "1s"], timeout=timeout)
     results = []
     for row in _json_lines(raw):
         host = str(row.get("host") or row.get("input") or "").lower().rstrip(".")
@@ -211,7 +214,8 @@ def _katana_scope_regex(asset: ScopedAsset) -> str:
         return r"^https?://([a-z0-9-]+\.)*" + root + r"(?::(?:80|443))?/"
     if asset.asset_type == "DOMAIN":
         host = _re.escape(asset.identifier.lower().rstrip("."))
-        return r"^https?://" + host + r"(?::(?:80|443))?/"
+        return (r"^(?:https://" + host + r"(?::443)?/|"
+                r"http://" + host + r"(?::80)?/)")
     parsed = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
     host = _re.escape((parsed.hostname or "").lower())
     path = _re.escape(parsed.path or "/")
