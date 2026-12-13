@@ -1,19 +1,33 @@
 FROM python:3.12-slim
 
+ARG TARGETARCH
+ARG NUCLEI_VERSION=3.11.1
+
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
+    HOME=/data \
     HUNTER350_WORKER_INTERVAL_SECONDS=1 \
     HUNTER350_SMTP_PROBE=true \
     HUNTER350_RESEARCH_STATE=/data/research.json \
     HUNTER350_BROWSER_ENABLED=true \
     HUNTER350_BROWSER_MAX_PAGES=2 \
+    HUNTER350_NUCLEI_ENABLED=true \
+    HUNTER350_NUCLEI_RATE_LIMIT=1 \
+    HUNTER350_NUCLEI_REQUEST_TIMEOUT=8 \
+    HUNTER350_NUCLEI_PROCESS_TIMEOUT=600 \
+    HUNTER350_MAX_NUCLEI_TARGETS_PER_CYCLE=5 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
 
 COPY requirements.txt ./
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu \
+    && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu curl unzip \
+    && NUCLEI_ARCH="$(case "${TARGETARCH:-amd64}" in arm64) echo arm64 ;; *) echo amd64 ;; esac)" \
+    && curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}.zip" -o /tmp/nuclei.zip \
+    && unzip -p /tmp/nuclei.zip nuclei > /usr/local/bin/nuclei \
+    && chmod 0755 /usr/local/bin/nuclei \
+    && rm -f /tmp/nuclei.zip \
     && pip install --no-cache-dir -r requirements.txt \
     && python -m playwright install-deps chromium \
     && python -m playwright install --only-shell chromium \
