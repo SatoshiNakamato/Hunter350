@@ -320,6 +320,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             ),
         }
     package["packages"][0]["proof_adapter"] = "owned_callback_ssrf.v1"
+    package["packages"][0]["proof_origin"] = "RESEARCHER_OWNED_CALLBACK"
     if redirector_template:
         edge_artifact = str(package["packages"][0]["chain_evidence"].get("evidence_artifact") or "")
         package["packages"][0]["chain_evidence"]["evidence_sha256"] = hashlib.sha256(edge_artifact.encode("utf-8")).hexdigest()
