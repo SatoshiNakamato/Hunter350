@@ -122,6 +122,11 @@ SAFE_LIVE_PAYLOAD_TYPES = {
     "passive_error_observation",
 }
 SAFE_LIVE_PAYLOAD_STATUSES = {"signal_only", "controlled_signal_only"}
+SAFE_LIVE_PAYLOAD_CLASSES = {
+    "server_side_template_injection", "host_header_injection",
+    "web_cache_deception", "cross_site_scripting", "open_redirect",
+    "cors_misconfiguration", "sql_injection",
+}
 UNSAFE_PAYLOAD_MARKER = re.compile(
     r"(?i)(?:<\s*script|javascript:|data:text/html|file://|gopher://|"
     r"127\.0\.0\.1|localhost|169\.254\.169\.254|/etc/passwd|"
@@ -142,11 +147,19 @@ def load_safe_live_payloads() -> list[dict]:
         marker = row.get("marker")
         if (row.get("type") not in SAFE_LIVE_PAYLOAD_TYPES
                 or row.get("status") not in SAFE_LIVE_PAYLOAD_STATUSES
+                or str(row.get("class") or "").lower() not in SAFE_LIVE_PAYLOAD_CLASSES
                 or not isinstance(marker, str) or not marker.strip()
-                or len(marker) > 512 or UNSAFE_PAYLOAD_MARKER.search(marker)):
+                or len(marker) > 512 or any(ord(char) < 32 or ord(char) == 127 for char in marker)
+                or UNSAFE_PAYLOAD_MARKER.search(marker)):
             continue
         if "{{" in marker and "}}" in marker and row.get("type") != "inert_expression":
             continue
+        if "://" in marker:
+            parsed = urlsplit(marker)
+            host = (parsed.hostname or "").lower().rstrip(".")
+            if (parsed.scheme != "https" or not host.endswith(".invalid")
+                    or parsed.username or parsed.password or parsed.port not in (None, 443)):
+                continue
         safe.append(row)
     return safe
 
