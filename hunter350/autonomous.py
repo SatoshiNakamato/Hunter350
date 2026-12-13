@@ -167,6 +167,12 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
 
 
 
+def _process_chain_component_evidence(results: list[dict], program: dict) -> dict:
+    """Use the same current-policy/current-scope report gate for chain components."""
+    handle = str(program.get("handle") or "")
+    return process_live_evidence_results(results, handle, program=program)
+
+
 def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
@@ -1267,7 +1273,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     try:
         chain_evidence_report = (
-            process_live_evidence_results(chain_component_results, handle)
+            _process_chain_component_evidence(chain_component_results, selected)
             if chain_component_results else
             {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
         )
