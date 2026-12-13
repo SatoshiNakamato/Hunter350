@@ -271,8 +271,11 @@ def run_nuclei_batch(
                 template_digest.update(template.read_bytes())
             except OSError:
                 continue
+    interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+    interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
+    oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
     state_key = hashlib.sha256(
-        f"{digest}|{offset}|{template_digest.hexdigest()}".encode()
+        f"{digest}|{offset}|{template_digest.hexdigest()}|{oast_fingerprint}".encode()
     ).hexdigest()[:32]
     state_root = Path(home) / ".hunter350" / "nuclei-state" / state_key
     state_root.mkdir(parents=True, exist_ok=True)
@@ -281,7 +284,6 @@ def run_nuclei_batch(
     resume_file = state_root / "resume.cfg"
     safe_template_dir = state_root / "scope-safe-templates"
     target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
-    interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
     ready_marker = safe_template_dir / ".hunter350-ready"
     if safe_template_dir.exists() and not ready_marker.is_file():
         shutil.rmtree(safe_template_dir)
@@ -328,7 +330,6 @@ def run_nuclei_batch(
             pass
     if not page_has_explicit_private_ip:
         command.append("-restrict-local-network-access")
-    interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     if interactsh:
         command.extend(["-interactsh-server", interactsh])
         if interactsh_token:
@@ -421,6 +422,7 @@ def run_nuclei_batch(
                     seen_matches.add(match_key)
                     results.append(sanitized)
         resume_file.unlink(missing_ok=True)
+        shutil.rmtree(state_root, ignore_errors=True)
     except (OSError, ValueError) as exc:
         return {"status": "NUCLEI_LAUNCH_FAILED", "results": results, "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
