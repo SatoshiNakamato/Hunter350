@@ -338,7 +338,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     if len(request_lines) != 1:
                         return False
                     first_request = next((index for index, line in enumerate(lines)
-                                          if re.match(r"^\\s*[A-Z]+\\s+\\S+\\s+HTTP/\\d(?:\\.\\d)?\\s*$", line, re.I)), -1)
+                                          if re.match(r"^\s*[A-Z]+\s+\S+\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)), -1)
                     if first_request < 0:
                         return False
                     blank = next((index for index in range(first_request + 1, len(lines))
