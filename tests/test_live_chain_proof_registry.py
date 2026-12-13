@@ -50,16 +50,21 @@ class LiveChainEdgeProofTests(unittest.TestCase):
         observations = [{
             "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": source_adapter,
             "scope_reference": source_scope, "target_url": "https://app.example.test/fetch",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "evidence_package": {
                 "target": "https://app.example.test/fetch", "vulnerability_class": "ssrf",
                 "scope_reference": source_scope, "proof_adapter": source_adapter,
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             },
         }, {
             "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": "isolated_browser_dom_canary.v1",
+            "proof_origin": "ISOLATED_BROWSER_CANARY",
             "scope_reference": target_scope, "target_url": "https://app.example.test/redirect",
+            "proof_origin": "ISOLATED_BROWSER_CANARY",
             "evidence_package": {
                 "target": "https://app.example.test/redirect", "vulnerability_class": "xss",
                 "scope_reference": target_scope, "proof_adapter": "isolated_browser_dom_canary.v1",
+                "proof_origin": "ISOLATED_BROWSER_CANARY",
             },
         }]
         edge_artifact = "independent-live-edge-reproduction"
@@ -74,18 +79,80 @@ class LiveChainEdgeProofTests(unittest.TestCase):
             "combined_impact": "The combined path crosses the documented security boundary.",
             "evidence_artifact": edge_artifact,
             "evidence_sha256": hashlib.sha256(edge_artifact.encode()).hexdigest(),
+            "proof_adapter": "unregistered_edge_adapter.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
         }
         edge_rows = [{
             "proof_status": "EVIDENCE_CAPTURED",
-            "evidence_package": {"chain_edge": edge},
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "chain_edge": edge,
+            },
         }]
         return program, plans, edge_rows, observations
 
-    def test_edge_requires_independent_registered_live_component_proofs(self):
+    def test_unregistered_edge_adapter_cannot_prove_chain_even_with_live_components(self):
         program, plans, edges, components = self._inputs()
         result = assess_chain_edges(program, plans, edges, components)
+        self.assertEqual(result["status"], "CHAIN_EDGE_NOT_PROVEN")
+        self.assertEqual(result["proven_edges"], [])
+        self.assertTrue(result["rejected_edge_claims"])
+        self.assertFalse(result["rejected_edge_claims"][0]["checks"]["registered_edge_adapter"])
+
+    def test_registered_ssrf_redirect_chain_adapter_requires_two_exact_callback_matches(self):
+        program = {"handle": "sample-program"}
+        fetch_url = "https://app.example.test/fetch"
+        redirect_url = "https://app.example.test/redirect"
+        artifact = "two unique researcher callback tokens matched exactly"
+        package = {
+            "program": "sample-program",
+            "target": fetch_url,
+            "validator": "ssrf_open_redirect_chain",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "scope_reference": "scope-a",
+            "evidence": {"reproducible": True},
+            "class_proof": {"independent_token_matches": 2},
+            "chain_evidence": {
+                "dependency_proven": True,
+                "combined_impact_reproduced": True,
+                "dependency": "The server-side fetcher followed the in-scope redirector.",
+                "combined_impact": "Two unique researcher callbacks were independently received.",
+                "evidence_artifact": artifact,
+                "evidence_sha256": hashlib.sha256(artifact.encode()).hexdigest(),
+                "proof_adapter": "owned_callback_ssrf_redirect_chain.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "components": [
+                    {"class": "server_side_request_forgery", "target": fetch_url,
+                     "scope_reference": "scope-a"},
+                    {"class": "open_redirect", "target": redirect_url,
+                     "scope_reference": "scope-b"},
+                ],
+            },
+        }
+        row = {
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "scope_reference": "scope-a",
+            "target_url": fetch_url,
+            "evidence_package": package,
+        }
+        plans = [{
+            "id": "ssrf-open-redirect",
+            "program": "sample-program",
+            "components": [
+                {"endpoint": fetch_url, "class": "ssrf", "scope_reference": "scope-a"},
+                {"endpoint": redirect_url, "class": "open_redirect", "scope_reference": "scope-b"},
+            ],
+        }]
+        result = assess_chain_edges(program, plans, [row], [])
         self.assertEqual(result["status"], "CHAIN_EDGE_PROVEN")
         self.assertEqual(len(result["proven_edges"]), 1)
+        self.assertEqual(result["proven_edges"][0]["proof_origin"], "RESEARCHER_OWNED_CALLBACK")
 
     def test_fixture_only_components_cannot_prove_live_edge(self):
         program, plans, edges, components = self._inputs()
