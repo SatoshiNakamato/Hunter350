@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 
 import yaml
-from urllib.parse import urlsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 from .policy import automation_policy_status, asset_automation_policy_status
 from .hackerone import fetch_structured_scopes
@@ -166,7 +166,55 @@ def _is_target_bound_host(value: object) -> bool:
     ))
 
 
-def _is_target_bound_request_url(value: object, *, owned_oast: bool) -> bool:
+
+def _path_stays_within_url_scope(value: str, asset) -> bool:
+    if not asset or asset.asset_type != "URL":
+        return True
+    base = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
+    base_path = base.path or "/"
+    if base_path == "/":
+        return True
+    text = str(value or "").strip().strip("\"'")
+    if text.startswith("{{BaseURL}}"):
+        suffix = text[len("{{BaseURL}}"):]
+        path = re.split(r"[?#]", suffix, maxsplit=1)[0]
+        decoded = path
+        for _ in range(4):
+            next_value = unquote(decoded)
+            if next_value == decoded:
+                break
+            decoded = next_value
+        return not any(part in {".", ".."} for part in decoded.split("/"))
+    if text.startswith("{{RootURL}}"):
+        suffix = text[len("{{RootURL}}"):]
+        path = re.split(r"[?#]", suffix, maxsplit=1)[0] or "/"
+        candidate = urlunsplit((base.scheme, base.netloc, path, "", ""))
+        return url_is_in_scope(candidate, asset)
+    scheme_host = re.match(
+        r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(.*)$",
+        text, re.I,
+    )
+    if scheme_host:
+        suffix = scheme_host.group(1) or "/"
+        path = re.split(r"[?#]", suffix, maxsplit=1)[0] or "/"
+        candidate = urlunsplit((base.scheme, base.netloc, path, "", ""))
+        return url_is_in_scope(candidate, asset)
+    if re.match(r"(?i)^https?://", text):
+        return False
+    path = re.split(r"[?#]", text, maxsplit=1)[0] or "/"
+    if not path.startswith("/"):
+        decoded = path
+        for _ in range(4):
+            next_value = unquote(decoded)
+            if next_value == decoded:
+                break
+            decoded = next_value
+        return not any(part in {".", ".."} for part in decoded.split("/"))
+    candidate = urlunsplit((base.scheme, base.netloc, path, "", ""))
+    return url_is_in_scope(candidate, asset)
+
+
+def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None) -> bool:
     """Accept relative target paths and exact target/OAST macros, never foreign authorities."""
     text = str(value or "").strip().strip("\"'")
     if not text or text.startswith("//") or "\\" in text:
@@ -182,18 +230,18 @@ def _is_target_bound_request_url(value: object, *, owned_oast: bool) -> bool:
             )
         )
     if re.match(r"^\{\{(?:BaseURL|RootURL)\}\}(?:[/;?#]|$)", text, re.I):
-        return True
+        return _path_stays_within_url_scope(text, asset)
     if re.match(
         r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(?:/|$)",
         text, re.I,
     ):
-        return True
+        return _path_stays_within_url_scope(text, asset)
     if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.I):
         return owned_oast
-    return not text.startswith("\\\\")
+    return _path_stays_within_url_scope(text, asset) and not text.startswith("\\\\")
 
 
-def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
+def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool:
     """Parse YAML and accept only target-bound HTTP requests with safe protocol scope."""
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
@@ -260,7 +308,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
             paths = request.get("path")
             if paths is not None:
                 path_values = paths if isinstance(paths, list) else [paths]
-                if not all(_is_target_bound_request_url(value, owned_oast=owned_oast)
+                if not all(_is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
                            for value in path_values):
                     return False
             raw_requests = request.get("raw")
@@ -285,7 +333,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
                         method_name = match.group(1).upper()
                         if method_name in blocked_methods or method_name not in allowed_methods:
                             return False
-                        if not _is_target_bound_request_url(match.group(2), owned_oast=owned_oast):
+                        if not _is_target_bound_request_url(match.group(2), owned_oast=owned_oast, asset=asset):
                             return False
             if paths is None and raw_requests is None:
                 return False
@@ -296,13 +344,13 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
     return True
 
 
-def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool) -> int:
+def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool, asset=None) -> int:
     """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
     accepted = 0
     for template in source_root.rglob("*"):
         if not template.is_file() or template.suffix.lower() not in {".yaml", ".yml"}:
             continue
-        if not _template_is_scope_safe(template, owned_oast=owned_oast):
+        if not _template_is_scope_safe(template, owned_oast=owned_oast, asset=asset):
             continue
         relative = template.relative_to(source_root)
         target = destination / relative
@@ -505,8 +553,17 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": True}
     page_size = max(1, min(int(max_targets), 1000))
     page = rows[offset:offset + page_size]
-    # Split public and explicitly listed private-IP targets into separate
-    # pages; only a literal, scope-matched private URL asset gets the exception.
+    # A single template set is filtered against one exact HackerOne scope
+    # record at a time, so URL-path scopes cannot inherit another asset's paths.
+    page_scope_ref = page[0]["scope_reference"]
+    page = [row for row in page if row["scope_reference"] == page_scope_ref]
+    page_size = len(page)
+    page_asset = next((item for item in assets if item.scope_reference == page_scope_ref), None)
+    if page_asset is None:
+        return {"status": "SCOPE_ASSET_MISSING", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": False, "coverage_complete": False}
     private_index = next((
         index for index, row in enumerate(page)
         if _is_explicit_private_ip_target(row)
@@ -581,7 +638,7 @@ def run_nuclei_batch(
         shutil.rmtree(safe_template_dir)
     if not safe_template_dir.exists():
         safe_template_count = _prepare_scope_safe_templates(
-            template_root, safe_template_dir, owned_oast=bool(interactsh)
+            template_root, safe_template_dir, owned_oast=bool(interactsh), asset=page_asset
         )
         ready_marker.write_text(template_digest_value, encoding="utf-8")
     else:

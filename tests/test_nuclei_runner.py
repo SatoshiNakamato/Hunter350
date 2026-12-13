@@ -204,6 +204,58 @@ http:
             self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
             self.assertTrue(_template_is_scope_safe(path, owned_oast=True))
 
+    def test_url_path_scope_filters_template_requests_without_blocking_domain_scopes(self):
+        scoped_url = ScopedAsset(
+            identifier="https://example.com/app",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=False,
+            instruction="",
+            max_severity="critical",
+            scope_reference="url-path-scope",
+            program_handle="sample-program",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            root_escape = Path(directory, "root-escape.yaml")
+            root_escape.write_text("""id: root-escape
+info:
+  name: root escape
+  author: test
+  severity: info
+  tags: intrusive
+http:
+  - method: GET
+    path:
+      - "/admin"
+""", encoding="utf-8")
+            scoped_path = Path(directory, "scoped-path.yaml")
+            scoped_path.write_text("""id: scoped-path
+info:
+  name: scoped path
+  author: test
+  severity: info
+  tags: intrusive
+http:
+  - method: GET
+    path:
+      - "/app/admin"
+""", encoding="utf-8")
+            base_traversal = Path(directory, "base-traversal.yaml")
+            base_traversal.write_text("""id: base-traversal
+info:
+  name: base traversal
+  author: test
+  severity: info
+  tags: intrusive
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/../admin"
+""", encoding="utf-8")
+            self.assertFalse(_template_is_scope_safe(root_escape, owned_oast=False, asset=scoped_url))
+            self.assertTrue(_template_is_scope_safe(scoped_path, owned_oast=False, asset=scoped_url))
+            self.assertFalse(_template_is_scope_safe(base_traversal, owned_oast=False, asset=scoped_url))
+
     def test_raw_pipelined_requests_check_every_method_and_authority(self):
         with tempfile.TemporaryDirectory() as directory:
             safe = Path(directory, "safe-pipeline.yaml")
