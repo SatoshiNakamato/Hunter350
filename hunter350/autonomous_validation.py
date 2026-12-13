@@ -27,10 +27,9 @@ from .scope import scope_asset_from_api, url_is_in_scope
 from .class_validators import coverage_catalog
 from .research_resources import safe_payload_marker
 
-MAX_ENDPOINTS = 100
-MAX_REQUESTS = 120
+DEFAULT_ENDPOINT_PAGE = 100
 MAX_BODY = 65536
-MIN_DELAY = 2.0
+MIN_DELAY = 1.0
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
 AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
@@ -479,7 +478,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     }
 
 
-def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = MAX_ENDPOINTS,
+def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = DEFAULT_ENDPOINT_PAGE,
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
@@ -490,7 +489,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "processed_endpoints": 0, "deferred_endpoints": 0,
                 "next_offset": 0, "inventory_digest": ""}
 
-    limit = max(1, min(int(max_checks), MAX_ENDPOINTS))
+    limit = max(1, int(max_checks))
     has_inventory = any(
         isinstance((observation.get("surface_manifest") or {}).get("endpoints"), list)
         and (observation.get("surface_manifest") or {}).get("endpoints")
@@ -545,8 +544,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     processed_endpoints = 0
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.
-    request_limit = max(12, min(MAX_REQUESTS, limit * 12))
-    pause = max(MIN_DELAY, min(float(delay), 10.0))
+    request_limit = max(12, limit * 12)
+    pause = max(MIN_DELAY, float(delay))
 
     def permitted(endpoint: dict) -> bool:
         current = _current_assets(program)
