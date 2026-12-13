@@ -297,7 +297,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         )
         requests += 1
         try:
-            with safe_https_opener(url, _NoRedirect()).open(request, timeout=12) as response:
+            with safe_https_opener(fixture_url, _NoRedirect()).open(request, timeout=12) as response:
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 status = int(response.status)
         except HTTPError as exc:
