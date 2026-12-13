@@ -188,6 +188,9 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
 
 def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
                          timeout: int = 180, authorization_check=None) -> dict:
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "results": [], "endpoints": [], "authorization_revoked": True}
     """Probe exact-scope URLs using ProjectDiscovery's per-target pinned-IP input."""
     targets = sorted({u for u in urls if isinstance(u, str) and url_is_in_scope(u, asset)})
     if not targets:
@@ -236,6 +239,9 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
 
 def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                        timeout: int = 180, authorization_check=None) -> dict:
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "results": [], "endpoints": [], "authorization_revoked": True}
     """Collect TLS metadata against DNS-pinned IPs while preserving hostname SNI."""
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
@@ -310,6 +316,9 @@ def _katana_scope_regex(asset: ScopedAsset) -> str:
 def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
                      rate: int = 1, delay_seconds: float = 2.0,
                      timeout: int = 180, authorization_check=None) -> dict:
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "results": [], "endpoints": [], "authorization_revoked": True}
     """Scope-filtered, non-submitting crawl; only URL inventory is retained."""
     if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
