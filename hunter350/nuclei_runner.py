@@ -123,7 +123,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
     for line in source.splitlines():
         if re.match(r"(?i)^\s*(?:path|url)\s*:", line):
             value = line.split(":", 1)[1]
-            for absolute in re.findall(r"https?://\\S+", value, re.I):
+            for absolute in re.findall(r"https?://\S+", value, re.I):
                 absolute = absolute.strip("\\\"\'")
                 if not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\s*\}\}", absolute, re.I):
                     return False
