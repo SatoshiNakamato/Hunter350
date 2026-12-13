@@ -220,9 +220,10 @@ def _safe_json_response(response_body: bytes) -> dict:
 class ExplicitRestJsonAdapter:
     """POST to a researcher-configured, current in-scope JSON signup endpoint.
 
-    Field names and values are supplied by deployment configuration. The adapter
-    generates passwords locally, but does not solve or bypass verification.
-    Returned bearer tokens remain in memory only and are never logged or persisted.
+    Field names and identities are supplied by deployment configuration. Passwords
+    may be generated locally with $GENERATE:PASSWORD. The adapter never solves or
+    bypasses verification. Returned bearer tokens remain in memory only until the
+    encrypted account vault stores them; they are never logged.
     """
     name = "explicit_rest_json"
 
@@ -273,8 +274,12 @@ class ExplicitRestJsonAdapter:
             own_key = next(k for k in field_map if str(k).lower() == identity)
             sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
             own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
+            own_prefix = f"H350_REG_{handle}_{account_label}_"
+            sibling_prefix = f"H350_REG_{handle}_{sibling_label}_"
             if (isinstance(own_source, str) and own_source.startswith("$ENV:")
-                    and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")):
+                    and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")
+                    and own_source[5:].startswith(own_prefix)
+                    and sibling_source[5:].startswith(sibling_prefix)):
                 own_value = os.getenv(own_source[5:], "")
                 sibling_value = os.getenv(sibling_source[5:], "")
                 if own_value and sibling_value and own_value != sibling_value:
@@ -282,19 +287,25 @@ class ExplicitRestJsonAdapter:
         if not distinct_identity:
             raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
         payload = {}
+        generated_password = secrets.token_urlsafe(32)
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
+            if source == "$GENERATE:PASSWORD" and field_name.lower() in {"password", "password_confirmation"}:
+                payload[field_name] = generated_password
+                continue
             if isinstance(source, str) and source.startswith("$ENV:"):
                 env_name = source[5:]
-                if not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name):
-                    raise RegistrationBlocked("Registration values must reference approved environment variable names.")
+                expected_prefix = f"H350_REG_{handle}_{account_label}_"
+                if (not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name)
+                        or not env_name.startswith(expected_prefix)):
+                    raise RegistrationBlocked("Registration values must reference secrets for this exact program and account.")
                 value = os.getenv(env_name, "")
                 if not value:
                     raise RegistrationBlocked(f"Required registration input is missing: {env_name}")
                 payload[field_name] = value
             else:
-                raise RegistrationBlocked("Field map values must reference configured $ENV:VARIABLE secrets.")
+                raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD.")
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
