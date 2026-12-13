@@ -48,15 +48,21 @@ def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
     return addresses, public
 
 
-def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
+def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -> dict:
     """Use fixed CLI commands for bounded DNS and HTTPS metadata only."""
     if not url_is_in_scope(url, asset):
         return {"status": "BLOCKED_SCOPE", "commands": []}
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "commands": [],
+                "authorization_revoked": True}
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     tls_allowed = parsed.scheme == "https" and port == 443
     addresses, public = _resolve_public(host, port)
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "commands": [],
+                "authorization_revoked": True}
     if not public:
         return {
             "status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
@@ -66,6 +72,9 @@ def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
         }
 
     dns_a_code, dns_a = _run(["/usr/bin/dig", "+short", "A", host], timeout=5)
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "commands": ["dig"],
+                "authorization_revoked": True, "resolved_addresses": addresses[:16]}
     dns_aaaa_code, dns_aaaa = _run(["/usr/bin/dig", "+short", "AAAA", host], timeout=5)
     result = {
         "status": "COMPLETED",
@@ -82,6 +91,9 @@ def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
     # authorization into a TLS connection on port 443.
     if not tls_allowed:
         result["tls_status"] = "NOT_AUTHORIZED_FOR_HTTPS"
+        return result
+    if callable(authorization_check) and not authorization_check():
+        result.update({"status": "BLOCKED_AUTHORIZATION", "authorization_revoked": True})
         return result
 
     pinned_ip = addresses[0]
