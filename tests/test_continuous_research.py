@@ -9,6 +9,15 @@ from hunter350.research_intelligence import _class_ucb_score, prioritize_tasks
 
 
 class ContinuousResearchTests(unittest.TestCase):
+    def test_throughput_settings_without_explicit_ceiling_accept_large_pages(self):
+        import os
+        from hunter350.autonomous import _bounded_int
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE": "2500"}):
+            self.assertEqual(_bounded_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1), 2500)
+        with patch.dict(os.environ, {"HUNTER350_MAX_PROGRAMS_PER_CYCLE": "75"}):
+            self.assertEqual(_bounded_int("HUNTER350_MAX_PROGRAMS_PER_CYCLE", 5, 1), 75)
+
     def test_recently_processed_program_remains_due(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
