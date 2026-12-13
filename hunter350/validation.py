@@ -18,9 +18,10 @@ from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_detailed_report
-from .hackerone import discover_programs, fetch_structured_scopes
+from .hackerone import fetch_program_details, fetch_structured_scopes
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 from .policy import automation_policy_status
 
 MAX_BODY = 65536
@@ -74,7 +75,9 @@ def load_plan(path: str) -> dict:
     return plan
 
 
-def _request_once(url: str, token: str | None) -> dict:
+def _request_once(url: str, token: str | None, authorization_check=None) -> dict:
+    if callable(authorization_check) and not authorization_check():
+        raise ValidationError("Current authorization was revoked; validation request stopped.")
     headers = {
         "User-Agent": "Hunter-350/2.1 (authorized synthetic-resource validation)",
         "Accept": "application/json, text/plain;q=0.9",
@@ -204,23 +207,31 @@ def _asset_matches_submission_scope(asset, target: str, scope_reference: str) ->
 
 def run_auth_plan(path: str) -> int:
     plan = load_auth_plan(path)
-    programs = discover_programs(page_size=100)
-    program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
-    if (not program or program.get("research_eligible") is not True
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        raise ValidationError("Global autonomous-research approval is disabled; no target contacted.")
+    try:
+        program = fetch_program_details(plan["program_handle"])
+    except Exception as exc:
+        raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
+    if (program.get("research_eligible") is not True
             or not program.get("policy", "").strip()
             or automation_policy_status(program["policy"]) != "AUTOMATION_ALLOWED"):
         raise ValidationError("Current public program policy does not explicitly permit automated testing; no target contacted.")
     target = plan["target_url"].replace("{{resource_id}}", quote(plan["resource_id"], safe=""))
-    matched = False
-    for raw in fetch_structured_scopes(plan["program_handle"]):
-        asset = scope_asset_from_api(raw, plan["program_handle"])
-        if _asset_matches_submission_scope(asset, target, plan["scope_reference"]):
-            matched = True
-            break
-    if not matched:
+    asset = next((
+        scope_asset_from_api(raw, plan["program_handle"])
+        for raw in fetch_structured_scopes(plan["program_handle"])
+        if _asset_matches_submission_scope(
+            scope_asset_from_api(raw, plan["program_handle"]), target, plan["scope_reference"]
+        )
+    ), None)
+    if asset is None:
         raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+    authorization_check = ScopeAuthorizationGuard(program, asset, target)
+    if not authorization_check(force=True):
+        raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
     owner_token = os.getenv(plan["owner_token_env"], "")
-    result = anonymous_access_check(target, owner_token, plan["expected_synthetic_marker"])
+    result = anonymous_access_check(target, owner_token, plan["expected_synthetic_marker"], authorization_check)
     confirmed = result["reproducible"]
     latest = result["pairs"][-1]
     package = {"packages": [{
@@ -333,8 +344,12 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
                              token_b_override: str | None = None) -> int:
     if not isinstance(plan, dict):
         raise ValidationError("Validation plan must be a JSON object.")
-    programs = discover_programs(page_size=100)
-    program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        raise ValidationError("Global autonomous-research approval is disabled; no target contacted.")
+    try:
+        program = fetch_program_details(plan["program_handle"])
+    except Exception as exc:
+        raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
     if not program or program.get("research_eligible") is not True:
         raise ValidationError("Program is not currently open for submissions and research-eligible.")
     if not program.get("policy", "").strip():
@@ -356,10 +371,13 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             assets.append(asset)
     if not assets:
         raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
+    authorization_check = ScopeAuthorizationGuard(program, assets[0], target)
+    if not authorization_check(force=True):
+        raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
 
     token_a = token_a_override if token_a_override is not None else os.getenv(plan["account_a_token_env"], "")
     token_b = token_b_override if token_b_override is not None else os.getenv(plan["account_b_token_env"], "")
-    result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"])
+    result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"], authorization_check)
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
     validator_kind = str(plan.get("vulnerability_class") or "authorization").strip().lower()
     if validator_kind not in {"authorization", "idor"}:
