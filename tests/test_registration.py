@@ -96,6 +96,9 @@ class RegistrationDiscoveryTests(unittest.TestCase):
 
 class ExplicitRestProvisioningTests(unittest.TestCase):
     def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
         self.adapter = ExplicitRestJsonAdapter()
         self.endpoint = "https://app.example/api/register"
 
