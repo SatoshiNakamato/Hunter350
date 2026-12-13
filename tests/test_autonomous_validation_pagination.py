@@ -130,6 +130,31 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertFalse(row["shared_cache_modified"])
         self.assertEqual(row["proof_status"], "NOT_PROVEN")
 
+    def test_wordlist_candidate_is_actively_checked_as_non_mutating_endpoint(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/admin",
+                "query_parameter_names": [], "class_hints": [],
+                "declared_methods": ["GET", "HEAD"],
+                "wordlist_candidate": True,
+                "source": "hunter350_wordlist",
+            }]},
+        }]}
+        patches = list(self._patches())
+        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5]:
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        self.assertTrue(any(
+            row.get("check") == "PASSIVE_HTTP_SECURITY_POSTURE"
+            for row in result["results"]
+        ))
+        methods = [call.kwargs.get("method", "GET") for call in request.call_args_list]
+        self.assertIn("HEAD", methods)
+        self.assertFalse(any(method in {"POST", "PUT", "PATCH", "DELETE"} for method in methods))
+
     def test_changed_inventory_resets_stale_cursor(self):
         patches = self._patches()
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
