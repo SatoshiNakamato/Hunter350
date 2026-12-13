@@ -6,7 +6,49 @@
       "platform": "HackerOne",
       "kind": "public_disclosure",
       "status": "PENDING_PUBLIC_FETCH",
-      "notes": "User-requested learning seed. Content is ingested only if publicly accessible; no exploit is assumed or replayed."
+      "notes": "User-requested public PoC learning seed; index only if the report body is publicly accessible."
+    },
+    {
+      "url": "https://portswigger.net/web-security/access-control/idor",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/ssrf",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/cross-site-scripting",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/sql-injection",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/xxe",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://owasp.org/www-community/attacks/Server_Side_Request_Forgery",
+      "platform": "OWASP",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://owasp.org/www-community/attacks/SQL_Injection",
+      "platform": "OWASP",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
     }
   ]
 }
