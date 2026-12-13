@@ -536,10 +536,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     # Wordlist progress is independent of endpoint/script paging and is
     # persisted by the existing surface-cursor store across worker restarts.
     wordlist_page = wordlist_candidate_page(
-        seed_url, asset, offset=wordlist_offset, limit=500
+        seed_url, asset, offset=wordlist_offset, limit=100
     )
     if cursor.get("wordlist_digest") and cursor.get("wordlist_digest") != wordlist_page["wordlist_digest"]:
-        wordlist_page = wordlist_candidate_page(seed_url, asset, offset=0, limit=500)
+        wordlist_page = wordlist_candidate_page(seed_url, asset, offset=0, limit=100)
     next_cursor["wordlist_offset"] = wordlist_page["next_offset"]
     next_cursor["wordlist_digest"] = wordlist_page["wordlist_digest"]
     next_cursor["source_failures"] = source_failures
