@@ -79,13 +79,25 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
         scope_ref = str(observation.get("scope_reference") or "")
         manifest = observation.get("surface_manifest") or {}
         endpoints = []
-        for endpoint in manifest.get("endpoints", []):
+        for endpoint in list(manifest.get("endpoints", [])) + list(manifest.get("wordlist_candidates", [])):
             if not isinstance(endpoint, dict):
                 continue
             url = str(endpoint.get("url") or "")
+            if not url:
+                continue
             if memory.work_rate_limited(handle, phase, asset=url, scope_reference=scope_ref):
                 blocked_assets += 1
                 continue
+            # Wordlist entries are first-class validation queue items, but remain
+            # limited to non-mutating HEAD/OPTIONS checks until stronger endpoint
+            # semantics are discovered. Every URL is rechecked against live scope
+            # by _safe_endpoints immediately before each request.
+            if endpoint.get("source") == "hunter350_wordlist":
+                endpoint = {
+                    **endpoint, "query_parameter_names": [],
+                    "class_hints": [], "declared_methods": ["GET", "HEAD"],
+                    "wordlist_candidate": True,
+                }
             endpoints.append(endpoint)
         if endpoints:
             filtered["observations"].append({
@@ -756,13 +768,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 continue
             next_cursor = observation.get("surface_cursor_next") or {}
             start_cursor = observation.get("surface_cursor_start") or {}
-            # Surface discovery has its own independent continuation queue.
-            # Never roll it back merely because a later live-validator page is
-            # still pending; doing so would replay the same scripts forever.
-            memory.set_surface_cursor(
-                handle, asset_key, digest, next_cursor,
-                complete=observation.get("surface_complete") is True,
-            )
+            # A surface page is acknowledged only after its complete candidate
+            # inventory has traversed the active validation queue. This prevents
+            # advancing past untested wordlist candidates when the validator's
+            # per-cycle request budget requires several worker cycles.
+            if all_live_phase_pages_traversed:
+                memory.set_surface_cursor(
+                    handle, asset_key, digest, next_cursor,
+                    complete=observation.get("surface_complete") is True,
+                )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
