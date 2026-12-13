@@ -154,7 +154,7 @@ def process_evidence_package(path: str) -> int:
     return 0
 
 
-def process_live_evidence_results(results: list[dict], program_handle: str) -> dict:
+def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
 
     Ordinary scanner observations, AI hypotheses, and chain components are ignored.
@@ -164,6 +164,21 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
     memory = ResearchMemory()
     validated, pending = [], 0
     seen = set()
+    handle = str(program_handle or "").strip()
+    policy_allowed = bool(
+        isinstance(program, dict)
+        and str(program.get("handle") or "") == handle
+        and automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED"
+    )
+    current_scope_assets = []
+    if policy_allowed:
+        try:
+            current_scope_assets = [
+                asset for raw in fetch_structured_scopes(handle)
+                if (asset := scope_asset_from_api(raw, handle)) is not None
+            ]
+        except Exception:
+            current_scope_assets = []
     # Researcher-owned approved fixtures are deliberately not report sources.
     # Only adapters that can capture production-target evidence are trusted here.
     for row in results or []:
@@ -221,6 +236,17 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
         if (not source_scope or not package_scope or source_scope != package_scope
                 or _endpoint_identity(source_url) is None
                 or _endpoint_identity(source_url) != _endpoint_identity(package_url)):
+            pending += 1
+            continue
+        if not policy_allowed or not any(
+            asset.eligible_for_submission
+            and asset.scope_reference == source_scope
+            and asset_automation_policy_status(
+                asset.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+            and url_is_in_scope(source_url, asset)
+            for asset in current_scope_assets
+        ):
             pending += 1
             continue
         try:
