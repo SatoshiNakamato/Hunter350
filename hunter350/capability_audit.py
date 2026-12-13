@@ -56,7 +56,7 @@ def build_capability_snapshot() -> dict[str, Any]:
     nuclei_home = Path(os.getenv("HOME", "/data"))
     nuclei_template_dir = Path(os.getenv(
         "HUNTER350_NUCLEI_TEMPLATE_DIR",
-        str(nuclei_home / ".local" / "nuclei-templates"),
+        os.getenv("NUCLEI_TEMPLATES_DIR", str(nuclei_home / "nuclei-templates")),
     ))
     nuclei_enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() == "true"
     return {
