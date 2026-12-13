@@ -1,0 +1,71 @@
+{
+  "schema_version": 1,
+  "policy": "External payload repositories are untrusted reference material. Hunter350 never executes a downloaded repository wholesale. Only reviewed inert markers in payload_catalog.json or safe custom entries passing load_safe_live_payloads() can be used by the live signal-only canary adapters. Exploit chains, auth bypasses, destructive payloads, brute-force lists, DoS, file reads, command execution, and internal-network targets are fixture-only or excluded.",
+  "sources": [
+    {
+      "id": "owasp-hunting",
+      "name": "OWASP Hunting",
+      "url": "https://github.com/OWASP/OWASP-Hunting",
+      "release": "v1.0.2",
+      "release_commit": "584cde3",
+      "license": "MIT",
+      "content": "65 vulnerability categories; payload and methodology reference collection",
+      "ingestion": "reference_only",
+      "live_execution": "reviewed_inert_markers_only"
+    },
+    {
+      "id": "payloads-all-the-things",
+      "name": "PayloadsAllTheThings",
+      "url": "https://github.com/swisskyrepo/PayloadsAllTheThings",
+      "license": "MIT",
+      "content": "Vulnerability-specific techniques, payload references and methodology",
+      "ingestion": "reference_only",
+      "live_execution": "reviewed_inert_markers_only"
+    },
+    {
+      "id": "seclists",
+      "name": "SecLists",
+      "url": "https://github.com/danielmiessler/SecLists",
+      "license": "MIT",
+      "content": "Discovery paths, parameters and fuzzing dictionaries",
+      "ingestion": "curated_wordlists_only",
+      "live_execution": "scope_bound_low_rate_discovery_only"
+    },
+    {
+      "id": "fuzzdb",
+      "name": "FuzzDB",
+      "url": "https://github.com/fuzzdb-project/fuzzdb",
+      "license": "Verify upstream license before copying",
+      "content": "Application fault-injection patterns and discovery dictionaries",
+      "ingestion": "reference_only",
+      "live_execution": "reviewed_inert_markers_only"
+    },
+    {
+      "id": "owasp-wstg",
+      "name": "OWASP Web Security Testing Guide v4.2",
+      "url": "https://wstg.owasp.org/v4.2/",
+      "license": "CC BY-SA 4.0",
+      "content": "Testing methodology and fuzz-vector references",
+      "ingestion": "methodology_reference",
+      "live_execution": "not_payload_execution"
+    },
+    {
+      "id": "portswigger-academy",
+      "name": "PortSwigger Web Security Academy",
+      "url": "https://portswigger.net/web-security",
+      "license": "Public educational reference; no content vendored",
+      "content": "Interactive labs and vulnerability-specific methodology",
+      "ingestion": "methodology_reference",
+      "live_execution": "owned_lab_or_reviewed_inert_markers_only"
+    },
+    {
+      "id": "hackerone-disclosures",
+      "name": "HackerOne public disclosures",
+      "url": "https://hackerone.com/hacktivity",
+      "license": "Public disclosure metadata; respect report disclosure scope",
+      "content": "Publicly disclosed reports and demonstrated impact patterns",
+      "ingestion": "sanitized_public_metadata_only",
+      "live_execution": "never_replay_target_specific_requests"
+    }
+  ]
+}
