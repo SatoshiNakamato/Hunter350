@@ -155,6 +155,11 @@ class AccountVaultTests(unittest.TestCase):
 
 
 class AutomaticProvisioningTests(unittest.TestCase):
+    def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
+
     def test_disabled_registration_does_not_fetch_scope_or_contact_target(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop(f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED", None)
