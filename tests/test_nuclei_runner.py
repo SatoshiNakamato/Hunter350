@@ -27,8 +27,25 @@ class NucleiRunnerTests(unittest.TestCase):
             scope_reference="scope-a",
             program_handle="sample-program",
         )
-        self.targets = [{"url": "https://example.com/api/users",
-                         "scope_reference": "scope-a"}]
+        self.targets = [{
+            "url": "https://example.com/api/users",
+            "scope_reference": "scope-a",
+        }]
+
+    def _write_safe_template(self, directory, filename="safe.yaml", method="GET", tags="intrusive, xss"):
+        Path(directory, filename).write_text("\n".join([
+            "id: safe-template",
+            "info:",
+            "  name: Safe test template",
+            "  author: Hunter350 tests",
+            "  severity: info",
+            f"  tags: {tags}",
+            "http:",
+            f"  - method: {method}",
+            "    path:",
+            '      - "{{BaseURL}}/"',
+            "",
+        ]), encoding="utf-8")
 
     def test_out_of_scope_targets_are_dropped_before_scanner_launch(self):
         with patch("hunter350.nuclei_runner.automation_policy_status",
@@ -63,41 +80,36 @@ class NucleiRunnerTests(unittest.TestCase):
                          "tags": ["intrusive", "xss"]},
                 "extracted-results": ["SECRET-MUST-NOT-BE-RETAINED"],
             }), encoding="utf-8")
-            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            return type("Completed", (), {
+                "returncode": 0, "stdout": "", "stderr": "",
+            })()
 
         with tempfile.TemporaryDirectory() as template_directory:
-            template_root = Path(template_directory)
-            (template_root / "safe.yaml").write_text(
-                "id: safe\\ninfo:\\n  name: Safe GET\\n  author: test\\n  severity: info\\n  tags: intrusive, xss\\nhttp:\\n  - method: GET\\n    path:\\n      - \\\"{{BaseURL}}/\\\"\\n",
-                encoding="utf-8",
-            )
-            (template_root / "unsafe-post.yaml").write_text(
-                "id: unsafe\\ninfo:\\n  name: Unsafe POST\\n  author: test\\n  severity: info\\n  tags: test\\nhttp:\\n  - method: POST\\n    path:\\n      - \\\"{{BaseURL}}/\\\"\\n",
-                encoding="utf-8",
-            )
+            self._write_safe_template(template_directory, "safe.yaml", "GET", "intrusive, xss")
+            self._write_safe_template(template_directory, "unsafe-post.yaml", "POST", "test")
             env = {
-            "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-            "HUNTER350_NUCLEI_ENABLED": "true",
-            "HUNTER350_NUCLEI_RATE_LIMIT": "1",
-            "HUNTER350_NUCLEI_REQUEST_TIMEOUT": "8",
-            "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "600",
-            "HUNTER350_NUCLEI_INTERACTSH_URL": "https://oast.example.net",
-            "HUNTER350_NUCLEI_INTERACTSH_TOKEN": "owned-token",
-        }
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_RATE_LIMIT": "1",
+                "HUNTER350_NUCLEI_REQUEST_TIMEOUT": "8",
+                "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "600",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "https://oast.example.net",
+                "HUNTER350_NUCLEI_INTERACTSH_TOKEN": "owned-token",
+            }
             with patch.dict(os.environ, env, clear=False), \
-             patch("hunter350.nuclei_runner.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
-             patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
-             patch("hunter350.nuclei_runner._template_update",
-                   return_value={"status": "CURRENT", "updated_at": 1}), \
-             patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
                 result = run_nuclei_batch(self.program, self.targets, max_targets=1)
+                command = runner.call_args.args[0]
+                safe_dir = Path(command[command.index("-templates") + 1])
+                self.assertTrue((safe_dir / "safe.yaml").exists())
+                self.assertFalse((safe_dir / "unsafe-post.yaml").exists())
 
-            command = runner.call_args.args[0]
-            safe_dir = Path(command[command.index("-templates") + 1])
-            self.assertTrue((safe_dir / "safe.yaml").exists())
-            self.assertFalse((safe_dir / "unsafe-post.yaml").exists())
         self.assertIn("-dast", command)
         self.assertIn("-disable-redirects", command)
         self.assertIn("-restrict-local-network-access", command)
@@ -116,13 +128,12 @@ class NucleiRunnerTests(unittest.TestCase):
 
     def test_public_interactsh_is_not_used_without_owned_server(self):
         def fake_run(command, **kwargs):
-            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+            return type("Completed", (), {
+                "returncode": 0, "stdout": "", "stderr": "",
+            })()
 
         with tempfile.TemporaryDirectory() as template_directory:
-            Path(template_directory, "safe.yaml").write_text(
-                "id: safe\\ninfo:\\n  name: Safe GET\\n  author: test\\n  severity: info\\n  tags: misconfig\\nhttp:\\n  - method: GET\\n    path:\\n      - \\\"{{BaseURL}}/\\\"\\n",
-                encoding="utf-8",
-            )
+            self._write_safe_template(template_directory)
             env = {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
                 "HUNTER350_NUCLEI_ENABLED": "true",
@@ -130,15 +141,15 @@ class NucleiRunnerTests(unittest.TestCase):
                 "HUNTER350_NUCLEI_INTERACTSH_TOKEN": "",
             }
             with patch.dict(os.environ, env, clear=False), \
-             patch("hunter350.nuclei_runner.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
-             patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
-             patch("hunter350.nuclei_runner._template_update",
-                   return_value={"status": "CURRENT", "updated_at": 1}), \
-             patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
                 run_nuclei_batch(self.program, self.targets, max_targets=1)
-            command = runner.call_args.args[0]
+                command = runner.call_args.args[0]
         self.assertIn("-no-interactsh", command)
         self.assertNotIn("-interactsh-server", command)
 
