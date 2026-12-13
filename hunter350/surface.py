@@ -228,7 +228,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                 "seed_url": seed_url, "requests": 0, "scripts": [], "endpoints": [],
                 "inventory_truncated": True, "surface_complete": False,
                 "next_surface_cursor": dict(cursor)}
-    status, html, content_type = _fetch_text(seed_url, timeout, authorization_check)
+    def fetch_text(target_url: str):
+        if callable(authorization_check):
+            return _fetch_text(target_url, timeout, authorization_check)
+        return _fetch_text(target_url, timeout)
+    status, html, content_type = fetch_text(seed_url)
     requests_made = 1
     authorization_revoked = "hunter350-authorization-blocked" in content_type
     if authorization_revoked:
@@ -368,7 +372,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     for script_url in script_page:
         if requests_made:
             time.sleep(max(0.1, float(delay)))
-        js_status, js_text, js_type = _fetch_text(script_url, timeout, authorization_check)
+        js_status, js_text, js_type = fetch_text(script_url)
         requests_made += 1
         if "hunter350-authorization-blocked" in js_type:
             authorization_revoked = True
@@ -423,7 +427,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         spec_url = openapi_urls[openapi_offset]
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
-        spec_status, spec_text, spec_type = _fetch_text(spec_url, timeout, authorization_check)
+        spec_status, spec_text, spec_type = fetch_text(spec_url)
         requests_made += 1
         if "hunter350-authorization-blocked" in spec_type:
             authorization_revoked = True
