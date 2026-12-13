@@ -146,6 +146,17 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
 
 
 
+def _is_explicit_private_ip_target(row: dict) -> bool:
+    try:
+        address = ipaddress.ip_address(urlsplit(str(row.get("url") or "")).hostname or "")
+    except ValueError:
+        return False
+    return bool(
+        address.is_private and not address.is_loopback and not address.is_link_local
+        and not address.is_multicast and not address.is_unspecified and not address.is_reserved
+    )
+
+
 def _is_target_bound_host(value: object) -> bool:
     text = str(value or "").strip().strip("\"'")
     return bool(re.fullmatch(
@@ -431,7 +442,7 @@ def run_nuclei_batch(
     # pages; only a literal, scope-matched private URL asset gets the exception.
     private_index = next((
         index for index, row in enumerate(page)
-        if not ipaddress.ip_address(urlsplit(row["url"]).hostname).is_global
+        if _is_explicit_private_ip_target(row)
     ), None)
     private_ip_page = False
     if private_index is not None:
