@@ -258,10 +258,9 @@ info:
   severity: info
   tags: oast,intrusive
 http:
-  - method: POST
+  - method: GET
     path:
-      - "{{BaseURL}}/"
-    body: "{{interactsh-url}}"
+      - "{{BaseURL}}/?callback={{interactsh-url}}"
 """, encoding="utf-8")
             self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
             self.assertTrue(_template_is_scope_safe(path, owned_oast=True))
