@@ -10,8 +10,13 @@ HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat
 MAX_AGE_SECONDS = max(120, min(int(os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180")), 3600))
 
 def health_status() -> dict:
+    automation_approved = os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() == "true"
     result = {"status": "UNHEALTHY", "heartbeat": str(HEARTBEAT),
-              "heartbeat_age_seconds": None, "persistent_storage_ready": False}
+              "heartbeat_age_seconds": None, "persistent_storage_ready": False,
+              "autonomous_research_enabled": automation_approved,
+              "autonomous_research_state": "ENABLED" if automation_approved else "PAUSED_APPROVAL_REQUIRED",
+              "worker_mode": "CONTINUOUS", "cycle_yield_seconds": 1,
+              "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH"}
     try:
         age = max(0.0, time.time() - HEARTBEAT.stat().st_mtime)
         result["heartbeat_age_seconds"] = round(age, 1)
