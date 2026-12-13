@@ -91,10 +91,10 @@ The REST adapter is a library capability, not a universal auto-signup switch. A 
 3. Researcher consent and multiple-account authorization are true.
 4. Program-specific `H350_REG_<HANDLE>_ENABLED=true`.
 5. Per-account `H350_REG_<HANDLE>_<A|B>_CONFIRMED=true`.
-6. `H350_REG_<HANDLE>_<A|B>_FIELDS_JSON` is a JSON mapping of target field names to either `$ENV:H350_REG_...` secret references. Both Account A and B must have confirmed, distinct email/username/phone identities and configured password secrets.
+6. `H350_REG_<HANDLE>_<A|B>_FIELDS_JSON` is a JSON mapping of target field names to either account-specific `$ENV:H350_REG_...` secret references or `$GENERATE:PASSWORD` for locally generated passwords. Every secret reference must belong to the exact program and account namespace. Account A and B must have confirmed, distinct email/username/phone identities.
 7. The configured endpoint is HTTPS and confirmed in current eligible structured scope.
 
-The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Passwords are supplied through runtime secrets; the adapter does not generate and discard passwords.
+The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Passwords can be supplied through account-scoped runtime secrets or generated locally with `$GENERATE:PASSWORD`; generated passwords are sent only in the signup request and are not persisted or logged.
 
 ### Autonomous REST provisioning configuration
 
@@ -109,10 +109,10 @@ The worker can invoke the explicit REST adapter when authorization research requ
 - `H350_REG_<HANDLE>_A_FIELDS_JSON` and `H350_REG_<HANDLE>_B_FIELDS_JSON`: field-name to secret-reference mappings.
 - The referenced email/username and password values must be stored in program/account-specific `H350_REG_...` runtime secrets. Account A and B identity values must differ.
 
-Example field-map values (replace the names with your application's actual API fields):
-- `{"email":"$ENV:H350_REG_SAMPLE_PROGRAM_A_EMAIL","password":"$ENV:H350_REG_SAMPLE_PROGRAM_A_PASSWORD"}`
-- `{"email":"$ENV:H350_REG_SAMPLE_PROGRAM_B_EMAIL","password":"$ENV:H350_REG_SAMPLE_PROGRAM_B_PASSWORD"}`
+Example field-map values (replace the names with your application's actual API fields and use the exact program/account-specific secret names from the setup email):
+- `{"email":"$ENV:H350_REG_<PROGRAM_HASH>_A_EMAIL","password":"$GENERATE:PASSWORD"}`
+- `{"email":"$ENV:H350_REG_<PROGRAM_HASH>_B_EMAIL","password":"$GENERATE:PASSWORD"}`
 
-The worker re-fetches current structured scope and policy before registration. It writes a `PENDING` state to the encrypted vault before the POST and sends an idempotency key. If the request is interrupted, it will not retry automatically because the remote server may already have created the account. It requires manual reconciliation instead. Successful access tokens are encrypted at rest and passed directly to the live authorization validator; they are not copied into environment variables, logs, email, or `research.json`.
+The worker re-fetches current structured scope before each account registration. Submission-eligible VDP assets are included even when bounty eligibility is false. The program policy and asset instructions must explicitly allow account registration and multiple accounts. It writes a `PENDING` state to the encrypted vault before the POST and sends an idempotency key. If the request is interrupted, it will not retry automatically because the remote server may already have created the account. It requires manual reconciliation instead. Successful access tokens are encrypted at rest and passed directly to the live authorization validator; they are not copied into environment variables, logs, email, or `research.json`.
 
 **Remaining application limits:** this is not universal signup across arbitrary applications. Only an explicitly configured REST JSON endpoint that returns an access token is currently eligible for automatic provisioning. HTML/browser forms, OAuth/OIDC, and OpenAPI paths are discovery-only. Applications that require browser login, cookie/session extraction, a separate login flow, email/phone verification, CAPTCHA, or MFA require a dedicated adapter and may require a human step. Hunter350 does not automatically create the private synthetic resource; the researcher must still configure its resource ID, harmless marker, and exact in-scope API template before IDOR validation can run.
