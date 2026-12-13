@@ -100,7 +100,7 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
 
 
 def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
-    """Accept HTTP templates whose requests stay on the supplied target origin."""
+    """Accept same-target HTTP templates, retaining intrusive methods and DAST fuzz."""
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
@@ -108,19 +108,28 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
     if re.search(r"(?im)^\s*(?:headless|dns|tcp|file|code|javascript|ssl|websocket|whois)\s*:", source):
         return False
     if re.search(r"(?im)^\s*unsafe\s*:\s*true\b", source):
-    # Intrusive POST/PUT/PATCH checks are eligible; destructive verbs are not.
-    if re.search(r"(?im)^\\s*(?:-\\s*)?method\\s*:\\s*(?:DELETE|TRACE|CONNECT)\\b", source):
         return False
-    if re.search(r"(?im)^\\s*(?:DELETE|TRACE|CONNECT)\\s+/", source):
+    # POST/PUT/PATCH templates are eligible. Exclude inherently destructive
+    # verbs; destructive/DoS/brute-force tags are also excluded by Nuclei itself.
+    if re.search(r"(?im)^\s*(?:-\s*)?method\s*:\s*(?:DELETE|TRACE|CONNECT)\b", source):
         return False
+    if re.search(r"(?im)^\s*(?:DELETE|TRACE|CONNECT)\s+/", source):
         return False
-        return False
-        return False
-    tag_match = re.search(r"(?im)^\s*tags\s*:\s*(.+)$", source)
+    tag_match = re.search(
+        r"(?ims)^\s*tags\s*:\s*(?:\[[^\]]*\]|[^\n]*(?:\n[ \t]+-[ \t]+[^\n]*)*)",
+        source,
+    )
     tags = set()
     if tag_match:
-        tags = {item.strip().lower() for item in re.split(r"[,\[\]\s]+", tag_match.group(1)) if item.strip()}
-    if tags.intersection({"dos", "bruteforce", "destructive", "credential-stuffing"}):
+        tags = {
+            item.lower()
+            for item in re.findall(r"[a-z0-9_-]+", tag_match.group(0).lower())
+        }
+    blocked_tags = {
+        "dos", "denial-of-service", "bruteforce", "brute-force",
+        "destructive", "credential-stuffing",
+    }
+    if tags.intersection(blocked_tags):
         return False
     if not owned_oast and re.search(r"\{\{\s*interactsh-url\s*\}\}", source, re.I):
         return False
@@ -142,10 +151,16 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         for value in values:
             for absolute in re.findall(r"https?://\S+", value, re.I):
                 absolute = absolute.strip("\\\"'")
-                if not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\s*\}\}", absolute, re.I):
+                if not re.search(
+                    r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\s*\}\}",
+                    absolute, re.I,
+                ):
                     return False
-        raw_absolute = re.match(r"(?i)^\\s*[A-Z]+\\s+(https?://\\S+)", line)
-        if raw_absolute and not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host)\s*\}\}", raw_absolute.group(1), re.I):
+        raw_absolute = re.match(r"(?i)^\s*[A-Z]+\s+(https?://\S+)", line)
+        if raw_absolute and not re.search(
+            r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host)\s*\}\}",
+            raw_absolute.group(1), re.I,
+        ):
             return False
         host_header = re.match(r"(?i)^\s*Host\s*:\s*(.+)$", line)
         if host_header and not re.search(r"\{\{\s*(?:Hostname|Host)\s*\}\}", host_header.group(1), re.I):
