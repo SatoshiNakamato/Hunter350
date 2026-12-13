@@ -19,12 +19,12 @@ class ResearchResourceTests(unittest.TestCase):
 
     def test_wordlists_are_available_without_network(self):
         lists = load_wordlists()
-        self.assertIn("api", lists["paths"])
+        self.assertIn("api", lists["paths"])\n        self.assertGreater(len(lists["raft_large_words"]), 10000)
         self.assertIn("redirect", lists["parameters"])
 
     def test_wordlist_candidates_are_scope_bound_and_not_requested(self):
         rows = wordlist_candidate_urls("https://example.com/", self.asset, limit=10)
-        self.assertTrue(rows)
+        self.assertTrue(rows)\n        self.assertIn(rows[0]["word"], lists["raft_large_words"])
         self.assertTrue(all(row["url"].startswith("https://example.com/") for row in rows))
         self.assertTrue(all(row["scope_reference"] == "scope-1" for row in rows))
         self.assertTrue(all(row["status"] == "CANDIDATE_NOT_REQUESTED" for row in rows))
