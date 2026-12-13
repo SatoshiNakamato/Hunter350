@@ -4,6 +4,8 @@ from __future__ import annotations
 import os
 import hashlib
 import re
+import copy
+import time
 from datetime import datetime, timezone
 
 from .hackerone import discover_programs
@@ -27,6 +29,28 @@ from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
 from .alerts import send_account_setup_request
 from .poc_intelligence import refresh_public_poc_intelligence, public_poc_patterns
+
+
+_PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
+_PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
+
+def _discover_program_inventory() -> list[dict]:
+    """Cache the public HackerOne program index briefly; refresh policy before expiry."""
+    global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
+    ttl = _positive_int("HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS", 300, 1)
+    now = time.monotonic()
+    if (_PROGRAM_DISCOVERY_CACHE is not None
+            and now - _PROGRAM_DISCOVERY_CACHE_AT < ttl):
+        return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
+    # Never fall back to stale policy/scope eligibility when the API is unavailable.
+    # A failed refresh raises and pauses target work rather than risking stale scope.
+    programs = _discover_program_inventory()
+    if not isinstance(programs, list):
+        raise RuntimeError("HackerOne program discovery returned an invalid inventory.")
+    _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
+    _PROGRAM_DISCOVERY_CACHE_AT = now
+    return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
 
 
 def _program_request_delay(program: dict) -> float:
