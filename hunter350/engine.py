@@ -145,7 +145,8 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
                 "retry_after_seconds": retry_after,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
                 "observed_at": datetime.now(timezone.utc).isoformat()}
-    cors = probe_cors(url, authorization_check=authorization_check)
+    cors = (probe_cors(url, authorization_check=authorization_check)
+            if callable(authorization_check) else probe_cors(url))
     if cors.get("authorization_revoked"):
         return {"url": url, "status": "BLOCKED_AUTHORIZATION",
                 "authorization_revoked": True, "observations": [],
