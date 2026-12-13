@@ -483,9 +483,11 @@ def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned
             target.symlink_to(template)
         except OSError:
             shutil.copy2(template, target)
-        for sibling in template.parent.iterdir():
+        for sibling in template.parent.rglob("*"):
             if sibling.is_file() and sibling.suffix.lower() not in {".yaml", ".yml"}:
-                sibling_target = target.parent / sibling.name
+                relative_sibling = sibling.relative_to(template.parent)
+                sibling_target = target.parent / relative_sibling
+                sibling_target.parent.mkdir(parents=True, exist_ok=True)
                 if not sibling_target.exists():
                     try:
                         sibling_target.symlink_to(sibling)
