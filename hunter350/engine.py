@@ -168,7 +168,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             "observed_at": datetime.now(timezone.utc).isoformat()}
 
 
-def scan_program(program: dict, max_assets: int = 100, delay: float = 2.0,
+def scan_program(program: dict, max_assets: int = 100, delay: float = 1.0,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
                  wildcard_cursors: dict | None = None,
