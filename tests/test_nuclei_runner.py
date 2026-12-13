@@ -748,7 +748,8 @@ http:
                        return_value={"status": "CURRENT", "updated_at": 1}), \
                  patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen",
-                       side_effect=lambda command, **kwargs: Interrupted(command)):
+                       side_effect=lambda command, **kwargs: Interrupted(command)), \
+                 patch("hunter350.nuclei_runner.time.monotonic", side_effect=[0, 61]):
                 result = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
             self.assertEqual(result["status"], "NUCLEI_INTERRUPTED_RESUMABLE")
             self.assertTrue(result["resume_state_saved"])
