@@ -86,7 +86,12 @@ Optional:
 - HUNTER350_BROWSER_MAX_PAGES (default 10; persistent cursor continues through all eligible pages)
 - HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_MAX_FOLLOWUP_CHECKS, HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE, HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE and related throughput variables (positive integer page sizes; no fixed total-coverage ceiling)
 - H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization validation
+- HUNTER350_ACCOUNT_VAULT_KEY (Fernet key stored as a Northflank secret) and HUNTER350_ACCOUNT_VAULT_PATH (default `/data/account_vault.bin`) for encrypted persistent target-app credentials
 - H350_SSRF_CALLBACK_URL_TEMPLATE and H350_SSRF_VERIFIER_URL_TEMPLATE for SSRF validation
+
+
+
+Target-application account provisioning is attempted only through an explicitly configured same-origin REST registration endpoint when the current HackerOne program policy explicitly permits signup and multiple test accounts and the researcher has enabled/consented to that program-specific adapter. Credentials are stored in the encrypted vault. If permission is unclear, a form needs verification, or the adapter is not configured, the worker emails the required secret names for manual handoff and continues unauthenticated research. Hunter350 never creates HackerOne accounts or bypasses CAPTCHA, email verification, MFA, or KYC.
 
 Optional approved fixture conformance service:
 - `HUNTER350_APPROVED_FIXTURES=https://YOUR-FIXTURE-SERVICE-DOMAIN` (single HTTPS origin; no JSON required)
