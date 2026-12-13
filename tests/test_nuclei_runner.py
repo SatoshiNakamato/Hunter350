@@ -411,6 +411,7 @@ http:
                  patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update",
                        return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen",
                        side_effect=lambda command, **kwargs: Interrupted(command)):
                 result = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
@@ -521,6 +522,7 @@ http:
                  patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update",
                        return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
                 run_nuclei_batch(self.program, self.targets, max_targets=1)
                 command = runner.call_args.args[0]
