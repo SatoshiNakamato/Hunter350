@@ -28,6 +28,11 @@ RUN apt-get update \
     && curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}.zip" -o /tmp/nuclei.zip \
     && unzip -p /tmp/nuclei.zip nuclei > /usr/local/bin/nuclei \
     && chmod 0755 /usr/local/bin/nuclei \
+    && nuclei -version 2>&1 | grep -q "v${NUCLEI_VERSION}" \
+    && nuclei -h 2>&1 | grep -q -- "-include-templates" \
+    && nuclei -h 2>&1 | grep -q -- "-resume" \
+    && nuclei -h 2>&1 | grep -q -- "-include-tags" \
+    && nuclei -h 2>&1 | grep -q -- "-fuzz-aggression" \
     && rm -f /tmp/nuclei.zip \
     && pip install --no-cache-dir -r requirements.txt \
     && python -m playwright install-deps chromium \

@@ -82,22 +82,23 @@ First inspect template IDs and metadata. Do not run an unreviewed fuzzing direct
 nuclei -tl -tags misconfig,exposure,cors,redirect
 ```
 
-Hunter350 now installs **Nuclei v3.11.1** in the runtime image and runs it as a resumable validation phase against discovered in-scope HTTP/HTTPS endpoints. It refreshes official templates daily, stores only sanitized match metadata, and rechecks the current structured scope before scanning and before retaining each match. Nuclei runs use a persistent target/template/output directory and graceful SIGINT resume state on process timeout.
+Hunter350 now installs **Nuclei v3.11.1** in the runtime image and runs it as a resumable validation phase against discovered in-scope HTTP/HTTPS endpoints. It refreshes official templates daily and re-scans unchanged target inventories when templates change or the configurable rescan interval expires, stores only sanitized match metadata, and rechecks the current structured scope before scanning and before retaining each match. Nuclei runs use a persistent target/template/output directory and graceful SIGINT resume state on process timeout.
 
-The autonomous runner explicitly overrides Nuclei's default ignored `fuzz`, `local`, and `txt-service` tags and explicitly re-includes the reviewed safe template directory to bypass Nuclei's default file-ignore list with `-include-tags fuzz,local,txt-service,intrusive,oast`, while the explicit `-exclude-tags` denylist still blocks DoS, brute-force, and destructive templates. It enables HTTP templates and high-aggression DAST fuzzing, including intrusive-tagged HTTP templates across their declared HTTP methods when they pass the destructive-template preflight, and OAST templates when a researcher-owned Interactsh server is configured. It does not follow redirects, does not use public Interactsh by default, and blocks DoS, brute-force, and destructive template tags. The explicit tag denylist is limited to DoS, brute-force, and destructive families; it does not suppress fuzzing, intrusive, or owned-OAST categories. DELETE/TRACE/CONNECT methods and templates explicitly marked unsafe are rejected separately. The separate Hunter350 Playwright stage provides headless browser research with its own scope-aware request controls.
+The autonomous runner parses template YAML before staging it, checks every HTTP request's method, path, raw request and Host header, rejects mixed-protocol/workflow/self-contained templates and external hosts, and explicitly re-includes the reviewed safe template directory to bypass Nuclei's default file-ignore list. It overrides Nuclei's default ignored `fuzz`, `local`, and `txt-service` tags with `-include-tags fuzz,local,txt-service,intrusive` (adding `oast` only when an owned server is configured), while the explicit `-exclude-tags` denylist still blocks DoS, brute-force, and destructive templates. It enables HTTP templates and high-aggression DAST fuzzing, including intrusive-tagged HTTP templates across their declared HTTP methods when they pass the destructive-template preflight, and OAST templates when a researcher-owned Interactsh server is configured. It does not follow redirects, does not use public Interactsh by default, and blocks DoS, brute-force, and destructive template tags. The explicit tag denylist is limited to DoS, brute-force, and destructive families; it does not suppress fuzzing, intrusive, or owned-OAST categories. DELETE/TRACE/CONNECT methods and templates explicitly marked unsafe are rejected separately. The separate Hunter350 Playwright stage provides headless browser research with its own scope-aware request controls.
 
 For a manual run using the same policy:
 
 ```bash
 nuclei -l historical_in_scope_urls.txt \
+  -t /path/to/preflighted-same-target-http-templates \
+  -include-templates /path/to/preflighted-same-target-http-templates \
   -type http -severity info,low,medium,high,critical \
   -rate-limit 1 -concurrency 1 -bulk-size 1 \
   -retries 0 -timeout 8 -disable-redirects \
   -restrict-local-network-access \
-  -exclude-tags dos,bruteforce,destructive \
-  -dast -fuzz-aggression low \
-  -interactsh-server "$HUNTER350_NUCLEI_INTERACTSH_URL" \
-  -interactsh-token "$HUNTER350_NUCLEI_INTERACTSH_TOKEN" \
+  -include-tags fuzz,local,txt-service,intrusive \
+  -exclude-tags dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing \
+  -dast -fuzz-aggression high -no-interactsh \
   -jsonl -omit-raw -omit-template -o nuclei_reviewed_templates.jsonl
 ```
 
