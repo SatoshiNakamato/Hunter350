@@ -161,7 +161,10 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                              sorted({str(method).upper() for method in declared_methods})
                              if isinstance(declared_methods, list) else ["GET"]
                          ),
-                         "class_hints": endpoint.get("class_hints", [])})
+                         "class_hints": endpoint.get("class_hints", []),
+                         "wordlist_candidate": (endpoint.get("wordlist_candidate") is True
+                                                or endpoint.get("source") == "hunter350_wordlist"),
+                         "source": str(endpoint.get("source") or "")})
             seen.add(binding)
             if len(rows) >= limit:
                 return rows
@@ -548,7 +551,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         current = _current_assets(program)
         return any(
             a.scope_reference == endpoint["scope_reference"]
-            and a.eligible_for_bounty and a.eligible_for_submission
+            and a.eligible_for_submission
             and asset_automation_policy_status(
                 a.instruction, str(program.get("policy") or "")
             ) == "AUTOMATION_ALLOWED"
@@ -645,6 +648,40 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "proof_status": "NOT_PROVEN",
             })
             time.sleep(pause)
+
+        # Wordlist paths get a bounded, unauthenticated GET as well as HEAD.
+        # The response body is discarded; redirects are never followed.
+        if endpoint.get("wordlist_candidate") is True and requests < request_limit and permitted(endpoint):
+            discovered = _request(
+                url, method="GET", timeout=8,
+                headers={"Range": "bytes=0-4095", "Cache-Control": "no-store"},
+            )
+            requests += 1
+            retry_after_seconds = _retry_after_seconds(discovered)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({
+                    "url": url, "check": "RATE_LIMIT_GUARD",
+                    "status": "RATE_LIMITED_STOP", "http_status": discovered.get("status"),
+                    "retry_after_seconds": retry_after_seconds,
+                })
+                break
+            discovered_headers = discovered.get("headers") or {}
+            results.append({
+                "url": url, "scope_reference": endpoint["scope_reference"],
+                "check": "WORDLIST_PATH_GET_CANARY",
+                "http_status": discovered.get("status"),
+                "content_type": str(discovered_headers.get("Content-Type") or "")[:160],
+                "body_bytes": int(discovered.get("body_bytes", 0) or 0),
+                "body_truncated": discovered.get("body_truncated") is True,
+                "response_body_collected": False,
+                "redirects_followed": False,
+                "range_requested": True,
+                "resource_responded": discovered.get("status") is not None
+                    and discovered.get("status") not in {404, 410},
+                "proof_status": "NOT_PROVEN",
+            })
+            discovered.pop("body", None)
 
         # 0b. Host-header origin handling: a single unauthenticated HEAD with
         # reserved invalid host values. Redirects are never followed and no

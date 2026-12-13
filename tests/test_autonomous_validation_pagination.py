@@ -179,7 +179,43 @@ class LiveValidationPaginationTests(unittest.TestCase):
         ))
         methods = [call.kwargs.get("method", "GET") for call in request.call_args_list]
         self.assertIn("HEAD", methods)
+        self.assertIn("GET", methods)
+        self.assertTrue(any(row.get("check") == "WORDLIST_PATH_GET_CANARY" for row in result["results"]))
         self.assertFalse(any(method in {"POST", "PUT", "PATCH", "DELETE"} for method in methods))
+
+    def test_active_validator_rechecks_and_allows_in_scope_non_bounty_vdp_asset(self):
+        raw = {
+            "id": "vdp-scope",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "vdp.example.com",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "instruction": "", "max_severity": "high", "reference": "vdp-scope-ref",
+            },
+        }
+        scan = {"observations": [{
+            "url": "https://vdp.example.com/",
+            "scope_reference": "vdp-scope-ref",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://vdp.example.com/admin",
+                "query_parameter_names": [], "class_hints": [],
+                "declared_methods": ["GET", "HEAD"],
+                "wordlist_candidate": True, "source": "hunter350_wordlist",
+            }]},
+        }]}
+        response = {"status": 200, "headers": {}, "body": "", "body_bytes": 0,
+                    "body_truncated": False, "has_set_cookie": False}
+        with patch("hunter350.autonomous_validation.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
+             patch("hunter350.autonomous_validation.asset_automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.autonomous_validation._request", return_value=response) as request, \
+             patch("hunter350.autonomous_validation.time.sleep"):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
+        self.assertTrue(any(row.get("check") == "WORDLIST_PATH_GET_CANARY"
+                            for row in result["results"]))
+        self.assertTrue(any(call.kwargs.get("method") == "GET"
+                            for call in request.call_args_list))
 
     def test_changed_inventory_resets_stale_cursor(self):
         patches = self._patches()
