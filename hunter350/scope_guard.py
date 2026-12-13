@@ -1,10 +1,23 @@
 """Short-interval, fail-closed authorization checks for active target requests."""
 from __future__ import annotations
 
+import threading
 import time
 
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
+
+_CACHE: dict[str, dict] = {}
+_LOCK = threading.RLock()
+
+
+def clear_scope_guard_cache(handle: str | None = None) -> None:
+    """Clear cached authorization state; intended for tests and explicit refreshes."""
+    with _LOCK:
+        if handle:
+            _CACHE.pop(str(handle), None)
+        else:
+            _CACHE.clear()
 
 
 class ScopeAuthorizationGuard:
@@ -23,45 +36,57 @@ class ScopeAuthorizationGuard:
         now = time.monotonic()
         if not force and now - self._last_check < self.interval_seconds:
             return self._authorized
+        handle = str(self.program.get("handle") or "").strip()
+        if not handle:
+            self._last_check = now
+            self._authorized = False
+            self.reason = "MISSING_PROGRAM_HANDLE"
+            return False
+
+        with _LOCK:
+            cached = _CACHE.get(handle)
+            if force or not cached or now - float(cached.get("checked_at", 0)) >= self.interval_seconds:
+                cached = self._refresh(handle, now)
+                _CACHE[handle] = cached
+
         self._last_check = now
-        self._authorized = False
-        self.reason = "AUTHORIZATION_REFRESH_FAILED"
+        if cached.get("authorized") is not True:
+            self._authorized = False
+            self.reason = str(cached.get("reason") or "AUTHORIZATION_REFRESH_FAILED")
+            return False
+
+        current = next((
+            item for item in cached.get("assets", [])
+            if item is not None
+            and item.scope_reference == self.asset.scope_reference
+            and item.eligible_for_submission
+            and asset_automation_policy_status(
+                item.instruction, str(cached["program"].get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+            and url_is_in_scope(self.url, item)
+        ), None)
+        self._authorized = current is not None
+        self.reason = "AUTHORIZED" if self._authorized else "CURRENT_SCOPE_ASSET_BLOCKED"
+        return self._authorized
+
+    @staticmethod
+    def _refresh(handle: str, checked_at: float) -> dict:
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
 
-            handle = str(self.program.get("handle") or "").strip()
-            if not handle:
-                self.reason = "MISSING_PROGRAM_HANDLE"
-                return False
             current_program = fetch_program_details(handle)
             if (current_program.get("handle") != handle
                     or current_program.get("research_eligible") is not True
                     or automation_policy_status(str(current_program.get("policy") or ""))
                        != "AUTOMATION_ALLOWED"):
-                self.reason = "CURRENT_PROGRAM_POLICY_BLOCKED"
-                return False
-
+                return {"checked_at": checked_at, "authorized": False,
+                        "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
+                        "assets": []}
             raw_scopes = fetch_structured_scopes(handle)
-            current_assets = [
-                scope_asset_from_api(row, handle)
-                for row in raw_scopes
-            ]
-            matched = any(
-                current is not None
-                and current.scope_reference == self.asset.scope_reference
-                and current.eligible_for_submission
-                and asset_automation_policy_status(
-                    current.instruction, str(current_program.get("policy") or "")
-                ) == "AUTOMATION_ALLOWED"
-                and url_is_in_scope(self.url, current)
-                for current in current_assets
-            )
-            if not matched:
-                self.reason = "CURRENT_SCOPE_ASSET_BLOCKED"
-                return False
-            self._authorized = True
-            self.reason = "AUTHORIZED"
-            return True
+            current_assets = [scope_asset_from_api(row, handle) for row in raw_scopes]
+            return {"checked_at": checked_at, "authorized": True, "reason": "AUTHORIZED",
+                    "program": current_program, "assets": current_assets}
         except Exception as exc:
-            self.reason = "AUTHORIZATION_REFRESH_" + type(exc).__name__
-            return False
+            return {"checked_at": checked_at, "authorized": False,
+                    "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__,
+                    "program": {}, "assets": []}
