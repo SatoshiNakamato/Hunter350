@@ -1,0 +1,31 @@
+import unittest
+from unittest.mock import patch
+from hunter350.scope import ScopedAsset, url_is_in_scope
+from hunter350.upstream_tools import _katana_scope_regex, _domain_in_scope, tool_status
+
+class UpstreamToolTests(unittest.TestCase):
+    def setUp(self):
+        self.domain = ScopedAsset("example.com", "DOMAIN", True, True, "", "high", "scope-1", "demo")
+        self.path = ScopedAsset("https://example.com/api", "URL", True, True, "", "high", "scope-2", "demo")
+        self.wild = ScopedAsset("*.example.com", "WILDCARD", True, True, "", "high", "scope-3", "demo")
+
+    def test_katana_scope_regex_preserves_exact_url_path(self):
+        pattern = _katana_scope_regex(self.path)
+        import re
+        self.assertRegex("https://example.com/api/v1", pattern)
+        self.assertNotRegex("https://example.com/admin", pattern)
+
+    def test_wildcard_passive_results_require_subdomain_boundary(self):
+        self.assertTrue(_domain_in_scope("api.example.com", self.wild))
+        self.assertFalse(_domain_in_scope("notexample.com", self.wild))
+        self.assertFalse(_domain_in_scope("example.com", self.wild))
+
+    def test_tool_status_is_inventory_only(self):
+        self.assertTrue(all(row["role"] == "SIGNAL_ONLY" for row in tool_status().values()))
+
+    def test_http_scope_rejects_out_of_path(self):
+        self.assertTrue(url_is_in_scope("https://example.com/api/v1", self.path))
+        self.assertFalse(url_is_in_scope("https://example.com/admin", self.path))
+
+if __name__ == "__main__":
+    unittest.main()
