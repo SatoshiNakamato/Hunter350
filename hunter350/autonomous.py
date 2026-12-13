@@ -410,7 +410,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
     handle = str(selected.get("handle") or "")
-    status = automation_policy_status(str(selected.get("policy") or ""))
+    status = _program_policy_status(selected)
     if status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         memory.record_run("PROGRAM_SKIPPED_POLICY", {
             "discovered_programs": discovered_count, "sequence_number": sequence_number,
@@ -1607,11 +1607,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )}
 
 
+def _program_policy_status(program: dict) -> str:
+    """Use one canonical policy interpretation at queue and execution boundaries."""
+    return automation_policy_status(str(program.get("policy") or ""))
+
+
 def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[str, int]]:
     """Keep policy-unclear/prohibited programs out of the active queue.
 
-    Policy is reevaluated from fresh HackerOne discovery every cycle, so a
-    published policy change immediately makes a program eligible again.
+    The execution gate uses the same interpreter, preventing queue/gate drift.
     """
     allowed = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
     eligible = []
@@ -1619,13 +1623,12 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
     for program in programs or []:
         if not isinstance(program, dict) or program.get("research_eligible") is not True:
             continue
-        status = automation_policy_status(str(program.get("policy") or ""))
+        status = _program_policy_status(program)
         if status in allowed:
             eligible.append(program)
         else:
             blocked[status] = blocked.get(status, 0) + 1
     return eligible, blocked
-
 
 def run_autonomous_hunt() -> int:
     """Process every due program in discovery order; no per-target plans are required."""
@@ -1716,6 +1719,18 @@ def run_autonomous_hunt() -> int:
     selected_batch = due[:1] if (
         first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
     ) else due
+    selected_handles = [str(row.get("handle") or "") for row in selected_batch]
+    print(
+        "Program queue state: "
+        f"discovered={len(programs)}; researchable={len(researchable_programs)}; "
+        f"policy_excluded={sum(policy_blocked.values())}; "
+        f"rate_limited={len(rate_limited_handles)}; due={len(due)}; "
+        f"selected={len(selected_batch)}; remaining_after_selection={max(0, len(due) - len(selected_batch))}; "
+        f"cursor={memory.program_queue_cursor() or 'START'}; "
+        f"selected_handles={selected_handles[:10]}"
+        + ("..." if len(selected_handles) > 10 else ""),
+        flush=True,
+    )
     outcomes = []
     for selected in selected_batch:
         # Persist before processing: even a policy skip or interrupted attempt advances
