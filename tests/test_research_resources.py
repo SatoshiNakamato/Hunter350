@@ -26,6 +26,7 @@ class ResearchResourceTests(unittest.TestCase):
     def test_wordlist_candidates_are_scope_bound_and_not_requested(self):
         rows = wordlist_candidate_urls("https://example.com/", self.asset, limit=10)
         self.assertTrue(rows)
+        lists = load_wordlists()
         self.assertIn(rows[0]["word"], lists["raft_large_words"])
         self.assertTrue(all(row["url"].startswith("https://example.com/") for row in rows))
         self.assertTrue(all(row["scope_reference"] == "scope-1" for row in rows))
