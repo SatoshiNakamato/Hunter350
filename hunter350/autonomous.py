@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import hashlib
+import re
 from datetime import datetime, timezone
 
 from .hackerone import discover_programs
