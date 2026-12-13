@@ -77,7 +77,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             "url": "https://example.com/",
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
-                "url": "https://example.com/account/reset",
+                "url": "https://example.com/auth/reset",
                 "query_parameter_names": [], "class_hints": ["authentication"],
             }]},
         }]}
@@ -98,6 +98,36 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(row["status"], "ORIGIN_INPUT_REFLECTED_SIGNAL_ONLY")
         self.assertFalse(row["redirects_followed"])
         self.assertFalse(row["password_reset_triggered"])
+        self.assertEqual(row["proof_status"], "NOT_PROVEN")
+
+    def test_private_route_cache_suffix_is_a_non_mutating_signal(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/account/profile",
+                "query_parameter_names": [], "class_hints": ["authorization"],
+            }]},
+        }]}
+        responses = [
+            {"status": 200, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 200, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 200, "headers": {
+                "Cache-Control": "public, max-age=60", "Age": "2",
+                "X-Cache": "HIT",
+            }, "body": "", "has_set_cookie": False},
+        ]
+        patches = list(self._patches())
+        patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        row = next(item for item in result["results"]
+                   if item.get("check") == "CACHE_DECEPTION_SUFFIX_CANARY")
+        self.assertTrue(row["cacheable_suffix_observed"])
+        self.assertFalse(row["response_body_collected"])
+        self.assertFalse(row["shared_cache_modified"])
         self.assertEqual(row["proof_status"], "NOT_PROVEN")
 
     def test_changed_inventory_resets_stale_cursor(self):
