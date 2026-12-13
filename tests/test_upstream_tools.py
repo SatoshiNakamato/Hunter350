@@ -15,6 +15,12 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertRegex("https://example.com/api/v1", pattern)
         self.assertNotRegex("https://example.com/admin", pattern)
 
+    def test_katana_skips_path_scoped_url_assets_to_avoid_redirect_scope_escape(self):
+        from hunter350.upstream_tools import run_katana_crawl
+        result = run_katana_crawl(self.path, "https://example.com/api")
+        self.assertEqual(result["status"], "SKIPPED_PATH_SCOPED_REDIRECT_BOUNDARY")
+        self.assertEqual(result["endpoints"], [])
+
     def test_domain_crawl_regex_binds_scheme_and_default_port(self):
         import re
         pattern = _katana_scope_regex(self.domain)
