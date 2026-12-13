@@ -232,6 +232,8 @@ class ExplicitRestJsonAdapter:
                   multiple_accounts_allowed: bool, consent: bool,
                   scope_check: Callable[[str], bool], timeout: int = 10,
                   idempotency_key: str = "") -> RegistrationResult:
+        if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+            raise RegistrationBlocked("Global autonomous-research approval is disabled.")
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
@@ -429,7 +431,23 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
 
 def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
     try:
-        return bool(_eligible_registration_assets(program_handle, policy, endpoint))
+        from .hackerone import fetch_program_details
+        from .policy import automation_policy_status
+        from .account_access import signup_permission_status
+        from .scope_guard import ScopeAuthorizationGuard
+
+        current_program = fetch_program_details(program_handle)
+        current_policy = str(current_program.get("policy") or "")
+        if (current_program.get("research_eligible") is not True
+                or automation_policy_status(current_policy) != "AUTOMATION_ALLOWED"
+                or signup_permission_status(current_policy)
+                   != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"):
+            return False
+        assets = _eligible_registration_assets(program_handle, current_policy, endpoint)
+        return any(
+            ScopeAuthorizationGuard(current_program, asset, endpoint)(force=True)
+            for asset in assets
+        )
     except Exception:
         return False
 
@@ -444,6 +462,14 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if not handle:
         return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
     env_handle = _program_env_handle(handle)
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "created": 0}
+    try:
+        from .hackerone import fetch_program_details
+        program = fetch_program_details(handle)
+    except Exception as exc:
+        return {"status": "BLOCKED_CURRENT_PROGRAM_REFRESH_FAILED",
+                "error_type": type(exc).__name__, "created": 0}
     from .account_access import credential_env_names, load_program_bearer_tokens
     token_names = credential_env_names(handle)
     env_a = os.getenv(token_names["account_a"], "").strip()
