@@ -297,7 +297,9 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
             "proof_status": details.get("proof_status", "NOT_PROVEN"),
             "evidence_package": details.get("evidence_package"),
             "qualification_status": details.get("qualification_status"),
+            "url": details.get("target"),
             "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "scope_reference": details.get("scope_reference"),
         }
     except Exception as exc:

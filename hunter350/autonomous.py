@@ -643,6 +643,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     "url": str(package.get("target") or ""),
                     "check": "ISOLATED_BROWSER_XSS_CANARY",
                     "proof_adapter": "isolated_browser_dom_canary.v1",
+                    "proof_origin": str(package.get("proof_origin") or ""),
                     "scope_reference": str(package.get("scope_reference") or ""),
                     "proof_status": str(canary.get("proof_status") or "NOT_PROVEN"),
                     "evidence_package": package,
