@@ -91,7 +91,7 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertIn("dos,bruteforce,destructive", command)
         self.assertIn("-interactsh-server", command)
         self.assertIn("https://oast.example.net", command)
-        self.assertNotIn("owned-token", " ".join(command))
+        self.assertNotIn("owned-token", json.dumps(result))
         self.assertEqual(len(result["results"]), 1)
         row = result["results"][0]
         self.assertEqual(row["status"], "MATCH_REQUIRES_INDEPENDENT_VALIDATION")
