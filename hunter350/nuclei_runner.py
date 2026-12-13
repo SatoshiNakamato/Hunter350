@@ -199,6 +199,7 @@ def run_nuclei_batch(
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False}
     update = _template_update(binary)
+    home = os.getenv("HOME", "/data")
     custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
     template_root = Path(custom_templates or os.getenv(
         "NUCLEI_TEMPLATES_DIR", str(Path(home) / "nuclei-templates")
@@ -212,7 +213,6 @@ def run_nuclei_batch(
     rate = max(1, min(int(os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "1")), 5))
     timeout = max(3, min(int(os.getenv("HUNTER350_NUCLEI_REQUEST_TIMEOUT", "8")), 20))
     process_timeout = max(60, min(int(os.getenv("HUNTER350_NUCLEI_PROCESS_TIMEOUT", "600")), 1800))
-    home = os.getenv("HOME", "/data")
     results = []
     try:
         with tempfile.TemporaryDirectory(prefix="hunter350-nuclei-") as directory:
