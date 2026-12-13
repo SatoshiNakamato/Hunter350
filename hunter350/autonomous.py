@@ -28,12 +28,14 @@ from .alerts import send_account_setup_request
 from .poc_intelligence import refresh_public_poc_intelligence, public_poc_patterns
 
 
-def _bounded_int(name: str, default: int, low: int, high: int) -> int:
+def _bounded_int(name: str, default: int, low: int, high: int | None = None) -> int:
+    """Parse positive throughput settings; apply a ceiling only when explicitly supplied."""
     try:
         value = int(os.getenv(name, str(default)))
     except (TypeError, ValueError):
         value = default
-    return max(low, min(value, high))
+    value = max(low, value)
+    return min(value, high) if high is not None else value
 
 
 def _bounded_float(name: str, default: float, low: float, high: float) -> float:
@@ -407,7 +409,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             scan_result = scan_program(
                 selected,
-                max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 100),
+                max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 100, 1),
                 delay=delay,
                 asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
                 asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
@@ -457,7 +459,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             try:
                 browser_result = _run_resumable_browser_recon(
                     memory, selected, scan_result,
-                    max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 2, 1, 2),
+                    max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
                 )
             except Exception as exc:
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
@@ -595,7 +597,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         elif followup_inventory.get("observations"):
             followup_validation = _run_resumable_live_checks(
                 memory, selected, followup_inventory, phase="followup_validation",
-                max_checks=_bounded_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 30, 1, 100),
+                max_checks=_bounded_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 100, 1),
                 delay=delay,
             )
         if memory.work_rate_limited(handle, "live_validation"):
@@ -605,13 +607,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             live_validation = _run_resumable_live_checks(
                 memory, selected, scan_result, phase="live_validation",
-                max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
+                max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 100, 1),
                 delay=delay,
             )
         try:
             nuclei_validation = _run_resumable_nuclei(
                 memory, selected, scan_result,
-                max_targets=_bounded_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1),
+                max_targets=_bounded_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
             )
         except Exception as exc:
             nuclei_validation = {
@@ -636,7 +638,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory, selected, scan_result,
                 list(followup_validation.get("results", []))
                 + list(live_validation.get("results", [])),
-                max_checks=_bounded_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 2, 1, 4),
+                max_checks=_bounded_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 10, 1),
                 delay=delay,
             )
         retained_lead_count = 0
@@ -719,7 +721,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         adaptive_tasks = select_feedback_tasks(
             feedback_tasks, known_endpoints=known_endpoints,
             already_queued=existing_task_keys,
-            limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
+            limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 100, 1),
         )
         for task in list(feedback_tasks) + list(adaptive_tasks):
             if not isinstance(task, dict):
@@ -867,7 +869,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                      "observations": adaptive_observations},
                     phase="adaptive_validation",
                     max_checks=min(
-                        _bounded_int("HUNTER350_MAX_ADAPTIVE_CHECKS", 20, 1, 40),
+                        _bounded_int("HUNTER350_MAX_ADAPTIVE_CHECKS", 100, 1),
                         max(1, len(adaptive_urls)),
                     ),
                     delay=delay,
@@ -923,7 +925,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             approved_fixture_validation = _run_resumable_fixture_validators(
                 memory, selected,
                 list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks),
-                limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
+                limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 100, 1),
             )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
         fixture_status_counts = {}
@@ -1087,7 +1089,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
     chain_queue = build_chain_validation_queue(
         program_chain_candidates,
-        max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1, 250),
+        max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 500, 1),
         start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
         cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
         cursor_state=hypothesis_cursor.get("cursor_state"),
@@ -1137,7 +1139,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delay=delay,
             component_inventory=component_inventory,
             start_offset=component_start_offset,
-            max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
+            max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 250, 1),
             rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
                 handle, "chain_components", asset=url, scope_reference=scope_ref
             ),
@@ -1203,7 +1205,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     else:
         chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
             selected, chain_plans, persisted_component_proofs,
-            limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
+            limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 25, 1),
             start_offset=int(edge_cursor.get("next_offset", 0) or 0),
             cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
         )
@@ -1661,16 +1663,16 @@ def run_autonomous_hunt() -> int:
     if pending_ai:
         print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
 
-    # A single worker cycle advances through the ordered queue instead of sleeping
-    # an hour after each program. A strict cap protects worker memory, API quotas,
-    # and target request budgets; the next cycle resumes at the next due program.
-    batch_size = _bounded_int("HUNTER350_MAX_PROGRAMS_PER_CYCLE", 5, 1, 10)
+    # Process every currently due program in this cycle. Per-program asset,
+    # endpoint, browser, Nuclei and chain cursors remain resumable; no program-count
+    # ceiling silently defers the rest of the eligible queue.
+    batch_size = len(due)
     first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
-    # If the first program is mid-pagination, finish its entire current in-scope
-    # inventory before selecting another program.
+    # Finish the current program's in-progress structured-scope page before moving
+    # to other programs, then process the rest of the due queue.
     selected_batch = due[:1] if (
         first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
-    ) else due[:batch_size]
+    ) else due
     outcomes = []
     for selected in selected_batch:
         # Persist before processing: even a policy skip or interrupted attempt advances
@@ -1690,7 +1692,7 @@ def run_autonomous_hunt() -> int:
         "policy_blocked_by_status": policy_blocked,
         "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
-        "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
+        "program_batch_limit": None, "outcomes": [row["status"] for row in outcomes],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
