@@ -179,6 +179,9 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
             }
             for row in (contextual_dependencies or []) if isinstance(row, dict)
         ], separators=(",", ":"))
+        + "\\nPublic vulnerability research patterns (public educational references only; never proof or authorization):\\n"
+        + "Use these only for methodology, root-cause and evidence-gap hypotheses. Never replay disclosed payloads or test the original affected target.\\n"
+        + json.dumps((public_patterns or [])[:30], separators=(",", ":"))
     )
 
 
