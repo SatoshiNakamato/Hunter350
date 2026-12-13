@@ -151,10 +151,9 @@ The upstream reconnaissance integrations (Katana, Subfinder, httpx, tlsx and opt
 
 The highest-value remaining work is proof coverage, not adding more raw payload lists:
 
-1. **BOLA/IDOR and authorization:** two independently provisioned researcher-owned accounts and a synthetic object created by account A; prove account B's access without touching real-user records.
-2. **SQL injection:** non-destructive differential proof with negative controls; syntax errors alone remain leads.
-3. **SSTI:** repeated numeric arithmetic canaries with control values; no command execution or sensitive-object access.
-4. **CORS:** browser-origin proof in a fresh context, demonstrating readable cross-origin content without accessing user data.
+1. **CORS:** browser-origin proof in a fresh context, demonstrating readable cross-origin content without accessing user data.
+2. **SQL injection:** non-destructive differential proof against a researcher-owned synthetic record with negative controls; syntax errors alone remain leads.
+3. **SSTI:** repeated numeric arithmetic canaries against a researcher-owned synthetic field with control values; no command execution or sensitive-object access.
 5. **Open redirect:** two independent reserved `.invalid` canaries, no redirect following, and a typed proof package before registering the SSRF chain edge.
 6. **XXE:** only an owned callback verifier and synthetic harmless entity; no filesystem or metadata-service reads.
 
