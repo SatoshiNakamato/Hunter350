@@ -225,15 +225,16 @@ def _katana_scope_regex(asset: ScopedAsset) -> str:
 
 
 def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
-                     rate: int = 1, timeout: int = 180) -> dict:
+                     rate: int = 1, delay_seconds: float = 2.0,
+                     timeout: int = 180) -> dict:
     """Scope-filtered, non-submitting crawl; only URL inventory is retained."""
     if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
     scope_regex = _katana_scope_regex(asset)
     raw = _run("katana", ["-u", start_url, "-d", "2", "-jc", "-jsonl",
         "-silent", "-fs", "fqdn", "-cs", scope_regex,
-        "-c", "1", "-p", "1", "-rl", str(max(1, min(int(rate), 10))),
-        "-timeout", "8", "-retry", "0"], timeout=timeout)
+         "-c", "1", "-p", "1", "-rl", str(max(1, min(int(rate), 10))),
+        "-delay", str(max(1, int(delay_seconds))), "-timeout", "8", "-retry", "0"], timeout=timeout)
     endpoints = set()
     for row in _json_lines(raw):
         url = _tool_endpoint(row)
@@ -275,7 +276,7 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
             results["tlsx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
     if shutil.which("katana") and base:
         try:
-            results["katana"] = run_katana_crawl(asset, base, rate=rate)
+            results["katana"] = run_katana_crawl(asset, base, rate=rate, delay_seconds=delay_seconds)
         except UpstreamToolError as exc:
             results["katana"] = {"status": "ERROR", "error": str(exc)[:160], "endpoints": []}
     return {"status": "COMPLETED", "tools": results,
