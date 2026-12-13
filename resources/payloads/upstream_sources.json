@@ -11,7 +11,8 @@
       "license": "MIT",
       "content": "65 vulnerability categories; payload and methodology reference collection",
       "ingestion": "reference_only",
-      "live_execution": "reviewed_inert_markers_only"
+      "live_execution": "reviewed_inert_markers_only",
+      "commit": "584cde3844d341e73cb7387e0eba73275d15d6d1"
     },
     {
       "id": "payloads-all-the-things",
@@ -20,7 +21,8 @@
       "license": "MIT",
       "content": "Vulnerability-specific techniques, payload references and methodology",
       "ingestion": "reference_only",
-      "live_execution": "reviewed_inert_markers_only"
+      "live_execution": "reviewed_inert_markers_only",
+      "commit": "e404f83fa710db87a0972d6a404c3a66485fc97f"
     },
     {
       "id": "seclists",
@@ -29,7 +31,8 @@
       "license": "MIT",
       "content": "Discovery paths, parameters and fuzzing dictionaries",
       "ingestion": "curated_wordlists_only",
-      "live_execution": "scope_bound_low_rate_discovery_only"
+      "live_execution": "scope_bound_low_rate_discovery_only",
+      "commit": "91d72945791b7f544a88b0a2a96f702fcc9abe79"
     },
     {
       "id": "fuzzdb",
@@ -38,7 +41,8 @@
       "license": "Verify upstream license before copying",
       "content": "Application fault-injection patterns and discovery dictionaries",
       "ingestion": "reference_only",
-      "live_execution": "reviewed_inert_markers_only"
+      "live_execution": "reviewed_inert_markers_only",
+      "commit": "5656ab25dc6bb43bae32236fab775658a90d7380"
     },
     {
       "id": "owasp-wstg",
