@@ -555,7 +555,6 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         and not (script_page_end < len(scripts))
         and not document_truncated and not source_fetch_failed
         and not rate_limited and not source_failures
-        and wordlist_page["complete"]
     )
     return {
         "schema_version": "1.2",
@@ -576,6 +575,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "wordlist_total_words": wordlist_page["total_words"],
         "wordlist_next_offset": wordlist_page["next_offset"],
         "wordlist_complete": wordlist_page["complete"],
+        "wordlist_inventory_truncated": not wordlist_page["complete"],
         "wordlist_digest": wordlist_page["wordlist_digest"],
         "endpoint_total_in_page": len(rows),
         "endpoint_offset": endpoint_offset,
