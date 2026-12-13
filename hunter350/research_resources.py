@@ -25,6 +25,7 @@ def load_wordlists() -> dict[str, list[str]]:
     """Return local candidate dictionaries; never downloads or executes content."""
     return {
         "paths": _read_lines(_RESOURCE_ROOT / "wordlists" / "common_paths.txt"),
+        "raft_large_words": _read_lines(_RESOURCE_ROOT / "wordlists" / "raft-large-words.txt"),
         "parameters": _read_lines(_RESOURCE_ROOT / "wordlists" / "api_parameters.txt"),
     }
 
@@ -37,7 +38,7 @@ def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) 
     base_path = parsed.path.rstrip("/")
     candidates = []
     seen = set()
-    for word in load_wordlists()["paths"]:
+    lists = load_wordlists()\n    candidates_words = lists["raft_large_words"] + lists["paths"]\n    for word in candidates_words:
         path = "/" + word.lstrip("/")
         url = urlunsplit(("https", parsed.netloc, path, "", ""))
         if url in seen or not url_is_in_scope(url, asset):
