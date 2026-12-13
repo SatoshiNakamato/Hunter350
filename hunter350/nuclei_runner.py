@@ -14,6 +14,8 @@ import shutil
 import subprocess
 import time
 from pathlib import Path
+
+import yaml
 from urllib.parse import urlsplit
 
 from .policy import automation_policy_status, asset_automation_policy_status
@@ -99,74 +101,125 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
 
 
 
+def _is_target_bound_host(value: object) -> bool:
+    text = str(value or "").strip().strip("\"'")
+    return bool(re.fullmatch(
+        r"\{\{(?:Hostname|Host|BaseURL|RootURL)\}\}(?::[0-9]{1,5})?",
+        text, re.I,
+    ))
+
+
+def _is_target_bound_request_url(value: object, *, owned_oast: bool) -> bool:
+    text = str(value or "").strip().strip("\"'")
+    if not text or text.startswith("//"):
+        return False
+    lowered = text.lower()
+    if "{{interactsh-url}}" in lowered:
+        return owned_oast and not re.search(
+            r"https?://(?!\{\{(?:interactsh-url|baseurl|rooturl)\}\})",
+            text, re.I,
+        )
+    if re.search(r"https?://", text, re.I):
+        return bool(re.match(
+            r"^\{\{(?:BaseURL|RootURL)\}\}(?:/|$)",
+            text, re.I,
+        ))
+    return True
+
+
 def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
-    """Accept same-target HTTP templates, retaining intrusive methods and DAST fuzz."""
+    """Parse YAML and accept only target-bound HTTP requests with safe protocol scope."""
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
-    except OSError:
+        documents = [item for item in yaml.safe_load_all(source) if item is not None]
+    except (OSError, yaml.YAMLError, TypeError, ValueError):
         return False
-    if re.search(r"(?im)^\s*(?:headless|dns|tcp|file|code|javascript|ssl|websocket|whois)\s*:", source):
+    if not documents:
         return False
-    if re.search(r"(?im)^\s*unsafe\s*:\s*true\b", source):
-        return False
-    # POST/PUT/PATCH templates are eligible. Exclude inherently destructive
-    # verbs; destructive/DoS/brute-force tags are also excluded by Nuclei itself.
-    if re.search(r"(?im)^\s*(?:-\s*)?method\s*:\s*(?:DELETE|TRACE|CONNECT)\b", source):
-        return False
-    if re.search(r"(?im)^\s*(?:DELETE|TRACE|CONNECT)\s+/", source):
-        return False
-    tag_match = re.search(
-        r"(?ims)^\s*tags\s*:\s*(?:\[[^\]]*\]|[^\n]*(?:\n[ \t]+-[ \t]+[^\n]*)*)",
-        source,
-    )
-    tags = set()
-    if tag_match:
-        tags = {
-            item.lower()
-            for item in re.findall(r"[a-z0-9_-]+", tag_match.group(0).lower())
-        }
+    blocked_protocols = {
+        "headless", "dns", "tcp", "file", "code", "javascript", "ssl",
+        "websocket", "whois", "workflows", "workflow",
+    }
+    blocked_methods = {"DELETE", "TRACE", "CONNECT"}
     blocked_tags = {
         "dos", "denial-of-service", "stress", "flood", "load-test",
         "bruteforce", "brute-force", "password-spray", "destructive",
         "credential-stuffing",
     }
-    if tags.intersection(blocked_tags):
-        return False
-    if not owned_oast and re.search(r"\{\{\s*interactsh-url\s*\}\}", source, re.I):
-        return False
-    path_indent = None
-    for line in source.splitlines():
-        path_match = re.match(r"^(\s*)(?:path|url|host)\s*:\s*(.*)$", line, re.I)
-        if path_match:
-            path_indent = len(path_match.group(1))
-            values = [path_match.group(2)]
-        elif path_indent is not None and line.strip():
-            indent = len(line) - len(line.lstrip())
-            if indent <= path_indent:
-                path_indent = None
-                values = []
-            else:
-                values = [line]
+    for document in documents:
+        if not isinstance(document, dict):
+            return False
+        if any(key in document for key in blocked_protocols):
+            return False
+        if document.get("self-contained") is True or document.get("unsafe") is True:
+            return False
+        info = document.get("info")
+        if not isinstance(info, dict):
+            return False
+        raw_tags = info.get("tags", [])
+        if isinstance(raw_tags, str):
+            tags = {part.strip().lower() for part in raw_tags.split(",") if part.strip()}
+        elif isinstance(raw_tags, list):
+            tags = {str(part).strip().lower() for part in raw_tags if str(part).strip()}
         else:
-            values = []
-        for value in values:
-            for absolute in re.findall(r"https?://\S+", value, re.I):
-                absolute = absolute.strip("\\\"'")
-                if not re.search(
-                    r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\s*\}\}",
-                    absolute, re.I,
-                ):
+            return False
+        if tags.intersection(blocked_tags):
+            return False
+        if "oast" in tags and not owned_oast:
+            return False
+        requests = document.get("http")
+        if isinstance(requests, dict):
+            requests = [requests]
+        if not isinstance(requests, list) or not requests:
+            return False
+        for request in requests:
+            if not isinstance(request, dict) or request.get("unsafe") is True:
+                return False
+            method = str(request.get("method") or "GET").strip().upper()
+            if method in blocked_methods or request.get("pipeline") is True:
+                return False
+            host_value = request.get("host")
+            if host_value is not None:
+                host_values = host_value if isinstance(host_value, list) else [host_value]
+                if not all(_is_target_bound_host(value) for value in host_values):
                     return False
-        raw_absolute = re.match(r"(?i)^\s*[A-Z]+\s+(https?://\S+)", line)
-        if raw_absolute and not re.search(
-            r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host)\s*\}\}",
-            raw_absolute.group(1), re.I,
-        ):
-            return False
-        host_header = re.match(r"(?i)^\s*Host\s*:\s*(.+)$", line)
-        if host_header and not re.search(r"\{\{\s*(?:Hostname|Host)\s*\}\}", host_header.group(1), re.I):
-            return False
-    return bool(re.search(r"(?im)^\s*http\s*:", source))
+            headers = request.get("headers")
+            if headers is not None:
+                if not isinstance(headers, dict):
+                    return False
+                for key, value in headers.items():
+                    if str(key).lower() == "host" and not _is_target_bound_host(value):
+                        return False
+            paths = request.get("path")
+            if paths is not None:
+                path_values = paths if isinstance(paths, list) else [paths]
+                if not all(_is_target_bound_request_url(value, owned_oast=owned_oast)
+                           for value in path_values):
+                    return False
+            raw_requests = request.get("raw")
+            if raw_requests is not None:
+                raw_values = raw_requests if isinstance(raw_requests, list) else [raw_requests]
+                for raw in raw_values:
+                    if not isinstance(raw, str):
+                        return False
+                    lines = raw.splitlines()
+                    first = next((line.strip() for line in lines if line.strip()), "")
+                    match = re.match(r"^([A-Z]+)\s+(\S+)", first, re.I)
+                    if not match or match.group(1).upper() in blocked_methods:
+                        return False
+                    if not _is_target_bound_request_url(match.group(2), owned_oast=owned_oast):
+                        return False
+                    for line in lines:
+                        host = re.match(r"(?i)^\s*Host\s*:\s*(.*?)\s*$", line)
+                        if host and not _is_target_bound_host(host.group(1)):
+                            return False
+            if paths is None and raw_requests is None:
+                return False
+            if not owned_oast:
+                request_text = json.dumps(request, sort_keys=True, default=str)
+                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.I):
+                    return False
+    return True
 
 
 def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool) -> int:
@@ -194,6 +247,32 @@ def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned
                         shutil.copy2(sibling, sibling_target)
         accepted += 1
     return accepted
+
+
+def nuclei_template_fingerprint() -> dict:
+    """Refresh templates if due and fingerprint the exact local template inventory."""
+    binary = shutil.which("nuclei")
+    if not binary:
+        return {"status": "NUCLEI_BINARY_UNAVAILABLE", "digest": ""}
+    update = _template_update(binary)
+    home = Path(os.getenv("HOME", "/data"))
+    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
+    template_root = Path(custom_templates or os.getenv(
+        "NUCLEI_TEMPLATES_DIR", str(home / "nuclei-templates")
+    ))
+    if not template_root.is_dir():
+        return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "digest": "",
+                "template_update": update}
+    digest = hashlib.sha256()
+    for template in sorted(template_root.rglob("*")):
+        if template.is_file() and template.suffix.lower() in {".yaml", ".yml"}:
+            try:
+                digest.update(str(template.relative_to(template_root)).encode("utf-8"))
+                digest.update(template.read_bytes())
+            except OSError:
+                continue
+    return {"status": "READY", "digest": digest.hexdigest(),
+            "template_update": update, "template_directory": str(template_root)}
 
 
 def run_nuclei_batch(
@@ -247,7 +326,8 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False}
-    update = _template_update(binary)
+    fingerprint = nuclei_template_fingerprint()
+    update = fingerprint.get("template_update", {"status": fingerprint.get("status", "UNKNOWN")})
     home = os.getenv("HOME", "/data")
     custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
     template_root = Path(custom_templates or os.getenv(
@@ -265,19 +345,12 @@ def run_nuclei_batch(
     results = []
     # Keep every input, staged template, output and Nuclei resume file on the
     # persistent volume. Nuclei writes its resume state after SIGINT.
-    template_digest = hashlib.sha256()
-    for template in sorted(template_root.rglob("*")):
-        if template.is_file() and template.suffix.lower() in {".yaml", ".yml"}:
-            try:
-                template_digest.update(str(template.relative_to(template_root)).encode())
-                template_digest.update(template.read_bytes())
-            except OSError:
-                continue
+    template_digest_value = str(fingerprint.get("digest") or "")
     interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
     state_key = hashlib.sha256(
-        f"{digest}|{offset}|{template_digest.hexdigest()}|{oast_fingerprint}".encode()
+        f"{digest}|{offset}|{template_digest_value}|{oast_fingerprint}".encode()
     ).hexdigest()[:32]
     state_root = Path(home) / ".hunter350" / "nuclei-state" / state_key
     state_root.mkdir(parents=True, exist_ok=True)
@@ -293,7 +366,7 @@ def run_nuclei_batch(
         safe_template_count = _prepare_scope_safe_templates(
             template_root, safe_template_dir, owned_oast=bool(interactsh)
         )
-        ready_marker.write_text(template_digest.hexdigest(), encoding="utf-8")
+        ready_marker.write_text(template_digest_value, encoding="utf-8")
     else:
         safe_template_count = sum(
             1 for item in safe_template_dir.rglob("*")
@@ -316,7 +389,7 @@ def run_nuclei_batch(
         "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
         "-retries", "0", "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service,intrusive,oast",
+        "-include-tags", "fuzz,local,txt-service,intrusive" + (",oast" if interactsh else ""),
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast", "-fuzz-aggression", "high",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",

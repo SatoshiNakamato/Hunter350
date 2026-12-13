@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import hashlib
+from datetime import datetime, timezone
 
 from .hackerone import discover_programs
 from .research_memory import ResearchMemory
@@ -12,7 +13,7 @@ from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
-from .nuclei_runner import run_nuclei_batch
+from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
@@ -168,7 +169,7 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
 
 def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
-    """Run Nuclei on discovered read-method endpoints with an independent durable cursor."""
+    """Resume target pages and rescan when templates change or the refresh interval expires."""
     handle = str(program.get("handle") or "")
     targets = []
     seen = set()
@@ -186,36 +187,69 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                 seen.add(key)
                 targets.append({"url": url, "scope_reference": scope_ref})
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
-    target_digest = hashlib.sha256("\\n".join(
+    target_digest = hashlib.sha256("\n".join(
         item["scope_reference"] + "|" + item["url"] for item in targets
     ).encode("utf-8")).hexdigest()
+    template_state = nuclei_template_fingerprint()
+    interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+    interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
+    oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
+    scan_digest = hashlib.sha256(
+        (target_digest + "|" + str(template_state.get("digest") or "")
+         + "|" + oast_fingerprint).encode("utf-8")
+    ).hexdigest()
     cursor = memory.work_cursor_for(handle, "nuclei_validation")
-    if (cursor.get("inventory_digest") == target_digest
-            and cursor.get("cycle_complete") is True):
+    cursor_matches = cursor.get("inventory_digest") == scan_digest
+    cursor_complete = cursor.get("cycle_complete") is True
+    updated_at = str(cursor.get("updated_at") or "")
+    try:
+        completed_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+        if completed_at.tzinfo is None:
+            completed_at = completed_at.replace(tzinfo=timezone.utc)
+        age_seconds = max(0.0, (datetime.now(timezone.utc) - completed_at).total_seconds())
+    except (TypeError, ValueError):
+        age_seconds = float("inf")
+    try:
+        rescan_interval = max(60, int(os.getenv(
+            "HUNTER350_NUCLEI_RESCAN_INTERVAL_SECONDS", "86400"
+        )))
+    except (TypeError, ValueError):
+        rescan_interval = 86400
+    if cursor_matches and cursor_complete and age_seconds < rescan_interval:
         return {
             "status": "INVENTORY_ALREADY_SCANNED", "results": [], "checks_run": 0,
             "candidate_endpoints": len(targets), "processed_endpoints": 0,
             "next_offset": 0, "inventory_digest": target_digest,
             "cycle_complete": True, "coverage_complete": True,
+            "rescan_due_in_seconds": int(rescan_interval - age_seconds),
+            "template_fingerprint_status": template_state.get("status"),
         }
-    outcome = run_nuclei_batch(
-        program, targets,
-        start_offset=int(cursor.get("next_offset", 0) or 0),
-        cursor_digest=str(cursor.get("inventory_digest") or ""),
-        max_targets=max_targets,
+    start_offset = (
+        int(cursor.get("next_offset", 0) or 0) if cursor_matches and not cursor_complete else 0
     )
-    digest = str(outcome.get("inventory_digest") or "")
-    if digest and outcome.get("status") not in {
+    outcome = run_nuclei_batch(
+        program, targets, start_offset=start_offset,
+        cursor_digest=target_digest, max_targets=max_targets,
+    )
+    if outcome.get("status") not in {
         "NUCLEI_BINARY_UNAVAILABLE", "NUCLEI_TEMPLATE_DIRECTORY_MISSING",
-        "DISABLED_BY_CONFIGURATION",
+        "DISABLED_BY_CONFIGURATION", "BLOCKED_POLICY",
     }:
         memory.set_work_cursor(
-            handle, "nuclei_validation", digest,
+            handle, "nuclei_validation", scan_digest,
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_endpoints", 0) or 0),
             cycle_complete=outcome.get("coverage_complete") is True,
+            cursor_state={
+                "target_inventory_digest": target_digest,
+                "template_digest": str(template_state.get("digest") or ""),
+                "template_fingerprint_status": str(template_state.get("status") or ""),
+                "oast_configuration_digest": oast_fingerprint,
+                "status": str(outcome.get("status") or "")[:80],
+            },
         )
     return outcome
+
 
 def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
                                   scan_result: dict, redirector_results: list[dict],
@@ -843,7 +877,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     and int(result.get("candidate_endpoints", 0) or 0) == 0
                 )
             )
-            for result in (followup_validation, live_validation, nuclei_validation, adaptive_validation, ssrf_chain_validation)
+            for result in (followup_validation, live_validation, adaptive_validation, ssrf_chain_validation)
             if isinstance(result, dict)
         )
         for observation in scan_result.get("observations", []):
