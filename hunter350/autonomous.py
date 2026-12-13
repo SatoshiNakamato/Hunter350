@@ -103,7 +103,7 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             filtered["observations"].append({
                 **observation, "surface_manifest": {**manifest, "endpoints": endpoints},
             })
-        elif not manifest.get("endpoints"):
+        elif not manifest.get("endpoints") and not manifest.get("wordlist_candidates"):
             filtered["observations"].append(observation)
     if not filtered["observations"]:
         return {
