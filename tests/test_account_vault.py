@@ -159,6 +159,12 @@ class AutomaticProvisioningTests(unittest.TestCase):
         self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
         self.approval_patcher.start()
         self.addCleanup(self.approval_patcher.stop)
+        self.program_patcher = patch("hunter350.hackerone.fetch_program_details", return_value={
+            "handle": "sample-program", "research_eligible": True,
+            "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed.",
+        })
+        self.program_patcher.start()
+        self.addCleanup(self.program_patcher.stop)
 
     def test_disabled_registration_does_not_fetch_scope_or_contact_target(self):
         with patch.dict(os.environ, {}, clear=False):
