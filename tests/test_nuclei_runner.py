@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, _safe_targets, _template_is_scope_safe, run_nuclei_batch,
+    _prepare_scope_safe_templates, _safe_targets, _template_is_scope_safe, owned_interactsh_url, run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -85,6 +85,7 @@ class NucleiRunnerTests(unittest.TestCase):
             self._write_safe_template(source, "safe.yaml", "GET", "intrusive, xss")
             self._write_safe_template(source, "post-intrusive.yaml", "POST", "intrusive, xss")
             self._write_safe_template(source, "patch-intrusive.yaml", "PATCH", "intrusive, fuzz")
+            self._write_safe_template(source, "put-intrusive.yaml", "PUT", "intrusive, xss")
             self._write_safe_template(source, "dos.yaml", "GET", "dos, intrusive")
             self._write_safe_template(source, "delete.yaml", "DELETE", "intrusive, xss")
             Path(source, "external.yaml").write_text("\n".join([
@@ -92,13 +93,29 @@ class NucleiRunnerTests(unittest.TestCase):
                 "  severity: info", "  tags: misconfig", "http:",
                 "  - method: GET", "    path:", '      - "https://outside.example/"',
             ]), encoding="utf-8")
+            unsafe_raw = Path(source, "unsafe-raw.yaml")
+            unsafe_raw.write_text("""id: unsafe-raw
+info:
+  name: Scoped raw request
+  author: test
+  severity: info
+  tags: unsafe,intrusive
+unsafe: true
+http:
+  - raw:
+      - |-
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+""", encoding="utf-8")
             count = _prepare_scope_safe_templates(
                 Path(source), Path(destination), owned_oast=False,
             )
-            self.assertEqual(count, 3)
+            self.assertEqual(count, 5)
             self.assertTrue(Path(destination, "safe.yaml").exists())
             self.assertTrue(Path(destination, "post-intrusive.yaml").exists())
             self.assertTrue(Path(destination, "patch-intrusive.yaml").exists())
+            self.assertTrue(Path(destination, "put-intrusive.yaml").exists())
+            self.assertTrue(Path(destination, "unsafe-raw.yaml").exists())
             self.assertFalse(Path(destination, "dos.yaml").exists())
             self.assertFalse(Path(destination, "delete.yaml").exists())
             self.assertFalse(Path(destination, "external.yaml").exists())
@@ -160,6 +177,18 @@ http:
             path.write_text("id: [broken", encoding="utf-8")
             self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
 
+    def test_oast_url_requires_explicit_owned_server_declaration(self):
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_INTERACTSH_URL": "https://oast.example.net",
+            "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+        }, clear=False):
+            self.assertEqual(owned_interactsh_url(), "")
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_INTERACTSH_URL": "https://oast.example.net",
+            "HUNTER350_NUCLEI_INTERACTSH_OWNED": "true",
+        }, clear=False):
+            self.assertEqual(owned_interactsh_url(), "https://oast.example.net")
+
     def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
         def fake_popen(command, **kwargs):
             output = Path(command[command.index("-output") + 1])
@@ -186,6 +215,7 @@ http:
                 "HUNTER350_NUCLEI_REQUEST_TIMEOUT": "8",
                 "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "600",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "https://oast.example.net",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_TOKEN": "owned-token",
             }
             with patch.dict(os.environ, env, clear=False), \
@@ -207,7 +237,7 @@ http:
         self.assertIn("-resume", command)
         self.assertIn("-include-templates", command)
         self.assertIn("-include-tags", command)
-        self.assertIn("fuzz,local,txt-service,intrusive,oast", command)
+        self.assertIn("fuzz,local,txt-service,intrusive,unsafe,oast", command)
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing", command)
         self.assertIn("-interactsh-server", command)

@@ -643,7 +643,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "response_headers": {k: headers.get(k) for k in ("Server", "X-Powered-By", "X-Generator", "Via", "Content-Type") if headers.get(k)},
                 "has_set_cookie": bool(head.get("has_set_cookie")),
                 "signals": passive_signals,
-                "response_body_collected": False,
+                "response_body_retained": False,
                 "response_truncated": head.get("body_truncated") is True,
                 "proof_status": "NOT_PROVEN",
             })

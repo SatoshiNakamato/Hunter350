@@ -86,7 +86,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "blocked_http_methods": ["DELETE", "TRACE", "CONNECT"],
             "query_parameter_fuzzing": True,
             "oast_uses_researcher_owned_server_only": True,
-            "owned_oast_configured": bool(os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()),
+            "owned_oast_configured": bool(owned_interactsh_url()),
             "headless_testing": "SEPARATE_SCOPE_AWARE_PLAYWRIGHT_STAGE",
             "matches_are_report_proof": False,
         },
