@@ -41,9 +41,22 @@ def _interval_seconds() -> int:
 
 
 def _quota_backoff(previous: int) -> int:
-    """Back off on provider/API exhaustion without terminating the 24/7 worker."""
-    maximum = max(3600, min(int(os.getenv("HUNTER350_QUOTA_MAX_BACKOFF_SECONDS", "86400")), 172800))
-    return min(maximum, max(3600, previous * 2 if previous else 3600))
+    """Return an exponential retry delay for quota failures escaping a research cycle."""
+    try:
+        configured = int(os.getenv("HUNTER350_QUOTA_MAX_BACKOFF_SECONDS", "86400"))
+    except (TypeError, ValueError):
+        configured = 86400
+    maximum = max(60, min(configured, 172800))
+    return min(maximum, max(60, previous * 2 if previous else 60))
+
+
+def _is_quota_limited(exc: Exception) -> bool:
+    """Recognize provider/API quota exhaustion without treating arbitrary errors as quota."""
+    message = str(exc).lower()
+    return any(token in message for token in (
+        "rate limit", "quota", "resource_exhausted", "too many requests",
+        "http 429", "http_429", "daily limit", "lebrel_daily_text_limit_reached",
+    ))
 
 
 def _startup_ai_healthcheck() -> None:
