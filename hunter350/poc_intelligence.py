@@ -83,7 +83,8 @@ def _safe_public_url(url: str) -> bool:
         parsed = urlsplit(str(url or ""))
         host = (parsed.hostname or "").lower().rstrip(".")
         if (parsed.scheme != "https" or host not in ALLOWED_HOSTS
-                or parsed.username or parsed.password or parsed.port not in (None, 443)):
+                or parsed.username or parsed.password or parsed.port not in (None, 443)
+                or parsed.query or parsed.fragment):
             return False
         if host in {"hackerone.com", "www.hackerone.com"}:
             return bool(re.fullmatch(r"/reports/[0-9]+/?", parsed.path))
@@ -158,6 +159,8 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
     title = parser.meta.get("og:title") or parser.meta.get("twitter:title") or " ".join(parser.title_parts)
     description = parser.meta.get("og:description") or parser.meta.get("description") or parser.meta.get("twitter:description") or ""
     text_content = " ".join(parser.parts)
+    if "javascript is disabled" in text_content.lower() and not description:
+        return {"status": "PUBLIC_CONTENT_NOT_EXPOSED", "source_url": url}
     if not title and not description and len(text_content) < 120:
         return {"status": "PUBLIC_CONTENT_NOT_EXPOSED", "source_url": url}
     clean = _redact(" ".join([title, description, text_content]))
@@ -166,7 +169,7 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
     return {
         "status": "INGESTED" if taxonomy["vulnerability_classes"] else "INGESTED_UNCLASSIFIED",
         "source_url": url, "source_domain": urlsplit(url).hostname,
-        "title": _redact(title)[:240], "summary": _redact(description or text_content)[:2400],
+        "title": _redact(title)[:240], "summary": _redact(description or title)[:1200],
         "vulnerability_classes": taxonomy["vulnerability_classes"],
         "methodology_signals": taxonomy["methodology_signals"],
         "content_sha256": digest, "retrieved_at": datetime.now(timezone.utc).isoformat(),
