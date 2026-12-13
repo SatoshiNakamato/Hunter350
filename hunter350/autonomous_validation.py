@@ -678,6 +678,50 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             })
             time.sleep(pause)
 
+        # 0c. Cache-deception suffix differential for routes whose path is
+        # explicitly account/private-looking. HEAD only, no cookies or body, and
+        # a unique no-store request. A cache header difference is a lead only.
+        private_route = re.search(
+            r"/(?:account|accounts|profile|profiles|dashboard|settings|billing|invoices?|orders?|private)(?:/|$)",
+            urlsplit(url).path, re.I,
+        )
+        if private_route and requests < request_limit and permitted(endpoint):
+            parsed_private = urlsplit(url)
+            suffix_path = parsed_private.path.rstrip("/") + ".css"
+            suffix_url = urlunsplit((parsed_private.scheme, parsed_private.netloc, suffix_path, "", ""))
+            suffix_probe = _request(suffix_url, method="HEAD", timeout=6, headers={
+                "Cache-Control": "no-store", "Pragma": "no-cache",
+                "X-Hunter350-Canary": secrets.token_hex(8),
+            })
+            requests += 1
+            retry_after_seconds = _retry_after_seconds(suffix_probe)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": suffix_probe.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
+            suffix_headers = suffix_probe.get("headers") or {}
+            suffix_cache = str(suffix_headers.get("Cache-Control") or "")
+            suffix_age = str(suffix_headers.get("Age") or "")
+            suffix_hit = str(suffix_headers.get("X-Cache") or suffix_headers.get("X-Cache-Hits") or "")
+            cacheable_suffix = bool(
+                re.search(r"public|s-maxage|max-age", suffix_cache, re.I)
+                or suffix_age.isdigit() and int(suffix_age) > 0
+                or re.search(r"\bHIT\b", suffix_hit, re.I)
+            )
+            results.append({
+                "url": url, "scope_reference": endpoint["scope_reference"],
+                "check": "CACHE_DECEPTION_SUFFIX_CANARY",
+                "suffix_url": suffix_url, "http_status": suffix_probe.get("status"),
+                "cache_control": suffix_cache[:200], "age": suffix_age[:40],
+                "cache_indicator": suffix_hit[:100],
+                "cacheable_suffix_observed": cacheable_suffix,
+                "status": "CACHEABLE_PRIVATE_SUFFIX_SIGNAL_ONLY" if cacheable_suffix else "NOT_OBSERVED",
+                "proof_status": "NOT_PROVEN", "response_body_collected": False,
+                "credentials_sent": False, "shared_cache_modified": False,
+            })
+
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
         if requests < request_limit and permitted(endpoint):
