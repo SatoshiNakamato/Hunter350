@@ -607,8 +607,8 @@ def run_nuclei_batch(
     rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
-    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 10, 1, 100)
-    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 10, 1, 100)
+    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 10, 1)
+    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 10, 1)
     retries = _int_setting("HUNTER350_NUCLEI_RETRIES", 1, 0, 5)
     results = []
     # Keep inputs, staged templates, sanitized matches and resume state on the
