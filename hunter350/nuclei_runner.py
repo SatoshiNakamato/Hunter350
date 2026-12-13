@@ -200,6 +200,11 @@ def run_nuclei_batch(
                     if not asset:
                         continue
                     info = match.get("info") if isinstance(match.get("info"), dict) else {}
+                    raw_tags = info.get("tags") or []
+                    if isinstance(raw_tags, str):
+                        raw_tags = [tag.strip() for tag in raw_tags.split(",") if tag.strip()]
+                    if not isinstance(raw_tags, list):
+                        raw_tags = []
                     results.append({
                         "url": matched_url[:1000],
                         "scope_reference": asset.scope_reference,
@@ -207,7 +212,7 @@ def run_nuclei_batch(
                         "template_id": str(match.get("template-id") or "")[:160],
                         "name": str(info.get("name") or "")[:240],
                         "severity": str(info.get("severity") or "unknown")[:40].lower(),
-                        "tags": [str(tag)[:60] for tag in (info.get("tags") or [])[:30]],
+                        "tags": [str(tag)[:60] for tag in raw_tags[:30]],
                         "matcher_name": str(match.get("matcher-name") or "")[:120],
                         "status": "MATCH_REQUIRES_INDEPENDENT_VALIDATION",
                         "proof_status": "NOT_PROVEN",
