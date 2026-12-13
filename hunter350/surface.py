@@ -18,7 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
-from .research_resources import wordlist_candidate_urls
+from .research_resources import wordlist_candidate_page
 
 MAX_DOCUMENT_BYTES = 256 * 1024
 MAX_SCRIPT_FETCHES = 3
@@ -211,8 +211,9 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         script_offset = max(0, int(cursor.get("script_offset", 0) or 0))
         openapi_offset = max(0, int(cursor.get("openapi_offset", 0) or 0))
         endpoint_offset = max(0, int(cursor.get("endpoint_offset", 0) or 0))
+        wordlist_offset = max(0, int(cursor.get("wordlist_offset", 0) or 0))
     except (TypeError, ValueError):
-        script_offset = openapi_offset = endpoint_offset = 0
+        script_offset = openapi_offset = endpoint_offset = wordlist_offset = 0
     source_failures = (
         dict(cursor.get("source_failures", {}))
         if isinstance(cursor.get("source_failures"), dict) else {}
@@ -275,6 +276,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     ).hexdigest()
     if cursor_row.get("inventory_digest") and str(cursor_row.get("inventory_digest")) != inventory_digest:
         script_offset = openapi_offset = endpoint_offset = 0
+        wordlist_offset = 0
         source_failures = {}
     script_cap = max(1, min(int(max_scripts), MAX_SCRIPT_FETCHES))
     script_page = scripts[script_offset:script_offset + script_cap]
@@ -530,6 +532,15 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             "openapi_offset": openapi_offset,
             "endpoint_offset": endpoint_offset,
         }
+    # Wordlist progress is independent of endpoint/script paging and is
+    # persisted by the existing surface-cursor store across worker restarts.
+    wordlist_page = wordlist_candidate_page(
+        seed_url, asset, offset=wordlist_offset, limit=500
+    )
+    if cursor.get("wordlist_digest") and cursor.get("wordlist_digest") != wordlist_page["wordlist_digest"]:
+        wordlist_page = wordlist_candidate_page(seed_url, asset, offset=0, limit=500)
+    next_cursor["wordlist_offset"] = wordlist_page["next_offset"]
+    next_cursor["wordlist_digest"] = wordlist_page["wordlist_digest"]
     next_cursor["source_failures"] = source_failures
     surface_cycle_complete = (
         not rate_limited
@@ -543,8 +554,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         and not (script_page_end < len(scripts))
         and not document_truncated and not source_fetch_failed
         and not rate_limited and not source_failures
+        and wordlist_page["complete"]
     )
-    wordlist_candidates = wordlist_candidate_urls(seed_url, asset, limit=50)
     return {
         "schema_version": "1.2",
         "generated_at": datetime.now(timezone.utc).isoformat(),
@@ -559,8 +570,12 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "openapi_total": len(openapi_urls),
         "openapi_offset": openapi_offset,
         "endpoints": page_rows,
-        "wordlist_candidates": wordlist_candidates,
-        "wordlist_candidate_count": len(wordlist_candidates),
+        "wordlist_candidates": wordlist_page["candidates"],
+        "wordlist_candidate_count": len(wordlist_page["candidates"]),
+        "wordlist_total_words": wordlist_page["total_words"],
+        "wordlist_next_offset": wordlist_page["next_offset"],
+        "wordlist_complete": wordlist_page["complete"],
+        "wordlist_digest": wordlist_page["wordlist_digest"],
         "endpoint_total_in_page": len(rows),
         "endpoint_offset": endpoint_offset,
         "endpoint_inventory_truncated": endpoint_inventory_truncated,
