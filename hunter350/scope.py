@@ -117,7 +117,9 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
                 base.port or (443 if base.scheme == "https" else 80)
             ):
                 return False
-        elif parsed.scheme != "https" or parsed.port not in (None, 443):
+        elif parsed.scheme not in {"https", "http"} or parsed.port not in (
+            None, 443 if parsed.scheme == "https" else 80
+        ):
             return False
         candidate = _host(parsed.hostname)
         if asset.asset_type == "WILDCARD":

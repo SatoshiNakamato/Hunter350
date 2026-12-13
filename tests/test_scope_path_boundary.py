@@ -91,6 +91,27 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertFalse(url_is_in_scope("https://example.com/app/users", asset))
         self.assertFalse(url_is_in_scope("http://example.com:8080/app/users", asset))
 
+    def test_domain_scope_observes_both_http_and_https_default_ports(self):
+        asset = engine.scope_asset_from_api({
+            "id": "domain-both-schemes",
+            "attributes": {
+                "asset_type": "DOMAIN",
+                "asset_identifier": "example.com",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "max_severity": "high",
+                "reference": "domain-ref",
+            },
+        }, "sample-program")
+        from hunter350.scope import observation_targets
+        self.assertEqual(
+            observation_targets(asset),
+            ["https://example.com/", "http://example.com/"],
+        )
+        self.assertTrue(url_is_in_scope("http://example.com/login", asset))
+        self.assertFalse(url_is_in_scope("http://example.com:8080/login", asset))
+
     def test_http_or_nonstandard_port_domain_scope_is_not_promoted_to_https(self):
         self.assertIsNone(engine.scope_asset_from_api({
             "id": "http-domain",

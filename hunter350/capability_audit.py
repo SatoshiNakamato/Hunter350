@@ -116,7 +116,7 @@ def build_capability_snapshot() -> dict[str, Any]:
                 "universal_class_live_coverage": False,
         "scope_protocol_coverage": {
             "explicit_http_url_assets": True,
-            "domain_and_wildcard_assets": "HTTPS_ONLY",
+            "domain_and_wildcard_assets": "HTTP_AND_HTTPS_DEFAULT_PORTS",
             "supported_scope_asset_types": ["URL", "DOMAIN", "WILDCARD"],
             "unsupported_scope_asset_types": ["IP_ADDRESS", "CIDR", "ANDROID_APP", "IOS_APP", "SOURCE_CODE", "OTHER"],
             "nonstandard_ports": False,
