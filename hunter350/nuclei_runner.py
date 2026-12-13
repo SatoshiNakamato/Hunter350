@@ -250,6 +250,7 @@ def _unsafe_live_template_payload(value: object) -> bool:
         r"(?i)\b(?:sleep|pg_sleep|benchmark|waitfor|dbms_lock|heavy_query|load_file|utl_http|xp_cmdshell|shutdown|reboot)\b",
         r"(?i)\b(?:drop|truncate|delete|insert|update|alter|create)\s+(?:table|database|user|schema|index|role)\b",
         r"(?i)\bunion\s+select\b",
+        r"(?i)\b(?:or|and)\s+\d+\s*=\s*\d+\b",
         r"(?i)(?:file://|gopher://|dict://|ftp://|ldap://)",
         r"(?i)(?:127\.0\.0\.1|localhost|169\.254\.169\.254|metadata\.google\.internal|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})",
         r"(?i)(?:/etc/passwd|/proc/self|win\.ini|boot\.ini|document\.cookie|localStorage|sessionStorage|onerror\s*=|<\s*script|javascript:)",
@@ -279,20 +280,46 @@ def _safe_read_only_graphql_body(body: object, headers: object) -> bool:
     ))
 
 
-def _validate_template_fuzzing(document: dict, request: dict, method: str) -> bool:
+def _payload_values_are_safe(value: object, template_path: Path) -> bool:
+    """Validate inline payloads and every line of a referenced file within the template tree."""
+    values = value if isinstance(value, list) else [value]
+    if not values:
+        return False
+    for item in values:
+        if not isinstance(item, str) or _unsafe_live_template_payload(item):
+            return False
+        candidate = Path(item)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            return False
+        if candidate.suffix.lower() in {".txt", ".lst", ".payload"}:
+            resolved = (template_path.parent / candidate).resolve()
+            root = template_path.parent.resolve()
+            if root not in resolved.parents or not resolved.is_file():
+                return False
+            try:
+                with resolved.open("r", encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        if _unsafe_live_template_payload(line.rstrip("\r\n")):
+                            return False
+            except OSError:
+                return False
+    return True
+
+
+def _validate_template_fuzzing(document: dict, request: dict, method: str,
+                               template_path: Path) -> bool:
     """Allow broad query-parameter DAST payload sets without unsafe methods or payloads."""
     if method != "GET":
         return False
     payloads = document.get("payloads")
     attack = str(document.get("attack") or "batteringram").strip().lower()
+    if document.get("attack") is not None and payloads is None:
+        return False
     if payloads is not None:
         if not isinstance(payloads, dict) or attack not in {"batteringram", "pitchfork"}:
             return False
-        for value in payloads.values():
-            values = value if isinstance(value, list) else [value]
-            if not values or not all(isinstance(item, str) and not _unsafe_live_template_payload(item)
-                                     for item in values):
-                return False
+        if not all(_payload_values_are_safe(value, template_path) for value in payloads.values()):
+            return False
     fuzzing = request.get("fuzzing")
     if fuzzing is not None:
         if not isinstance(fuzzing, list) or not fuzzing:
@@ -303,11 +330,8 @@ def _validate_template_fuzzing(document: dict, request: dict, method: str) -> bo
             if str(rule.get("mode") or "single").lower() not in {"single"}:
                 return False
             fuzz_values = rule.get("fuzz")
-            if fuzz_values is not None:
-                values = fuzz_values if isinstance(fuzz_values, list) else [fuzz_values]
-                if not values or not all(isinstance(item, str) and not _unsafe_live_template_payload(item)
-                                         for item in values):
-                    return False
+            if fuzz_values is not None and not _payload_values_are_safe(fuzz_values, template_path):
+                return False
     return True
 
 
@@ -388,7 +412,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             ):
                 return False
             if document.get("payloads") is not None or request.get("fuzzing") is not None:
-                if not _validate_template_fuzzing(document, request, method):
+                if not _validate_template_fuzzing(document, request, method, path):
                     return False
             host_value = request.get("host")
             if host_value is not None:
