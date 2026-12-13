@@ -311,6 +311,7 @@ def run_nuclei_batch(
         "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
         "-retries", "0", "-timeout", str(timeout),
         "-disable-redirects",
+        "-include-tags", "fuzz,local",
         "-exclude-tags", "dos,denial-of-service,bruteforce,brute-force,destructive,credential-stuffing",
         "-dast", "-fuzz-aggression", "low",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",

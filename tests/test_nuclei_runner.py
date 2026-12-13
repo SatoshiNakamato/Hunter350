@@ -146,6 +146,8 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertIn("-disable-redirects", command)
         self.assertIn("-restrict-local-network-access", command)
         self.assertIn("-resume", command)
+        self.assertIn("-include-tags", command)
+        self.assertIn("fuzz,local", command)
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,denial-of-service,bruteforce,brute-force,destructive,credential-stuffing", command)
         self.assertIn("-interactsh-server", command)
