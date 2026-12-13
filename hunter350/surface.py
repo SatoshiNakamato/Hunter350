@@ -275,8 +275,9 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         json.dumps(inventory_material, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     if cursor_row.get("inventory_digest") and str(cursor_row.get("inventory_digest")) != inventory_digest:
+        # Target surface changes reset endpoint/script paging, but must not rewind
+        # the independent 119k-entry wordlist cursor.
         script_offset = openapi_offset = endpoint_offset = 0
-        wordlist_offset = 0
         source_failures = {}
     script_cap = max(1, min(int(max_scripts), MAX_SCRIPT_FETCHES))
     script_page = scripts[script_offset:script_offset + script_cap]
