@@ -28,6 +28,24 @@ from .alerts import send_account_setup_request
 from .poc_intelligence import refresh_public_poc_intelligence, public_poc_patterns
 
 
+def _program_request_delay(program: dict) -> float:
+    """Derive target pacing from the program's published limit, not a hidden fixed cap."""
+    configured_rate = _positive_int("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
+    policy_text = " ".join(
+        value for value in (
+            program.get("policy_text") if isinstance(program.get("policy_text"), str) else "",
+            program.get("policy") if isinstance(program.get("policy"), str) else "",
+        ) if value
+    )
+    from .nuclei_runner import _policy_rate_limit
+    rate, interval = _policy_rate_limit(policy_text, configured_rate)
+    match = re.fullmatch(r"(\d+)(s|m)", str(interval).strip().lower())
+    interval_seconds = int(match.group(1)) * (60 if match.group(2) == "m" else 1) if match else 1
+    policy_delay = max(0.1, interval_seconds / max(1, int(rate)))
+    operator_delay = _bounded_float("HUNTER350_REQUEST_DELAY", 0.1, 0.1, 60.0)
+    return max(policy_delay, operator_delay)
+
+
 def _positive_int(name: str, default: int, low: int) -> int:
     """Parse positive throughput settings; apply a ceiling only when explicitly supplied."""
     try:
@@ -387,7 +405,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         )
         return {"status": "SKIPPED_POLICY", "target_requests": 0}
 
-    delay = _bounded_float("HUNTER350_REQUEST_DELAY", 1.0, 1.0, 10.0)
+    delay = _program_request_delay(selected)
     try:
         previous_checkpoint = memory.checkpoint_for(handle)
         previous_phase = str(previous_checkpoint.get("phase") or "")
