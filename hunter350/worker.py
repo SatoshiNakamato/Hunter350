@@ -220,20 +220,22 @@ def run_worker(
                 result = hunt_fn()
                 print(f"Research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:
-                message = str(exc).lower()
-                quota_limited = any(token in message for token in (
-                    "rate limit", "quota", "resource_exhausted", "too many requests",
-                    "http 429", "http_429", "daily limit",
-                ))
+                quota_limited = _is_quota_limited(exc)
                 print(f"Research cycle {cycles} failed: {type(exc).__name__}.", flush=True)
             if max_cycles is not None and cycles >= max_cycles:
                 break
             if quota_limited:
-                # Provider quota exhaustion must not pause unrelated research for an hour.
-                # Keep pending AI tasks and let the scheduler continue other eligible work.
-                quota_delay = 0
-                wait_for = 1
-                print("Provider/API quota exhausted; retaining pending AI work and continuing eligible research.", flush=True)
+                # Provider-specific failures are normally isolated by ai_analysis and
+                # returned as deferred work. If exhaustion escapes the full cycle,
+                # avoid a one-second retry storm; keep the worker alive and retry with
+                # bounded exponential backoff. Other failures retain the normal yield.
+                quota_delay = _quota_backoff(quota_delay)
+                wait_for = quota_delay
+                print(
+                    f"Research cycle quota-limited; retry_in_seconds={wait_for}; "
+                    "worker remains running.",
+                    flush=True,
+                )
             else:
                 quota_delay = 0
                 wait_for = interval
