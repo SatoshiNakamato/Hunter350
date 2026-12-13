@@ -4,10 +4,12 @@ from unittest.mock import call, patch
 
 from hunter350 import engine
 from hunter350.scope import ScopedAsset, url_is_in_scope
+from hunter350.scope_guard import clear_scope_guard_cache
 
 
 class ScopePathBoundaryTests(unittest.TestCase):
     def setUp(self):
+        clear_scope_guard_cache()
         self.asset = ScopedAsset(
             identifier="https://example.com/app",
             asset_type="URL",
