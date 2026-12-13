@@ -104,32 +104,32 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         source = path.read_text(encoding="utf-8", errors="replace")
     except OSError:
         return False
-    if re.search(r"(?im)^\\s*(?:headless|dns|tcp|file|code|javascript|ssl|websocket|whois)\\s*:", source):
+    if re.search(r"(?im)^\s*(?:headless|dns|tcp|file|code|javascript|ssl|websocket|whois)\s*:", source):
         return False
-    if re.search(r"(?im)^\\s*unsafe\\s*:\\s*true\\b", source):
+    if re.search(r"(?im)^\s*unsafe\s*:\s*true\b", source):
         return False
-    if re.search(r"(?im)^\\s*method\\s*:\\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\\b", source):
+    if re.search(r"(?im)^\s*method\s*:\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\b", source):
         return False
-    if re.search(r"(?im)^\\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\\s+/", source):
+    if re.search(r"(?im)^\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\s+/", source):
         return False
-    tag_match = re.search(r"(?im)^\\s*tags\\s*:\\s*(.+)$", source)
+    tag_match = re.search(r"(?im)^\s*tags\s*:\s*(.+)$", source)
     tags = set()
     if tag_match:
-        tags = {item.strip().lower() for item in re.split(r"[,\\[\\]\\s]+", tag_match.group(1)) if item.strip()}
+        tags = {item.strip().lower() for item in re.split(r"[,\[\]\s]+", tag_match.group(1)) if item.strip()}
     if tags.intersection({"dos", "bruteforce", "destructive", "credential-stuffing"}):
         return False
-    if not owned_oast and re.search(r"\\{\\{\\s*interactsh-url\\s*\\}\\}", source, re.I):
+    if not owned_oast and re.search(r"\{\{\s*interactsh-url\s*\}\}", source, re.I):
         return False
     for line in source.splitlines():
-        if re.match(r"(?i)^\\s*(?:path|url)\\s*:", line):
+        if re.match(r"(?i)^\s*(?:path|url)\s*:", line):
             value = line.split(":", 1)[1]
-            for absolute in re.findall(r"https?://[^\\s\\\"']+", value, re.I):
-                if not re.search(r"\\{\\{\\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\\s*\\}\\}", absolute, re.I):
+            for absolute in re.findall(r"https?://[^\s\\"']+", value, re.I):
+                if not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\s*\}\}", absolute, re.I):
                     return False
-        host_header = re.match(r"(?i)^\\s*Host\\s*:\\s*(.+)$", line)
-        if host_header and not re.search(r"\\{\\{\\s*(?:Hostname|Host)\\s*\\}\\}", host_header.group(1), re.I):
+        host_header = re.match(r"(?i)^\s*Host\s*:\s*(.+)$", line)
+        if host_header and not re.search(r"\{\{\s*(?:Hostname|Host)\s*\}\}", host_header.group(1), re.I):
             return False
-    return bool(re.search(r"(?im)^\\s*http\\s*:", source))
+    return bool(re.search(r"(?im)^\s*http\s*:", source))
 
 
 def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool) -> int:
