@@ -36,7 +36,7 @@ The vendored `raft-large-words.txt` is from [SecLists](https://github.com/daniel
 
 ## Public payload and PoC sources
 
-`payloads/upstream_sources.json` records reviewed public references and their licensing/ingestion rules. Sources include OWASP Hunting v1.0.2 (MIT, pinned to release commit `584cde3`), PayloadsAllTheThings, SecLists, FuzzDB, OWASP WSTG, PortSwigger Web Security Academy, and public HackerOne disclosures.
+`payloads/upstream_sources.json` records reviewed public references, exact upstream commit SHAs, and their licensing/ingestion rules. Sources include OWASP Hunting v1.0.2 (MIT), PayloadsAllTheThings, SecLists, FuzzDB, OWASP WSTG, PortSwigger Web Security Academy, and public HackerOne disclosures. The public README seeds for OWASP Hunting, PayloadsAllTheThings, SecLists, and FuzzDB are pinned to the exact commits recorded in the registry.
 
 The bot does **not** download and blindly replay these repositories. Their contents include context-dependent and potentially destructive material. The live validation path now consumes only entries accepted by `load_safe_live_payloads()`: a narrow allowlist of inert arithmetic, reserved `.invalid` host/origin/redirect canaries, plain-text reflection markers, and benign syntax-error signals. Custom entries pass the same type, status, length, and dangerous-marker filters. Other payloads remain reference-only or fixture-only.
 
