@@ -128,6 +128,11 @@ These techniques are represented in `resources/payloads/payload_catalog.json`. T
 
 ## 8. Upstream collections
 
+- [OWASP Hunting v1.0.2 release and payload collection](https://github.com/OWASP/OWASP-Hunting/releases/tag/v1.0.2)
+- [OWASP Hunting repository](https://github.com/OWASP/OWASP-Hunting)
+- [PortSwigger Web Security Academy](https://portswigger.net/web-security)
+- [HackerOne public report 806055](https://hackerone.com/reports/806055) (pending public-content verification; no title or outcome is assumed)
+- `resources/payloads/upstream_sources.json` records exact upstream commit pins, license status and ingestion rules.
 - [SecLists Web Content common.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/common.txt)
 - [SecLists raft-medium-words.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/raft-medium-words.txt)
 - [SecLists Web Content directory](https://github.com/danielmiessler/SecLists/tree/master/Discovery/Web-Content)
