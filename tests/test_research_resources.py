@@ -32,6 +32,35 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertTrue(all(row["scope_reference"] == "scope-1" for row in rows))
         self.assertTrue(all(row["status"] == "CANDIDATE_NOT_REQUESTED" for row in rows))
 
+    def test_wordlist_pages_resume_without_gaps_or_duplicates(self):
+        first = wordlist_candidate_page("https://example.com/", self.asset, offset=0, limit=1000)
+        second = wordlist_candidate_page(
+            "https://example.com/", self.asset,
+            offset=first["next_offset"], limit=1000,
+        )
+        self.assertEqual(first["next_offset"], 1000)
+        self.assertEqual(second["next_offset"], 2000)
+        self.assertEqual(first["wordlist_digest"], second["wordlist_digest"])
+        first_ids = {row["wordlist_index"] for row in first["candidates"]}
+        second_ids = {row["wordlist_index"] for row in second["candidates"]}
+        self.assertFalse(first_ids.intersection(second_ids))
+        self.assertEqual(min(second_ids), max(first_ids) + 1)
+
+    def test_wordlist_cursor_reaches_end_of_full_dictionary(self):
+        offset = 0
+        visited = []
+        while True:
+            page = wordlist_candidate_page(
+                "https://example.com/", self.asset, offset=offset, limit=500,
+            )
+            visited.extend(row["wordlist_index"] for row in page["candidates"])
+            offset = page["next_offset"]
+            if page["complete"]:
+                break
+        self.assertGreaterEqual(len(visited), 119600)
+        self.assertEqual(len(visited), len(set(visited)))
+        self.assertEqual(visited, list(range(page["total_words"])))
+
     def test_out_of_scope_seed_returns_no_candidates(self):
         self.assertEqual(wordlist_candidate_urls("https://outside.test/", self.asset), [])
 
