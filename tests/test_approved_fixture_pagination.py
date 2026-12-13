@@ -42,7 +42,10 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                    return_value=(row, asset, "")), \
              patch("hunter350.approved_fixture_validators._current_asset", return_value=(asset, "")), \
              patch("hunter350.approved_fixture_validators.ScopeAuthorizationGuard",
-                   return_value=lambda **kwargs: False), \
+                   return_value=type("DeniedGuard", (), {
+                       "reason": "TEST_AUTHORIZATION_REVOKED",
+                       "__call__": lambda self, **kwargs: False,
+                   })()), \
              patch("hunter350.approved_fixture_validators._request_fixture") as request:
             result = run_approved_fixture_validators(
                 {"handle": "sample-program"}, [{"class": candidate}], limit=1
