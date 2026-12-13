@@ -135,7 +135,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         return False
     path_indent = None
     for line in source.splitlines():
-        path_match = re.match(r"^(\s*)(?:path|url)\s*:\s*(.*)$", line, re.I)
+        path_match = re.match(r"^(\s*)(?:path|url|host)\s*:\s*(.*)$", line, re.I)
         if path_match:
             path_indent = len(path_match.group(1))
             values = [path_match.group(2)]
