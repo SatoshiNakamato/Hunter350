@@ -100,7 +100,7 @@ class NucleiRunnerTests(unittest.TestCase):
             self._write_safe_template(source, "dos.yaml", "GET", "dos, intrusive")
             self._write_safe_template(source, "fuzz-tag.yaml", "GET", "fuzz, intrusive")
             self._write_safe_template(source, "delete.yaml", "DELETE", "intrusive, xss")
-            Path(source, "external.yaml").write_text("\\n".join([
+            Path(source, "external.yaml").write_text("\n".join([
                 "id: external", "info:", "  name: External host", "  author: test",
                 "  severity: info", "  tags: misconfig", "http:",
                 "  - method: GET", "    path:", '      - "https://outside.example/"',
