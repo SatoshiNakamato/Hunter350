@@ -303,7 +303,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 if not isinstance(headers, dict):
                     return False
                 for key, value in headers.items():
-                    if str(key).lower() == "host" and not _is_target_bound_host(value):
+                    if str(key).lower() in {"host", ":authority"} and not _is_target_bound_host(value):
                         return False
             paths = request.get("path")
             if paths is not None:
@@ -653,7 +653,19 @@ def run_nuclei_batch(
                 "processed_endpoints": 0, "next_offset": offset,
                 "inventory_digest": digest, "cycle_complete": True,
                 "coverage_complete": False, "template_update": update}
-    validation_digest = hashlib.sha256((template_digest_value + "|" + oast_fingerprint).encode()).hexdigest()
+    staged_material = [template_digest_value, oast_fingerprint, scope_digest]
+    for staged in sorted(safe_template_dir.rglob("*")):
+        if staged.is_file() and staged.suffix.lower() in {".yaml", ".yml"}:
+            try:
+                staged_material.append(str(staged.relative_to(safe_template_dir)))
+                staged_material.append(hashlib.sha256(staged.read_bytes()).hexdigest())
+            except OSError:
+                return {"status": "NUCLEI_TEMPLATE_INVENTORY_READ_FAILED", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "template_update": update}
+    validation_digest = hashlib.sha256("|".join(staged_material).encode()).hexdigest()
     if not _validate_scope_safe_templates(binary, safe_template_dir, validation_digest, home):
         return {"status": "NUCLEI_TEMPLATE_VALIDATION_FAILED", "results": [],
                 "checks_run": 0, "candidate_endpoints": total,

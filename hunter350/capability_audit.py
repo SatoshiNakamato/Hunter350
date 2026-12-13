@@ -77,7 +77,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "template_directory": str(nuclei_template_dir),
             "templates_present": nuclei_template_dir.is_dir(),
             "dast_fuzzing_enabled": True,
-            "template_preflight_version": "4",
+            "template_preflight_version": "5",
             "template_validation_before_scan": True,
             "network_error_pages_remain_pending": True,
             "default_retries": 1,
