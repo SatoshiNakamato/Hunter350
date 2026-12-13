@@ -64,7 +64,7 @@ jobs:
         with:
           python-version: "3.12"
       - name: Restore cross-run research memory
-        uses: actions/cache/restore@v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .hunter350-state
           key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
@@ -84,7 +84,7 @@ jobs:
         run: python -m hunter350 --hunt
       - name: Save cross-run research memory
         if: ${{ always() }}
-        uses: actions/cache/save@v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: .hunter350-state
           key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
