@@ -148,6 +148,12 @@ class ResearchResourceTests(unittest.TestCase):
                      "status": "signal_only"},
                     {"id": "unknown-type", "class": "xss", "type": "arbitrary",
                      "marker": "plain-marker", "status": "signal_only"},
+                    {"id": "crlf-custom", "class": "cross_site_scripting",
+                     "type": "inert_reflection_marker", "marker": "ok\\r\\nHost: evil.example",
+                     "status": "signal_only"},
+                    {"id": "external-redirect", "class": "open_redirect",
+                     "type": "owned_destination_canary", "marker": "https://evil.example/",
+                     "status": "signal_only"},
                 ]
             }), encoding="utf-8")
             with patch.object(research_resources, "_RESOURCE_ROOT", root):
