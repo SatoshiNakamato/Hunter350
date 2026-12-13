@@ -148,6 +148,42 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertNotIn("SECRET-MUST-NOT-BE-RETAINED", json.dumps(row))
         self.assertFalse(row["raw_response_retained"])
 
+
+    def test_timeout_saves_resume_state_and_keeps_same_page_offset(self):
+        with tempfile.TemporaryDirectory() as template_directory, tempfile.TemporaryDirectory() as home:
+            self._write_safe_template(template_directory)
+            env = {
+                "HOME": home,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "60",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+            }
+            class Interrupted:
+                returncode = 1
+                def __init__(self, command):
+                    self.resume_path = Path(command[command.index("-resume") + 1])
+                def communicate(self, timeout=None):
+                    raise __import__("subprocess").TimeoutExpired("nuclei", timeout)
+                def send_signal(self, sig):
+                    self.resume_path.write_text("resume-state", encoding="utf-8")
+                def kill(self):
+                    pass
+            with patch.dict(os.environ, env, clear=False), \\
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \\
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \\
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT", "updated_at": 1}), \\
+                 patch("hunter350.nuclei_runner.subprocess.Popen",
+                       side_effect=lambda command, **kwargs: Interrupted(command)):
+                result = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
+            self.assertEqual(result["status"], "NUCLEI_INTERRUPTED_RESUMABLE")
+            self.assertTrue(result["resume_state_saved"])
+            self.assertEqual(result["next_offset"], 0)
+            self.assertFalse(result["coverage_complete"])
+
     def test_public_interactsh_is_not_used_without_owned_server(self):
         def fake_popen(command, **kwargs):
             return type("Process", (), {
