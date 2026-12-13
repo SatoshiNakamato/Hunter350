@@ -402,7 +402,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         return next((
             asset for asset in assets
             if asset.scope_reference == scope_ref
-            and asset.eligible_for_bounty and asset.eligible_for_submission
+            and asset.eligible_for_submission
             and asset_automation_policy_status(
                 asset.instruction, str(program.get("policy") or "")
             ) == "AUTOMATION_ALLOWED"

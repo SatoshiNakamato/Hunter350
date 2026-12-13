@@ -145,8 +145,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     try:
         raw_assets = fetch_structured_scopes(str(program.get("handle") or ""))
         assets = [scope_asset_from_api(raw, str(program.get("handle") or "")) for raw in raw_assets]
-        assets = [asset for asset in assets if asset and asset.eligible_for_bounty
-                  and asset.eligible_for_submission
+        assets = [asset for asset in assets if asset and asset.eligible_for_submission
                   and asset_automation_policy_status(asset.instruction, str(program.get("policy") or ""))
                   == "AUTOMATION_ALLOWED"]
     except Exception:
@@ -350,7 +349,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                               for raw in current_raw]
                             current_assets = [
                                 current for current in current_assets
-                                if current and current.eligible_for_bounty and current.eligible_for_submission
+                                if current and current.eligible_for_submission
                                 and current.scope_reference == observation.get("scope_reference")
                                 and asset_automation_policy_status(
                                     current.instruction, str(program.get("policy") or "")

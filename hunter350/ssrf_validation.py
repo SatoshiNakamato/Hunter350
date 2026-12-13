@@ -92,7 +92,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
 
     scopes = [scope_asset_from_api(raw, plan["program_handle"])
               for raw in fetch_structured_scopes(plan["program_handle"])]
-    assets = [a for a in scopes if a and a.eligible_for_submission and a.eligible_for_bounty
+    assets = [a for a in scopes if a and a.eligible_for_submission
               and a.scope_reference == plan["scope_reference"] and _asset_allows_automation(a.instruction)]
     candidate = plan["target_url"].replace("{{callback_url}}", "https://callback.invalid/unique")
     if not any(url_is_in_scope(candidate, asset) for asset in assets):
@@ -102,7 +102,6 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     redirector_template = str(plan.get("redirector_url_template") or "")
     if redirector_template:
         redirector_asset = next((a for a in scopes if a and a.eligible_for_submission
-                                 and a.eligible_for_bounty
                                  and a.scope_reference == plan["redirector_scope_reference"]
                                  and _asset_allows_automation(a.instruction)), None)
         redirector_candidate = redirector_template.replace(
