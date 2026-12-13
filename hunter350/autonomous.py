@@ -11,6 +11,7 @@ from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
+from .nuclei_runner import run_nuclei_batch
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
@@ -161,6 +162,50 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
         )
     return outcome
 
+
+
+
+def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
+                          scan_result: dict, *, max_targets: int = 5) -> dict:
+    """Run Nuclei on discovered read-method endpoints with an independent durable cursor."""
+    handle = str(program.get("handle") or "")
+    targets = []
+    seen = set()
+    for observation in scan_result.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        scope_ref = str(observation.get("scope_reference") or "")
+        manifest = observation.get("surface_manifest") or {}
+        for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict) or endpoint.get("source") == "hunter350_wordlist":
+                continue
+            methods = endpoint.get("declared_methods")
+            if isinstance(methods, list) and not {str(m).upper() for m in methods}.intersection({"GET", "HEAD"}):
+                continue
+            url = str(endpoint.get("url") or "")
+            key = (url, scope_ref)
+            if url and scope_ref and key not in seen:
+                seen.add(key)
+                targets.append({"url": url, "scope_reference": scope_ref})
+    cursor = memory.work_cursor_for(handle, "nuclei_validation")
+    outcome = run_nuclei_batch(
+        program, targets,
+        start_offset=int(cursor.get("next_offset", 0) or 0),
+        cursor_digest=str(cursor.get("inventory_digest") or ""),
+        max_targets=max_targets,
+    )
+    digest = str(outcome.get("inventory_digest") or "")
+    if digest and outcome.get("status") not in {
+        "NUCLEI_BINARY_UNAVAILABLE", "NUCLEI_TEMPLATE_DIRECTORY_MISSING",
+        "DISABLED_BY_CONFIGURATION",
+    }:
+        memory.set_work_cursor(
+            handle, "nuclei_validation", digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_endpoints", 0) or 0),
+            cycle_complete=outcome.get("coverage_complete") is True,
+        )
+    return outcome
 
 def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
                                   scan_result: dict, redirector_results: list[dict],
@@ -509,6 +554,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
                 delay=delay,
             )
+        nuclei_validation = _run_resumable_nuclei(
+            memory, selected, scan_result,
+            max_targets=_bounded_int("HUNTER350_MAX_NUCLEI_TARGETS_PER_CYCLE", 5, 1, 10),
+        )
+        print(
+            f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
+            f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
+            f"{nuclei_validation.get('candidate_endpoints', 0)}; "
+            f"matches={nuclei_validation.get('template_matches', 0)}.",
+            flush=True,
+        )
         if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],
@@ -540,6 +596,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         combined_live_results = (
             list(followup_validation.get("results", []))
             + list(live_validation.get("results", []))
+            + list(nuclei_validation.get("results", []))
             + list(ssrf_chain_validation.get("results", []))
             + browser_evidence_rows
         )
@@ -768,7 +825,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     and int(result.get("candidate_endpoints", 0) or 0) == 0
                 )
             )
-            for result in (followup_validation, live_validation, adaptive_validation, ssrf_chain_validation)
+            for result in (followup_validation, live_validation, nuclei_validation, adaptive_validation, ssrf_chain_validation)
             if isinstance(result, dict)
         )
         for observation in scan_result.get("observations", []):
