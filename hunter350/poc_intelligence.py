@@ -140,6 +140,19 @@ def _classify(text: str) -> dict:
     return {"vulnerability_classes": classes, "methodology_signals": signals}
 
 
+
+def _safe_reference_summary(value: str) -> str:
+    """Summarize public methodology while dropping executable/code examples."""
+    text = re.sub(r"(?s)```.*?```", " ", str(value or ""))
+    text = re.sub(r"`[^`]*`", " ", text)
+    text = re.sub(
+        r"(?im)^.*(?:javascript:|file://|gopher://|<\\s*script|onerror\\s*=|"
+        r"drop\\s+table|union\\s+select|/etc/passwd|169\\.254\\.169\\.254).*$",
+        " ", text,
+    )
+    text = re.sub(r"https?://[^\\s]+", "[public link omitted]", text)
+    return " ".join(text.split())[:1200]
+
 def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
     if not _safe_public_url(url):
         return {"status": "REJECTED_SOURCE_URL", "source_url": ""}
@@ -175,10 +188,11 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
     clean = _redact(" ".join([title, description, text_content]))
     taxonomy = _classify(clean)
     digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
+    summary_source = description or title or _safe_reference_summary(decoded)
     return {
         "status": "INGESTED" if taxonomy["vulnerability_classes"] else "INGESTED_UNCLASSIFIED",
         "source_url": url, "source_domain": urlsplit(url).hostname,
-        "title": _redact(title)[:240], "summary": _redact(description or title)[:1200],
+        "title": _redact(title)[:240], "summary": _redact(summary_source)[:1200],
         "vulnerability_classes": taxonomy["vulnerability_classes"],
         "methodology_signals": taxonomy["methodology_signals"],
         "content_sha256": digest, "retrieved_at": datetime.now(timezone.utc).isoformat(),
