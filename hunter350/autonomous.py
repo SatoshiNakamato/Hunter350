@@ -118,6 +118,13 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
+    if blocked_assets:
+        # Do not acknowledge this surface page while any candidate is deferred
+        # by a target-specific backoff. The next cycle must revisit it.
+        outcome["cycle_complete"] = False
+        outcome["coverage_complete"] = False
+        outcome["deferred_endpoints"] = int(outcome.get("deferred_endpoints", 0) or 0) + blocked_assets
+        outcome["rate_limited_assets"] = blocked_assets
     if outcome.get("rate_limited") is True:
         rate_row = next((
             row for row in outcome.get("results", [])
