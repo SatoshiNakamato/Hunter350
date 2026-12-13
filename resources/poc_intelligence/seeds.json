@@ -49,6 +49,34 @@
       "platform": "OWASP",
       "kind": "public_educational_poc",
       "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/OWASP/OWASP-Hunting/584cde3/README.md",
+      "platform": "OWASP Hunting",
+      "kind": "public_payload_methodology",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Pinned to OWASP Hunting v1.0.2 release; summary-only learning, no wholesale payload replay."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/README.md",
+      "platform": "PayloadsAllTheThings",
+      "kind": "public_payload_methodology",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Public payload and methodology index; summary-only learning, no wholesale payload replay."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/master/README.md",
+      "platform": "SecLists",
+      "kind": "public_discovery_wordlists",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Public discovery wordlist source; wordlist execution remains separately scope-bound and low-rate."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/fuzzdb-project/fuzzdb/master/README.md",
+      "platform": "FuzzDB",
+      "kind": "public_payload_methodology",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Reference-only until upstream license and each test vector are reviewed."
     }
   ]
 }
