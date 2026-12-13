@@ -15,6 +15,7 @@ from .class_validators import CLASS_SPECS, coverage_catalog
 from .chain_fixture_adapter import chain_fixture_readiness
 from .live_proof_registry import live_adapter_catalog, live_chain_edge_adapter_catalog
 from .research_resources import load_wordlists
+from .nuclei_runner import owned_interactsh_url
 
 
 def build_capability_snapshot() -> dict[str, Any]:
