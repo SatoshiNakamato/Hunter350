@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-MAX_CHAIN_PLANS = 250
+DEFAULT_CHAIN_PAGE_SIZE = 500
 
 
 def _valid_endpoint(value: str) -> bool:
@@ -58,7 +58,7 @@ CHAIN_CLASS_COMPATIBILITY = {
 }
 
 
-def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAIN_PLANS,
+def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_CHAIN_PAGE_SIZE,
                                  start_offset: int = 0,
                                  cursor_digest: str = "", cursor_state: dict | None = None,
                                  context_nodes: list[dict] | None = None) -> dict:
@@ -228,7 +228,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = MAX_CHAI
         for _ in range(offset):
             if next_path() is None:
                 break
-    limit = max(1, min(int(max_plans), MAX_CHAIN_PLANS))
+    limit = max(1, int(max_plans))
     selected_groups = []
     for _ in range(limit):
         group = next_path()

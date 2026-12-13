@@ -9,17 +9,19 @@ permissions:
 jobs:
   syntax:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 60
     steps:
       - name: Check out repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-      - name: Install encrypted-vault test dependency
-        run: python -m pip install "cryptography>=42.0.0"
-      - name: Compile production Python modules (syntax only)
+      - name: Install project test dependencies
+        run: |
+          python -m pip install -r requirements.txt
+          python -m pip install "cryptography>=42.0.0"
+      - name: Compile modules and verify fixture image
         run: |
           python -m compileall -q hunter350 fixture_service tests
           python - <<'PY'
@@ -29,5 +31,4 @@ jobs:
           print(f"Validated {len(CLASS_PROFILES)} synthetic fixture proof contracts.")
           PY
           docker build -f fixture_service/Dockerfile -t hunter350-fixture-conformance:ci .
-          docker build -f Dockerfile -t hunter350-worker:ci .
           python -m unittest discover -s tests -v

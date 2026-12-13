@@ -92,7 +92,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
 
     scopes = [scope_asset_from_api(raw, plan["program_handle"])
               for raw in fetch_structured_scopes(plan["program_handle"])]
-    assets = [a for a in scopes if a and a.eligible_for_submission and a.eligible_for_bounty
+    assets = [a for a in scopes if a and a.eligible_for_submission
               and a.scope_reference == plan["scope_reference"] and _asset_allows_automation(a.instruction)]
     candidate = plan["target_url"].replace("{{callback_url}}", "https://callback.invalid/unique")
     if not any(url_is_in_scope(candidate, asset) for asset in assets):
@@ -102,7 +102,6 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     redirector_template = str(plan.get("redirector_url_template") or "")
     if redirector_template:
         redirector_asset = next((a for a in scopes if a and a.eligible_for_submission
-                                 and a.eligible_for_bounty
                                  and a.scope_reference == plan["redirector_scope_reference"]
                                  and _asset_allows_automation(a.instruction)), None)
         redirector_candidate = redirector_template.replace(
@@ -312,6 +311,8 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
                  "scope_reference": plan["redirector_scope_reference"]},
             ],
             "combined_impact_reproduced": bool(verified),
+            "proof_adapter": "owned_callback_ssrf_redirect_chain.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "combined_impact": impact,
             "evidence_artifact": (
                 f"two independent target requests; exact unique callback tokens matched "
@@ -320,6 +321,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             ),
         }
     package["packages"][0]["proof_adapter"] = "owned_callback_ssrf.v1"
+    package["packages"][0]["proof_origin"] = "RESEARCHER_OWNED_CALLBACK"
     if redirector_template:
         edge_artifact = str(package["packages"][0]["chain_evidence"].get("evidence_artifact") or "")
         package["packages"][0]["chain_evidence"]["evidence_sha256"] = hashlib.sha256(edge_artifact.encode("utf-8")).hexdigest()

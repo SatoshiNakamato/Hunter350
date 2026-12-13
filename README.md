@@ -1,6 +1,6 @@
 # Hunter-350
 
-Hunter350 autonomously discovers public HackerOne bounty programs, processes them sequentially, reads current policy and structured scope, performs bounded reconnaissance, runs supported automatic validation adapters, and emails only evidence-backed PoCs for manual review.
+Hunter350 autonomously discovers public HackerOne bounty programs, processes them sequentially, reads current policy and structured scope, performs continuous, resumable reconnaissance, runs supported automatic validation adapters, and emails only evidence-backed PoCs for manual review.
 
 It never submits reports to HackerOne.
 
@@ -10,8 +10,9 @@ The Northflank background worker runs continuously:
 - Starts a hunt immediately.
 - Processes up to five due programs per cycle (configurable up to ten) using persistent fair scheduling: never-attempted programs first, then the oldest attempted programs. Policy skips count as attempts, so they cannot pin the queue.
 - Skips programs whose policy does not authorize automation and advances to the next.
-- Uses persistent state at /data/research.json when the /data volume is mounted.\n- Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
-- Repeats after the configured worker interval (default 60 seconds; minimum 60, maximum 24 hours).
+- Uses persistent state at /data/research.json when the /data volume is mounted.
+- Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
+- Repeats immediately after each completed cycle with a one-second cooperative yield (configurable from 1 second to 24 hours). The yield prevents a hot loop when a cycle returns quickly; it is not a per-target wait or a permanent research cap. Target request pacing is controlled separately by program policy.
 
 Eligible programs remain in the fair rotating queue. A clean result is research history only; it never delays another pass. Scope pagination resumes across all eligible concrete in-scope assets, and unresolved leads remain available for further correlation and chain research. Wildcard entries are expanded from paginated passive Certificate Transparency issuances. Each discovered hostname is checked against the exact wildcard scope reference before it is stored or contacted. Issuance cursors and verified host inventories persist across worker runs. When the CT index returns an empty page, the worker records that the index is caught up and polls again after the provider Retry-After interval. This index covers public, unexpired certificate issuances only: hostnames without such certificates may be absent, so wildcard scope is never reported as exhaustively covered. Discovery errors and pagination gaps remain visible; no names are guessed and no out-of-scope host is contacted.
 
@@ -19,9 +20,13 @@ Eligible programs remain in the fair rotating queue. A clean result is research 
 
 Current automatic checks include CORS preflight, reflected-input canaries, SQL syntax-error canaries, inert template arithmetic, open-redirect canaries, read-only GraphQL, researcher-owned synthetic authorization/authentication checks, and owned-callback SSRF. When both components are found and an owned callback is configured, the worker executes two independently tokenized, bounded SSRF-through-open-redirect callback checks. A chain is reported as reproduced only when both exact tokens are observed at the researcher-owned verifier; no internal or third-party destination is tested.
 
+Public payload and PoC references are pinned in `resources/payloads/upstream_sources.json` and sanitized public README/report metadata is fed into research prioritization. Live canary adapters consume only the reviewed inert subset from `resources/payloads/payload_catalog.json`; raw upstream payload repositories are not blindly replayed. See [payload source and execution policy](docs/BUG_BOUNTY_WORDLIST_AND_NUCLEI.md#8-upstream-collections).
+
 A headless Chromium browser renders up to two already-discovered in-scope pages per program. It inventories rendered links, forms, field names/types, XHR/fetch routes and console-error hashes. It blocks out-of-scope hosts, non-public DNS, downloads, WebSockets, service workers, form submissions and all write methods. A restricted worker terminal runs fixed DNS and TLS commands (dig and OpenSSL) against validated public in-scope hosts; it does not accept arbitrary AI-generated shell commands. HTML form methods and OpenAPI methods are inventoried; known write-only routes are excluded from generic GET probes. JavaScript static indicators are analyzed with redacted source context.
 
-The worker emits a per-class capability inventory at startup and in the read-only status snapshot. It distinguishes live-target signal adapters, live browser proof, researcher-owned callback paths, approved-fixture-only classes, and classes not yet automated. Runtime readiness means code/configuration is present, not that the class has been exercised or a bug exists. The current browser-executed XSS adapter is classified as a live proof-capable path only when Playwright is available and browser recon is enabled.\n\nNot every vulnerability class is universally automatable. Business logic and file-handling proof require researcher-owned sandbox fixtures; browser-executed XSS requires a controlled browser context; deeper injection proof requires class-specific controlled fixtures. Arbitrary vulnerability chains are not claimed as proven: the current executable end-to-end chain adapter is SSRF through an in-scope open redirect. Other combinations remain unproven until their own safe chain adapters exist.
+The worker emits a per-class capability inventory at startup and in the read-only status snapshot. It distinguishes live-target signal adapters, live browser proof, researcher-owned callback paths, approved-fixture-only classes, and classes not yet automated. Runtime readiness means code/configuration is present, not that the class has been exercised or a bug exists. The current browser-executed XSS adapter is classified as a live proof-capable path only when Playwright is available and browser recon is enabled.
+
+Not every vulnerability class is universally automatable. Business logic and file-handling proof require researcher-owned sandbox fixtures; browser-executed XSS requires a controlled browser context; deeper injection proof requires class-specific controlled fixtures. Arbitrary vulnerability chains are not claimed as proven: the current executable end-to-end chain adapter is SSRF through an in-scope open redirect. Other combinations remain unproven until their own safe chain adapters exist.
 
 ## Context-aware research and chain proof
 
@@ -35,10 +40,23 @@ Other vulnerability-chain combinations remain hypotheses until a class-specific 
 
 The approved fixture sweep now includes authentication, authorization/IDOR, API exposure, JWT, OAuth, privilege escalation, information disclosure, prototype pollution, deserialization, WebSocket, CSRF, HTTP Host-header sinks, generic/SQL/NoSQL/command/template injection, XXE, traversal, business logic, race conditions, cache, file handling, and protocol fixture profiles. Each configured class uses a researcher-owned fixture URL plus a separate in-scope `target_url` and current `scope_reference`; the fixture host itself does not need to be a bounty asset. The worker sends only the fixture profile to the owned fixture service, not to the production target. Fixture-only results are excluded from report emails and production findings. The complete sweep is configurable up to all registered profiles; classes without a configured fixture and current eligible subject endpoint remain blocked. See [the approved fixture protocol](docs/approved-fixture-protocol.md) for request/response contracts and chain-edge configuration.
 
-## Eight engineering pillars\n\n1. Program discovery and current structured-scope enforcement.\n2. Surface discovery across HTTP, browser routes, forms, JavaScript indicators, and OpenAPI metadata.\n3. Policy-compliant live-target validation using class-specific, non-destructive adapters across all eligible in-scope assets.\n4. Researcher-owned account, callback, and sandbox workflows for classes that cannot be safely proven on arbitrary production assets.\n5. Cross-endpoint chain hypothesis generation and independent component revalidation; a chain is proven only with a demonstrated dependency and combined impact.\n6. Reproducible evidence qualification, duplicate review, impact gating, and professional PoC/report preparation.\n7. Durable research state, phase checkpoints, retry queues, provider fallback, and privacy-minimized AI triage.\n8. Capability telemetry and regression tests that distinguish implemented, configured, executed, and evidence-proven states.\n\nThese pillars make the system autonomous within program authorization and technical limits; they do not imply universal vulnerability-class or arbitrary-chain coverage.\n\n## Safety and evidence
+## Eight engineering pillars
+
+1. Program discovery and current structured-scope enforcement.
+2. Surface discovery across HTTP, browser routes, forms, JavaScript indicators, and OpenAPI metadata.
+3. Policy-compliant live-target validation using class-specific, non-destructive adapters across all eligible in-scope assets.
+4. Researcher-owned account, callback, and sandbox workflows for classes that cannot be safely proven on arbitrary production assets.
+5. Cross-endpoint chain hypothesis generation and independent component revalidation; a chain is proven only with a demonstrated dependency and combined impact.
+6. Reproducible evidence qualification, duplicate review, impact gating, and professional PoC/report preparation.
+7. Durable research state, phase checkpoints, retry queues, provider fallback, and privacy-minimized AI triage.
+8. Capability telemetry and regression tests that distinguish implemented, configured, executed, and evidence-proven states.
+
+These pillars make the system autonomous within program authorization and technical limits; they do not imply universal vulnerability-class or arbitrary-chain coverage.
+
+## Safety and evidence
 
 - Explicit automated-testing permission at program level is mandatory for active validation.
-- Current structured scope, bounty eligibility, submission eligibility and asset-specific restrictions are rechecked.
+- Current structured scope, submission eligibility and asset-specific restrictions are rechecked. Bounty eligibility is reward metadata only and is never a research gate.
 - Scanner-rate limits authorize reconnaissance only, not active validation.
 - AI recommendations are hypotheses, never proof or authorization.
 - Every worker HTTPS request to targets, fixtures, callbacks, and configured registration/API endpoints is DNS-pinned to a globally routable address; mixed/private DNS answers and environment proxies are blocked. TLS verification still uses the original hostname.
@@ -60,14 +78,20 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- HUNTER350_MAX_PROGRAMS_PER_CYCLE (default 5, max 10)
+- All currently due, policy-eligible programs are processed each worker cycle; there is no program-count batch ceiling. Per-program asset, endpoint, browser, Nuclei and chain cursors resume unfinished pages.
 - Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling.
 - Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
-- HUNTER350_WORKER_INTERVAL_SECONDS (default 60; minimum 60)
+- HUNTER350_WORKER_INTERVAL_SECONDS (fixed one-second cooperative yield between completed cycles; not a target-request delay)
 - HUNTER350_BROWSER_ENABLED (default true)
-- HUNTER350_BROWSER_MAX_PAGES (default 2, maximum 2)
-- H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization fixtures
+- HUNTER350_BROWSER_MAX_PAGES (default 10; persistent cursor continues through all eligible pages)
+- HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_MAX_FOLLOWUP_CHECKS, HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE, HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE and related throughput variables (positive integer page sizes; no fixed total-coverage ceiling)
+- H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization validation
+- HUNTER350_ACCOUNT_VAULT_KEY (Fernet key stored as a Northflank secret) and HUNTER350_ACCOUNT_VAULT_PATH (default `/data/account_vault.bin`) for encrypted persistent target-app credentials
 - H350_SSRF_CALLBACK_URL_TEMPLATE and H350_SSRF_VERIFIER_URL_TEMPLATE for SSRF validation
+
+
+
+Target-application account provisioning is attempted only through an explicitly configured same-origin REST registration endpoint when the current HackerOne program policy explicitly permits signup and multiple test accounts and the researcher has enabled/consented to that program-specific adapter. Credentials are stored in the encrypted vault. If permission is unclear, a form needs verification, or the adapter is not configured, the worker emails the required secret names for manual handoff and continues unauthenticated research. Hunter350 never creates HackerOne accounts or bypasses CAPTCHA, email verification, MFA, or KYC.
 
 Optional approved fixture conformance service:
 - `HUNTER350_APPROVED_FIXTURES=https://YOUR-FIXTURE-SERVICE-DOMAIN` (single HTTPS origin; no JSON required)

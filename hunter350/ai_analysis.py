@@ -97,6 +97,20 @@ def _environment_rows(scan_result: dict) -> list[dict]:
         terminal = target.get("terminal_recon") or {}
         tls = terminal.get("tls") or {}
         browser = target.get("browser_manifest") or {}
+        upstream = target.get("upstream_inventory") or {}
+        tools = upstream.get("tools") if isinstance(upstream, dict) else {}
+        tools = tools if isinstance(tools, dict) else {}
+        httpx_rows = (tools.get("httpx") or {}).get("results", [])
+        tlsx_rows = (tools.get("tlsx") or {}).get("results", [])
+        katana_rows = (tools.get("katana") or {}).get("endpoints", [])
+        technologies = sorted({
+            str(value)[:80] for row in httpx_rows if isinstance(row, dict)
+            for value in (row.get("technologies") or []) if str(value).strip()
+        })[:20]
+        tls_versions = sorted({
+            str(row.get("tls_version") or "")[:40] for row in tlsx_rows
+            if isinstance(row, dict) and row.get("tls_version")
+        })[:10]
         rows.append({
             "url": str(target.get("url") or "")[:500],
             "terminal_status": str(terminal.get("status") or "NOT_RUN"),
@@ -107,13 +121,21 @@ def _environment_rows(scan_result: dict) -> list[dict]:
             "browser_xhr_fetch_requests": int(browser.get("xhr_fetch_requests") or 0),
             "browser_console_error_count": int(browser.get("console_error_count") or 0),
             "browser_endpoints_added": int(browser.get("endpoints_added") or 0),
+            "upstream_tool_statuses": {
+                name: str((tools.get(name) or {}).get("status") or "NOT_RUN")
+                for name in ("katana", "httpx", "tlsx")
+            },
+            "upstream_technologies": technologies,
+            "upstream_tls_versions": tls_versions,
+            "katana_endpoint_count": len(katana_rows) if isinstance(katana_rows, list) else 0,
         })
     return rows[:20]
 
 
 def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
             feedback: list[dict] | None = None,
-            contextual_dependencies: list[dict] | None = None) -> str:
+            contextual_dependencies: list[dict] | None = None,
+            public_patterns: list[dict] | None = None) -> str:
     schema = {"recommendations": [{
         "endpoint": "exact inventory URL",
         "scope_reference": "exact scope_reference from the matching inventory row",
@@ -157,6 +179,9 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
             }
             for row in (contextual_dependencies or []) if isinstance(row, dict)
         ], separators=(",", ":"))
+        + "\nPublic vulnerability research patterns (public educational references only; never proof or authorization):\n"
+        + "Use these only for methodology, root-cause and evidence-gap hypotheses. Never replay disclosed payloads or test the original affected target.\n"
+        + json.dumps((public_patterns or [])[:30], separators=(",", ":"))
     )
 
 
@@ -545,8 +570,13 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                     start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Analyze every endpoint in bounded, resumable pages through the provider pool."""
     all_endpoints = _endpoint_rows(scan_result)
+    digest_material = {
+        "endpoints": all_endpoints,
+        "public_poc_patterns": scan_result.get("public_poc_patterns", [])
+            if isinstance(scan_result.get("public_poc_patterns"), list) else [],
+    }
     inventory_digest = hashlib.sha256(json.dumps(
-        all_endpoints, sort_keys=True, separators=(",", ":")
+        digest_material, sort_keys=True, separators=(",", ":")
     ).encode()).hexdigest()
     total_endpoints = len(all_endpoints)
     offset = max(0, int(start_offset or 0))
@@ -580,6 +610,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         endpoints, _environment_rows(scan_result),
         scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [],
         scan_result.get("contextual_dependencies", []) if isinstance(scan_result.get("contextual_dependencies"), list) else [],
+        scan_result.get("public_poc_patterns", []) if isinstance(scan_result.get("public_poc_patterns"), list) else [],
     )
 
     # Conserve Lebrel's user-reported 20-text-message daily allowance: try

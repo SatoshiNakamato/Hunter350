@@ -26,11 +26,22 @@ class SurfaceCoverageTests(unittest.TestCase):
         )
         with patch("hunter350.surface._fetch_text",
                    return_value=(200, links, "text/html")):
-            result = discover_surface("https://example.com/", self.asset, delay=0)
+            result = discover_surface("https://example.com/", self.asset, max_endpoints=50, delay=0)
 
         self.assertEqual(len(result["endpoints"]), 50)
         self.assertTrue(result["endpoint_inventory_truncated"])
         self.assertTrue(result["inventory_truncated"])
+
+    def test_default_surface_page_exceeds_legacy_fifty_endpoint_ceiling(self):
+        html = "".join(
+            f'<a href="/api/resource-{index}?id={index}">item</a>'
+            for index in range(75)
+        )
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertEqual(len(result["endpoints"]), 75)
+        self.assertFalse(result["endpoint_inventory_truncated"])
 
     def test_surface_does_not_mark_small_inventory_truncated(self):
         html = '<a href="/api/users?id=1">users</a>'
@@ -76,6 +87,47 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertEqual(len(result["endpoints"]), 50)
         self.assertFalse(result["endpoint_inventory_truncated"])
         self.assertTrue(result["surface_complete"])
+
+    def test_surface_is_not_complete_until_full_wordlist_page_sequence_finishes(self):
+        html = '<a href="/api/users?id=1">users</a>'
+        incomplete = {
+            "candidates": [{"url": "https://example.com/admin", "source": "hunter350_wordlist"}],
+            "next_offset": 100, "total_words": 119600, "complete": False,
+            "wordlist_digest": "a" * 64,
+        }
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")), \
+             patch("hunter350.surface.wordlist_candidate_page", return_value=incomplete):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertTrue(result["surface_complete"])
+        self.assertFalse(result["full_inventory_complete"])
+        self.assertTrue(result["wordlist_inventory_truncated"])
+        self.assertFalse(result["inventory_truncated"])
+
+    def test_wordlist_cursor_pages_forward_independently_of_surface_cursor(self):
+        html_first = '<a href="/api/users?id=1">users</a>'
+        html_second = '<a href="/api/accounts?id=1">accounts</a>'
+        with patch("hunter350.surface._fetch_text", side_effect=[
+            (200, html_first, "text/html"),
+            (200, html_second, "text/html"),
+        ]):
+            first = discover_surface("https://example.com/", self.asset, delay=0)
+            second = discover_surface(
+                "https://example.com/", self.asset, delay=0,
+                surface_cursor={
+                    "inventory_digest": first["inventory_digest"],
+                    "cursor": first["next_surface_cursor"],
+                },
+            )
+        self.assertEqual(first["wordlist_candidate_count"], 100)
+        self.assertEqual(second["wordlist_candidate_count"], 100)
+        self.assertGreaterEqual(
+            second["wordlist_candidates"][0]["wordlist_index"],
+            first["wordlist_next_offset"],
+        )
+        self.assertGreater(second["wordlist_next_offset"], first["wordlist_next_offset"])
+        self.assertEqual(first["wordlist_digest"], second["wordlist_digest"])
+        self.assertFalse(second["wordlist_complete"])
 
     def test_external_dependency_is_passive_context_only(self):
         html = '<a href="https://identity.vendor.test/oauth/authorize">identity</a>'

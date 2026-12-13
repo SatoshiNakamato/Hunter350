@@ -122,6 +122,25 @@ class RecoveryAndHealthTests(unittest.TestCase):
         self.assertTrue(chromium.launch.call_args.kwargs["chromium_sandbox"])
         browser.close.assert_called_once()
 
+    def test_worker_health_reports_autonomous_research_gate(self):
+        from hunter350 import runtime_health
+        heartbeat = Path(self.temp.name) / "worker.heartbeat"
+        heartbeat.touch()
+        with patch.object(runtime_health, "HEARTBEAT", heartbeat), \
+             patch("hunter350.research_memory.ResearchMemory.storage_status",
+                   return_value={"ready": True, "data_mount_active": True}), \
+             patch("hunter350.account_vault.AccountVault") as vault, \
+             patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true",
+                                     "HUNTER350_ACCOUNT_VAULT_KEY": "configured"}):
+            vault.return_value.health_status.return_value = {"status": "READY"}
+            status = runtime_health.health_status()
+        self.assertEqual(status["status"], "HEALTHY")
+        self.assertTrue(status["autonomous_research_enabled"])
+        self.assertEqual(status["autonomous_research_state"], "ENABLED")
+        self.assertEqual(status["worker_mode"], "CONTINUOUS")
+        self.assertEqual(status["cycle_yield_seconds"], 1)
+        self.assertEqual(status["account_vault_status"], "READY")
+
     def test_startup_email_healthcheck_reports_config_without_sending(self):
         from contextlib import redirect_stdout
         from io import StringIO

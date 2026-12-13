@@ -1,0 +1,5 @@
+{
+  "schema_version": 1,
+  "description": "User-owned extension point. Add custom entries without editing payload_catalog.json.",
+  "entries": []
+}

@@ -1,9 +1,8 @@
-"""Public-HTTPS-only, DNS-pinned transport for all worker HTTP requests.
+"""Public HTTP(S), DNS-pinned transport for all worker web requests.
 
-The worker must not resolve an authorized hostname once for a safety check and
-then let urllib resolve it again at connect time. This module pins the socket to
-one address from a DNS answer set that is entirely globally routable, while TLS
-SNI and certificate validation continue to use the original hostname.
+The worker pins sockets to globally routable DNS answers, so urllib cannot
+resolve an authorized hostname a second time at connection time. HTTPS keeps
+normal certificate validation and hostname SNI; HTTP uses the same pinned IP.
 """
 from __future__ import annotations
 
@@ -12,19 +11,22 @@ import ipaddress
 import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPSHandler, ProxyHandler, build_opener
+from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, build_opener
 
 
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
     """Return (hostname, pinned_ip, port), rejecting private or mixed DNS."""
     try:
         parsed = urlsplit(str(url or ""))
-        if (parsed.scheme.lower() != "https" or not parsed.hostname
-                or parsed.username or parsed.password
-                or parsed.port not in (None, 443)):
-            raise ValueError("HTTPS URL with default port and no credentials required")
+        scheme = parsed.scheme.lower()
+        if (scheme not in {"https", "http"} or not parsed.hostname
+                or parsed.username or parsed.password):
+            raise ValueError("HTTP(S) URL without credentials required")
+        port = parsed.port or (443 if scheme == "https" else 80)
+        if port != (443 if scheme == "https" else 80):
+            raise ValueError("Only default HTTP(S) ports are supported")
         host = parsed.hostname.rstrip(".").lower()
-        rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        rows = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
         addresses = sorted({
             row[4][0].split("%", 1)[0]
             for row in rows
@@ -34,9 +36,9 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
         parsed_addresses = [ipaddress.ip_address(value) for value in addresses]
         if not all(address.is_global for address in parsed_addresses):
             raise ValueError("hostname resolves to a non-public or mixed address set")
-        return host, addresses[0], 443
+        return host, addresses[0], port
     except (OSError, ValueError, TypeError) as exc:
-        raise URLError("Blocked unsafe or unresolved HTTPS destination") from exc
+        raise URLError("Blocked unsafe or unresolved HTTP(S) destination") from exc
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -54,6 +56,42 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
 
 
+class _PinnedHTTPConnection(http.client.HTTPConnection):
+    def __init__(self, host: str, *, pinned_ip: str, **kwargs):
+        self._pinned_ip = pinned_ip
+        super().__init__(host, **kwargs)
+
+    def connect(self):
+        sock = socket.create_connection(
+            (self._pinned_ip, self.port), self.timeout, self.source_address
+        )
+        if self._tunnel_host:
+            self.sock = sock
+            self._tunnel()
+        self.sock = sock
+
+
+class _PinnedHTTPHandler(HTTPHandler):
+    def __init__(self, host: str, pinned_ip: str, port: int):
+        super().__init__()
+        self._pinned_host = host
+        self._pinned_ip = pinned_ip
+        self._pinned_port = port
+
+    def http_open(self, request):
+        parsed = urlsplit(request.full_url)
+        if ((parsed.hostname or "").rstrip(".").lower() != self._pinned_host
+                or parsed.scheme.lower() != "http"
+                or (parsed.port or 80) != self._pinned_port):
+            raise URLError("Pinned HTTP handler cannot be reused for another host or port")
+        return self.do_open(
+            lambda host, **kwargs: _PinnedHTTPConnection(
+                host, pinned_ip=self._pinned_ip, **kwargs
+            ),
+            request,
+        )
+
+
 class _PinnedHTTPSHandler(HTTPSHandler):
     def __init__(self, host: str, pinned_ip: str):
         super().__init__()
@@ -64,7 +102,7 @@ class _PinnedHTTPSHandler(HTTPSHandler):
         parsed = urlsplit(request.full_url)
         if ((parsed.hostname or "").rstrip(".").lower() != self._pinned_host
                 or parsed.scheme.lower() != "https"
-                or parsed.port not in (None, 443)):
+                or (parsed.port or 443) != 443):
             raise URLError("Pinned HTTPS handler cannot be reused for another host or port")
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPSConnection(
@@ -77,10 +115,12 @@ class _PinnedHTTPSHandler(HTTPSHandler):
 
 
 def safe_https_opener(url: str, *handlers):
-    """Build a no-proxy, no-DNS-relookup HTTPS opener for one public host."""
-    host, pinned_ip, _port = resolve_public_https_target(url)
-    return build_opener(
-        ProxyHandler({}),
-        _PinnedHTTPSHandler(host, pinned_ip),
-        *handlers,
+    """Build a no-proxy, DNS-pinned HTTP(S) opener for one public host."""
+    host, pinned_ip, port = resolve_public_https_target(url)
+    parsed = urlsplit(url)
+    pinned_handler = (
+        _PinnedHTTPSHandler(host, pinned_ip)
+        if parsed.scheme.lower() == "https"
+        else _PinnedHTTPHandler(host, pinned_ip, port)
     )
+    return build_opener(ProxyHandler({}), pinned_handler, *handlers)

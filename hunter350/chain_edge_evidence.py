@@ -7,6 +7,7 @@ has already rechecked current program policy and scope.
 from __future__ import annotations
 import re
 import hashlib
+from .live_proof_registry import LIVE_CHAIN_EDGE_ADAPTERS, LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from urllib.parse import urlsplit
 
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
@@ -27,6 +28,15 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             continue
         package = row.get("evidence_package")
         edge = package.get("chain_edge") if isinstance(package, dict) else None
+        package_adapter = str(package.get("proof_adapter") or "") if isinstance(package, dict) else ""
+        adapter_spec = LIVE_PROOF_ADAPTERS.get(package_adapter)
+        source_proof_trusted = bool(
+            adapter_spec
+            and str(row.get("proof_adapter") or "") == package_adapter
+            and str(row.get("proof_status") or "").upper() == "EVIDENCE_CAPTURED"
+            and str(row.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
+            and str(package.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
+        )
         if not isinstance(edge, dict) and isinstance(package, dict):
             chain = package.get("chain_evidence")
             components = chain.get("components") if isinstance(chain, dict) else None
@@ -51,8 +61,10 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     "evidence_artifact": artifact,
                     "evidence_sha256": chain.get("evidence_sha256"),
                     "independent_reproduction_count": int(proof.get("independent_token_matches", 0) or 0),
-                    "class_proof_verified": str(row.get("proof_status") or "").upper() == "EVIDENCE_CAPTURED",
+                    "class_proof_verified": source_proof_trusted,
                     "chain_contract": str(package.get("validator") or ""),
+                    "proof_adapter": str(chain.get("proof_adapter") or ""),
+                    "proof_origin": str(chain.get("proof_origin") or ""),
                     "component_manifest": [
                         {"endpoint": item.get("target"),
                          "class": aliases.get(str(item.get("class") or "").lower(), str(item.get("class") or "").lower()),
@@ -74,6 +86,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     "live_target_proof": False,
                 })
             else:
+                edge = dict(edge)
                 candidates.append(edge)
     proven, rejected = [], []
     plan_rows = [plan for plan in (plans or [])
@@ -87,6 +100,8 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             continue
         target = str(package.get("target") or row.get("target_url") or row.get("url") or "")
         raw_kind = str(package.get("vulnerability_class") or package.get("class") or row.get("class") or package.get("validator") or row.get("check") or "").lower()
+        adapter_id = str(row.get("proof_adapter") or package.get("proof_adapter") or "")
+        scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "").strip()
         kind = {
             "server_side_request_forgery": "ssrf",
             "cross_site_scripting": "xss",
@@ -98,8 +113,18 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
             "authentication_bypass": "authentication",
             "authorization_bypass": "authorization",
         }.get(raw_kind, raw_kind)
-        if _https(target) and kind:
-            component_proofs.add((target, kind))
+        adapter_spec = LIVE_PROOF_ADAPTERS.get(adapter_id)
+        origin_verified = bool(
+            adapter_spec
+            and str(row.get("proof_adapter") or "") == adapter_id
+            and str(row.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
+            and str(package.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
+        )
+        if (_https(target) and kind and scope_ref
+                and row.get("fixture_only") is not True
+                and origin_verified
+                and trusted_live_adapter(adapter_id, kind)):
+            component_proofs.add((target, kind, scope_ref))
     for edge in candidates:
         source = str(edge.get("from_endpoint") or "")
         target = str(edge.get("to_endpoint") or "")
@@ -141,17 +166,21 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                 artifact_text and _SHA256.fullmatch(artifact_hash)
                 and hashlib.sha256(artifact_text.encode("utf-8")).hexdigest() == artifact_hash
             )
+            edge_adapter = LIVE_CHAIN_EDGE_ADAPTERS.get(str(edge.get("proof_adapter") or ""))
+            edge_origin_verified = bool(
+                edge_adapter
+                and edge_adapter.source_class == source_class
+                and edge_adapter.target_class == target_class
+                and edge_adapter.chain_contract == str(edge.get("chain_contract") or "")
+                and edge_adapter.evidence_origin == str(edge.get("proof_origin") or "").upper()
+            )
             checks = {
                 "program_match": edge.get("program") == handle,
+                "registered_edge_adapter": edge_origin_verified,
                 "both_components_in_plan": bool(a and b and a is not b),
                 "both_components_independently_proven": (
-                    ((source, source_class) in component_proofs
-                     and (target, target_class) in component_proofs)
-                    or (
-                        edge.get("class_proof_verified") is True
-                        and int(edge.get("independent_reproduction_count", 0) or 0) >= 2
-                        and edge.get("chain_contract") == "ssrf_open_redirect_chain"
-                    )
+                    (source, source_class, str(edge.get("from_scope_reference") or "")) in component_proofs
+                    and (target, target_class, str(edge.get("to_scope_reference") or "")) in component_proofs
                 ),
                 "source_scope_match": bool(a and edge.get("from_scope_reference") == a.get("scope_reference")),
                 "target_scope_match": bool(b and edge.get("to_scope_reference") == b.get("scope_reference")),
@@ -171,7 +200,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                              "dependency": str(edge["dependency"])[:1200],
                              "combined_impact": str(edge["combined_impact"])[:1200],
                              "evidence_sha256": artifact_hash,
-                             "proof_origin": str(edge.get("proof_origin") or "CLASS_SPECIFIC_EDGE_ADAPTER")})
+                             "proof_origin": str(edge.get("proof_origin") or "")})
                 proven.append(item)
             else:
                 rejected.append(item)

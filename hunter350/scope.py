@@ -22,8 +22,8 @@ def _host(value: str) -> str:
     parsed = urlparse(value if "://" in value else "https://" + value)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
-    if parsed.scheme != "https" or parsed.port not in (None, 443):
-        raise ScopeError("Only HTTPS scope hosts on the default port are supported.")
+    if parsed.scheme not in {"https", "http"} or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
+        raise ScopeError("Scope host uses an unsupported scheme or port.")
     host = parsed.hostname.lower().rstrip(".")
     try:
         return host.encode("idna").decode("ascii")
@@ -53,16 +53,16 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
             return None
         _host(ident[2:])
     elif kind == "DOMAIN":
-        if "*" in ident or "/" in ident:
+        if "*" in ident or "/" in ident or "://" in ident:
             return None
         _host(ident)
     else:
         if "*" in ident:
             return None
         parsed = urlparse(ident if "://" in ident else "https://" + ident)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return None
-        if parsed.port not in (None, 443):
+        if parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
             return None
         # Query strings may contain signed URLs, session tokens, or other secrets.
         # Scope authorization is path-based, so never persist or request them.
@@ -108,10 +108,18 @@ def _safe_scope_path(path: str) -> str | None:
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
         parsed = urlparse(url)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return False
-        # A matching hostname/path on another port is a different network service.
-        if parsed.port not in (None, 443):
+        # URL assets bind scheme/port exactly; domain and wildcard assets include both default web ports.
+        if asset.asset_type == "URL":
+            base = urlparse(target_url(asset))
+            if parsed.scheme != base.scheme or (parsed.port or (443 if parsed.scheme == "https" else 80)) != (
+                base.port or (443 if base.scheme == "https" else 80)
+            ):
+                return False
+        elif parsed.scheme not in {"https", "http"} or parsed.port not in (
+            None, 443 if parsed.scheme == "https" else 80
+        ):
             return False
         candidate = _host(parsed.hostname)
         if asset.asset_type == "WILDCARD":
@@ -132,11 +140,19 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         return False
 
 def observation_targets(asset: ScopedAsset) -> list[str]:
-    """At most one HTTPS request to the exact declared URL or domain root."""
-    if not asset.eligible_for_submission or not asset.eligible_for_bounty:
+    """Return exact in-scope web origins, including both default domain ports."""
+    if not asset.eligible_for_submission:
         return []
     if asset.asset_type == "WILDCARD":
         return []
+    if asset.asset_type == "DOMAIN":
+        urls = [
+            "https://" + _host(asset.identifier) + "/",
+            "http://" + _host(asset.identifier) + "/",
+        ]
+        if not all(url_is_in_scope(url, asset) for url in urls):
+            raise ScopeError("Normalized domain targets failed their scope check.")
+        return urls
     url = target_url(asset)
     if not url_is_in_scope(url, asset):
         raise ScopeError("Normalized target failed its own scope check.")

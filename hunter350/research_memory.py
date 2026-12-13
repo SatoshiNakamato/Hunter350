@@ -748,11 +748,14 @@ class ResearchMemory:
             raise MemoryError("Program, asset key, and inventory digest are required for surface cursors.")
         raw = cursor if isinstance(cursor, dict) else {}
         safe_cursor = {}
-        for name in ("script_offset", "openapi_offset", "endpoint_offset"):
+        for name in ("script_offset", "openapi_offset", "endpoint_offset", "wordlist_offset"):
             try:
                 safe_cursor[name] = max(0, int(raw.get(name, 0) or 0))
             except (TypeError, ValueError):
                 safe_cursor[name] = 0
+        wordlist_digest = str(raw.get("wordlist_digest") or "").strip().lower()
+        if len(wordlist_digest) == 64 and all(char in "0123456789abcdef" for char in wordlist_digest):
+            safe_cursor["wordlist_digest"] = wordlist_digest
         raw_failures = raw.get("source_failures", {})
         safe_failures = {}
         if isinstance(raw_failures, dict):
@@ -774,6 +777,7 @@ class ResearchMemory:
         if complete:
             safe_cursor.update({
                 "script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0,
+                "wordlist_offset": 0,
             })
         key = program + "::" + asset
         row = {

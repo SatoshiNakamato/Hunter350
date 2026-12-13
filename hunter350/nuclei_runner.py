@@ -1,0 +1,975 @@
+"""Scope-rechecked Nuclei adapter for resumable HTTP template validation.
+
+Scanner matches are leads only. Raw request/response material is never retained.
+"""
+from __future__ import annotations
+
+import hashlib
+import ipaddress
+import signal
+import json
+import os
+import re
+import shutil
+import subprocess
+import time
+from pathlib import Path
+
+import yaml
+from urllib.parse import unquote, urlsplit, urlunsplit
+
+from .policy import automation_policy_status, asset_automation_policy_status
+from .hackerone import fetch_structured_scopes
+from .scope import scope_asset_from_api, url_is_in_scope
+
+TEMPLATE_PREFLIGHT_VERSION = "6"
+
+
+def _int_setting(name: str, default: int, minimum: int = 1,
+                 maximum: int | None = None) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    value = max(minimum, value)
+    return min(value, maximum) if maximum is not None else value
+
+
+def _current_assets(program: dict) -> list:
+    handle = str(program.get("handle") or "")
+    assets = []
+    if program.get("research_eligible") is not True:
+        return assets
+    for raw in fetch_structured_scopes(handle):
+        asset = scope_asset_from_api(raw, handle)
+        if not asset or not asset.eligible_for_submission:
+            continue
+        if asset_automation_policy_status(
+            asset.instruction, str(program.get("policy") or "")
+        ) != "AUTOMATION_ALLOWED":
+            continue
+        assets.append(asset)
+    return assets
+
+
+def nuclei_scope_fingerprint(program: dict) -> dict:
+    """Fingerprint the current eligible scope records before honoring a completed scan cursor."""
+    assets = _current_assets(program)
+    material = "\n".join(sorted(
+        "|".join((
+            str(asset.scope_reference), str(asset.asset_type), str(asset.identifier),
+            str(asset.instruction), str(asset.eligible_for_bounty),
+            str(asset.eligible_for_submission),
+        ))
+        for asset in assets
+    ))
+    return {
+        "digest": hashlib.sha256(material.encode("utf-8")).hexdigest(),
+        "eligible_assets": len(assets),
+    }
+
+
+def _template_update(binary: str, timeout: int = 300) -> dict:
+    """Refresh official templates at most once per day in persistent HOME."""
+    home = Path(os.getenv("HOME", "/data"))
+    marker = home / ".hunter350" / "nuclei-template-update.json"
+    now = int(time.time())
+    try:
+        previous = json.loads(marker.read_text(encoding="utf-8"))
+        updated_at = int(previous.get("updated_at", 0))
+    except (OSError, ValueError, TypeError):
+        updated_at = 0
+    if now - updated_at < 86400:
+        return {"status": "CURRENT", "updated_at": updated_at}
+    try:
+        result = subprocess.run(
+            [binary, "-update-templates"], capture_output=True, text=True,
+            timeout=timeout, check=False,
+            env={**os.environ, "HOME": str(home)},
+        )
+    except (OSError, subprocess.TimeoutExpired) as exc:
+        return {"status": "UPDATE_FAILED", "error_type": type(exc).__name__}
+    if result.returncode != 0:
+        return {"status": "UPDATE_FAILED", "returncode": result.returncode}
+    try:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        temp = marker.with_suffix(".tmp")
+        temp.write_text(json.dumps({"updated_at": now}), encoding="utf-8")
+        os.replace(temp, marker)
+    except OSError:
+        # Template update succeeded; a missing marker only causes a later refresh.
+        pass
+    return {"status": "UPDATED", "updated_at": now}
+
+
+def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
+    assets = _current_assets(program)
+    safe, seen = [], set()
+    for row in rows:
+        if not isinstance(row, dict):
+            continue
+        url = str(row.get("url") or "").strip()
+        scope_ref = str(row.get("scope_reference") or "").strip()
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.fragment):
+                continue
+            host_ip = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            try:
+                parsed = urlsplit(url)
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                    continue
+            except ValueError:
+                continue
+            host_ip = None
+        asset = next((
+            item for item in assets
+            if item.scope_reference == scope_ref and url_is_in_scope(url, item)
+        ), None)
+        if not asset:
+            continue
+        if host_ip is not None and not host_ip.is_global:
+            if (asset.asset_type != "URL" or not host_ip.is_private
+                    or host_ip.is_loopback or host_ip.is_link_local
+                    or host_ip.is_multicast or host_ip.is_unspecified
+                    or host_ip.is_reserved):
+                continue
+        key = (url, scope_ref)
+        if key in seen:
+            continue
+        seen.add(key)
+        safe.append({"url": url, "scope_reference": scope_ref})
+    safe.sort(key=lambda item: (item["scope_reference"], item["url"]))
+    return safe, assets
+
+
+
+def _is_explicit_private_ip_target(row: dict) -> bool:
+    try:
+        address = ipaddress.ip_address(urlsplit(str(row.get("url") or "")).hostname or "")
+    except ValueError:
+        return False
+    return bool(
+        address.is_private and not address.is_loopback and not address.is_link_local
+        and not address.is_multicast and not address.is_unspecified and not address.is_reserved
+    )
+
+
+def _is_target_bound_host(value: object) -> bool:
+    text = str(value or "").strip().strip("\"'")
+    return bool(re.fullmatch(
+        r"\{\{(?:Hostname|Host|BaseURL|RootURL)\}\}"
+        r"(?::(?:[0-9]{1,5}|\{\{Port\}\}))?",
+        text, re.I,
+    ))
+
+
+
+def _path_stays_within_url_scope(value: str, asset) -> bool:
+    if not asset or asset.asset_type != "URL":
+        return True
+    base = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
+    base_path = base.path or "/"
+    if base_path == "/":
+        return True
+    text = str(value or "").strip().strip("\"'")
+    if text.startswith("{{BaseURL}}"):
+        suffix = text[len("{{BaseURL}}"):]
+        path = re.split(r"[?#]", suffix, maxsplit=1)[0]
+        decoded = path
+        for _ in range(4):
+            next_value = unquote(decoded)
+            if next_value == decoded:
+                break
+            decoded = next_value
+        return not any(part in {".", ".."} for part in decoded.split("/"))
+    if text.startswith("{{RootURL}}"):
+        suffix = text[len("{{RootURL}}"):]
+        path = re.split(r"[?#]", suffix, maxsplit=1)[0] or "/"
+        candidate = urlunsplit((base.scheme, base.netloc, path, "", ""))
+        return url_is_in_scope(candidate, asset)
+    scheme_host = re.match(
+        r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(.*)$",
+        text, re.I,
+    )
+    if scheme_host:
+        suffix = scheme_host.group(1) or "/"
+        path = re.split(r"[?#]", suffix, maxsplit=1)[0] or "/"
+        candidate = urlunsplit((base.scheme, base.netloc, path, "", ""))
+        return url_is_in_scope(candidate, asset)
+    if re.match(r"(?i)^https?://", text):
+        return False
+    path = re.split(r"[?#]", text, maxsplit=1)[0] or "/"
+    if not path.startswith("/"):
+        decoded = path
+        for _ in range(4):
+            next_value = unquote(decoded)
+            if next_value == decoded:
+                break
+            decoded = next_value
+        return not any(part in {".", ".."} for part in decoded.split("/"))
+    candidate = urlunsplit((base.scheme, base.netloc, path, "", ""))
+    return url_is_in_scope(candidate, asset)
+
+
+def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None) -> bool:
+    """Accept relative target paths and exact target/OAST macros, never foreign authorities."""
+    text = str(value or "").strip().strip("\"'")
+    if not text or text.startswith("//") or "\\" in text:
+        return False
+    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        return False
+    if re.match(r"(?i)^https?://", text):
+        return bool(
+            owned_oast
+            and re.fullmatch(
+                r"(?i)https://\{\{interactsh-url\}\}(?:/[^?#]*)?(?:\?[^#]*)?",
+                text,
+            )
+        )
+    if re.match(r"^\{\{(?:BaseURL|RootURL)\}\}(?:[/;?#]|$)", text, re.I):
+        return _path_stays_within_url_scope(text, asset)
+    if re.match(
+        r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(?:/|$)",
+        text, re.I,
+    ):
+        return _path_stays_within_url_scope(text, asset)
+    if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.I):
+        return owned_oast
+    return _path_stays_within_url_scope(text, asset) and not text.startswith("\\\\")
+
+
+def _unsafe_live_template_payload(value: object) -> bool:
+    """Reject payloads that can mutate data, exfiltrate secrets, or stress a live service."""
+    text = str(value or "")
+    if len(text) > 8192 or any(ord(char) < 32 and char not in "\t\r\n" for char in text):
+        return True
+    patterns = (
+        r"(?i)\b(?:sleep|pg_sleep|benchmark|waitfor|dbms_lock|heavy_query|load_file|utl_http|xp_cmdshell|shutdown|reboot)\b",
+        r"(?i)\b(?:drop|truncate|delete|insert|update|alter|create)\s+(?:table|database|user|schema|index|role)\b",
+        r"(?i)\bunion\s+select\b",
+        r"(?i)\b(?:or|and)\s+\d+\s*=\s*\d+\b",
+        r"(?i)(?:file://|gopher://|dict://|ftp://|ldap://)",
+        r"(?i)(?:127\.0\.0\.1|localhost|169\.254\.169\.254|metadata\.google\.internal|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})",
+        r"(?i)(?:/etc/passwd|/proc/self|win\.ini|boot\.ini|document\.cookie|localStorage|sessionStorage|onerror\s*=|<\s*script|javascript:)",
+        r"(?i)(?:\.\./|%2e%2e%2f|%252e%252e%252f|php://|phar://|expect://|pickle|ysoserial|objectinputstream)",
+        r"(?i)\b(?:curl|wget|powershell|cmd\.exe|nc|netcat|bash|sh|python|perl)\b",
+        r"(?:;|&&|\|\||\$\(|\x60)",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _safe_read_only_graphql_body(body: object, headers: object) -> bool:
+    """Permit only a body-only GraphQL __typename query; reject mutations and data reads."""
+    if not isinstance(body, str) or len(body) > 2048 or not isinstance(headers, dict):
+        return False
+    content_type = next((str(value) for key, value in headers.items()
+                         if str(key).lower() == "content-type"), "")
+    if "application/json" not in content_type.lower():
+        return False
+    try:
+        payload = json.loads(body)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict) or set(payload) != {"query"}:
+        return False
+    query = str(payload.get("query") or "").strip()
+    return bool(re.fullmatch(
+        r"(?is)(?:query(?:\s+[A-Za-z_][A-Za-z0-9_]*)?\s*)?\{\s*__typename\s*\}",
+        query,
+    ))
+
+
+def _payload_values_are_safe(value: object, template_path: Path) -> bool:
+    """Validate inline payloads and every line of a referenced file within the template tree."""
+    values = value if isinstance(value, list) else [value]
+    if not values:
+        return False
+    for item in values:
+        if not isinstance(item, str) or _unsafe_live_template_payload(item):
+            return False
+        candidate = Path(item)
+        if candidate.is_absolute() or ".." in candidate.parts:
+            return False
+        if candidate.suffix.lower() in {".txt", ".lst", ".payload"}:
+            resolved = (template_path.parent / candidate).resolve()
+            root = template_path.parent.resolve()
+            if root not in resolved.parents or not resolved.is_file():
+                return False
+            try:
+                with resolved.open("r", encoding="utf-8", errors="replace") as handle:
+                    for line in handle:
+                        if _unsafe_live_template_payload(line.rstrip("\r\n")):
+                            return False
+            except OSError:
+                return False
+    return True
+
+
+def _validate_template_fuzzing(document: dict, request: dict, method: str,
+                               template_path: Path) -> bool:
+    """Allow broad query-parameter DAST payload sets without unsafe methods or payloads."""
+    if method != "GET":
+        return False
+    payloads = document.get("payloads")
+    attack = str(document.get("attack") or "batteringram").strip().lower()
+    if document.get("attack") is not None and payloads is None:
+        return False
+    if payloads is not None:
+        if not isinstance(payloads, dict) or attack not in {"batteringram", "pitchfork"}:
+            return False
+        if not all(_payload_values_are_safe(value, template_path) for value in payloads.values()):
+            return False
+    fuzzing = request.get("fuzzing")
+    if fuzzing is not None:
+        if not isinstance(fuzzing, list) or not fuzzing:
+            return False
+        for rule in fuzzing:
+            if not isinstance(rule, dict) or str(rule.get("part") or "").lower() != "query":
+                return False
+            if str(rule.get("mode") or "single").lower() not in {"single"}:
+                return False
+            fuzz_values = rule.get("fuzz")
+            if fuzz_values is not None and not _payload_values_are_safe(fuzz_values, template_path):
+                return False
+    return True
+
+
+def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool:
+    """Accept scope-bound HTTP templates and non-destructive query DAST payloads."""
+    try:
+        source = path.read_text(encoding="utf-8", errors="replace")
+        documents = [item for item in yaml.safe_load_all(source) if item is not None]
+    except (OSError, yaml.YAMLError, TypeError, ValueError):
+        return False
+    if not documents:
+        return False
+    blocked_protocols = {
+        "headless", "dns", "tcp", "file", "code", "javascript", "ssl",
+        "websocket", "whois", "workflows", "workflow",
+    }
+    blocked_methods = {
+        "DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY",
+        "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND", "LINK", "UNLINK",
+        "SUBSCRIBE", "UNSUBSCRIBE", "PUT", "PATCH",
+    }
+    allowed_methods = {"GET", "HEAD", "OPTIONS", "POST"}
+    blocked_tags = {
+        "dos", "denial-of-service", "stress", "flood", "load-test",
+        "bruteforce", "brute-force", "password-spray", "destructive",
+        "credential-stuffing", "unsafe",
+    }
+    for document in documents:
+        if not isinstance(document, dict):
+            return False
+        if any(key in document for key in blocked_protocols):
+            return False
+        if document.get("self-contained") is True or document.get("unsafe") is True:
+            return False
+        info = document.get("info")
+        if not isinstance(info, dict):
+            return False
+        raw_tags = info.get("tags", [])
+        if isinstance(raw_tags, str):
+            tags = {part.strip().lower() for part in raw_tags.split(",") if part.strip()}
+        elif isinstance(raw_tags, list):
+            tags = {str(part).strip().lower() for part in raw_tags if str(part).strip()}
+        else:
+            return False
+        if tags.intersection(blocked_tags):
+            return False
+        if "oast" in tags and not owned_oast:
+            return False
+        requests = document.get("http")
+        if isinstance(requests, dict):
+            requests = [requests]
+        if not isinstance(requests, list) or not requests:
+            return False
+        for request in requests:
+            if not isinstance(request, dict):
+                return False
+            method = str(request.get("method") or "GET").strip().upper()
+            if method in blocked_methods or method not in allowed_methods:
+                return False
+            if any(key in request for key in {"flow", "unsafe", "pipeline"}):
+                return False
+            if request.get("redirects") is True:
+                return False
+            headers = request.get("headers")
+            if headers is not None:
+                if not isinstance(headers, dict):
+                    return False
+                for key, value in headers.items():
+                    if str(key).lower() in {"host", ":authority"} and not _is_target_bound_host(value):
+                        return False
+            body = request.get("body")
+            if body not in (None, "") and not _safe_read_only_graphql_body(body, headers):
+                return False
+            if method == "POST" and not _safe_read_only_graphql_body(body, headers):
+                return False
+            if method != "GET" and (
+                document.get("payloads") is not None or request.get("fuzzing") is not None
+            ):
+                return False
+            if document.get("payloads") is not None or request.get("fuzzing") is not None:
+                if not _validate_template_fuzzing(document, request, method, path):
+                    return False
+            host_value = request.get("host")
+            if host_value is not None:
+                host_values = host_value if isinstance(host_value, list) else [host_value]
+                if not all(_is_target_bound_host(value) for value in host_values):
+                    return False
+            paths = request.get("path")
+            if paths is not None:
+                path_values = paths if isinstance(paths, list) else [paths]
+                if not all(
+                    _is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
+                    for value in path_values
+                ):
+                    return False
+            raw_requests = request.get("raw")
+            if raw_requests is not None:
+                raw_values = raw_requests if isinstance(raw_requests, list) else [raw_requests]
+                if len(raw_values) != 1 or method == "POST":
+                    return False
+                for raw in raw_values:
+                    if not isinstance(raw, str):
+                        return False
+                    lines = raw.splitlines()
+                    request_lines = []
+                    for line in lines:
+                        match = re.match(r"^\s*([A-Z]+)\s+(\S+)\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)
+                        if match:
+                            request_lines.append(match)
+                        host = re.match(r"(?i)^\s*(?:Host|:authority)\s*:\s*(.*?)\s*$", line)
+                        if host and not _is_target_bound_host(host.group(1)):
+                            return False
+                    if len(request_lines) != 1:
+                        return False
+                    first_request = next((index for index, line in enumerate(lines)
+                                          if re.match(r"^\s*[A-Z]+\s+\S+\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)), -1)
+                    if first_request < 0:
+                        return False
+                    blank = next((index for index in range(first_request + 1, len(lines))
+                                  if not lines[index].strip()), len(lines))
+                    if any(line.strip() for line in lines[blank + 1:]):
+                        return False
+                    for match in request_lines:
+                        method_name = match.group(1).upper()
+                        if method_name in blocked_methods or method_name not in {"GET", "HEAD", "OPTIONS"}:
+                            return False
+                        if not _is_target_bound_request_url(match.group(2), owned_oast=owned_oast, asset=asset):
+                            return False
+            if paths is None and raw_requests is None:
+                return False
+            if not owned_oast:
+                request_text = json.dumps(request, sort_keys=True, default=str)
+                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.I):
+                    return False
+    return True
+
+def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool, asset=None) -> int:
+    """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
+    accepted = 0
+    for template in source_root.rglob("*"):
+        if not template.is_file() or template.suffix.lower() not in {".yaml", ".yml"}:
+            continue
+        if not _template_is_scope_safe(template, owned_oast=owned_oast, asset=asset):
+            continue
+        relative = template.relative_to(source_root)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.symlink_to(template)
+        except OSError:
+            shutil.copy2(template, target)
+        for sibling in template.parent.rglob("*"):
+            if sibling.is_file() and sibling.suffix.lower() not in {".yaml", ".yml"}:
+                relative_sibling = sibling.relative_to(template.parent)
+                sibling_target = target.parent / relative_sibling
+                sibling_target.parent.mkdir(parents=True, exist_ok=True)
+                if not sibling_target.exists():
+                    try:
+                        sibling_target.symlink_to(sibling)
+                    except OSError:
+                        shutil.copy2(sibling, sibling_target)
+        accepted += 1
+    return accepted
+
+
+def owned_interactsh_url() -> str:
+    """Accept OAST only after an explicit operator ownership declaration and HTTPS URL validation."""
+    if os.getenv("HUNTER350_NUCLEI_INTERACTSH_OWNED", "").strip().lower() not in {"true", "1", "yes"}:
+        return ""
+    value = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme.lower() != "https" or not parsed.hostname
+                or parsed.username or parsed.password or parsed.fragment):
+            return ""
+        return value
+    except ValueError:
+        return ""
+
+
+def nuclei_template_fingerprint() -> dict:
+    """Refresh templates if due and fingerprint the exact local template inventory."""
+    binary = shutil.which("nuclei")
+    if not binary:
+        return {"status": "NUCLEI_BINARY_UNAVAILABLE", "digest": ""}
+    update = _template_update(binary)
+    home = Path(os.getenv("HOME", "/data"))
+    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
+    template_root = Path(custom_templates or os.getenv(
+        "NUCLEI_TEMPLATES_DIR", str(home / "nuclei-templates")
+    ))
+    if not template_root.is_dir():
+        return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "digest": "",
+                "template_update": update}
+    digest = hashlib.sha256()
+    digest.update(TEMPLATE_PREFLIGHT_VERSION.encode("ascii"))
+    for template in sorted(template_root.rglob("*")):
+        if template.is_file() and template.suffix.lower() in {".yaml", ".yml"}:
+            try:
+                digest.update(str(template.relative_to(template_root)).encode("utf-8"))
+                digest.update(template.read_bytes())
+            except OSError:
+                continue
+    return {"status": "READY", "digest": digest.hexdigest(),
+            "template_update": update, "template_directory": str(template_root)}
+
+
+def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
+    """Honor explicit RPS/RPM or per-N-second limits without imposing a hidden ceiling."""
+    text = re.sub(r"\s+", " ", str(policy or "").lower())
+    pattern = re.compile(
+        r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
+        r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
+        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*"
+        r"(?:per|/|every)\s*(?:(\d+)\s*)?"
+        r"(second|seconds|sec|s|minute|minutes|min|m)\b"
+    )
+    limits = []
+    for match in pattern.finditer(text):
+        count = max(1, int(match.group(1)))
+        interval = max(1, int(match.group(2) or 1))
+        unit = match.group(3)
+        multiplier = 60 if unit in {"minute", "minutes", "min", "m"} else 1
+        duration = interval * multiplier
+        limits.append((count / duration, count, duration))
+    if not limits:
+        return max(1, int(configured_rate)), "1s"
+    _, count, duration = min(limits, key=lambda item: item[0])
+    if count / duration < max(1, int(configured_rate)):
+        duration_text = f"{duration // 60}m" if duration >= 60 and duration % 60 == 0 else f"{duration}s"
+        return count, duration_text
+    return max(1, int(configured_rate)), "1s"
+
+
+def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_digest: str, home: str) -> bool:
+    """Validate every staged template once per exact template/OAST inventory."""
+    marker_root = Path(home) / ".hunter350" / "nuclei-template-validation"
+    marker_root.mkdir(parents=True, exist_ok=True)
+    marker = marker_root / (validation_digest + ".ok")
+    if marker.is_file():
+        return True
+    try:
+        result = subprocess.run(
+            [binary, "-validate", "-t", str(template_dir), "-include-templates", str(template_dir), "-silent"],
+            capture_output=True, text=True, timeout=300,
+            env={**os.environ, "HOME": home},
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    if result.returncode != 0:
+        return False
+    marker.write_text(validation_digest, encoding="utf-8")
+    return True
+
+
+
+def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
+    """Persist only match metadata; never retain extracted values or raw HTTP material."""
+    sanitized = []
+    try:
+        raw_lines = raw_path.read_text(encoding="utf-8", errors="replace").splitlines()
+    except OSError:
+        raw_lines = []
+    for line in raw_lines:
+        try:
+            match = json.loads(line)
+        except (json.JSONDecodeError, TypeError):
+            continue
+        if not isinstance(match, dict):
+            continue
+        info = match.get("info") if isinstance(match.get("info"), dict) else {}
+        tags = info.get("tags") or []
+        if isinstance(tags, str):
+            tags = [item.strip() for item in tags.split(",") if item.strip()]
+        if not isinstance(tags, list):
+            tags = []
+        safe = {
+            "template-id": str(match.get("template-id") or "")[:160],
+            "matched-at": str(match.get("matched-at") or "")[:1000],
+            "host": str(match.get("host") or "")[:300],
+            "matcher-name": str(match.get("matcher-name") or "")[:120],
+            "type": str(match.get("type") or "")[:40],
+            "info": {
+                "name": str(info.get("name") or "")[:240],
+                "severity": str(info.get("severity") or "unknown")[:40],
+                "tags": [str(tag)[:60] for tag in tags[:30]],
+            },
+        }
+        if safe["template-id"] and (safe["matched-at"] or safe["host"]):
+            sanitized.append(safe)
+    if sanitized:
+        existing = []
+        try:
+            for line in safe_path.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    row = json.loads(line)
+                    if isinstance(row, dict):
+                        existing.append(row)
+                except json.JSONDecodeError:
+                    continue
+        except OSError:
+            pass
+        seen = {json.dumps(row, sort_keys=True) for row in existing}
+        for row in sanitized:
+            key = json.dumps(row, sort_keys=True)
+            if key not in seen:
+                existing.append(row)
+                seen.add(key)
+        safe_path.parent.mkdir(parents=True, exist_ok=True)
+        temp = safe_path.with_suffix(".tmp")
+        temp.write_text(
+            "".join(json.dumps(row, sort_keys=True) + "\n" for row in existing),
+            encoding="utf-8",
+        )
+        os.replace(temp, safe_path)
+    try:
+        raw_path.unlink(missing_ok=True)
+    except OSError:
+        pass
+    return len(sanitized)
+
+
+def run_nuclei_batch(
+    program: dict, targets: list[dict], *, start_offset: int = 0,
+    cursor_digest: str = "", max_targets: int = 25,
+) -> dict:
+    """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
+    if (program.get("research_eligible") is not True
+            or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"):
+        return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,
+                "candidate_endpoints": 0, "processed_endpoints": 0,
+                "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
+    rows, assets = _safe_targets(program, targets or [])
+    digest = hashlib.sha256("\n".join(
+        row["scope_reference"] + "|" + row["url"] for row in rows
+    ).encode("utf-8")).hexdigest()
+    total = len(rows)
+    offset = max(0, int(start_offset or 0))
+    if cursor_digest and cursor_digest != digest:
+        offset = 0
+    if total and offset >= total:
+        offset = 0
+    if not total:
+        return {"status": "NO_ELIGIBLE_TARGETS", "results": [], "checks_run": 0,
+                "candidate_endpoints": 0, "processed_endpoints": 0,
+                "next_offset": 0, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": True}
+    page_size = max(1, int(max_targets))
+    page = rows[offset:offset + page_size]
+    # A single template set is filtered against one exact HackerOne scope
+    # record at a time, so URL-path scopes cannot inherit another asset's paths.
+    page_scope_ref = page[0]["scope_reference"]
+    page = [row for row in page if row["scope_reference"] == page_scope_ref]
+    page_size = len(page)
+    page_asset = next((item for item in assets if item.scope_reference == page_scope_ref), None)
+    if page_asset is None:
+        return {"status": "SCOPE_ASSET_MISSING", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": False, "coverage_complete": False}
+    private_index = next((
+        index for index, row in enumerate(page)
+        if _is_explicit_private_ip_target(row)
+    ), None)
+    private_ip_page = False
+    if private_index is not None:
+        if private_index == 0:
+            page = page[:1]
+            page_size = 1
+            private_ip_page = True
+        else:
+            page = page[:private_index]
+            page_size = len(page)
+    if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
+        return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False}
+    binary = shutil.which("nuclei")
+    if not binary:
+        return {"status": "NUCLEI_BINARY_UNAVAILABLE", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False}
+    fingerprint = nuclei_template_fingerprint()
+    update = fingerprint.get("template_update", {"status": fingerprint.get("status", "UNKNOWN")})
+    home = os.getenv("HOME", "/data")
+    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
+    template_root = Path(custom_templates or os.getenv(
+        "NUCLEI_TEMPLATES_DIR", str(Path(home) / "nuclei-templates")
+    ))
+    if not template_root.is_dir():
+        return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False,
+                "template_update": update}
+    configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
+    rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
+    timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
+    process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
+    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 10, 1)
+    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 10, 1)
+    retries = _int_setting("HUNTER350_NUCLEI_RETRIES", 1, 0, 5)
+    results = []
+    # Keep inputs, staged templates, sanitized matches and resume state on the
+    # persistent volume. Raw Nuclei output is ephemeral and sanitized before persistence.
+    template_digest_value = str(fingerprint.get("digest") or "")
+    interactsh = owned_interactsh_url()
+    interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
+    oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
+    scope_material = "\n".join(sorted(
+        "|".join((str(asset.scope_reference), str(asset.asset_type),
+                  str(asset.identifier), str(asset.instruction),
+                  str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
+        for asset in assets
+    ))
+    scope_digest = hashlib.sha256(scope_material.encode("utf-8")).hexdigest()
+    state_key = hashlib.sha256(
+        f"{digest}|{offset}|{template_digest_value}|{oast_fingerprint}|{scope_digest}".encode()
+    ).hexdigest()[:32]
+    state_root = Path(home) / ".hunter350" / "nuclei-state" / state_key
+    state_root.mkdir(parents=True, exist_ok=True)
+    target_file = state_root / "targets.txt"
+    output_file = state_root / "matches.jsonl"
+    raw_output_file = Path("/tmp") / f"hunter350-nuclei-{state_key}.raw.jsonl"
+    resume_file = state_root / "resume.cfg"
+    safe_template_dir = state_root / "scope-safe-templates"
+    target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
+    ready_marker = safe_template_dir / ".hunter350-ready"
+    if safe_template_dir.exists() and not ready_marker.is_file():
+        shutil.rmtree(safe_template_dir)
+    if not safe_template_dir.exists():
+        safe_template_count = _prepare_scope_safe_templates(
+            template_root, safe_template_dir, owned_oast=bool(interactsh), asset=page_asset
+        )
+        ready_marker.write_text(template_digest_value, encoding="utf-8")
+    else:
+        safe_template_count = sum(
+            1 for item in safe_template_dir.rglob("*")
+            if (item.is_file() or item.is_symlink())
+            and item.suffix.lower() in {".yaml", ".yml"}
+        )
+    if safe_template_count == 0:
+        return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
+                "checks_run": 0, "candidate_endpoints": total,
+                "processed_endpoints": 0, "next_offset": offset,
+                "inventory_digest": digest, "cycle_complete": True,
+                "coverage_complete": False, "template_update": update}
+    staged_material = [template_digest_value, oast_fingerprint, scope_digest]
+    for staged in sorted(safe_template_dir.rglob("*")):
+        if staged.is_file() and staged.suffix.lower() in {".yaml", ".yml"}:
+            try:
+                staged_material.append(str(staged.relative_to(safe_template_dir)))
+                staged_material.append(hashlib.sha256(staged.read_bytes()).hexdigest())
+            except OSError:
+                return {"status": "NUCLEI_TEMPLATE_INVENTORY_READ_FAILED", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "template_update": update}
+    validation_digest = hashlib.sha256("|".join(staged_material).encode()).hexdigest()
+    if not _validate_scope_safe_templates(binary, safe_template_dir, validation_digest, home):
+        return {"status": "NUCLEI_TEMPLATE_VALIDATION_FAILED", "results": [],
+                "checks_run": 0, "candidate_endpoints": total,
+                "processed_endpoints": 0, "next_offset": offset,
+                "inventory_digest": digest, "cycle_complete": False,
+                "coverage_complete": False, "template_validation": "FAILED",
+                "template_update": update}
+    command = [
+        binary, "-l", str(target_file),
+        "-templates", str(safe_template_dir),
+        "-include-templates", str(safe_template_dir),
+        "-resume", str(resume_file),
+        "-severity", "info,low,medium,high,critical",
+        "-type", "http",
+        "-rate-limit", str(rate), "-rate-limit-duration", rate_duration,
+        "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
+        "-retries", str(retries), "-timeout", str(timeout),
+        "-disable-redirects",
+        "-include-tags", "fuzz,local,txt-service,intrusive" + (",oast" if interactsh else ""),
+        "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
+        "-dast",
+        "-jsonl", "-omit-raw", "-omit-template", "-silent",
+        "-output", str(raw_output_file),
+    ]
+    if not private_ip_page:
+        command.append("-restrict-local-network-access")
+    if interactsh:
+        command.extend(["-interactsh-server", interactsh])
+        if interactsh_token:
+            command.extend(["-interactsh-token", interactsh_token])
+    else:
+        command.append("-no-interactsh")
+    try:
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**os.environ, "HOME": home},
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=process_timeout)
+        except subprocess.TimeoutExpired:
+            process.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, stderr = process.communicate()
+            _append_sanitized_nuclei_output(raw_output_file, output_file)
+            if resume_file.exists():
+                return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "resume_state_saved": True,
+                        "template_update": update}
+            return {"status": "NUCLEI_TIMEOUT", "results": [], "checks_run": 0,
+                    "candidate_endpoints": total, "processed_endpoints": 0,
+                    "next_offset": offset, "inventory_digest": digest,
+                    "cycle_complete": False, "coverage_complete": False,
+                    "resume_state_saved": False, "template_update": update}
+        if process.returncode != 0 and resume_file.exists():
+            _append_sanitized_nuclei_output(raw_output_file, output_file)
+            return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "resume_state_saved": True,
+                    "returncode": process.returncode, "template_update": update}
+        if process.returncode != 0:
+            _append_sanitized_nuclei_output(raw_output_file, output_file)
+            return {"status": "NUCLEI_EXECUTION_FAILED", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "returncode": process.returncode,
+                    "template_update": update}
+        _append_sanitized_nuclei_output(raw_output_file, output_file)
+        if re.search(
+            r"(?i)(?:dial tcp|connection refused|connection reset|i/o timeout|"
+            r"context deadline exceeded|no such host|network is unreachable|"
+            r"tls: handshake failure|x509: certificate)",
+            str(stderr or ""),
+        ):
+            return {"status": "NUCLEI_INCOMPLETE_NETWORK_ERRORS", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "template_update": update}
+        fresh_rows, fresh_assets = _safe_targets(program, page)
+        fresh_scope_material = "\n".join(sorted(
+            "|".join((str(asset.scope_reference), str(asset.asset_type),
+                      str(asset.identifier), str(asset.instruction),
+                      str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
+            for asset in fresh_assets
+        ))
+        fresh_scope_digest = hashlib.sha256(fresh_scope_material.encode("utf-8")).hexdigest()
+        if (automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"
+                or fresh_scope_digest != scope_digest
+                or {(row["url"], row["scope_reference"]) for row in fresh_rows}
+                   != {(row["url"], row["scope_reference"]) for row in page}):
+            shutil.rmtree(state_root, ignore_errors=True)
+            return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "template_update": update}
+        assets = fresh_assets
+        if output_file.exists():
+            seen_matches = set()
+            for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    match = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                matched_at = str(match.get("matched-at") or match.get("host") or "")
+                parsed = urlsplit(matched_at if "://" in matched_at else "https://" + matched_at)
+                matched_url = matched_at if "://" in matched_at else (
+                    "https://" + matched_at if parsed.hostname else ""
+                )
+                asset = next((
+                    item for item in assets
+                    if url_is_in_scope(matched_url, item)
+                    and any(item.scope_reference == row["scope_reference"]
+                            and urlsplit(row["url"]).hostname == parsed.hostname
+                            for row in page)
+                ), None)
+                if not asset:
+                    continue
+                info = match.get("info") if isinstance(match.get("info"), dict) else {}
+                raw_tags = info.get("tags") or []
+                if isinstance(raw_tags, str):
+                    raw_tags = [tag.strip() for tag in raw_tags.split(",") if tag.strip()]
+                if not isinstance(raw_tags, list):
+                    raw_tags = []
+                sanitized = {
+                    "url": matched_url[:1000],
+                    "scope_reference": asset.scope_reference,
+                    "check": "NUCLEI_TEMPLATE_MATCH",
+                    "template_id": str(match.get("template-id") or "")[:160],
+                    "name": str(info.get("name") or "")[:240],
+                    "severity": str(info.get("severity") or "unknown")[:40].lower(),
+                    "tags": [str(tag)[:60] for tag in raw_tags[:30]],
+                    "matcher_name": str(match.get("matcher-name") or "")[:120],
+                    "status": "MATCH_REQUIRES_INDEPENDENT_VALIDATION",
+                    "proof_status": "NOT_PROVEN",
+                    "raw_response_retained": False,
+                    "report_submitted": False,
+                }
+                match_key = (sanitized["url"], sanitized["template_id"], sanitized["matcher_name"])
+                if match_key not in seen_matches:
+                    seen_matches.add(match_key)
+                    results.append(sanitized)
+        resume_file.unlink(missing_ok=True)
+        shutil.rmtree(state_root, ignore_errors=True)
+    except (OSError, ValueError) as exc:
+        try:
+            raw_output_file.unlink(missing_ok=True)
+        except OSError:
+            pass
+        return {"status": "NUCLEI_LAUNCH_FAILED", "results": results, "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": False, "coverage_complete": False,
+                "error_type": type(exc).__name__, "template_update": update}
+    processed = len(page)
+    next_offset = offset + processed
+    cycle_complete = next_offset >= total
+    if cycle_complete:
+        next_offset = 0
+    return {"status": "COMPLETED" if cycle_complete else "PARTIAL",
+            "results": results, "checks_run": processed,
+            "candidate_endpoints": total, "processed_endpoints": processed,
+            "next_offset": next_offset, "start_offset": offset,
+            "inventory_digest": digest, "cycle_complete": cycle_complete,
+            "coverage_complete": cycle_complete, "template_update": update,
+            "template_matches": len(results), "templates_loaded": safe_template_count,
+            "redirects_followed": False,
+            "raw_responses_retained": False, "out_of_scope_matches_dropped": True}

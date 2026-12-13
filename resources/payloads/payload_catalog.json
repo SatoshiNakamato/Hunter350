@@ -1,0 +1,94 @@
+{
+  "schema_version": 1,
+  "description": "Hunter350 class-specific, non-destructive validation markers. Signals are not findings; report-grade proof requires independent evidence and the existing evidence pipeline.",
+  "entries": [
+    {
+      "id": "ssti-arithmetic-marker",
+      "class": "server_side_template_injection",
+      "type": "inert_expression",
+      "marker": "{{7*7}}",
+      "expected_observation": "The exact rendered value 49 appears in a researcher-controlled profile-name rendering context.",
+      "procedure": "Use only a researcher-owned account and a profile field explicitly permitted for testing. Observe only the account owner's own profile and generated artifacts. Do not inspect another user's email, invoices, PDFs, notifications, or private records.",
+      "evidence_required": ["original_input", "rendered_output", "same-account_context", "repeatable_control"],
+      "status": "signal_only",
+      "safety": "No command execution, object traversal, file access, environment access, or data extraction."
+    },
+    {
+      "id": "host-header-reset-origin-check",
+      "class": "host_header_injection",
+      "type": "controlled_origin_validation",
+      "marker": "hunter350.invalid",
+      "procedure": "Only with prior program permission for active testing, use a researcher-owned test account and a reset flow initiated for that same account. Change only the Host header to the reserved invalid test hostname and inspect the resulting link's hostname only. Do not click, redeem, forward, log, or disclose any reset token. Stop if the flow sends mail to anyone other than the researcher's own controlled mailbox.",
+      "expected_observation": "A generated reset URL uses the supplied invalid hostname instead of the program's canonical origin.",
+      "evidence_required": ["request_header_diff", "response_status", "redacted_link_hostname", "owned_account_confirmation"],
+      "status": "controlled_signal_only",
+      "safety": "Never test another person's account; never capture or use reset tokens; never attempt account takeover."
+    },
+    {
+      "id": "cache-deception-private-route-marker",
+      "class": "web_cache_deception",
+      "type": "controlled_cache_behavior_check",
+      "marker": "/account/settings/hunter350-canary.css",
+      "procedure": "Only with program permission and a researcher-owned account, request the canary-suffixed version of that same account's private page. Compare cache-related response headers (Cache-Control, Age, X-Cache, CF-Cache-Status, Vary) with the canonical path. Do not request another user's page, poison shared cache entries, or attempt to retrieve a response as another identity.",
+      "expected_observation": "The private route is served while cache metadata indicates it may be stored by a shared cache.",
+      "evidence_required": ["canonical_path_headers", "canary_path_headers", "same_owned_session", "repeatable_cache_behavior"],
+      "status": "controlled_signal_only",
+      "safety": "Do not purge, poison, or access shared cached private content."
+    },
+    {
+      "id": "reflected-input-unique-marker",
+      "class": "cross_site_scripting",
+      "type": "inert_reflection_marker",
+      "marker": "H350-XSS-REFLECT-7f31",
+      "procedure": "Place the unique plain-text marker only in an authorized, researcher-controlled input and check whether it is reflected and context-encoded. Browser execution proof must use the isolated browser canary adapter.",
+      "expected_observation": "Marker reflection in an HTML/attribute/script context without correct context encoding.",
+      "evidence_required": ["input_location", "response_context", "encoding_analysis", "isolated_browser_result_if_applicable"],
+      "status": "signal_only",
+      "safety": "This marker contains no executable markup or script."
+    },
+    {
+      "id": "open-redirect-owned-invalid-destination",
+      "class": "open_redirect",
+      "type": "owned_destination_canary",
+      "marker": "https://hunter350.invalid/",
+      "procedure": "Use only an in-scope redirect parameter and a reserved invalid destination. Do not redirect users or send links to third parties. Do not follow the redirect automatically.",
+      "expected_observation": "The application returns a Location header pointing to the exact reserved invalid hostname.",
+      "evidence_required": ["request_parameter", "location_hostname", "redirects_not_followed", "scope_reference"],
+      "status": "signal_only",
+      "safety": "No credential or OAuth token is sent to the destination."
+    },
+    {
+      "id": "cors-origin-canary",
+      "class": "cors_misconfiguration",
+      "type": "origin_header_comparison",
+      "marker": "https://hunter350.invalid",
+      "procedure": "Compare preflight and simple-response CORS headers using the reserved invalid Origin value. Do not send credentials or attempt cross-origin reads of private data.",
+      "expected_observation": "An untrusted Origin is reflected or allowed with credentialed CORS headers.",
+      "evidence_required": ["origin_request", "acao_header", "acac_header", "vary_header"],
+      "status": "signal_only",
+      "safety": "No credentialed browser exploitation or data extraction."
+    },
+    {
+      "id": "sql-input-error-observation",
+      "class": "sql_injection",
+      "type": "passive_error_observation",
+      "marker": "H350-SQL-CANARY-7f31",
+      "procedure": "Use the plain-text marker only to identify reflected input and application errors. Do not send boolean extraction, time-delay, stacked-query, write, or destructive SQL payloads to production targets. Report-grade SQLi validation requires a separately approved isolated fixture or a program-approved safe proof method.",
+      "expected_observation": "A database-specific error is exposed in response to a benign input marker.",
+      "evidence_required": ["parameter", "response_status", "redacted_error_fingerprint", "control_request"],
+      "status": "signal_only",
+      "safety": "No data extraction, query manipulation, time-delay, or database modification."
+    },
+    {
+      "id": "ssrf-owned-callback-proof",
+      "class": "server_side_request_forgery",
+      "type": "researcher_owned_callback",
+      "marker": "Per-request, single-use token issued by the configured Hunter350-owned callback service.",
+      "procedure": "Use only the existing owned-callback SSRF adapter and a current in-scope endpoint. Never target loopback, private networks, cloud metadata, third-party hosts, or internal services. Do not follow target redirects.",
+      "expected_observation": "A callback event containing the matching single-use token is received by the researcher's configured callback service.",
+      "evidence_required": ["scope_reference", "single_use_token_hash", "callback_timestamp", "callback_source_metadata"],
+      "status": "registered_adapter_required",
+      "safety": "No internal-network access or third-party callback."
+    }
+  ]
+}

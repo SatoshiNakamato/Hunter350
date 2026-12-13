@@ -7,8 +7,8 @@ from unittest.mock import Mock, patch
 from hunter350.safe_http import _PinnedHTTPSConnection, resolve_public_https_target, safe_https_opener
 
 
-def _answer(ip):
-    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, 443))]
+def _answer(ip, port=443):
+    return [(socket.AF_INET, socket.SOCK_STREAM, 6, "", (ip, port))]
 
 
 class SafeHttpTests(unittest.TestCase):
@@ -26,15 +26,40 @@ class SafeHttpTests(unittest.TestCase):
             with self.assertRaises(URLError):
                 resolve_public_https_target("https://target.example/")
 
-    def test_rejects_non_https_credentials_and_nonstandard_ports(self):
+    def test_rejects_credentials_and_nonstandard_ports(self):
         for url in (
-            "http://target.example/",
             "https://user:pass@target.example/",
             "https://target.example:8443/",
         ):
             with self.subTest(url=url):
                 with self.assertRaises(URLError):
                     resolve_public_https_target(url)
+
+    def test_allows_public_http_default_port_and_pins_the_connection(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34", 80),
+        ):
+            self.assertEqual(
+                resolve_public_https_target("http://target.example/"),
+                ("target.example", "93.184.216.34", 80),
+            )
+            opener = safe_https_opener("http://target.example/path")
+        pinned = next(handler for handler in opener.handlers
+                      if type(handler).__name__ == "_PinnedHTTPHandler")
+        self.assertEqual(pinned._pinned_host, "target.example")
+        self.assertEqual(pinned._pinned_ip, "93.184.216.34")
+        self.assertEqual(pinned._pinned_port, 80)
+
+    def test_http_connection_uses_pinned_ip_without_dns_relookup(self):
+        connection = __import__("hunter350.safe_http", fromlist=["_PinnedHTTPConnection"])._PinnedHTTPConnection(
+            "target.example", pinned_ip="93.184.216.34", timeout=4
+        )
+        raw_socket = unittest.mock.Mock()
+        with patch("hunter350.safe_http.socket.create_connection", return_value=raw_socket) as connect:
+            connection.connect()
+        connect.assert_called_once_with(("93.184.216.34", 80), 4, None)
+        self.assertIs(connection.sock, raw_socket)
 
     def test_opener_pins_the_public_address_and_disables_environment_proxies(self):
         with patch(

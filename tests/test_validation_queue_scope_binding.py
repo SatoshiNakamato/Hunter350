@@ -64,5 +64,29 @@ class ValidationQueueScopeBindingTests(unittest.TestCase):
         self.assertEqual(result["tasks"], [])
 
 
+    def test_submission_eligible_vdp_asset_is_not_blocked_without_bounty(self):
+        from hunter350.validation_engine import validate_task_binding
+        program = {
+            "handle": "sample-program",
+            "policy": "automated testing allowed",
+            "research_eligible": True,
+        }
+        task = {
+            "program": "sample-program",
+            "endpoint": "https://example.com/api/users",
+            "scope_reference": "scope-vdp",
+        }
+        raw_scopes = [{
+            "id": "scope-vdp",
+            "attributes": {
+                "asset_type": "URL",
+                "asset_identifier": "https://example.com/api",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "reference": "scope-vdp",
+            },
+        }]
+        self.assertTrue(validate_task_binding(task, program, raw_scopes))
 if __name__ == "__main__":
     unittest.main()

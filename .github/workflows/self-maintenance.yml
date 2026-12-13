@@ -1,9 +1,7 @@
-name: Hunter350 Gemini self-maintenance
+name: Hunter350 legacy manual maintenance (no duplicate schedule)
 
 on:
   workflow_dispatch:
-  schedule:
-    - cron: "23 14 * * 1"
 
 permissions:
   contents: write
@@ -20,11 +18,11 @@ jobs:
     timeout-minutes: 25
     steps:
       - name: Check out main
-        uses: actions/checkout@v4
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
       - name: Set up Python
-        uses: actions/setup-python@v5
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Verify baseline tests
@@ -33,8 +31,13 @@ jobs:
           python -m unittest discover -s tests -v
       - name: Generate constrained proposal
         env:
+          HUNTER350_AI_PROVIDER: ${{ vars.HUNTER350_AI_PROVIDER || 'auto' }}
+          LEBREL_API_KEY: ${{ secrets.LEBREL_API_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
-          GEMINI_MODEL: gemini-3.8-flash
+          GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+          LEBREL_MODEL: ${{ vars.LEBREL_MODEL }}
+          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
         run: python hunter350/self_maintenance.py propose
       - name: Validate proposal without credentials
         run: python hunter350/self_maintenance.py validate

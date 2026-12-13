@@ -1,0 +1,82 @@
+{
+  "schema_version": 1,
+  "public_sources": [
+    {
+      "url": "https://hackerone.com/reports/806055",
+      "platform": "HackerOne",
+      "kind": "public_disclosure",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "User-requested public PoC learning seed; index only if the report body is publicly accessible."
+    },
+    {
+      "url": "https://portswigger.net/web-security/access-control/idor",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/ssrf",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/cross-site-scripting",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/sql-injection",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://portswigger.net/web-security/xxe",
+      "platform": "PortSwigger Web Security Academy",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://owasp.org/www-community/attacks/Server_Side_Request_Forgery",
+      "platform": "OWASP",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://owasp.org/www-community/attacks/SQL_Injection",
+      "platform": "OWASP",
+      "kind": "public_educational_poc",
+      "status": "PENDING_PUBLIC_FETCH"
+    },
+    {
+      "url": "https://raw.githubusercontent.com/OWASP/OWASP-Hunting/584cde3844d341e73cb7387e0eba73275d15d6d1/README.md",
+      "platform": "OWASP Hunting",
+      "kind": "public_payload_methodology",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Pinned to OWASP Hunting v1.0.2 release; summary-only learning, no wholesale payload replay."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/e404f83fa710db87a0972d6a404c3a66485fc97f/README.md",
+      "platform": "PayloadsAllTheThings",
+      "kind": "public_payload_methodology",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Public payload and methodology index; summary-only learning, no wholesale payload replay."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/danielmiessler/SecLists/91d72945791b7f544a88b0a2a96f702fcc9abe79/README.md",
+      "platform": "SecLists",
+      "kind": "public_discovery_wordlists",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Public discovery wordlist source; wordlist execution remains separately scope-bound and low-rate."
+    },
+    {
+      "url": "https://raw.githubusercontent.com/fuzzdb-project/fuzzdb/5656ab25dc6bb43bae32236fab775658a90d7380/README.md",
+      "platform": "FuzzDB",
+      "kind": "public_payload_methodology",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Reference-only until upstream license and each test vector are reviewed."
+    }
+  ]
+}

@@ -104,5 +104,54 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         self.assertEqual(first["checks_run"], 0)
 
 
+    def test_chain_fixture_scope_recheck_accepts_submission_eligible_vdp_assets(self):
+        from unittest.mock import MagicMock
+        program = {"handle": "sample-program", "policy": "automated testing allowed"}
+        source_url = "https://example.com/api/fetch"
+        target_url = "https://example.com/api/redirect"
+        scopes = [
+            {"id": "scope-a", "attributes": {"asset_type": "URL",
+             "asset_identifier": "https://example.com/api/fetch",
+             "eligible_for_submission": True, "eligible_for_bounty": False,
+             "instruction": "", "reference": "scope-a"}},
+            {"id": "scope-b", "attributes": {"asset_type": "URL",
+             "asset_identifier": "https://example.com/api/redirect",
+             "eligible_for_submission": True, "eligible_for_bounty": False,
+             "instruction": "", "reference": "scope-b"}},
+        ]
+        plan = {"id": "vdp-chain", "program": "sample-program", "components": [
+            {"endpoint": source_url, "class": "ssrf", "scope_reference": "scope-a"},
+            {"endpoint": target_url, "class": "open_redirect", "scope_reference": "scope-b"},
+        ]}
+        proofs = [
+            {"target_url": source_url, "class": "ssrf", "scope_reference": "scope-a",
+             "proof_status": "EVIDENCE_CAPTURED", "fixture_only": False,
+             "evidence_package": {"vulnerability_class": "ssrf", "scope_reference": "scope-a",
+                                  "evidence_artifact_sha256": "a" * 64}},
+            {"target_url": target_url, "class": "open_redirect", "scope_reference": "scope-b",
+             "proof_status": "EVIDENCE_CAPTURED", "fixture_only": False,
+             "evidence_package": {"vulnerability_class": "open_redirect", "scope_reference": "scope-b",
+                                  "evidence_artifact_sha256": "b" * 64}},
+        ]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b"not-json"
+        response.status = 500
+        opener = MagicMock()
+        opener.open.return_value = response
+        with patch("hunter350.chain_fixture_adapter.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.chain_fixture_adapter.chain_fixture_readiness",
+                   return_value={"ready": True}), \
+             patch("hunter350.chain_fixture_adapter._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}), \
+             patch("hunter350.chain_fixture_adapter.fetch_structured_scopes",
+                   return_value=scopes), \
+             patch("hunter350.chain_fixture_adapter._public_host", return_value=True), \
+             patch("hunter350.chain_fixture_adapter.safe_https_opener", return_value=opener):
+            result = run_approved_chain_edge_fixtures(program, [plan], proofs, limit=1)
+        self.assertEqual(result["checks_run"], 1)
+        self.assertTrue(any(row.get("status") == "EDGE_FIXTURE_RESPONSE_REJECTED"
+                            for row in result["results"]))
 if __name__ == "__main__":
     unittest.main()

@@ -10,6 +10,10 @@ from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
 from .reporting import redact
 from .poc_report import render_poc_report
+from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
+from .hackerone import fetch_structured_scopes
+from .scope import scope_asset_from_api, url_is_in_scope
+from .policy import automation_policy_status, asset_automation_policy_status
 
 class EvidencePackageError(ValueError):
     pass
@@ -17,16 +21,16 @@ class EvidencePackageError(ValueError):
 _URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.I)
 
 
-def _endpoint_identity(value: str) -> tuple[str, str] | None:
-    """Canonical HTTPS host/path identity, excluding query and fragment values."""
+def _endpoint_identity(value: str) -> tuple[str, str, int, str] | None:
+    """Canonical HTTP(S) scheme/host/port/path identity, excluding query and fragment values."""
     try:
         parsed = urlsplit(str(value or ""))
-        if (parsed.scheme.lower() != "https" or not parsed.hostname
+        if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname
                 or parsed.username or parsed.password
-                or parsed.port not in (None, 443)):
+                or parsed.port not in (None, 443 if parsed.scheme.lower() == "https" else 80)):
             return None
         host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
-        return host, parsed.path or "/"
+        return parsed.scheme.lower(), host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), parsed.path or "/"
     except (TypeError, ValueError, UnicodeError):
         return None
 
@@ -150,7 +154,7 @@ def process_evidence_package(path: str) -> int:
     return 0
 
 
-def process_live_evidence_results(results: list[dict], program_handle: str) -> dict:
+def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
 
     Ordinary scanner observations, AI hypotheses, and chain components are ignored.
@@ -160,9 +164,23 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
     memory = ResearchMemory()
     validated, pending = [], 0
     seen = set()
+    handle = str(program_handle or "").strip()
+    policy_allowed = bool(
+        isinstance(program, dict)
+        and str(program.get("handle") or "") == handle
+        and automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED"
+    )
+    current_scope_assets = []
+    if policy_allowed:
+        try:
+            current_scope_assets = [
+                asset for raw in fetch_structured_scopes(handle)
+                if (asset := scope_asset_from_api(raw, handle)) is not None
+            ]
+        except Exception:
+            current_scope_assets = []
     # Researcher-owned approved fixtures are deliberately not report sources.
     # Only adapters that can capture production-target evidence are trusted here.
-    trusted_adapters = {"isolated_browser_dom_canary.v1", "owned_callback_ssrf.v1"}
     for row in results or []:
         if not isinstance(row, dict):
             continue
@@ -177,7 +195,33 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             pending += 1
             continue
         adapter = str(row.get("proof_adapter") or "")
-        if adapter not in trusted_adapters or str(package.get("proof_adapter") or "") != adapter:
+        if str(row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED":
+            pending += 1
+            continue
+        adapter_spec = LIVE_PROOF_ADAPTERS.get(adapter)
+        if adapter_spec is None:
+            pending += 1
+            continue
+        expected_origin = adapter_spec.evidence_origin
+        if (str(row.get("proof_origin") or "").upper() != expected_origin
+                or str(package.get("proof_origin") or "").upper() != expected_origin):
+            pending += 1
+            continue
+        if str(package.get("proof_adapter") or "") != adapter:
+            pending += 1
+            continue
+        vulnerability_class = str(
+            package.get("vulnerability_class") or package.get("class")
+            or package.get("validator") or ""
+        ).strip().lower()
+        aliases = {
+            "server_side_request_forgery": "ssrf",
+            "cross_site_scripting": "xss",
+            "isolated_browser_dom_canary": "xss",
+            "owned_callback_ssrf": "ssrf",
+        }
+        vulnerability_class = aliases.get(vulnerability_class, vulnerability_class)
+        if not trusted_live_adapter(adapter, vulnerability_class):
             pending += 1
             continue
         if str(package.get("program") or "") != str(program_handle or ""):
@@ -192,6 +236,17 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
         if (not source_scope or not package_scope or source_scope != package_scope
                 or _endpoint_identity(source_url) is None
                 or _endpoint_identity(source_url) != _endpoint_identity(package_url)):
+            pending += 1
+            continue
+        if not policy_allowed or not any(
+            asset.eligible_for_submission
+            and asset.scope_reference == source_scope
+            and asset_automation_policy_status(
+                asset.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+            and url_is_in_scope(source_url, asset)
+            for asset in current_scope_assets
+        ):
             pending += 1
             continue
         try:
@@ -216,6 +271,8 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
         seen.add(identity)
         validated.append((package, result, duplicate))
 
+    email_sent = False
+    error_type = ""
     if validated:
         memory.save()
         lines = [
@@ -232,6 +289,11 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             lines.extend([render_poc_report(package, result, duplicate, program_url=program_url), "", "---", ""])
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
-        send_detailed_report("\n".join(lines), subject=subject)
+        try:
+            send_detailed_report("\n".join(lines), subject=subject)
+            email_sent = True
+        except Exception as exc:
+            error_type = type(exc).__name__
     return {"validated": len(validated), "pending": pending,
-            "email_sent": bool(validated), "hackerone_submissions": 0}
+            "email_sent": email_sent, "error_type": error_type,
+            "hackerone_submissions": 0}

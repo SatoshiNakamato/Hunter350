@@ -177,19 +177,91 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                    f"H350_REG_{SAMPLE_PREFIX}_B_CONFIRMED": "true",
                    f"H350_REG_{SAMPLE_PREFIX}_A_FIELDS_JSON": json.dumps({
                        "email": f"$ENV:H350_REG_{SAMPLE_PREFIX}_A_EMAIL",
-                       "password": f"$ENV:H350_REG_{SAMPLE_PREFIX}_A_PASSWORD"}),
+                       "password": "$GENERATE:PASSWORD"}),
                    f"H350_REG_{SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({
                        "email": f"$ENV:H350_REG_{SAMPLE_PREFIX}_B_EMAIL",
-                       "password": f"$ENV:H350_REG_{SAMPLE_PREFIX}_B_PASSWORD"}),
+                       "password": "$GENERATE:PASSWORD"}),
                    f"H350_REG_{SAMPLE_PREFIX}_A_EMAIL": "researcher+a@example.com",
                    f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "researcher+b@example.com",
-                   f"H350_REG_{SAMPLE_PREFIX}_A_PASSWORD": "test-password-a",
-                   f"H350_REG_{SAMPLE_PREFIX}_B_PASSWORD": "test-password-b"}
+                  }
             with patch.dict(os.environ, env, clear=False):
                 result = self._call()
         self.assertEqual(result.status, "CREATED_EPHEMERAL")
         self.assertEqual(result.token, "secret-token-value")
         self.assertNotIn("secret-token-value", repr(result))
+        request = opener.return_value.open.call_args.args[0]
+        sent_payload = json.loads(request.data.decode("utf-8"))
+        self.assertGreaterEqual(len(sent_payload["password"]), 32)
+        self.assertNotIn("test-password", sent_payload["password"])
+
+    def test_unique_usernames_and_passwords_can_be_generated_without_email(self):
+        env = {
+            f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_A_CONFIRMED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_B_CONFIRMED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_A_FIELDS_JSON": json.dumps({
+                "username": "$GENERATE:USERNAME",
+                "password": "$GENERATE:PASSWORD",
+            }),
+            f"H350_REG_{SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({
+                "username": "$GENERATE:USERNAME",
+                "password": "$GENERATE:PASSWORD",
+            }),
+        }
+        with patch("hunter350.registration.safe_https_opener") as opener:
+            class FakeResponse:
+                status = 201
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self, size): return json.dumps({"access_token": "token"}).encode()
+            opener.return_value.open.return_value = FakeResponse()
+            with patch.dict(os.environ, env, clear=False):
+                result = self._call()
+        self.assertEqual(result.status, "CREATED_EPHEMERAL")
+        payload = json.loads(opener.return_value.open.call_args.args[0].data.decode())
+        self.assertTrue(payload["username"].startswith("h350-a-"))
+        self.assertGreaterEqual(len(payload["password"]), 32)
+
+    def test_field_map_cannot_reference_another_program_or_account_secret(self):
+        env = {
+            f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_A_CONFIRMED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_B_CONFIRMED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_A_FIELDS_JSON": json.dumps({
+                "email": "$ENV:H350_REG_OTHER_PROGRAM_A_EMAIL",
+                "password": "$GENERATE:PASSWORD",
+            }),
+            f"H350_REG_{SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({
+                "email": f"$ENV:H350_REG_{SAMPLE_PREFIX}_B_EMAIL",
+                "password": "$GENERATE:PASSWORD",
+            }),
+            "H350_REG_OTHER_PROGRAM_A_EMAIL": "other@example.com",
+            f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "b@example.com",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            with self.assertRaises(RegistrationBlocked):
+                self._call()
+
+    def test_submission_eligible_non_bounty_asset_is_registration_eligible(self):
+        from hunter350.registration import _eligible_registration_assets
+        from hunter350.scope import ScopedAsset
+        asset = ScopedAsset(
+            identifier="https://app.example/api/register",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=False,
+            instruction="",
+            max_severity="critical",
+            scope_reference="vdp-scope",
+            program_handle="sample-program",
+        )
+        policy = "automated testing allowed; account registration is permitted; two accounts are permitted"
+        with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"scope": "raw"}]), \
+             patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
+             patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope.url_is_in_scope", return_value=True):
+            assets = _eligible_registration_assets("sample-program", policy, self.endpoint)
+        self.assertEqual(assets, [asset])
 
     def test_verification_required_is_not_bypassed(self):
         # Exercise response handling without making a network request.

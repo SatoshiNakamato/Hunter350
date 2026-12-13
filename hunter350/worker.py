@@ -16,6 +16,7 @@ from .chain_fixture_adapter import chain_fixture_readiness
 from .account_vault import AccountVault, AccountVaultError
 from .browser import browser_runtime_healthcheck
 from .alerts import smtp_healthcheck
+from .upstream_tools import tool_status
 
 
 def _heartbeat_loop(stop_event: threading.Event) -> None:
@@ -76,6 +77,11 @@ def _startup_ai_healthcheck() -> None:
         f"auto_configured={chain.get('auto_configured') is True}.",
         flush=True,
     )
+    upstream = tool_status()
+    print("Upstream reconnaissance tools: " + ", ".join(
+        f"{name}={'READY' if row.get('available') else 'MISSING'}@{row.get('expected_version')}"
+        for name, row in sorted(upstream.items())
+    ) + "; all outputs remain signal-only and scope-filtered.", flush=True)
     status = configured_ai_provider_status()
     configured = status.get("configured", [])
     if configured:

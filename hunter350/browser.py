@@ -16,8 +16,7 @@ from .scope import scope_asset_from_api, url_is_in_scope
 from .surface import _hints
 from .registration import discover_browser_form_metadata
 
-MAX_PAGES = 2
-MAX_ENDPOINTS = 60
+DEFAULT_PAGE_COUNT = 10
 NAVIGATION_TIMEOUT_MS = 15000
 _HOST_CACHE: dict[str, bool] = {}
 
@@ -87,10 +86,10 @@ def _public_host(host: str) -> bool:
 def _clean_url(raw: str, base: str, assets: list) -> str | None:
     candidate = urljoin(base, raw)
     parsed = urlsplit(candidate)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-            or parsed.port not in (None, 443)):
+    if (parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password
+            or parsed.port not in (None, 443 if parsed.scheme == "https" else 80)):
         return None
-    clean = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
+    clean = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     if not any(url_is_in_scope(clean, asset) for asset in assets):
         return None
     return clean if _public_host(parsed.hostname) else None
@@ -131,7 +130,7 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
     return added
 
 
-def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAGES,
+def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
     policy = automation_policy_status(str(program.get("policy") or ""))
@@ -145,8 +144,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     try:
         raw_assets = fetch_structured_scopes(str(program.get("handle") or ""))
         assets = [scope_asset_from_api(raw, str(program.get("handle") or "")) for raw in raw_assets]
-        assets = [asset for asset in assets if asset and asset.eligible_for_bounty
-                  and asset.eligible_for_submission
+        assets = [asset for asset in assets if asset and asset.eligible_for_submission
                   and asset_automation_policy_status(asset.instruction, str(program.get("policy") or ""))
                   == "AUTOMATION_ALLOWED"]
     except Exception:
@@ -167,7 +165,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
-    page_limit = max(1, min(int(max_pages), MAX_PAGES))
+    page_limit = max(1, int(max_pages))
     if eligible_pages:
         offset %= len(eligible_pages)
     else:
@@ -259,8 +257,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     request = route.request
                     method = request.method.upper()
                     parsed = urlsplit(request.url)
-                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme == "https"
-                            and parsed.hostname and parsed.port in (None, 443)
+                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
+                            and parsed.hostname and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
                             and not parsed.username and not parsed.password
                             and parsed.hostname.lower().rstrip(".") in pinned_hosts
                             and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
@@ -350,7 +348,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                               for raw in current_raw]
                             current_assets = [
                                 current for current in current_assets
-                                if current and current.eligible_for_bounty and current.eligible_for_submission
+                                if current and current.eligible_for_submission
                                 and current.scope_reference == observation.get("scope_reference")
                                 and asset_automation_policy_status(
                                     current.instruction, str(program.get("policy") or "")
@@ -364,7 +362,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                             )
                             parsed_base = urlsplit(base)
                             if (current_assets and url_is_in_scope(base, current_assets[0])
-                                    and parsed_base.scheme == "https"
+                                    and parsed_base.scheme in {"https", "http"}
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
                                 for _attempt in range(2):
@@ -374,7 +372,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                                      for raw in latest_raw]
                                     latest_assets = [
                                         current for current in latest_assets
-                                        if current and current.eligible_for_bounty and current.eligible_for_submission
+                                        if current and current.eligible_for_submission
                                         and current.scope_reference == observation.get("scope_reference")
                                         and asset_automation_policy_status(
                                             current.instruction, str(program.get("policy") or "")
@@ -503,6 +501,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                         "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
                                         "validator": "xss",
                                         "proof_adapter": "isolated_browser_dom_canary.v1",
+                                        "proof_origin": "ISOLATED_BROWSER_CANARY",
                                         "impact_type": "unknown",
                                         "root_cause": "unescaped-reflected-input-in-html-context",
                                         "root_cause_explanation": (

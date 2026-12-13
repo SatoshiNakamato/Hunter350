@@ -18,11 +18,9 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
+from .research_resources import wordlist_candidate_page
 
-MAX_DOCUMENT_BYTES = 256 * 1024
-MAX_SCRIPT_FETCHES = 3
-MAX_OPENAPI_FETCHES = 1
-MAX_ENDPOINTS = 50
+MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 API_PATH = re.compile(
     r"/(?:api|rest|graphql|gql|v[0-9]+|auth|oauth|sso|session|token|"
     r"account|accounts|user|users|admin|internal|webhook|upload|download|"
@@ -86,11 +84,11 @@ def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
     candidate = urljoin(base, raw.strip())
     parsed = urlsplit(candidate)
     seed_host = (urlsplit(base).hostname or "").lower().rstrip(".")
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
         return None
     if parsed.hostname.lower().rstrip(".") != seed_host:
         return None
-    clean = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
+    clean = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     return clean if url_is_in_scope(clean, asset) else None
 
 
@@ -157,7 +155,7 @@ def _redacted_js_line(line: str) -> str:
     return re.sub(r"""(['"]).*?\1""", '"[STRING_REDACTED]"', line)[:240]
 
 
-def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) -> list[dict]:
+def _javascript_signals(source: str, script_url: str) -> list[dict]:
     """Extract privacy-minimal static indicators; never retain source or secret values."""
     patterns = (
         ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.I)),
@@ -173,8 +171,6 @@ def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) 
                     "line": line_number, "status": "STATIC_SIGNAL_ONLY",
                     "line_sha256": hashlib.sha256(line.encode("utf-8", errors="replace")).hexdigest(),
                 })
-                if len(results) >= max_signals:
-                    return results
         for match in re.finditer(
             r"(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['\"]([^'\"]{12,})['\"]",
             line,
@@ -186,13 +182,11 @@ def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) 
                 "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
                 "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
             })
-            if len(results) >= max_signals:
-                return results
     return results
 
 
-def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
-                     max_endpoints: int = 50, delay: float = 2.0,
+def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
+                     max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
                      program_assets: list[ScopedAsset] | None = None) -> dict:
     """Paginated same-origin surface discovery with passive-only external context.
@@ -210,8 +204,9 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         script_offset = max(0, int(cursor.get("script_offset", 0) or 0))
         openapi_offset = max(0, int(cursor.get("openapi_offset", 0) or 0))
         endpoint_offset = max(0, int(cursor.get("endpoint_offset", 0) or 0))
+        wordlist_offset = max(0, int(cursor.get("wordlist_offset", 0) or 0))
     except (TypeError, ValueError):
-        script_offset = openapi_offset = endpoint_offset = 0
+        script_offset = openapi_offset = endpoint_offset = wordlist_offset = 0
     source_failures = (
         dict(cursor.get("source_failures", {}))
         if isinstance(cursor.get("source_failures"), dict) else {}
@@ -273,9 +268,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         json.dumps(inventory_material, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     if cursor_row.get("inventory_digest") and str(cursor_row.get("inventory_digest")) != inventory_digest:
+        # Target surface changes reset endpoint/script paging, but must not rewind
+        # the independent 119k-entry wordlist cursor.
         script_offset = openapi_offset = endpoint_offset = 0
         source_failures = {}
-    script_cap = max(1, min(int(max_scripts), MAX_SCRIPT_FETCHES))
+    script_cap = max(1, int(max_scripts))
     script_page = scripts[script_offset:script_offset + script_cap]
     script_page_end = script_offset + len(script_page)
     if scripts and script_offset >= len(scripts):
@@ -293,7 +290,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     def add_external(raw: str, base: str, source: str):
         candidate = urljoin(base, str(raw or "").strip())
         parsed = urlsplit(candidate)
-        if (parsed.scheme != "https" or not parsed.hostname
+        if (parsed.scheme not in {"https", "http"} or not parsed.hostname
                 or parsed.username or parsed.password):
             return
         host = parsed.hostname.lower().rstrip(".")
@@ -306,7 +303,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         key = (host, source)
         external_references[key] = {
             "host": host,
-            "scheme": "https",
+            "scheme": parsed.scheme,
             "source": source[:40],
             "source_scope_reference": str(asset.scope_reference)[:120],
             "scope_status": scope_status,
@@ -357,7 +354,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     fetched_scripts = []
     for script_url in script_page:
         if requests_made:
-            time.sleep(max(1.0, min(float(delay), 10.0)))
+            time.sleep(max(0.1, float(delay)))
         js_status, js_text, js_type = _fetch_text(script_url, timeout)
         requests_made += 1
         if "hunter350-truncated" in js_type:
@@ -392,7 +389,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             break
         if not js_text:
             continue
-        code_signals.extend(_javascript_signals(js_text, script_url, max_signals=20))
+        code_signals.extend(_javascript_signals(js_text, script_url))
         for raw in JS_ROUTE.findall(js_text):
             add_external(raw, script_url, "javascript_reference")
             safe = _safe_candidate(raw, script_url, asset)
@@ -497,7 +494,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         })
 
     rows = sorted(endpoints.values(), key=lambda row: (row["url"], row["source"]))
-    endpoint_cap = max(1, min(int(max_endpoints), MAX_ENDPOINTS))
+    endpoint_cap = max(1, int(max_endpoints))
     page_rows = rows[endpoint_offset:endpoint_offset + endpoint_cap]
     endpoint_page_end = endpoint_offset + len(page_rows)
     endpoint_inventory_truncated = endpoint_page_end < len(rows)
@@ -529,6 +526,15 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
             "openapi_offset": openapi_offset,
             "endpoint_offset": endpoint_offset,
         }
+    # Wordlist progress is independent of endpoint/script paging and is
+    # persisted by the existing surface-cursor store across worker restarts.
+    wordlist_page = wordlist_candidate_page(
+        seed_url, asset, offset=wordlist_offset, limit=100
+    )
+    if cursor.get("wordlist_digest") and cursor.get("wordlist_digest") != wordlist_page["wordlist_digest"]:
+        wordlist_page = wordlist_candidate_page(seed_url, asset, offset=0, limit=100)
+    next_cursor["wordlist_offset"] = wordlist_page["next_offset"]
+    next_cursor["wordlist_digest"] = wordlist_page["wordlist_digest"]
     next_cursor["source_failures"] = source_failures
     surface_cycle_complete = (
         not rate_limited
@@ -544,7 +550,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         and not rate_limited and not source_failures
     )
     return {
-        "schema_version": "1.1",
+        "schema_version": "1.2",
         "generated_at": datetime.now(timezone.utc).isoformat(),
         "status": "COMPLETED" if status and 200 <= status < 400 else "PARTIAL",
         "seed_url": seed_url,
@@ -557,6 +563,13 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "openapi_total": len(openapi_urls),
         "openapi_offset": openapi_offset,
         "endpoints": page_rows,
+        "wordlist_candidates": wordlist_page["candidates"],
+        "wordlist_candidate_count": len(wordlist_page["candidates"]),
+        "wordlist_total_words": wordlist_page["total_words"],
+        "wordlist_next_offset": wordlist_page["next_offset"],
+        "wordlist_complete": wordlist_page["complete"],
+        "wordlist_inventory_truncated": not wordlist_page["complete"],
+        "wordlist_digest": wordlist_page["wordlist_digest"],
         "endpoint_total_in_page": len(rows),
         "endpoint_offset": endpoint_offset,
         "endpoint_inventory_truncated": endpoint_inventory_truncated,
@@ -564,6 +577,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "openapi_inventory_truncated": openapi_offset + 1 < len(openapi_urls),
         "inventory_truncated": not surface_complete,
         "surface_complete": surface_complete,
+        "full_inventory_complete": surface_complete and wordlist_page["complete"],
         "surface_cycle_complete": surface_cycle_complete,
         "unresolved_source_failures": len(source_failures),
         "document_content_truncated": document_truncated,
@@ -573,7 +587,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         "inventory_digest": inventory_digest,
         "next_surface_cursor": next_cursor,
         "external_references": list(external_references.values()),
-        "code_signals": code_signals[:100],
+        "code_signals": code_signals,
         "code_signal_count": len(code_signals),
         "endpoint_requests_made": 0,
         "response_bodies_retained": False,

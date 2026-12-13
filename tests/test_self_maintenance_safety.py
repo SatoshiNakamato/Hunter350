@@ -97,9 +97,10 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                 snapshot = self_maintenance._snapshot_changed_files(["tests/test_candidate.py"])
                 self_maintenance._assert_snapshot_unchanged(snapshot)
 
-    def test_gemini_maintenance_key_is_sent_in_header_not_url_and_redirects_are_blocked(self):
+    def test_lebrel_provider_key_is_header_only_and_redirects_are_blocked(self):
         from email.message import Message
         import json
+        from hunter350 import ai_analysis
 
         class Response:
             status = 200
@@ -110,21 +111,24 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                 return False
             def read(self, _size=-1):
                 return json.dumps({
-                    "candidates": [{
-                        "content": {"parts": [{"text": json.dumps({"summary": "ok", "changes": []})}]}
-                    }]
+                    "choices": [{"message": {"content": "provider response"}}],
+                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
                 }).encode()
 
         opener = Mock()
         opener.open.return_value = Response()
-        with patch("hunter350.self_maintenance.safe_https_opener", return_value=opener) as safe_opener:
-            result = self_maintenance._ask_gemini("private-api-key", "safe context")
+        with patch("hunter350.ai_analysis._reserve_lebrel_text_request"), \
+             patch("hunter350.ai_analysis.safe_https_opener", return_value=opener) as safe_opener:
+            content, usage = ai_analysis._call_lebrel(
+                [{"role": "user", "content": "safe context"}],
+                "private-api-key", "test-model",
+            )
         request = opener.open.call_args.args[0]
         self.assertNotIn("private-api-key", request.full_url)
-        self.assertEqual(request.get_header("X-goog-api-key"), "private-api-key")
+        self.assertEqual(request.get_header("Authorization"), "Bearer private-api-key")
         self.assertEqual(type(safe_opener.call_args.args[1]).__name__, "_NoRedirect")
-        self.assertEqual(result["changes"], [])
-
+        self.assertEqual(content, "provider response")
+        self.assertEqual(usage["total_tokens"], 2)
 
 if __name__ == "__main__":
     unittest.main()

@@ -2,6 +2,11 @@
 from __future__ import annotations
 
 import os
+import hashlib
+import re
+import copy
+import time
+from datetime import datetime, timezone
 
 from .hackerone import discover_programs
 from .research_memory import ResearchMemory
@@ -11,6 +16,7 @@ from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
+from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint, nuclei_scope_fingerprint, owned_interactsh_url
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
@@ -22,14 +28,57 @@ from .evidence_pipeline import process_live_evidence_results
 from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
 from .alerts import send_account_setup_request
+from .poc_intelligence import refresh_public_poc_intelligence, public_poc_patterns
 
 
-def _bounded_int(name: str, default: int, low: int, high: int) -> int:
+_PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
+_PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
+
+def _discover_program_inventory() -> list[dict]:
+    """Cache the public HackerOne program index briefly; refresh policy before expiry."""
+    global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
+    ttl = _positive_int("HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS", 60, 1)
+    now = time.monotonic()
+    if (_PROGRAM_DISCOVERY_CACHE is not None
+            and now - _PROGRAM_DISCOVERY_CACHE_AT < ttl):
+        return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
+    # Never fall back to stale policy/scope eligibility when the API is unavailable.
+    # A failed refresh raises and pauses target work rather than risking stale scope.
+    programs = discover_programs(page_size=100)
+    if not isinstance(programs, list):
+        raise RuntimeError("HackerOne program discovery returned an invalid inventory.")
+    _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
+    _PROGRAM_DISCOVERY_CACHE_AT = now
+    return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
+
+
+def _program_request_delay(program: dict) -> float:
+    """Derive target pacing from the program's published limit, not a hidden fixed cap."""
+    configured_rate = _positive_int("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
+    policy_text = " ".join(
+        value for value in (
+            program.get("policy_text") if isinstance(program.get("policy_text"), str) else "",
+            program.get("policy") if isinstance(program.get("policy"), str) else "",
+        ) if value
+    )
+    from .nuclei_runner import _policy_rate_limit
+    rate, interval = _policy_rate_limit(policy_text, configured_rate)
+    match = re.fullmatch(r"(\d+)(s|m)", str(interval).strip().lower())
+    interval_seconds = int(match.group(1)) * (60 if match.group(2) == "m" else 1) if match else 1
+    policy_delay = max(0.1, interval_seconds / max(1, int(rate)))
+    operator_delay = _bounded_float("HUNTER350_REQUEST_DELAY", 0.1, 0.1, 60.0)
+    return max(policy_delay, operator_delay)
+
+
+def _positive_int(name: str, default: int, low: int) -> int:
+    """Parse positive throughput settings; apply a ceiling only when explicitly supplied."""
     try:
         value = int(os.getenv(name, str(default)))
     except (TypeError, ValueError):
         value = default
-    return max(low, min(value, high))
+    value = max(low, value)
+    return value
 
 
 def _bounded_float(name: str, default: float, low: float, high: float) -> float:
@@ -79,19 +128,31 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
         scope_ref = str(observation.get("scope_reference") or "")
         manifest = observation.get("surface_manifest") or {}
         endpoints = []
-        for endpoint in manifest.get("endpoints", []):
+        for endpoint in list(manifest.get("endpoints", [])) + list(manifest.get("wordlist_candidates", [])):
             if not isinstance(endpoint, dict):
                 continue
             url = str(endpoint.get("url") or "")
+            if not url:
+                continue
             if memory.work_rate_limited(handle, phase, asset=url, scope_reference=scope_ref):
                 blocked_assets += 1
                 continue
+            # Wordlist entries are first-class validation queue items, but remain
+            # limited to non-mutating HEAD/OPTIONS checks until stronger endpoint
+            # semantics are discovered. Every URL is rechecked against live scope
+            # by _safe_endpoints immediately before each request.
+            if endpoint.get("source") == "hunter350_wordlist":
+                endpoint = {
+                    **endpoint, "query_parameter_names": [],
+                    "class_hints": [], "declared_methods": ["GET", "HEAD"],
+                    "wordlist_candidate": True,
+                }
             endpoints.append(endpoint)
         if endpoints:
             filtered["observations"].append({
                 **observation, "surface_manifest": {**manifest, "endpoints": endpoints},
             })
-        elif not manifest.get("endpoints"):
+        elif not manifest.get("endpoints") and not manifest.get("wordlist_candidates"):
             filtered["observations"].append(observation)
     if not filtered["observations"]:
         return {
@@ -106,6 +167,13 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
+    if blocked_assets:
+        # Do not acknowledge this surface page while any candidate is deferred
+        # by a target-specific backoff. The next cycle must revisit it.
+        outcome["cycle_complete"] = False
+        outcome["coverage_complete"] = False
+        outcome["deferred_endpoints"] = int(outcome.get("deferred_endpoints", 0) or 0) + blocked_assets
+        outcome["rate_limited_assets"] = blocked_assets
     if outcome.get("rate_limited") is True:
         rate_row = next((
             row for row in outcome.get("results", [])
@@ -139,6 +207,100 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_endpoints", 0) or 0),
             cycle_complete=outcome.get("coverage_complete") is True,
+        )
+    return outcome
+
+
+
+
+def _process_chain_component_evidence(results: list[dict], program: dict) -> dict:
+    """Use the same current-policy/current-scope report gate for chain components."""
+    handle = str(program.get("handle") or "")
+    return process_live_evidence_results(results, handle, program=program)
+
+
+def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
+                          scan_result: dict, *, max_targets: int = 5) -> dict:
+    """Resume target pages and rescan when templates change or the refresh interval expires."""
+    handle = str(program.get("handle") or "")
+    targets = []
+    seen = set()
+    for observation in scan_result.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        scope_ref = str(observation.get("scope_reference") or "")
+        manifest = observation.get("surface_manifest") or {}
+        for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict) or endpoint.get("source") == "hunter350_wordlist":
+                continue
+            url = str(endpoint.get("url") or "")
+            key = (url, scope_ref)
+            if url and scope_ref and key not in seen:
+                seen.add(key)
+                targets.append({"url": url, "scope_reference": scope_ref})
+    targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
+    target_digest = hashlib.sha256("\n".join(
+        item["scope_reference"] + "|" + item["url"] for item in targets
+    ).encode("utf-8")).hexdigest()
+    template_state = nuclei_template_fingerprint()
+    scope_state = nuclei_scope_fingerprint(program)
+    interactsh = owned_interactsh_url()
+    interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
+    oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
+    scan_digest = hashlib.sha256(
+        (target_digest + "|" + str(template_state.get("digest") or "")
+         + "|" + str(scope_state.get("digest") or "") + "|" + oast_fingerprint).encode("utf-8")
+    ).hexdigest()
+    cursor = memory.work_cursor_for(handle, "nuclei_validation")
+    cursor_matches = cursor.get("inventory_digest") == scan_digest
+    cursor_complete = cursor.get("cycle_complete") is True
+    updated_at = str(cursor.get("updated_at") or "")
+    try:
+        completed_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+        if completed_at.tzinfo is None:
+            completed_at = completed_at.replace(tzinfo=timezone.utc)
+        age_seconds = max(0.0, (datetime.now(timezone.utc) - completed_at).total_seconds())
+    except (TypeError, ValueError):
+        age_seconds = float("inf")
+    try:
+        rescan_interval = max(60, int(os.getenv(
+            "HUNTER350_NUCLEI_RESCAN_INTERVAL_SECONDS", "86400"
+        )))
+    except (TypeError, ValueError):
+        rescan_interval = 86400
+    if cursor_matches and cursor_complete and age_seconds < rescan_interval:
+        return {
+            "status": "INVENTORY_ALREADY_SCANNED", "results": [], "checks_run": 0,
+            "candidate_endpoints": len(targets), "processed_endpoints": 0,
+            "next_offset": 0, "inventory_digest": target_digest,
+            "cycle_complete": True, "coverage_complete": True,
+            "rescan_due_in_seconds": int(rescan_interval - age_seconds),
+            "template_fingerprint_status": template_state.get("status"),
+        }
+    start_offset = (
+        int(cursor.get("next_offset", 0) or 0) if cursor_matches and not cursor_complete else 0
+    )
+    outcome = run_nuclei_batch(
+        program, targets, start_offset=start_offset,
+        cursor_digest=target_digest, max_targets=max_targets,
+    )
+    if outcome.get("status") not in {
+        "NUCLEI_BINARY_UNAVAILABLE", "NUCLEI_TEMPLATE_DIRECTORY_MISSING",
+        "DISABLED_BY_CONFIGURATION", "BLOCKED_POLICY",
+    }:
+        memory.set_work_cursor(
+            handle, "nuclei_validation", scan_digest,
+            int(outcome.get("next_offset", 0) or 0),
+            int(outcome.get("candidate_endpoints", 0) or 0),
+            cycle_complete=outcome.get("coverage_complete") is True,
+            cursor_state={
+                "target_inventory_digest": target_digest,
+                "template_digest": str(template_state.get("digest") or ""),
+                "scope_digest": str(scope_state.get("digest") or ""),
+                "template_fingerprint_status": str(template_state.get("status") or ""),
+                "oast_configuration_digest": oast_fingerprint,
+                "status": str(outcome.get("status") or "")[:80],
+            },
         )
     return outcome
 
@@ -268,7 +430,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         )
         return {"status": "SKIPPED_POLICY", "target_requests": 0}
 
-    delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
+    delay = _program_request_delay(selected)
     try:
         previous_checkpoint = memory.checkpoint_for(handle)
         previous_phase = str(previous_checkpoint.get("phase") or "")
@@ -290,7 +452,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             scan_result = scan_program(
                 selected,
-                max_assets=_bounded_int("HUNTER350_MAX_ASSETS", 20, 1, 100),
+                max_assets=_positive_int("HUNTER350_MAX_ASSETS", 100, 1),
                 delay=delay,
                 asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
                 asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
@@ -340,7 +502,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             try:
                 browser_result = _run_resumable_browser_recon(
                     memory, selected, scan_result,
-                    max_pages=_bounded_int("HUNTER350_BROWSER_MAX_PAGES", 2, 1, 2),
+                    max_pages=_positive_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
                 )
             except Exception as exc:
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
@@ -378,6 +540,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if isinstance(node, dict)
         ]
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
+        research_inventory["public_poc_patterns"] = public_poc_patterns(limit=30)
         ai_phase_key = (
             str(coverage.get("scope_digest") or "unknown")[:20]
             + "_" + str(int(coverage.get("page_start", 0) or 0))
@@ -477,7 +640,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         elif followup_inventory.get("observations"):
             followup_validation = _run_resumable_live_checks(
                 memory, selected, followup_inventory, phase="followup_validation",
-                max_checks=_bounded_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 30, 1, 100),
+                max_checks=_positive_int("HUNTER350_MAX_FOLLOWUP_CHECKS", 100, 1),
                 delay=delay,
             )
         if memory.work_rate_limited(handle, "live_validation"):
@@ -487,9 +650,28 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             live_validation = _run_resumable_live_checks(
                 memory, selected, scan_result, phase="live_validation",
-                max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
+                max_checks=_positive_int("HUNTER350_MAX_LIVE_CHECKS", 100, 1),
                 delay=delay,
             )
+        try:
+            nuclei_validation = _run_resumable_nuclei(
+                memory, selected, scan_result,
+                max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
+            )
+        except Exception as exc:
+            nuclei_validation = {
+                "status": "NUCLEI_RUNTIME_ERROR", "error_type": type(exc).__name__,
+                "results": [], "checks_run": 0, "candidate_endpoints": 0,
+                "processed_endpoints": 0, "cycle_complete": False,
+                "coverage_complete": False,
+            }
+        print(
+            f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
+            f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
+            f"{nuclei_validation.get('candidate_endpoints', 0)}; "
+            f"matches={nuclei_validation.get('template_matches', 0)}.",
+            flush=True,
+        )
         if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],
@@ -499,7 +681,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory, selected, scan_result,
                 list(followup_validation.get("results", []))
                 + list(live_validation.get("results", [])),
-                max_checks=_bounded_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 2, 1, 4),
+                max_checks=_positive_int("HUNTER350_MAX_SSRF_CHAIN_CHECKS", 10, 1),
                 delay=delay,
             )
         retained_lead_count = 0
@@ -514,6 +696,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     "url": str(package.get("target") or ""),
                     "check": "ISOLATED_BROWSER_XSS_CANARY",
                     "proof_adapter": "isolated_browser_dom_canary.v1",
+                    "proof_origin": str(package.get("proof_origin") or ""),
                     "scope_reference": str(package.get("scope_reference") or ""),
                     "proof_status": str(canary.get("proof_status") or "NOT_PROVEN"),
                     "evidence_package": package,
@@ -521,6 +704,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         combined_live_results = (
             list(followup_validation.get("results", []))
             + list(live_validation.get("results", []))
+            + list(nuclei_validation.get("results", []))
             + list(ssrf_chain_validation.get("results", []))
             + browser_evidence_rows
         )
@@ -580,7 +764,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         adaptive_tasks = select_feedback_tasks(
             feedback_tasks, known_endpoints=known_endpoints,
             already_queued=existing_task_keys,
-            limit=_bounded_int("HUNTER350_MAX_ADAPTIVE_TASKS", 40, 1, 100),
+            limit=_positive_int("HUNTER350_MAX_ADAPTIVE_TASKS", 100, 1),
         )
         for task in list(feedback_tasks) + list(adaptive_tasks):
             if not isinstance(task, dict):
@@ -728,7 +912,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                      "observations": adaptive_observations},
                     phase="adaptive_validation",
                     max_checks=min(
-                        _bounded_int("HUNTER350_MAX_ADAPTIVE_CHECKS", 20, 1, 40),
+                        _positive_int("HUNTER350_MAX_ADAPTIVE_CHECKS", 100, 1),
                         max(1, len(adaptive_urls)),
                     ),
                     delay=delay,
@@ -738,7 +922,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # its current endpoint page has completed. This keeps route pages resumable.
         all_live_phase_pages_traversed = all(
             (
-                result.get("cycle_complete") is True
+                (
+                    result.get("cycle_complete") is True
+                    and result.get("rate_limited") is not True
+                    and result.get("response_incomplete") is not True
+                    and result.get("request_budget_exhausted") is not True
+                )
                 or (
                     result.get("coverage_complete") is True
                     and int(result.get("candidate_endpoints", 0) or 0) == 0
@@ -756,13 +945,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 continue
             next_cursor = observation.get("surface_cursor_next") or {}
             start_cursor = observation.get("surface_cursor_start") or {}
-            # Surface discovery has its own independent continuation queue.
-            # Never roll it back merely because a later live-validator page is
-            # still pending; doing so would replay the same scripts forever.
-            memory.set_surface_cursor(
-                handle, asset_key, digest, next_cursor,
-                complete=observation.get("surface_complete") is True,
-            )
+            # A surface page is acknowledged only after its complete candidate
+            # inventory has traversed the active validation queue. This prevents
+            # advancing past untested wordlist candidates when the validator's
+            # per-cycle request budget requires several worker cycles.
+            if all_live_phase_pages_traversed:
+                # Preserve the terminal wordlist offset as a completed
+                # checkpoint; resetting it here would restart the 119k scan
+                # from entry zero on every later worker cycle.
+                memory.set_surface_cursor(
+                    handle, asset_key, digest, next_cursor, complete=False,
+                )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
@@ -775,7 +968,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             approved_fixture_validation = _run_resumable_fixture_validators(
                 memory, selected,
                 list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks),
-                limit=_bounded_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 32, 1, 32),
+                limit=_positive_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 100, 1),
             )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
         fixture_status_counts = {}
@@ -818,7 +1011,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
         try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle)
+            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
         except Exception as evidence_exc:
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
@@ -939,7 +1132,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
     chain_queue = build_chain_validation_queue(
         program_chain_candidates,
-        max_plans=_bounded_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1, 250),
+        max_plans=_positive_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 500, 1),
         start_offset=int(hypothesis_cursor.get("next_offset", 0) or 0),
         cursor_digest=str(hypothesis_cursor.get("inventory_digest") or ""),
         cursor_state=hypothesis_cursor.get("cursor_state"),
@@ -989,7 +1182,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delay=delay,
             component_inventory=component_inventory,
             start_offset=component_start_offset,
-            max_components=_bounded_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 40, 1, 1000),
+            max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 250, 1),
             rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
                 handle, "chain_components", asset=url, scope_reference=scope_ref
             ),
@@ -1055,7 +1248,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     else:
         chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
             selected, chain_plans, persisted_component_proofs,
-            limit=_bounded_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 4, 1, 8),
+            limit=_positive_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 25, 1),
             start_offset=int(edge_cursor.get("next_offset", 0) or 0),
             cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
         )
@@ -1127,7 +1320,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     try:
         chain_evidence_report = (
-            process_live_evidence_results(chain_component_results, handle)
+            _process_chain_component_evidence(chain_component_results, selected)
             if chain_component_results else
             {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
         )
@@ -1187,6 +1380,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     surface_inventory_complete = all(
         isinstance(observation.get("surface_manifest"), dict)
         and (observation.get("surface_manifest") or {}).get("surface_complete") is True
+        and (observation.get("surface_manifest") or {}).get("wordlist_complete") is True
         and not bool((observation.get("surface_manifest") or {}).get("inventory_truncated"))
         for observation in scan_result.get("observations", [])
         if isinstance(observation, dict)
@@ -1434,7 +1628,7 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
 
 
 def run_autonomous_hunt() -> int:
-    """Process several due programs in discovery order; no per-target plans are required."""
+    """Process every due program in discovery order; no per-target plans are required."""
     memory = ResearchMemory()
     storage = memory.storage_status()
     print(
@@ -1444,13 +1638,22 @@ def run_autonomous_hunt() -> int:
     if not storage["ready"]:
         print("Research paused: persistent storage is unavailable or /data is not mounted. No program discovered or target contacted.")
         return 0
+    try:
+        learning = refresh_public_poc_intelligence()
+        print("Public PoC intelligence: " + str(learning.get("status")) +
+              "; checked=" + str(learning.get("sources_checked", 0)) +
+              "; indexed_records=" + str(learning.get("records", 0)) +
+              "; public references guide hypotheses only, never proof.", flush=True)
+    except Exception as exc:
+        print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
+              "; existing research continues without external learning context.", flush=True)
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
         memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"target_requests": 0})
         print("Autonomous research paused: HUNTER350_AUTOMATION_APPROVED is not true.")
         return 0
 
     # Enumerate every page visible to this API account; do not truncate inventory.
-    programs = discover_programs(page_size=100)
+    programs = _discover_program_inventory()
     if not programs:
         memory.record_run("NO_OPEN_SUBMISSION_PROGRAMS", {"discovered_programs": len(programs), "target_requests": 0})
         print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
@@ -1503,16 +1706,16 @@ def run_autonomous_hunt() -> int:
     if pending_ai:
         print(f"Deferred AI work retained: {len(pending_ai)} program task(s); retrying as providers become available.")
 
-    # A single worker cycle advances through the ordered queue instead of sleeping
-    # an hour after each program. A strict cap protects worker memory, API quotas,
-    # and target request budgets; the next cycle resumes at the next due program.
-    batch_size = _bounded_int("HUNTER350_MAX_PROGRAMS_PER_CYCLE", 5, 1, 10)
+    # Process every currently due program in this cycle. Per-program asset,
+    # endpoint, browser, Nuclei and chain cursors remain resumable; no program-count
+    # ceiling silently defers the rest of the eligible queue.
+    batch_size = len(due)
     first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
-    # If the first program is mid-pagination, finish its entire current in-scope
-    # inventory before selecting another program.
+    # Finish the current program's in-progress structured-scope page before moving
+    # to other programs, then process the rest of the due queue.
     selected_batch = due[:1] if (
         first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
-    ) else due[:batch_size]
+    ) else due
     outcomes = []
     for selected in selected_batch:
         # Persist before processing: even a policy skip or interrupted attempt advances
@@ -1532,7 +1735,7 @@ def run_autonomous_hunt() -> int:
         "policy_blocked_by_status": policy_blocked,
         "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
-        "batch_limit": batch_size, "outcomes": [row["status"] for row in outcomes],
+        "program_batch_limit": None, "outcomes": [row["status"] for row in outcomes],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,

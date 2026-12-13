@@ -220,9 +220,10 @@ def _safe_json_response(response_body: bytes) -> dict:
 class ExplicitRestJsonAdapter:
     """POST to a researcher-configured, current in-scope JSON signup endpoint.
 
-    Field names and values are supplied by deployment configuration. The adapter
-    generates passwords locally, but does not solve or bypass verification.
-    Returned bearer tokens remain in memory only and are never logged or persisted.
+    Field names and identities are supplied by deployment configuration. Passwords
+    may be generated locally with $GENERATE:PASSWORD. The adapter never solves or
+    bypasses verification. Returned bearer tokens remain in memory only until the
+    encrypted account vault stores them; they are never logged.
     """
     name = "explicit_rest_json"
 
@@ -273,8 +274,16 @@ class ExplicitRestJsonAdapter:
             own_key = next(k for k in field_map if str(k).lower() == identity)
             sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
             own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
+            own_prefix = f"H350_REG_{handle}_{account_label}_"
+            sibling_prefix = f"H350_REG_{handle}_{sibling_label}_"
+            if (identity in {"username", "user_name"}
+                    and own_source == "$GENERATE:USERNAME"
+                    and sibling_source == "$GENERATE:USERNAME"):
+                distinct_identity = True
             if (isinstance(own_source, str) and own_source.startswith("$ENV:")
-                    and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")):
+                    and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")
+                    and own_source[5:].startswith(own_prefix)
+                    and sibling_source[5:].startswith(sibling_prefix)):
                 own_value = os.getenv(own_source[5:], "")
                 sibling_value = os.getenv(sibling_source[5:], "")
                 if own_value and sibling_value and own_value != sibling_value:
@@ -282,19 +291,29 @@ class ExplicitRestJsonAdapter:
         if not distinct_identity:
             raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
         payload = {}
+        generated_password = secrets.token_urlsafe(32)
+        generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
+            if source == "$GENERATE:PASSWORD" and field_name.lower() in {"password", "password_confirmation"}:
+                payload[field_name] = generated_password
+                continue
+            if source == "$GENERATE:USERNAME" and field_name.lower() in {"username", "user_name"}:
+                payload[field_name] = generated_username
+                continue
             if isinstance(source, str) and source.startswith("$ENV:"):
                 env_name = source[5:]
-                if not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name):
-                    raise RegistrationBlocked("Registration values must reference approved environment variable names.")
+                expected_prefix = f"H350_REG_{handle}_{account_label}_"
+                if (not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name)
+                        or not env_name.startswith(expected_prefix)):
+                    raise RegistrationBlocked("Registration values must reference secrets for this exact program and account.")
                 value = os.getenv(env_name, "")
                 if not value:
                     raise RegistrationBlocked(f"Required registration input is missing: {env_name}")
                 payload[field_name] = value
             else:
-                raise RegistrationBlocked("Field map values must reference configured $ENV:VARIABLE secrets.")
+                raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
@@ -389,6 +408,32 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
     }
 
 
+def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
+    from .account_access import signup_permission_status
+    from .hackerone import fetch_structured_scopes
+    from .policy import asset_automation_policy_status
+    from .scope import scope_asset_from_api, url_is_in_scope
+    assets = []
+    for raw in fetch_structured_scopes(program_handle):
+        asset = scope_asset_from_api(raw, program_handle)
+        if not asset or not asset.eligible_for_submission:
+            continue
+        if asset_automation_policy_status(str(asset.instruction or ""), policy) != "AUTOMATION_ALLOWED":
+            continue
+        if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+            continue
+        if url_is_in_scope(endpoint, asset):
+            assets.append(asset)
+    return assets
+
+
+def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
+    try:
+        return bool(_eligible_registration_assets(program_handle, policy, endpoint))
+    except Exception:
+        return False
+
+
 def provision_configured_program_accounts(program: dict) -> dict:
     """Create explicitly authorized REST accounts once and store tokens encrypted.
 
@@ -416,9 +461,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
     from .account_vault import AccountVault, AccountVaultError
     from .account_access import signup_permission_status
-    from .hackerone import fetch_structured_scopes
-    from .policy import automation_policy_status, asset_automation_policy_status
-    from .scope import scope_asset_from_api, url_is_in_scope
+    from .policy import automation_policy_status
 
     policy = str(program.get("policy") or "")
     if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
@@ -435,21 +478,9 @@ def provision_configured_program_accounts(program: dict) -> dict:
     except AccountVaultError:
         return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
     try:
-        raw_scopes = fetch_structured_scopes(handle)
+        eligible_assets = _eligible_registration_assets(handle, policy, endpoint)
     except Exception as exc:
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
-    eligible_assets = []
-    for raw in raw_scopes:
-        asset = scope_asset_from_api(raw, handle)
-        if not asset or not asset.eligible_for_submission or not asset.eligible_for_bounty:
-            continue
-        if asset_automation_policy_status(str(asset.instruction or ""), policy) != "AUTOMATION_ALLOWED":
-            continue
-        if not url_is_in_scope(endpoint, asset):
-            continue
-        if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
-            continue
-        eligible_assets.append(asset)
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
 
@@ -475,8 +506,9 @@ def provision_configured_program_accounts(program: dict) -> dict:
                 policy_status="AUTOMATION_ALLOWED",
                 signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
                 multiple_accounts_allowed=True, consent=True,
-                scope_check=lambda candidate: candidate == endpoint and any(
-                    url_is_in_scope(candidate, asset) for asset in eligible_assets
+                scope_check=lambda candidate: (
+                    candidate == endpoint
+                    and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
                 ),
                 idempotency_key=idempotency_key,
             )

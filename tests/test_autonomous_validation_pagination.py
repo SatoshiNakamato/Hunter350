@@ -54,6 +54,32 @@ class LiveValidationPaginationTests(unittest.TestCase):
             patch("hunter350.autonomous_validation.time.sleep"),
         )
 
+    def test_current_assets_includes_submission_eligible_non_bounty_vdp_assets(self):
+        from hunter350.autonomous_validation import _current_assets
+        raw = {
+            "id": "vdp-scope",
+            "attributes": {
+                "asset_type": "DOMAIN",
+                "asset_identifier": "vdp.example.com",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "max_severity": "high",
+                "reference": "vdp-scope-ref",
+            },
+        }
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
+             patch("hunter350.autonomous_validation.asset_automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"):
+            assets = _current_assets({
+                "handle": "sample-program",
+                "policy": "automated testing is permitted",
+                "research_eligible": True,
+            })
+        self.assertEqual(len(assets), 1)
+        self.assertEqual(assets[0].scope_reference, "vdp-scope-ref")
+        self.assertFalse(assets[0].eligible_for_bounty)
+
     def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
         patches = self._patches()
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
@@ -71,6 +97,125 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertTrue(second["coverage_complete"])
         self.assertEqual(second["processed_endpoints"], 1)
         self.assertEqual(second["candidate_endpoints"], 3)
+
+    def test_host_header_origin_reflection_is_detected_without_following_redirects(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/auth/reset",
+                "query_parameter_names": [], "class_hints": ["authentication"],
+            }]},
+        }]}
+        responses = [
+            {"status": 200, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 302, "headers": {
+                "Location": "https://hunter350.invalid/reset"
+            }, "body": "", "has_set_cookie": False},
+        ]
+        patches = list(self._patches())
+        patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        row = next(item for item in result["results"]
+                   if item.get("check") == "HOST_HEADER_ORIGIN_CANARY")
+        self.assertEqual(row["status"], "ORIGIN_INPUT_REFLECTED_SIGNAL_ONLY")
+        self.assertFalse(row["redirects_followed"])
+        self.assertFalse(row["password_reset_triggered"])
+        self.assertEqual(row["proof_status"], "NOT_PROVEN")
+
+    def test_private_route_cache_suffix_is_a_non_mutating_signal(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/account/profile",
+                "query_parameter_names": [], "class_hints": ["authorization"],
+            }]},
+        }]}
+        responses = [
+            {"status": 200, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 200, "headers": {}, "body": "", "has_set_cookie": False},
+            {"status": 200, "headers": {
+                "Cache-Control": "public, max-age=60", "Age": "2",
+                "X-Cache": "HIT",
+            }, "body": "", "has_set_cookie": False},
+        ]
+        patches = list(self._patches())
+        patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        row = next(item for item in result["results"]
+                   if item.get("check") == "CACHE_DECEPTION_SUFFIX_CANARY")
+        self.assertTrue(row["cacheable_suffix_observed"])
+        self.assertFalse(row["response_body_collected"])
+        self.assertFalse(row["shared_cache_modified"])
+        self.assertEqual(row["proof_status"], "NOT_PROVEN")
+
+    def test_wordlist_candidate_is_actively_checked_as_non_mutating_endpoint(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/admin",
+                "query_parameter_names": [], "class_hints": [],
+                "declared_methods": ["GET", "HEAD"],
+                "wordlist_candidate": True,
+                "source": "hunter350_wordlist",
+            }]},
+        }]}
+        patches = list(self._patches())
+        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5]:
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        self.assertTrue(any(
+            row.get("check") == "PASSIVE_HTTP_SECURITY_POSTURE"
+            for row in result["results"]
+        ))
+        methods = [call.kwargs.get("method", "GET") for call in request.call_args_list]
+        self.assertIn("HEAD", methods)
+        self.assertIn("GET", methods)
+        self.assertTrue(any(row.get("check") == "WORDLIST_PATH_GET_CANARY" for row in result["results"]))
+        self.assertFalse(any(method in {"POST", "PUT", "PATCH", "DELETE"} for method in methods))
+
+    def test_active_validator_rechecks_and_allows_in_scope_non_bounty_vdp_asset(self):
+        raw = {
+            "id": "vdp-scope",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "vdp.example.com",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "instruction": "", "max_severity": "high", "reference": "vdp-scope-ref",
+            },
+        }
+        scan = {"observations": [{
+            "url": "https://vdp.example.com/",
+            "scope_reference": "vdp-scope-ref",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://vdp.example.com/admin",
+                "query_parameter_names": [], "class_hints": [],
+                "declared_methods": ["GET", "HEAD"],
+                "wordlist_candidate": True, "source": "hunter350_wordlist",
+            }]},
+        }]}
+        response = {"status": 200, "headers": {}, "body": "", "body_bytes": 0,
+                    "body_truncated": False, "has_set_cookie": False}
+        with patch("hunter350.autonomous_validation.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
+             patch("hunter350.autonomous_validation.asset_automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.autonomous_validation._request", return_value=response) as request, \
+             patch("hunter350.autonomous_validation.time.sleep"):
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
+        self.assertTrue(any(row.get("check") == "WORDLIST_PATH_GET_CANARY"
+                            for row in result["results"]))
+        self.assertTrue(any(call.kwargs.get("method") == "GET"
+                            for call in request.call_args_list))
 
     def test_changed_inventory_resets_stale_cursor(self):
         patches = self._patches()

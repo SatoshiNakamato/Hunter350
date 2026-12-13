@@ -21,15 +21,15 @@ class ClassSpec:
 
 
 # Coverage describes what the worker can actually validate today, not every bug it
-# can imagine. "fixture" means a researcher-owned isolated app/account is required.
+# can imagine. Owned live proofs require researcher-owned accounts and synthetic resources.
 CLASS_SPECS: dict[str, ClassSpec] = {
-    "authorization": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+    "authorization": ClassSpec("owned_synthetic_authorization", "owned_live_proof",
         ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
         ("third_party_data_accessed",)),
     "authentication": ClassSpec("owned_synthetic_authorization", "owned_fixture",
         ("researcher_owned_accounts", "authenticated_control_passed", "session_boundary_failure_reproduced"),
         ("session_tokens_collected",)),
-    "api_exposure": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+    "api_exposure": ClassSpec("owned_synthetic_authorization", "owned_live_proof",
         ("anonymous_marker_observed", "owner_marker_observed", "synthetic_resource", "no_auth_header_sent"),
         ("third_party_data_accessed",)),
     "ssrf": ClassSpec("owned_callback_ssrf", "owned_callback",
@@ -86,7 +86,7 @@ CLASS_SPECS: dict[str, ClassSpec] = {
     "websocket": ClassSpec("approved_class_fixture", "approved_fixture",
         ("researcher_owned_accounts", "message_authorization_boundary_failure"),
         ("third_party_message_sent",)),
-    "idor": ClassSpec("owned_synthetic_authorization", "owned_fixture",
+    "idor": ClassSpec("owned_synthetic_authorization", "owned_live_proof",
         ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
         ("third_party_data_accessed",)),
     "privilege_escalation": ClassSpec("approved_class_fixture", "approved_fixture",
@@ -128,7 +128,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
             available = False
         ready = enabled and available
         return ready, "LIVE_PROOF_ADAPTER_READY" if ready else "BROWSER_DISABLED_OR_PLAYWRIGHT_MISSING"
-    if mode == "owned_fixture":
+    if mode in {"owned_fixture", "owned_live_proof"}:
         if not program_handle:
             return False, "PROGRAM_HANDLE_REQUIRED_FOR_CREDENTIAL_READINESS"
         try:
@@ -141,10 +141,13 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
                     readiness.get("program_scoped_two_account_ready") is True
                     or readiness.get("program_scoped_one_account_ready") is True
                 )
-            return configured, (
+            status = (
+                "LIVE_TARGET_RESEARCHER_OWNED_ACCOUNT_AND_SYNTHETIC_RESOURCE_READY"
+                if mode == "owned_live_proof" and configured else
                 "PROGRAM_SCOPED_ENCRYPTED_OR_RUNTIME_CREDENTIALS_AND_RESOURCE_READY"
                 if configured else "PROGRAM_SCOPED_CREDENTIALS_OR_SYNTHETIC_RESOURCE_MISSING"
             )
+            return configured, status
         except Exception:
             return False, "PROGRAM_SCOPED_ACCOUNT_READINESS_ERROR"
     if mode == "owned_callback":
@@ -189,6 +192,7 @@ def coverage_catalog(program_handle: str = "") -> dict[str, dict[str, Any]]:
             "status": (
                 "AUTOMATED_SIGNAL_ONLY" if spec.mode == "signal_only"
                 else "AUTOMATED_BOUNDED_PROOF" if spec.mode == "bounded_live_proof"
+                else "AUTOMATED_OWNED_ACCOUNT_PROOF" if spec.mode == "owned_live_proof"
                 else "AUTOMATED_BOUNDED_CHECK" if spec.mode == "bounded_live_signal"
                 else "AUTOMATED_APPROVED_FIXTURE" if spec.mode == "approved_fixture" and spec.adapter
                 else "AUTOMATED_OWNED_FIXTURE" if spec.adapter

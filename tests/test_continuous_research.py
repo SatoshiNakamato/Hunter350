@@ -9,6 +9,78 @@ from hunter350.research_intelligence import _class_ucb_score, prioritize_tasks
 
 
 class ContinuousResearchTests(unittest.TestCase):
+    def test_throughput_settings_without_explicit_ceiling_accept_large_pages(self):
+        import os
+        from hunter350.autonomous import _positive_int
+        from unittest.mock import patch
+        with patch.dict(os.environ, {"HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE": "2500"}):
+            self.assertEqual(_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1), 2500)
+        with patch.dict(os.environ, {"HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE": "750"}):
+            self.assertEqual(_positive_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1), 750)
+
+    def test_active_request_delay_uses_program_rate_policy_without_hidden_one_rps_cap(self):
+        import os
+        from unittest.mock import patch
+        from hunter350.autonomous import _program_request_delay
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_RATE_LIMIT": "10",
+            "HUNTER350_REQUEST_DELAY": "0.1",
+        }):
+            self.assertAlmostEqual(
+                _program_request_delay({"policy_text": "no more than 2 requests per second"}),
+                0.5,
+            )
+            self.assertAlmostEqual(_program_request_delay({}), 0.1)
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_RATE_LIMIT": "10",
+            "HUNTER350_REQUEST_DELAY": "2",
+        }):
+            self.assertAlmostEqual(_program_request_delay({}), 2.0)
+
+    def test_program_discovery_cache_avoids_one_second_hackerone_polling_and_expires(self):
+        import os
+        import hunter350.autonomous as autonomous
+        from unittest.mock import patch
+        autonomous._PROGRAM_DISCOVERY_CACHE = None
+        autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+        try:
+            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "60"}), \
+                 patch.object(autonomous, "discover_programs", return_value=[
+                     {"handle": "sample-program", "policy": "automated testing allowed"}
+                 ]) as discover, \
+                 patch.object(autonomous.time, "monotonic", side_effect=[100.0, 120.0, 161.0]):
+                first = autonomous._discover_program_inventory()
+                first[0]["handle"] = "mutated-copy"
+                second = autonomous._discover_program_inventory()
+                self.assertEqual(second[0]["handle"], "sample-program")
+                self.assertEqual(discover.call_count, 1)
+                third = autonomous._discover_program_inventory()
+                self.assertEqual(third[0]["handle"], "sample-program")
+                self.assertEqual(discover.call_count, 2)
+        finally:
+            autonomous._PROGRAM_DISCOVERY_CACHE = None
+            autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
+    def test_program_discovery_cache_never_uses_stale_policy_after_refresh_failure(self):
+        import os
+        import hunter350.autonomous as autonomous
+        from unittest.mock import patch
+        autonomous._PROGRAM_DISCOVERY_CACHE = None
+        autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+        try:
+            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "1"}), \
+                 patch.object(autonomous, "discover_programs", side_effect=[
+                     [{"handle": "sample-program", "policy": "automated testing allowed"}],
+                     RuntimeError("API unavailable"),
+                 ]), \
+                 patch.object(autonomous.time, "monotonic", side_effect=[10.0, 12.0]):
+                self.assertEqual(len(autonomous._discover_program_inventory()), 1)
+                with self.assertRaisesRegex(RuntimeError, "API unavailable"):
+                    autonomous._discover_program_inventory()
+        finally:
+            autonomous._PROGRAM_DISCOVERY_CACHE = None
+            autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
     def test_recently_processed_program_remains_due(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
@@ -254,20 +326,105 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertTrue(ResearchMemory(path).work_cursor_for(
                 "sample-program", "live_validation", "digest-a")["cycle_complete"])
 
-    def test_surface_cursors_persist_only_offsets_and_reset_on_inventory_change(self):
+    def test_live_validation_queue_includes_wordlist_candidates(self):
+        from hunter350.autonomous import _run_resumable_live_checks
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {"handle": "sample-program", "policy": "automated scanning allowed",
+                       "research_eligible": True}
+            candidate = {
+                "url": "https://example.com/admin", "source": "hunter350_wordlist",
+                "word": "admin", "wordlist_index": 7, "scope_reference": "scope-a",
+                "status": "CANDIDATE_NOT_REQUESTED",
+            }
+            inventory = {"observations": [{
+                "url": "https://example.com/", "scope_reference": "scope-a",
+                "surface_manifest": {"endpoints": [], "wordlist_candidates": [candidate]},
+            }]}
+            expected = {"status": "COMPLETED", "results": [], "checks_run": 2,
+                        "coverage_complete": True, "cycle_complete": True,
+                        "candidate_endpoints": 1, "processed_endpoints": 1,
+                        "inventory_digest": "digest", "next_offset": 0}
+            with patch("hunter350.autonomous.run_autonomous_live_checks",
+                       return_value=expected) as runner:
+                outcome = _run_resumable_live_checks(
+                    memory, program, inventory, phase="live_validation",
+                    max_checks=40, delay=0,
+                )
+            passed = runner.call_args.args[1]
+            queued = passed["observations"][0]["surface_manifest"]["endpoints"]
+            self.assertEqual(len(queued), 1)
+            self.assertTrue(queued[0]["wordlist_candidate"])
+            self.assertEqual(queued[0]["declared_methods"], ["GET", "HEAD"])
+            self.assertEqual(outcome["cycle_complete"], True)
+
+    def test_rate_limited_wordlist_candidate_prevents_surface_page_acknowledgement(self):
+        from hunter350.autonomous import _run_resumable_live_checks
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            program = {"handle": "sample-program", "policy": "automated scanning allowed",
+                       "research_eligible": True}
+            candidate = {"url": "https://example.com/admin",
+                         "source": "hunter350_wordlist", "scope_reference": "scope-a"}
+            inventory = {"observations": [{
+                "url": "https://example.com/", "scope_reference": "scope-a",
+                "surface_manifest": {"endpoints": [], "wordlist_candidates": [candidate]},
+            }]}
+            with patch.object(
+                memory, "work_rate_limited",
+                side_effect=lambda *args, **kwargs: bool(kwargs.get("asset")),
+            ):
+                outcome = _run_resumable_live_checks(
+                    memory, program, inventory, phase="live_validation",
+                    max_checks=40, delay=0,
+                )
+            self.assertFalse(outcome["cycle_complete"])
+            self.assertFalse(outcome["coverage_complete"])
+            self.assertEqual(outcome["rate_limited_assets"], 1)
+
+    def test_surface_cursors_persist_wordlist_progress_and_reset_on_inventory_change(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
             memory = ResearchMemory(path)
             memory.set_surface_cursor(
                 "sample-program", "asset-key", "digest-a",
-                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 50},
+                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 50,
+                 "wordlist_offset": 12500, "wordlist_digest": "a" * 64},
             )
             restarted = ResearchMemory(path)
             cursor = restarted.surface_cursor_for("sample-program", "asset-key", "digest-a")
             self.assertEqual(cursor["cursor"]["script_offset"], 3)
             self.assertEqual(cursor["cursor"]["endpoint_offset"], 50)
+            self.assertEqual(cursor["cursor"]["wordlist_offset"], 12500)
+            self.assertEqual(cursor["cursor"]["wordlist_digest"], "a" * 64)
+            restarted.set_surface_cursor(
+                "sample-program", "asset-key", "digest-a",
+                {"script_offset": 4, "openapi_offset": 2, "endpoint_offset": 0,
+                 "wordlist_offset": 119600, "wordlist_digest": "a" * 64},
+                complete=True,
+            )
+            completed = ResearchMemory(path).surface_cursor_for(
+                "sample-program", "asset-key", "digest-a"
+            )
+            self.assertEqual(completed["cursor"]["wordlist_offset"], 0)
             self.assertEqual(restarted.surface_cursor_for(
                 "sample-program", "asset-key", "digest-b"), {})
+
+    def test_terminal_wordlist_offset_survives_completion_checkpoint(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "research.json")
+            memory = ResearchMemory(path)
+            memory.set_surface_cursor(
+                "sample-program", "asset-key", "inventory",
+                {"script_offset": 0, "openapi_offset": 0, "endpoint_offset": 0,
+                 "wordlist_offset": 119600, "wordlist_digest": "b" * 64},
+                complete=False,
+            )
+            cursor = ResearchMemory(path).surface_cursor_for(
+                "sample-program", "asset-key", "inventory"
+            )
+            self.assertEqual(cursor["cursor"]["wordlist_offset"], 119600)
+            self.assertEqual(cursor["cursor"]["wordlist_digest"], "b" * 64)
 
     def test_ai_hypotheses_survive_restart_for_later_chain_research(self):
         with tempfile.TemporaryDirectory() as directory:

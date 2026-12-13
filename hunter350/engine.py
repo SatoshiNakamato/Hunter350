@@ -4,12 +4,14 @@ import hashlib
 from dataclasses import replace
 import os
 import re
+import shutil
 import socket
 import ssl
 import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request
+from urllib.parse import urlsplit
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
@@ -17,13 +19,22 @@ from .hackerone import fetch_structured_scopes
 from .safe_http import safe_https_opener
 from .scope import observation_targets, scope_asset_from_api, url_is_in_scope
 from .wildcard_discovery import discover_wildcard_hosts
+from .upstream_tools import enrich_scoped_asset, run_passive_subfinder, run_passive_amass, UpstreamToolError
 from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
+from .research_resources import safe_payload_marker
 
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _positive_int_env(name: str, default: int) -> int:
+    try:
+        return max(1, int(os.getenv(name, str(default))))
+    except (TypeError, ValueError):
+        return max(1, int(default))
 
 
 def _automation_prohibited(policy: str, program_policy: str = "") -> bool:
@@ -46,7 +57,7 @@ def _cookie_observations(headers) -> list[str]:
 
 def probe_cors(url: str, timeout: int = 8) -> dict:
     """Send a single non-mutating OPTIONS preflight with a researcher-controlled origin."""
-    origin = "https://hunter350.invalid"
+    origin = safe_payload_marker("cors-origin-canary", "https://hunter350.invalid")
     request = Request(url, method="OPTIONS", headers={
         "User-Agent": "Hunter-350/1.1 (authorized-scope CORS posture check)",
         "Origin": origin,
@@ -164,7 +175,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             "observed_at": datetime.now(timezone.utc).isoformat()}
 
 
-def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
+def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
                  wildcard_cursors: dict | None = None,
@@ -200,7 +211,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             })
             skipped.append("Unsupported or malformed scope asset")
             continue
-        if not asset.eligible_for_submission or not asset.eligible_for_bounty:
+        if not asset.eligible_for_submission:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
         context_assets.append(asset)
@@ -262,6 +273,36 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                     seen_candidate_hosts.add(hostname)
                     candidate_hosts.append(hostname)
             known_hosts = candidate_hosts
+            # Passive upstream sources enrich the CT feed; every returned hostname
+            # is still checked against this exact wildcard asset before queuing.
+            if os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true":
+                if shutil.which("subfinder"):
+                    try:
+                        passive = run_passive_subfinder(asset)
+                        known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                    except UpstreamToolError as exc:
+                        unresolved_wildcards.append({
+                            "scope_reference": asset.scope_reference,
+                            "asset_identifier": asset.identifier,
+                            "reason": "SUBFINDER_" + str(exc)[:120],
+                            "source": "SUBFINDER", "active_requests_made": 0,
+                        })
+                if (os.getenv("HUNTER350_AMASS_ENABLED", "false").strip().lower() == "true"
+                        and shutil.which("amass")):
+                    try:
+                        passive = run_passive_amass(asset)
+                        known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                    except UpstreamToolError as exc:
+                        unresolved_wildcards.append({
+                            "scope_reference": asset.scope_reference,
+                            "asset_identifier": asset.identifier,
+                            "reason": "AMASS_" + str(exc)[:120],
+                            "source": "AMASS", "active_requests_made": 0,
+                        })
+            known_hosts = sorted({
+                host for host in known_hosts
+                if url_is_in_scope("https://" + host + "/", asset)
+            })
             wildcard_hosts_added[wildcard_key] = list(known_hosts)
             if discovery.get("page_complete") is not True:
                 unresolved_wildcards.append({
@@ -333,7 +374,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         requested_offset %= total_assets
     else:
         requested_offset = 0
-    page_size = max(1, min(int(max_assets), 100))
+    page_size = max(1, int(max_assets))
     page = assets[requested_offset:requested_offset + page_size]
     next_offset = requested_offset + len(page)
     cycle_complete = next_offset >= total_assets
@@ -377,7 +418,8 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
         result["surface_manifest"] = discover_surface(
-            url, asset, max_scripts=3, max_endpoints=50, delay=delay,
+            url, asset, max_scripts=_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 20),
+            max_endpoints=_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 250), delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
         )
         result["surface_cursor_key"] = asset_key
@@ -387,7 +429,33 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         )
         result["surface_cursor_digest"] = result["surface_manifest"].get("inventory_digest", "")
         result["surface_cursor_next"] = result["surface_manifest"].get("next_surface_cursor", {})
-        result["surface_complete"] = result["surface_manifest"].get("surface_complete") is True
+        result["surface_complete"] = (
+            result["surface_manifest"].get("surface_complete") is True
+            and result["surface_manifest"].get("wordlist_complete") is True
+        )
+        if (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
+                and any(shutil.which(name) for name in ("katana", "httpx", "tlsx"))):
+            try:
+                upstream = enrich_scoped_asset(asset, result["surface_manifest"], delay_seconds=delay)
+                result["upstream_inventory"] = upstream
+                katana_rows = (upstream.get("tools", {}).get("katana", {}) or {}).get("endpoints", [])
+                existing = {str(row.get("url") or "") for row in result["surface_manifest"].get("endpoints", [])
+                            if isinstance(row, dict)}
+                for discovered in katana_rows:
+                    if discovered not in existing and url_is_in_scope(discovered, asset):
+                        parsed_discovered = urlsplit(discovered)
+                        result["surface_manifest"].setdefault("endpoints", []).append({
+                            "url": discovered, "source": "katana",
+                            "query_parameter_names": [pair.split("=", 1)[0][:80]
+                                for pair in parsed_discovered.query.split("&") if pair][:30],
+                            "class_hints": [], "declared_methods": ["GET"],
+                            "scope_reference": asset.scope_reference,
+                        })
+            except Exception as exc:
+                result["upstream_inventory"] = {
+                    "status": "ERROR", "error_type": type(exc).__name__,
+                    "signal_only": True,
+                }
         if result["surface_manifest"].get("rate_limited") is True:
             result["terminal_recon"] = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
@@ -408,7 +476,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         if result["surface_manifest"].get("rate_limited") is True:
             break
         if index + 1 < len(page):
-            time.sleep(max(1.0, min(float(delay), 10.0)))
+            time.sleep(max(0.1, float(delay)))
     rate_limited = any(
         bool((item.get("surface_manifest") or {}).get("rate_limited"))
         for item in results

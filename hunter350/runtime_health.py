@@ -10,14 +10,27 @@ HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat
 MAX_AGE_SECONDS = max(120, min(int(os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180")), 3600))
 
 def health_status() -> dict:
+    automation_approved = os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() == "true"
     result = {"status": "UNHEALTHY", "heartbeat": str(HEARTBEAT),
-              "heartbeat_age_seconds": None, "persistent_storage_ready": False}
+              "heartbeat_age_seconds": None, "persistent_storage_ready": False,
+              "autonomous_research_enabled": automation_approved,
+              "autonomous_research_state": "ENABLED" if automation_approved else "PAUSED_APPROVAL_REQUIRED",
+              "worker_mode": "CONTINUOUS", "cycle_yield_seconds": 1,
+              "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH"}
     try:
         age = max(0.0, time.time() - HEARTBEAT.stat().st_mtime)
         result["heartbeat_age_seconds"] = round(age, 1)
         result["heartbeat_fresh"] = age <= MAX_AGE_SECONDS
     except OSError:
         result["heartbeat_fresh"] = False
+    if os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip():
+        try:
+            from .account_vault import AccountVault
+            result["account_vault_status"] = AccountVault().health_status().get("status", "UNKNOWN")
+        except Exception as exc:
+            result["account_vault_status"] = "ERROR_" + type(exc).__name__
+    else:
+        result["account_vault_status"] = "NOT_CONFIGURED"
     try:
         from .research_memory import ResearchMemory
         storage = ResearchMemory().storage_status()

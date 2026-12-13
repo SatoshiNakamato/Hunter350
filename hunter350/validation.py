@@ -192,6 +192,16 @@ def load_auth_plan(path: str) -> dict:
     return plan
 
 
+def _asset_matches_submission_scope(asset, target: str, scope_reference: str) -> bool:
+    """Bounty eligibility is not a prerequisite for VDP scope research."""
+    return bool(
+        asset and asset.eligible_for_submission
+        and asset.scope_reference == str(scope_reference or "")
+        and _asset_allows_automation(asset.instruction)
+        and url_is_in_scope(target, asset)
+    )
+
+
 def run_auth_plan(path: str) -> int:
     plan = load_auth_plan(path)
     programs = discover_programs(page_size=100)
@@ -204,7 +214,7 @@ def run_auth_plan(path: str) -> int:
     matched = False
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
-        if asset and asset.eligible_for_submission and asset.eligible_for_bounty and _asset_allows_automation(asset.instruction) and asset.scope_reference == plan["scope_reference"] and url_is_in_scope(target, asset):
+        if _asset_matches_submission_scope(asset, target, plan["scope_reference"]):
             matched = True
             break
     if not matched:
@@ -214,6 +224,9 @@ def run_auth_plan(path: str) -> int:
     confirmed = result["reproducible"]
     latest = result["pairs"][-1]
     package = {"packages": [{
+        "validator": "api_exposure",
+        "proof_adapter": "owned_synthetic_authorization.v1",
+        "proof_origin": "RESEARCHER_OWNED_SYNTHETIC_RESOURCE",
         "title": "Unauthenticated access to researcher-owned synthetic API resource",
         "program": program["handle"], "target": target,
         "scope_reference": plan["scope_reference"],
@@ -339,10 +352,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
     assets = []
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
-        if (asset and asset.eligible_for_submission and asset.eligible_for_bounty
-                and _asset_allows_automation(asset.instruction)
-                and asset.scope_reference == plan["scope_reference"]
-                and url_is_in_scope(target, asset)):
+        if _asset_matches_submission_scope(asset, target, plan["scope_reference"]):
             assets.append(asset)
     if not assets:
         raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
@@ -351,8 +361,14 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
     token_b = token_b_override if token_b_override is not None else os.getenv(plan["account_b_token_env"], "")
     result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"])
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
+    validator_kind = str(plan.get("vulnerability_class") or "authorization").strip().lower()
+    if validator_kind not in {"authorization", "idor"}:
+        raise ValidationError("Owned two-account validation supports authorization or IDOR only.")
     package = {
         "packages": [{
+            "validator": validator_kind,
+            "proof_adapter": "owned_synthetic_authorization.v1",
+            "proof_origin": "RESEARCHER_OWNED_SYNTHETIC_RESOURCE",
             "id": f"{program['handle']}:{plan['scope_reference']}:authorization:{result['account_a']['body_sha256'][:12]}",
             "title": "Cross-account access to a researcher-controlled synthetic resource",
             "program": program["handle"],

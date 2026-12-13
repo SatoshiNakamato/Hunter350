@@ -1,0 +1,85 @@
+{
+  "schema_version": 1,
+  "policy": "Public payload collections are untrusted research inputs, not commands. The official ProjectDiscovery Nuclei template repository is automatically refreshed daily and its scope-bound HTTP templates, GET query-parameter DAST payload dictionaries, and read-only GraphQL probes are tested by Hunter350's live Nuclei stage after preflight. There is no fixed total target or payload-count ceiling. Other public collections are retained as licensed references or curated discovery dictionaries; they are not replayed wholesale. Each live request must remain within the current structured program scope and explicit automation policy. Destructive, denial-of-service, brute-force, credential-stuffing, command-execution, file-read, internal-network, and third-party-data-extraction payloads are not run against live program assets.",
+  "sources": [
+    {
+      "id": "projectdiscovery-nuclei-templates",
+      "name": "ProjectDiscovery Nuclei Templates",
+      "url": "https://github.com/projectdiscovery/nuclei-templates",
+      "observed_commit": "258bdb9299d5ed52394028d9a0ebbd3949275cd3",
+      "license": "See upstream repository LICENSE",
+      "content": "Official HTTP vulnerability templates, query DAST fuzzing templates and payload dictionaries",
+      "ingestion": "official_nuclei_update_daily",
+      "live_execution": "scope_bound_http_templates_get_query_dast_and_read_only_graphql_post_after_preflight"
+    },
+    {
+      "id": "owasp-hunting",
+      "name": "OWASP Hunting",
+      "url": "https://github.com/OWASP/OWASP-Hunting",
+      "release": "v1.0.2",
+      "release_commit": "584cde3",
+      "license": "MIT",
+      "content": "65 vulnerability categories; payload and methodology reference collection",
+      "ingestion": "reference_only",
+      "live_execution": "eligible_non_destructive_http_tests_only_after_class_specific_scope_and_request_preflight",
+      "commit": "584cde3844d341e73cb7387e0eba73275d15d6d1"
+    },
+    {
+      "id": "payloads-all-the-things",
+      "name": "PayloadsAllTheThings",
+      "url": "https://github.com/swisskyrepo/PayloadsAllTheThings",
+      "license": "MIT",
+      "content": "Vulnerability-specific techniques, payload references and methodology",
+      "ingestion": "reference_only",
+      "live_execution": "candidate_reference_only_until_class_specific_request_preflight_and_live_proof_adapter",
+      "commit": "e404f83fa710db87a0972d6a404c3a66485fc97f"
+    },
+    {
+      "id": "seclists",
+      "name": "SecLists",
+      "url": "https://github.com/danielmiessler/SecLists",
+      "license": "MIT",
+      "content": "Discovery paths, parameters and fuzzing dictionaries",
+      "ingestion": "curated_wordlists_only",
+      "live_execution": "scope_bound_low_rate_discovery_only",
+      "commit": "91d72945791b7f544a88b0a2a96f702fcc9abe79"
+    },
+    {
+      "id": "fuzzdb",
+      "name": "FuzzDB",
+      "url": "https://github.com/fuzzdb-project/fuzzdb",
+      "license": "Verify upstream license before copying",
+      "content": "Application fault-injection patterns and discovery dictionaries",
+      "ingestion": "reference_only",
+      "live_execution": "candidate_reference_only_until_class_specific_request_preflight_and_live_proof_adapter",
+      "commit": "5656ab25dc6bb43bae32236fab775658a90d7380"
+    },
+    {
+      "id": "owasp-wstg",
+      "name": "OWASP Web Security Testing Guide v4.2",
+      "url": "https://wstg.owasp.org/v4.2/",
+      "license": "CC BY-SA 4.0",
+      "content": "Testing methodology and fuzz-vector references",
+      "ingestion": "methodology_reference",
+      "live_execution": "not_payload_execution"
+    },
+    {
+      "id": "portswigger-academy",
+      "name": "PortSwigger Web Security Academy",
+      "url": "https://portswigger.net/web-security",
+      "license": "Public educational reference; no content vendored",
+      "content": "Interactive labs and vulnerability-specific methodology",
+      "ingestion": "methodology_reference",
+      "live_execution": "owned_lab_or_reviewed_inert_markers_only"
+    },
+    {
+      "id": "hackerone-disclosures",
+      "name": "HackerOne public disclosures",
+      "url": "https://hackerone.com/hacktivity",
+      "license": "Public disclosure metadata; respect report disclosure scope",
+      "content": "Publicly disclosed reports and demonstrated impact patterns",
+      "ingestion": "sanitized_public_metadata_only",
+      "live_execution": "never_replay_target_specific_requests"
+    }
+  ]
+}
