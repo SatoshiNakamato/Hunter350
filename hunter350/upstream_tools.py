@@ -221,7 +221,7 @@ def _katana_scope_regex(asset: ScopedAsset) -> str:
     path = _re.escape(parsed.path or "/")
     scheme = _re.escape(parsed.scheme)
     port_pattern = (":" + str(parsed.port)) if parsed.port else (r"(?::443)?" if parsed.scheme == "https" else r"(?::80)?")
-    return r"^" + scheme + r"://" + host + port_pattern + path.rstrip("/") + r"(?:/|\\?|$)"
+    return r"^" + scheme + r"://" + host + port_pattern + path.rstrip("/") + r"(?:/|\?|$)"
 
 
 def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
