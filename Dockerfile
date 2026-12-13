@@ -1,5 +1,5 @@
 FROM golang:1.27.4-bookworm AS upstream-tools
-ENV CGO_ENABLED=0 GOBIN=/out
+ENV CGO_ENABLED=1 GOBIN=/out
 RUN mkdir -p /out /licenses \
     && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/katana/cmd/katana@v1.9.0 \
     && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.17.0 \
