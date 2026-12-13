@@ -22,7 +22,7 @@ from .policy import automation_policy_status, asset_automation_policy_status
 from .hackerone import fetch_structured_scopes
 from .scope import scope_asset_from_api, url_is_in_scope
 
-TEMPLATE_PREFLIGHT_VERSION = "5"
+TEMPLATE_PREFLIGHT_VERSION = "6"
 
 
 def _int_setting(name: str, default: int, minimum: int = 1,
@@ -241,8 +241,78 @@ def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None)
     return _path_stays_within_url_scope(text, asset) and not text.startswith("\\\\")
 
 
+def _unsafe_live_template_payload(value: object) -> bool:
+    """Reject payloads that can mutate data, exfiltrate secrets, or stress a live service."""
+    text = str(value or "")
+    if len(text) > 8192 or any(ord(char) < 32 and char not in "\t\r\n" for char in text):
+        return True
+    patterns = (
+        r"(?i)\b(?:sleep|pg_sleep|benchmark|waitfor|dbms_lock|heavy_query|load_file|utl_http|xp_cmdshell|shutdown|reboot)\b",
+        r"(?i)\b(?:drop|truncate|delete|insert|update|alter|create)\s+(?:table|database|user|schema|index|role)\b",
+        r"(?i)\bunion\s+select\b",
+        r"(?i)(?:file://|gopher://|dict://|ftp://|ldap://)",
+        r"(?i)(?:127\.0\.0\.1|localhost|169\.254\.169\.254|metadata\.google\.internal|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})",
+        r"(?i)(?:/etc/passwd|/proc/self|win\.ini|boot\.ini|document\.cookie|localStorage|sessionStorage|onerror\s*=|<\s*script|javascript:)",
+        r"(?:\$\(|\x60)",
+    )
+    return any(re.search(pattern, text) for pattern in patterns)
+
+
+def _safe_read_only_graphql_body(body: object, headers: object) -> bool:
+    """Permit only a body-only GraphQL __typename query; reject mutations and data reads."""
+    if not isinstance(body, str) or len(body) > 2048 or not isinstance(headers, dict):
+        return False
+    content_type = next((str(value) for key, value in headers.items()
+                         if str(key).lower() == "content-type"), "")
+    if "application/json" not in content_type.lower():
+        return False
+    try:
+        payload = json.loads(body)
+    except (TypeError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict) or set(payload) != {"query"}:
+        return False
+    query = str(payload.get("query") or "").strip()
+    return bool(re.fullmatch(
+        r"(?is)(?:query(?:\s+[A-Za-z_][A-Za-z0-9_]*)?\s*)?\{\s*__typename\s*\}",
+        query,
+    ))
+
+
+def _validate_template_fuzzing(document: dict, request: dict, method: str) -> bool:
+    """Allow broad query-parameter DAST payload sets without unsafe methods or payloads."""
+    if method != "GET":
+        return False
+    payloads = document.get("payloads")
+    attack = str(document.get("attack") or "batteringram").strip().lower()
+    if payloads is not None:
+        if not isinstance(payloads, dict) or attack not in {"batteringram", "pitchfork"}:
+            return False
+        for value in payloads.values():
+            values = value if isinstance(value, list) else [value]
+            if not values or not all(isinstance(item, str) and not _unsafe_live_template_payload(item)
+                                     for item in values):
+                return False
+    fuzzing = request.get("fuzzing")
+    if fuzzing is not None:
+        if not isinstance(fuzzing, list) or not fuzzing:
+            return False
+        for rule in fuzzing:
+            if not isinstance(rule, dict) or str(rule.get("part") or "").lower() != "query":
+                return False
+            if str(rule.get("mode") or "single").lower() not in {"single"}:
+                return False
+            fuzz_values = rule.get("fuzz")
+            if fuzz_values is not None:
+                values = fuzz_values if isinstance(fuzz_values, list) else [fuzz_values]
+                if not values or not all(isinstance(item, str) and not _unsafe_live_template_payload(item)
+                                         for item in values):
+                    return False
+    return True
+
+
 def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool:
-    """Parse YAML and accept only target-bound HTTP requests with safe protocol scope."""
+    """Accept scope-bound HTTP templates and non-destructive query DAST payloads."""
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
         documents = [item for item in yaml.safe_load_all(source) if item is not None]
@@ -254,21 +324,23 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
         "headless", "dns", "tcp", "file", "code", "javascript", "ssl",
         "websocket", "whois", "workflows", "workflow",
     }
-    blocked_methods = {"DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND", "LINK", "UNLINK", "SUBSCRIBE", "UNSUBSCRIBE"}
-    allowed_methods = {"GET", "HEAD", "OPTIONS"}
+    blocked_methods = {
+        "DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY",
+        "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND", "LINK", "UNLINK",
+        "SUBSCRIBE", "UNSUBSCRIBE", "PUT", "PATCH",
+    }
+    allowed_methods = {"GET", "HEAD", "OPTIONS", "POST"}
     blocked_tags = {
         "dos", "denial-of-service", "stress", "flood", "load-test",
         "bruteforce", "brute-force", "password-spray", "destructive",
-        "credential-stuffing",
+        "credential-stuffing", "unsafe",
     }
     for document in documents:
         if not isinstance(document, dict):
             return False
         if any(key in document for key in blocked_protocols):
             return False
-        if document.get("self-contained") is True:
-            return False
-        if any(key in document for key in {"payloads", "attack", "fuzzing", "flow", "unsafe"}):
+        if document.get("self-contained") is True or document.get("unsafe") is True:
             return False
         info = document.get("info")
         if not isinstance(info, dict):
@@ -280,14 +352,14 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             tags = {str(part).strip().lower() for part in raw_tags if str(part).strip()}
         else:
             return False
-        if tags.intersection(blocked_tags | {"unsafe", "fuzz", "fuzzing"}):
+        if tags.intersection(blocked_tags):
             return False
         if "oast" in tags and not owned_oast:
             return False
         requests = document.get("http")
         if isinstance(requests, dict):
             requests = [requests]
-        if not isinstance(requests, list) or not requests or len(requests) > 5:
+        if not isinstance(requests, list) or not requests:
             return False
         for request in requests:
             if not isinstance(request, dict):
@@ -295,15 +367,10 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             method = str(request.get("method") or "GET").strip().upper()
             if method in blocked_methods or method not in allowed_methods:
                 return False
-            if any(key in request for key in {"payloads", "attack", "fuzzing", "flow", "unsafe", "pipeline"}):
+            if any(key in request for key in {"flow", "unsafe", "pipeline"}):
                 return False
-            if request.get("redirects") is True or request.get("body") not in (None, ""):
+            if request.get("redirects") is True:
                 return False
-            host_value = request.get("host")
-            if host_value is not None:
-                host_values = host_value if isinstance(host_value, list) else [host_value]
-                if not all(_is_target_bound_host(value) for value in host_values):
-                    return False
             headers = request.get("headers")
             if headers is not None:
                 if not isinstance(headers, dict):
@@ -311,17 +378,35 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 for key, value in headers.items():
                     if str(key).lower() in {"host", ":authority"} and not _is_target_bound_host(value):
                         return False
+            body = request.get("body")
+            if body not in (None, "") and not _safe_read_only_graphql_body(body, headers):
+                return False
+            if method == "POST" and not _safe_read_only_graphql_body(body, headers):
+                return False
+            if method != "GET" and (
+                document.get("payloads") is not None or request.get("fuzzing") is not None
+            ):
+                return False
+            if document.get("payloads") is not None or request.get("fuzzing") is not None:
+                if not _validate_template_fuzzing(document, request, method):
+                    return False
+            host_value = request.get("host")
+            if host_value is not None:
+                host_values = host_value if isinstance(host_value, list) else [host_value]
+                if not all(_is_target_bound_host(value) for value in host_values):
+                    return False
             paths = request.get("path")
             if paths is not None:
                 path_values = paths if isinstance(paths, list) else [paths]
-                if len(path_values) > 10 or not all(
-                        _is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
-                        for value in path_values):
+                if not all(
+                    _is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
+                    for value in path_values
+                ):
                     return False
             raw_requests = request.get("raw")
             if raw_requests is not None:
                 raw_values = raw_requests if isinstance(raw_requests, list) else [raw_requests]
-                if len(raw_values) > 1:
+                if len(raw_values) != 1 or method == "POST":
                     return False
                 for raw in raw_values:
                     if not isinstance(raw, str):
@@ -347,7 +432,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                         return False
                     for match in request_lines:
                         method_name = match.group(1).upper()
-                        if method_name in blocked_methods or method_name not in allowed_methods:
+                        if method_name in blocked_methods or method_name not in {"GET", "HEAD", "OPTIONS"}:
                             return False
                         if not _is_target_bound_request_url(match.group(2), owned_oast=owned_oast, asset=asset):
                             return False
@@ -358,7 +443,6 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.I):
                     return False
     return True
-
 
 def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool, asset=None) -> int:
     """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
@@ -702,7 +786,7 @@ def run_nuclei_batch(
         "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", str(retries), "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "local,txt-service,intrusive" + (",oast" if interactsh else ""),
+        "-include-tags", "fuzz,local,txt-service,intrusive" + (",oast" if interactsh else ""),
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
