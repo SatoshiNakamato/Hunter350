@@ -1,4 +1,5 @@
 """Regression tests for terminal reconnaissance authorization boundaries."""
+import os
 import unittest
 from unittest.mock import patch
 
@@ -7,6 +8,11 @@ from hunter350.terminal import run_terminal_recon
 
 
 class TerminalReconScopeTests(unittest.TestCase):
+    def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
+
     def _asset(self, identifier):
         return ScopedAsset(
             identifier=identifier, asset_type="URL",
@@ -14,6 +20,16 @@ class TerminalReconScopeTests(unittest.TestCase):
             instruction="", max_severity="high", scope_reference="scope-a",
             program_handle="sample-program",
         )
+
+    def test_global_approval_disabled_stops_before_dns_or_commands(self):
+        asset = self._asset("https://example.com/app")
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.terminal._resolve_public") as resolve, \
+             patch("hunter350.terminal._run") as run:
+            result = run_terminal_recon("https://example.com/app", asset)
+        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        resolve.assert_not_called()
+        run.assert_not_called()
 
     def test_http_only_url_scope_never_attempts_tls_or_port_443(self):
         asset = self._asset("http://example.com/app")
