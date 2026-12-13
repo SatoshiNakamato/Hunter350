@@ -7,6 +7,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -94,6 +95,68 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         safe.append({"url": url, "scope_reference": scope_ref})
     safe.sort(key=lambda item: (item["scope_reference"], item["url"]))
     return safe, assets
+
+
+
+def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
+    """Accept HTTP templates whose requests stay on the supplied target origin."""
+    try:
+        source = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    if re.search(r"(?im)^\\s*(?:headless|dns|tcp|file|code|javascript|ssl|websocket|whois)\\s*:", source):
+        return False
+    if re.search(r"(?im)^\\s*unsafe\\s*:\\s*true\\b", source):
+        return False
+    if re.search(r"(?im)^\\s*method\\s*:\\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\\b", source):
+        return False
+    if re.search(r"(?im)^\\s*(?:POST|PUT|PATCH|DELETE|TRACE|CONNECT)\\s+/", source):
+        return False
+    tag_match = re.search(r"(?im)^\\s*tags\\s*:\\s*(.+)$", source)
+    tags = set()
+    if tag_match:
+        tags = {item.strip().lower() for item in re.split(r"[,\\[\\]\\s]+", tag_match.group(1)) if item.strip()}
+    if tags.intersection({"dos", "bruteforce", "destructive", "credential-stuffing"}):
+        return False
+    if not owned_oast and re.search(r"\\{\\{\\s*interactsh-url\\s*\\}\\}", source, re.I):
+        return False
+    for line in source.splitlines():
+        if re.match(r"(?i)^\\s*(?:path|url)\\s*:", line):
+            value = line.split(":", 1)[1]
+            for absolute in re.findall(r"https?://[^\\s\\\"']+", value, re.I):
+                if not re.search(r"\\{\\{\\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\\s*\\}\\}", absolute, re.I):
+                    return False
+        host_header = re.match(r"(?i)^\\s*Host\\s*:\\s*(.+)$", line)
+        if host_header and not re.search(r"\\{\\{\\s*(?:Hostname|Host)\\s*\\}\\}", host_header.group(1), re.I):
+            return False
+    return bool(re.search(r"(?im)^\\s*http\\s*:", source))
+
+
+def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool) -> int:
+    """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
+    accepted = 0
+    for template in source_root.rglob("*"):
+        if not template.is_file() or template.suffix.lower() not in {".yaml", ".yml"}:
+            continue
+        if not _template_is_scope_safe(template, owned_oast=owned_oast):
+            continue
+        relative = template.relative_to(source_root)
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        try:
+            target.symlink_to(template)
+        except OSError:
+            shutil.copy2(template, target)
+        for sibling in template.parent.iterdir():
+            if sibling.is_file() and sibling.suffix.lower() not in {".yaml", ".yml"}:
+                sibling_target = target.parent / sibling.name
+                if not sibling_target.exists():
+                    try:
+                        sibling_target.symlink_to(sibling)
+                    except OSError:
+                        shutil.copy2(sibling, sibling_target)
+        accepted += 1
+    return accepted
 
 
 def run_nuclei_batch(
