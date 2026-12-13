@@ -271,6 +271,8 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         seen.add(identity)
         validated.append((package, result, duplicate))
 
+    email_sent = False
+    error_type = ""
     if validated:
         memory.save()
         lines = [
@@ -287,6 +289,11 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             lines.extend([render_poc_report(package, result, duplicate, program_url=program_url), "", "---", ""])
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
-        send_detailed_report("\n".join(lines), subject=subject)
+        try:
+            send_detailed_report("\n".join(lines), subject=subject)
+            email_sent = True
+        except Exception as exc:
+            error_type = type(exc).__name__
     return {"validated": len(validated), "pending": pending,
-            "email_sent": bool(validated), "hackerone_submissions": 0}
+            "email_sent": email_sent, "error_type": error_type,
+            "hackerone_submissions": 0}
