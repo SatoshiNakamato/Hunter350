@@ -797,7 +797,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 break
             if not permitted(endpoint):
                 break
-            marker = "h350" + secrets.token_hex(10)
+            marker = safe_payload_marker("reflected-input-unique-marker", "H350-XSS-REFLECT") + "-" + secrets.token_hex(6)
             parsed = urlsplit(url)
             query = urlencode({param: marker})
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
@@ -834,7 +834,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 parsed = urlsplit(url)
-                marker = "h350" + secrets.token_hex(8)
+                marker = safe_payload_marker("sql-input-error-observation", "H350-SQL-CANARY") + "-" + secrets.token_hex(6)
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: marker + "'"}), ""))
                 observed = _request(test_url)
