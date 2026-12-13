@@ -130,12 +130,11 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         ), None)
         if not asset:
             continue
+        # This worker's network policy is public-internet only. Even an
+        # explicitly listed private URL must not open a path into an internal
+        # network or metadata service.
         if host_ip is not None and not host_ip.is_global:
-            if (asset.asset_type != "URL" or not host_ip.is_private
-                    or host_ip.is_loopback or host_ip.is_link_local
-                    or host_ip.is_multicast or host_ip.is_unspecified
-                    or host_ip.is_reserved):
-                continue
+            continue
         key = (url, scope_ref)
         if key in seen:
             continue
@@ -144,17 +143,6 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
     safe.sort(key=lambda item: (item["scope_reference"], item["url"]))
     return safe, assets
 
-
-
-def _is_explicit_private_ip_target(row: dict) -> bool:
-    try:
-        address = ipaddress.ip_address(urlsplit(str(row.get("url") or "")).hostname or "")
-    except ValueError:
-        return False
-    return bool(
-        address.is_private and not address.is_loopback and not address.is_link_local
-        and not address.is_multicast and not address.is_unspecified and not address.is_reserved
-    )
 
 
 def _is_target_bound_host(value: object) -> bool:
@@ -848,8 +836,7 @@ def run_nuclei_batch(
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
         "-output", str(raw_output_file),
     ]
-    if not private_ip_page:
-        command.append("-restrict-local-network-access")
+    command.append("-restrict-local-network-access")
     if interactsh:
         command.extend(["-interactsh-server", interactsh])
         if interactsh_token:
