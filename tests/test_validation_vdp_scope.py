@@ -62,6 +62,9 @@ class ValidationVDPScopeTests(unittest.TestCase):
         self.assertEqual(item["validator"], "idor")
         self.assertEqual(item["proof_adapter"], "owned_synthetic_authorization.v1")
         self.assertEqual(item["proof_origin"], "RESEARCHER_OWNED_SYNTHETIC_RESOURCE")
+        from hunter350.validators import validate_evidence_package
+        checked = validate_evidence_package(item)
+        self.assertTrue(checked.reportable, checked.reasons)
 
     def test_anonymous_api_exposure_package_has_validator_and_adapter_metadata(self):
         import json
@@ -104,6 +107,9 @@ class ValidationVDPScopeTests(unittest.TestCase):
         self.assertEqual(item["validator"], "api_exposure")
         self.assertEqual(item["proof_adapter"], "owned_synthetic_authorization.v1")
         self.assertEqual(item["proof_origin"], "RESEARCHER_OWNED_SYNTHETIC_RESOURCE")
+        from hunter350.validators import validate_evidence_package
+        checked = validate_evidence_package(item)
+        self.assertTrue(checked.reportable, checked.reasons)
 
     def test_vdp_asset_is_eligible_when_submission_scope_matches(self):
         self.assertTrue(_asset_matches_submission_scope(
