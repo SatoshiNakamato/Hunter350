@@ -25,6 +25,7 @@ from .policy import automation_policy_status, asset_automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .class_validators import coverage_catalog
+from .research_resources import safe_payload_marker
 
 MAX_ENDPOINTS = 100
 MAX_REQUESTS = 120
@@ -688,9 +689,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # password-reset action is triggered. This is a lead, not proof.
         if requests < request_limit and permitted(endpoint):
             host_probe = _request(url, method="HEAD", timeout=6, headers={
-                "Host": "hunter350.invalid",
-                "X-Forwarded-Host": "hunter350.invalid",
-                "X-Original-Host": "hunter350.invalid",
+                "Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
+                "X-Forwarded-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
+                "X-Original-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
                 "Cache-Control": "no-store",
                 "Pragma": "no-cache",
             })
@@ -704,7 +705,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 break
             location = str((host_probe.get("headers") or {}).get("Location") or "")
             location_host = (urlsplit(urljoin(url, location)).hostname or "").lower().rstrip(".") if location else ""
-            reflected_host = location_host == "hunter350.invalid"
+            reflected_host = location_host == safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid")
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "HOST_HEADER_ORIGIN_CANARY",
@@ -869,7 +870,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
-                expression, expected = "{{713*719}}", "512647"
+                expression = safe_payload_marker("ssti-arithmetic-marker", "{{7*7}}")
+                expected = "49" if expression == "{{7*7}}" else "512647"
                 parsed = urlsplit(url)
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: expression}), ""))
@@ -919,7 +921,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         and parsed_callback.port in (None, 443) and not parsed_callback.fragment):
                     callback_destination = candidate_destination
                     callback_host = parsed_callback.hostname.lower().rstrip(".")
-            destination = callback_destination or "https://hunter350.invalid/"
+            destination = callback_destination or safe_payload_marker(
+                "open-redirect-owned-invalid-destination", "https://hunter350.invalid/"
+            )
             parsed = urlsplit(url)
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                    urlencode({param: destination}), ""))
@@ -937,7 +941,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             external = bool(
                 resolved_location and resolved_location.hostname
                 and resolved_location.hostname.lower().rstrip(".")
-                    in ({callback_host} if callback_host else {"hunter350.invalid"})
+                    in ({callback_host} if callback_host else {urlsplit(safe_payload_marker(
+                    "open-redirect-owned-invalid-destination", "https://hunter350.invalid/"
+                )).hostname or "hunter350.invalid"})
             )
             owned_destination = bool(
                 callback_destination and external
