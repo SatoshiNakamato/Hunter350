@@ -10,7 +10,7 @@ from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
 from .reporting import redact
 from .poc_report import render_poc_report
-from .live_proof_registry import trusted_live_adapter
+from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 
 class EvidencePackageError(ValueError):
     pass
@@ -177,6 +177,18 @@ def process_live_evidence_results(results: list[dict], program_handle: str) -> d
             pending += 1
             continue
         adapter = str(row.get("proof_adapter") or "")
+        if str(row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED":
+            pending += 1
+            continue
+        adapter_spec = LIVE_PROOF_ADAPTERS.get(adapter)
+        if adapter_spec is None:
+            pending += 1
+            continue
+        expected_origin = adapter_spec.evidence_origin
+        if (str(row.get("proof_origin") or "").upper() != expected_origin
+                or str(package.get("proof_origin") or "").upper() != expected_origin):
+            pending += 1
+            continue
         if str(package.get("proof_adapter") or "") != adapter:
             pending += 1
             continue

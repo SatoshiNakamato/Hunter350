@@ -27,6 +27,68 @@ class EvidencePipelineBindingTests(unittest.TestCase):
             _endpoint_identity("https://other.example/api/item"),
         )
 
+    def test_registered_adapter_requires_matching_proof_origin_and_captured_status(self):
+        row = {
+            "url": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "UNTRUSTED_ORIGIN",
+            "evidence_package": {
+                "program": "sample-program",
+                "target": "https://app.example/api/item",
+                "validator": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "scope_reference": "scope-a",
+            },
+        }
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": os.path.join(directory, "research.json")}), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package") as validate:
+            result = process_live_evidence_results([row], "sample-program")
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["pending"], 1)
+        self.assertFalse(result["email_sent"])
+        validate.assert_not_called()
+
+    def test_registered_adapter_with_matching_origin_can_reach_full_validator(self):
+        from types import SimpleNamespace
+
+        class Memory:
+            def record_finding(self, finding):
+                return {"fingerprint": "test-fingerprint", "duplicate": False}
+            def save(self):
+                return None
+
+        row = {
+            "url": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program",
+                "target": "https://app.example/api/item",
+                "validator": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "scope_reference": "scope-a",
+                "title": "Validated SSRF proof",
+            },
+        }
+        with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package",
+                   return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
+             patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
+             patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+            result = process_live_evidence_results([row], "sample-program")
+        self.assertEqual(result["validated"], 1)
+        self.assertEqual(result["pending"], 0)
+        self.assertTrue(result["email_sent"])
+        self.assertEqual(result["hackerone_submissions"], 0)
+        send.assert_called_once()
+
     def test_missing_source_scope_reference_withholds_report_package(self):
         row = {
             "url": "https://app.example/api/item?id=one",
