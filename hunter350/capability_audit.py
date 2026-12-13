@@ -89,7 +89,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "query_parameter_fuzzing_templates_enabled": True,
             "payload_dictionary_templates_enabled": True,
             "read_only_graphql_post_enabled": True,
-            "template_preflight_version": "5",
+            "template_preflight_version": "6",
             "template_validation_before_scan": True,
             "network_error_pages_remain_pending": True,
             "default_retries": _safe_int_env("HUNTER350_NUCLEI_RETRIES", 1, 0, 5),
