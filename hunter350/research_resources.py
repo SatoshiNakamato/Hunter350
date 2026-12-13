@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -122,10 +123,10 @@ SAFE_LIVE_PAYLOAD_TYPES = {
 }
 SAFE_LIVE_PAYLOAD_STATUSES = {"signal_only", "controlled_signal_only"}
 UNSAFE_PAYLOAD_MARKER = re.compile(
-    r"(?i)(?:<\\s*script|javascript:|data:text/html|file://|gopher://|"
-    r"127\\.0\\.0\\.1|localhost|169\\.254\\.169\\.254|/etc/passwd|"
-    r";|&&|\\|\\||\\$\\(|`|sleep\\s*\\(|drop\\s+table|union\\s+select|"
-    r"onerror\\s*=|document\\.cookie)"
+    r"(?i)(?:<\s*script|javascript:|data:text/html|file://|gopher://|"
+    r"127\.0\.0\.1|localhost|169\.254\.169\.254|/etc/passwd|"
+    r";|&&|\|\||\$\(|`|sleep\s*\(|drop\s+table|union\s+select|"
+    r"onerror\s*=|document\.cookie)"
 )
 
 
