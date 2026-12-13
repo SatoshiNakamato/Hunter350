@@ -34,8 +34,6 @@ class ScopeAuthorizationGuard:
 
     def __call__(self, *, force: bool = False) -> bool:
         now = time.monotonic()
-        if not force and now - self._last_check < self.interval_seconds:
-            return self._authorized
         handle = str(self.program.get("handle") or "").strip()
         if not handle:
             self._last_check = now
