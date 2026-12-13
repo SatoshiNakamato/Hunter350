@@ -126,6 +126,12 @@ class FixtureHandler(BaseHTTPRequestHandler):
     server_version = "Hunter350Fixture/1.0"
     sys_version = ""
 
+    def setup(self) -> None:
+        super().setup()
+        # Bound slow-client header/body reads so a stalled connection cannot
+        # hold the single-threaded fixture protocol server indefinitely.
+        self.connection.settimeout(10)
+
     def log_message(self, fmt: str, *args: Any) -> None:
         # Avoid logging request bodies, target URLs, or scope details.
         print("fixture_http " + (fmt % args))
