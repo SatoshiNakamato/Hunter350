@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import signal
+import hashlib
+import sys
 import threading
 import time
 from pathlib import Path
@@ -17,6 +19,27 @@ from .account_vault import AccountVault, AccountVaultError
 from .browser import browser_runtime_healthcheck
 from .alerts import smtp_healthcheck
 from .upstream_tools import tool_status
+
+
+def _runtime_build_identity() -> dict:
+    """Fingerprint the code actually loaded by this container for deployment diagnosis."""
+    revision = next((os.getenv(name, "").strip() for name in (
+        "HUNTER350_BUILD_REVISION", "NORTHFLANK_GIT_COMMIT_SHA",
+        "SOURCE_COMMIT", "GIT_COMMIT", "GITHUB_SHA", "VCS_REF",
+    ) if os.getenv(name, "").strip()), "")
+    digest = hashlib.sha256()
+    for filename in ("worker.py", "autonomous.py", "policy.py", "research_memory.py"):
+        path = Path(__file__).with_name(filename)
+        digest.update(filename.encode("utf-8"))
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"UNREADABLE")
+    return {
+        "revision": revision[:80] if revision else "not-provided-by-platform",
+        "source_sha256": digest.hexdigest(),
+        "python": sys.version.split()[0],
+    }
 
 
 def _heartbeat_loop(stop_event: threading.Event) -> None:
@@ -207,6 +230,13 @@ def run_worker(
     heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
         heartbeat_thread.start()
+        identity = _runtime_build_identity()
+        print(
+            "Hunter350 runtime identity: "
+            f"revision={identity['revision']}; source_sha256={identity['source_sha256']}; "
+            f"python={identity['python']}.",
+            flush=True,
+        )
         print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
         _startup_ai_healthcheck()
         _startup_vault_healthcheck()
