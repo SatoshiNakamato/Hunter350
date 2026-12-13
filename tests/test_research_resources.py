@@ -1,0 +1,45 @@
+import unittest
+
+from hunter350.research_resources import load_payload_catalog, load_wordlists, wordlist_candidate_urls
+from hunter350.scope import scope_asset_from_api
+
+
+class ResearchResourceTests(unittest.TestCase):
+    def setUp(self):
+        self.asset = scope_asset_from_api({
+            "id": "scope-1",
+            "attributes": {
+                "asset_type": "DOMAIN",
+                "asset_identifier": "example.com",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+                "reference": "scope-1",
+            },
+        }, "test-program")
+
+    def test_wordlists_are_available_without_network(self):
+        lists = load_wordlists()
+        self.assertIn("api", lists["paths"])
+        self.assertIn("redirect", lists["parameters"])
+
+    def test_wordlist_candidates_are_scope_bound_and_not_requested(self):
+        rows = wordlist_candidate_urls("https://example.com/", self.asset, limit=10)
+        self.assertTrue(rows)
+        self.assertTrue(all(row["url"].startswith("https://example.com/") for row in rows))
+        self.assertTrue(all(row["scope_reference"] == "scope-1" for row in rows))
+        self.assertTrue(all(row["status"] == "CANDIDATE_NOT_REQUESTED" for row in rows))
+
+    def test_out_of_scope_seed_returns_no_candidates(self):
+        self.assertEqual(wordlist_candidate_urls("https://outside.test/", self.asset), [])
+
+    def test_payload_catalog_has_user_extension_point_and_custom_origin(self):
+        catalog = load_payload_catalog()
+        ids = {row["id"] for row in catalog["entries"]}
+        self.assertIn("ssti-arithmetic-marker", ids)
+        self.assertIn("host-header-reset-origin-check", ids)
+        self.assertIn("cache-deception-private-route-marker", ids)
+        self.assertTrue(all(row["catalog_origin"] in {"builtin", "custom"} for row in catalog["entries"]))
+
+
+if __name__ == "__main__":
+    unittest.main()
