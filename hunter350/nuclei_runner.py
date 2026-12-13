@@ -22,7 +22,7 @@ from .policy import automation_policy_status, asset_automation_policy_status
 from .hackerone import fetch_structured_scopes
 from .scope import scope_asset_from_api, url_is_in_scope
 
-TEMPLATE_PREFLIGHT_VERSION = "3"
+TEMPLATE_PREFLIGHT_VERSION = "4"
 
 
 def _int_setting(name: str, default: int, minimum: int = 1,
@@ -110,16 +110,32 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
             continue
         url = str(row.get("url") or "").strip()
         scope_ref = str(row.get("scope_reference") or "").strip()
-        parsed = urlsplit(url)
-        if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
-                or parsed.password or parsed.fragment):
-            continue
+        try:
+            parsed = urlsplit(url)
+            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                    or parsed.username or parsed.password or parsed.fragment):
+                continue
+            host_ip = ipaddress.ip_address(parsed.hostname)
+        except ValueError:
+            try:
+                parsed = urlsplit(url)
+                if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+                    continue
+            except ValueError:
+                continue
+            host_ip = None
         asset = next((
             item for item in assets
             if item.scope_reference == scope_ref and url_is_in_scope(url, item)
         ), None)
         if not asset:
             continue
+        if host_ip is not None and not host_ip.is_global:
+            if (asset.asset_type != "URL" or not host_ip.is_private
+                    or host_ip.is_loopback or host_ip.is_link_local
+                    or host_ip.is_multicast or host_ip.is_unspecified
+                    or host_ip.is_reserved):
+                continue
         key = (url, scope_ref)
         if key in seen:
             continue
@@ -133,27 +149,37 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
 def _is_target_bound_host(value: object) -> bool:
     text = str(value or "").strip().strip("\"'")
     return bool(re.fullmatch(
-        r"\{\{(?:Hostname|Host|BaseURL|RootURL)\}\}(?::[0-9]{1,5})?",
+        r"\{\{(?:Hostname|Host|BaseURL|RootURL)\}\}"
+        r"(?::(?:[0-9]{1,5}|\{\{Port\}\}))?",
         text, re.I,
     ))
 
 
 def _is_target_bound_request_url(value: object, *, owned_oast: bool) -> bool:
+    """Accept relative target paths and exact target/OAST macros, never foreign authorities."""
     text = str(value or "").strip().strip("\"'")
-    if not text or text.startswith("//"):
+    if not text or text.startswith("//") or "\\" in text:
         return False
-    lowered = text.lower()
-    if "{{interactsh-url}}" in lowered:
-        return owned_oast and not re.search(
-            r"https?://(?!\{\{(?:interactsh-url|baseurl|rooturl)\}\})",
-            text, re.I,
+    if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        return False
+    if re.match(r"(?i)^https?://", text):
+        return bool(
+            owned_oast
+            and re.fullmatch(
+                r"(?i)https://\{\{interactsh-url\}\}(?:/[^?#]*)?(?:\?[^#]*)?",
+                text,
+            )
         )
-    if re.search(r"https?://", text, re.I):
-        return bool(re.match(
-            r"^\{\{(?:BaseURL|RootURL)\}\}(?:/|$)",
-            text, re.I,
-        ))
-    return True
+    if re.match(r"^\{\{(?:BaseURL|RootURL)\}\}(?:[/;?#]|$)", text, re.I):
+        return True
+    if re.match(
+        r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(?:/|$)",
+        text, re.I,
+    ):
+        return True
+    if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.I):
+        return owned_oast
+    return not text.startswith("\\\\")
 
 
 def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
@@ -170,6 +196,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         "websocket", "whois", "workflows", "workflow",
     }
     blocked_methods = {"DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND", "LINK", "UNLINK", "SUBSCRIBE", "UNSUBSCRIBE"}
+    allowed_methods = {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "PROPFIND", "REPORT", "SEARCH"}
     blocked_tags = {
         "dos", "denial-of-service", "stress", "flood", "load-test",
         "bruteforce", "brute-force", "password-spray", "destructive",
@@ -205,7 +232,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
             if not isinstance(request, dict):
                 return False
             method = str(request.get("method") or "GET").strip().upper()
-            if method in blocked_methods:
+            if method in blocked_methods or method not in allowed_methods:
                 return False
             host_value = request.get("host")
             if host_value is not None:
@@ -232,15 +259,22 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
                     if not isinstance(raw, str):
                         return False
                     lines = raw.splitlines()
-                    first = next((line.strip() for line in lines if line.strip()), "")
-                    match = re.match(r"^([A-Z]+)\s+(\S+)", first, re.I)
-                    if not match or match.group(1).upper() in blocked_methods:
-                        return False
-                    if not _is_target_bound_request_url(match.group(2), owned_oast=owned_oast):
-                        return False
+                    request_lines = []
                     for line in lines:
-                        host = re.match(r"(?i)^\s*Host\s*:\s*(.*?)\s*$", line)
+                        match = re.match(r"^\s*([A-Z]+)\s+(\S+)\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)
+                        if match:
+                            request_lines.append(match)
+                        host = re.match(r"(?i)^\s*(?:Host|:authority)\s*:\s*(.*?)\s*$", line)
                         if host and not _is_target_bound_host(host.group(1)):
+                            return False
+                    if not request_lines:
+                        return False
+                    # Check every request in a pipelined raw block.
+                    for match in request_lines:
+                        method_name = match.group(1).upper()
+                        if method_name in blocked_methods or method_name not in allowed_methods:
+                            return False
+                        if not _is_target_bound_request_url(match.group(2), owned_oast=owned_oast):
                             return False
             if paths is None and raw_requests is None:
                 return False
@@ -393,19 +427,21 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": True}
     page_size = max(1, min(int(max_targets), 1000))
     page = rows[offset:offset + page_size]
-    # Isolate only the current explicitly in-scope private-IP page. Public
-    # targets retain the configured page size and private-network restriction.
-    page_has_private_ip = False
-    for row in page:
-        try:
-            page_has_private_ip = page_has_private_ip or ipaddress.ip_address(
-                urlsplit(row["url"]).hostname or ""
-            ).is_private
-        except ValueError:
-            pass
-    if page_has_private_ip:
-        page_size = 1
-        page = rows[offset:offset + page_size]
+    # Split public and explicitly listed private-IP targets into separate
+    # pages; only a literal, scope-matched private URL asset gets the exception.
+    private_index = next((
+        index for index, row in enumerate(page)
+        if not ipaddress.ip_address(urlsplit(row["url"]).hostname).is_global
+    ), None)
+    private_ip_page = False
+    if private_index is not None:
+        if private_index == 0:
+            page = page[:1]
+            page_size = 1
+            private_ip_page = True
+        else:
+            page = page[:private_index]
+            page_size = len(page)
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
@@ -444,8 +480,15 @@ def run_nuclei_batch(
     interactsh = owned_interactsh_url()
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
+    scope_material = "\n".join(sorted(
+        "|".join((str(asset.scope_reference), str(asset.asset_type),
+                  str(asset.identifier), str(asset.instruction),
+                  str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
+        for asset in assets
+    ))
+    scope_digest = hashlib.sha256(scope_material.encode("utf-8")).hexdigest()
     state_key = hashlib.sha256(
-        f"{digest}|{offset}|{template_digest_value}|{oast_fingerprint}".encode()
+        f"{digest}|{offset}|{template_digest_value}|{oast_fingerprint}|{scope_digest}".encode()
     ).hexdigest()[:32]
     state_root = Path(home) / ".hunter350" / "nuclei-state" / state_key
     state_root.mkdir(parents=True, exist_ok=True)
@@ -499,7 +542,8 @@ def run_nuclei_batch(
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
         "-output", str(output_file),
     ]
-    command.append("-restrict-local-network-access")
+    if not private_ip_page:
+        command.append("-restrict-local-network-access")
     if interactsh:
         command.extend(["-interactsh-server", interactsh])
         if interactsh_token:
@@ -557,6 +601,25 @@ def run_nuclei_batch(
                     "processed_endpoints": 0, "next_offset": offset,
                     "inventory_digest": digest, "cycle_complete": False,
                     "coverage_complete": False, "template_update": update}
+        fresh_rows, fresh_assets = _safe_targets(program, page)
+        fresh_scope_material = "\n".join(sorted(
+            "|".join((str(asset.scope_reference), str(asset.asset_type),
+                      str(asset.identifier), str(asset.instruction),
+                      str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
+            for asset in fresh_assets
+        ))
+        fresh_scope_digest = hashlib.sha256(fresh_scope_material.encode("utf-8")).hexdigest()
+        if (automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"
+                or fresh_scope_digest != scope_digest
+                or {(row["url"], row["scope_reference"]) for row in fresh_rows}
+                   != {(row["url"], row["scope_reference"]) for row in page}):
+            shutil.rmtree(state_root, ignore_errors=True)
+            return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "template_update": update}
+        assets = fresh_assets
         if output_file.exists():
             seen_matches = set()
             for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():

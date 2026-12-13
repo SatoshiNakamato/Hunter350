@@ -204,6 +204,138 @@ http:
             self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
             self.assertTrue(_template_is_scope_safe(path, owned_oast=True))
 
+    def test_raw_pipelined_requests_check_every_method_and_authority(self):
+        with tempfile.TemporaryDirectory() as directory:
+            safe = Path(directory, "safe-pipeline.yaml")
+            safe.write_text("""id: safe-pipeline
+info:
+  name: safe pipeline
+  author: test
+  severity: info
+  tags: intrusive,unsafe
+unsafe: true
+http:
+  - raw:
+      - |-
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+
+        POST /probe HTTP/1.1
+        Host: {{Hostname}}
+""", encoding="utf-8")
+            dangerous = Path(directory, "dangerous-pipeline.yaml")
+            dangerous.write_text("""id: dangerous-pipeline
+info:
+  name: dangerous pipeline
+  author: test
+  severity: info
+  tags: intrusive,unsafe
+unsafe: true
+http:
+  - raw:
+      - |-
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+
+        DELETE /account HTTP/1.1
+        Host: {{Hostname}}
+""", encoding="utf-8")
+            escaped_oast = Path(directory, "escaped-oast.yaml")
+            escaped_oast.write_text("""id: escaped-oast
+info:
+  name: escaped oast
+  author: test
+  severity: info
+  tags: oast,intrusive
+http:
+  - method: GET
+    path:
+      - "https://{{interactsh-url}}.attacker.example/"
+""", encoding="utf-8")
+            self.assertTrue(_template_is_scope_safe(safe, owned_oast=False))
+            self.assertFalse(_template_is_scope_safe(dangerous, owned_oast=False))
+            self.assertFalse(_template_is_scope_safe(escaped_oast, owned_oast=True))
+
+    def test_baseurl_query_can_contain_external_url_without_changing_request_authority(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "redirect-param.yaml")
+            path.write_text("""id: redirect-param
+info:
+  name: target-local redirect parameter
+  author: test
+  severity: info
+  tags: fuzz
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?next=https://outside.example/"
+""", encoding="utf-8")
+            self.assertTrue(_template_is_scope_safe(path, owned_oast=False))
+
+    def test_private_ip_literal_is_only_accepted_when_explicitly_scoped_url_asset(self):
+        private_asset = ScopedAsset(
+            identifier="http://10.20.30.40/",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=False,
+            instruction="",
+            max_severity="critical",
+            scope_reference="private-scope",
+            program_handle="sample-program",
+        )
+        with patch("hunter350.nuclei_runner._current_assets", return_value=[private_asset]):
+            rows, _ = _safe_targets(self.program, [{
+                "url": "http://10.20.30.40/admin",
+                "scope_reference": "private-scope",
+            }])
+            outside, _ = _safe_targets(self.program, [{
+                "url": "http://10.20.30.41/admin",
+                "scope_reference": "private-scope",
+            }])
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(outside, [])
+
+    def test_private_ip_page_does_not_enable_blanket_local_network_block(self):
+        private_asset = ScopedAsset(
+            identifier="http://10.20.30.40/",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=False,
+            instruction="",
+            max_severity="critical",
+            scope_reference="private-scope",
+            program_handle="sample-program",
+        )
+        def fake_popen(command, **kwargs):
+            Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+            return type("Process", (), {
+                "returncode": 0,
+                "communicate": lambda self, timeout=None: ("", ""),
+            })()
+        with tempfile.TemporaryDirectory() as template_directory:
+            self._write_safe_template(template_directory)
+            env = {
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+            }
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[private_asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
+                outcome = run_nuclei_batch(
+                    self.program,
+                    [{"url": "http://10.20.30.40/admin", "scope_reference": "private-scope"}],
+                    max_targets=1,
+                )
+                command = runner.call_args.args[0]
+        self.assertTrue(outcome["coverage_complete"])
+        self.assertNotIn("-restrict-local-network-access", command)
+
     def test_malformed_yaml_template_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "broken.yaml")
