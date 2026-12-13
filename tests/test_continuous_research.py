@@ -44,7 +44,7 @@ class ContinuousResearchTests(unittest.TestCase):
         autonomous._PROGRAM_DISCOVERY_CACHE = None
         autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
         try:
-            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "300"}), \
+            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "60"}), \
                  patch.object(autonomous, "discover_programs", return_value=[
                      {"handle": "sample-program", "policy": "automated testing allowed"}
                  ]) as discover, \
