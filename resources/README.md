@@ -33,3 +33,13 @@ The starter wordlists are not yet a claim of complete discovery coverage. A word
 ## Attribution and licensing
 
 The vendored `raft-large-words.txt` is from [SecLists](https://github.com/danielmiessler/SecLists), licensed under MIT; see the [upstream LICENSE](https://github.com/danielmiessler/SecLists/blob/master/LICENSE). Third-party collections remain at their upstream repositories and retain their own licenses. SecLists, PayloadsAllTheThings and Nuclei Templates identify MIT licensing in their repositories. Check the current upstream LICENSE and individual template metadata before copying any third-party content into this repository. Keep attribution and license notices with any imported material.
+
+## Public payload and PoC sources
+
+`payloads/upstream_sources.json` records reviewed public references and their licensing/ingestion rules. Sources include OWASP Hunting v1.0.2 (MIT, pinned to release commit `584cde3`), PayloadsAllTheThings, SecLists, FuzzDB, OWASP WSTG, PortSwigger Web Security Academy, and public HackerOne disclosures.
+
+The bot does **not** download and blindly replay these repositories. Their contents include context-dependent and potentially destructive material. The live validation path now consumes only entries accepted by `load_safe_live_payloads()`: a narrow allowlist of inert arithmetic, reserved `.invalid` host/origin/redirect canaries, plain-text reflection markers, and benign syntax-error signals. Custom entries pass the same type, status, length, and dangerous-marker filters. Other payloads remain reference-only or fixture-only.
+
+The safe markers feed the existing live signal checks (SSTI arithmetic, Host-header origin reflection, open redirect, and CORS). They remain leads, never proof. The class-specific evidence adapters and current scope/policy gates remain mandatory. No target-specific HackerOne request is replayed; public reports contribute sanitized methodology and impact patterns only.
+
+To extend the corpus, add a source record with a verified license and provenance, then add a reviewed inert marker to `payload_catalog.json` or `custom_payloads.json`. Add a regression test proving the marker is rejected or accepted by the safe selector. Do not add raw command execution, file-read, credential, internal-network, brute-force, DoS, or state-changing payloads to the live catalogue.
