@@ -1,0 +1,12 @@
+{
+  "schema_version": 1,
+  "public_sources": [
+    {
+      "url": "https://hackerone.com/reports/806055",
+      "platform": "HackerOne",
+      "kind": "public_disclosure",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "User-requested learning seed. Content is ingested only if publicly accessible; no exploit is assumed or replayed."
+    }
+  ]
+}
