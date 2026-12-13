@@ -7,6 +7,8 @@ are never promoted to findings without reproducible impact evidence.
 from __future__ import annotations
 
 import hashlib
+from contextvars import ContextVar
+from functools import wraps
 import json
 import os
 import re
@@ -26,10 +28,25 @@ from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .class_validators import coverage_catalog
 from .research_resources import safe_payload_marker
+from .scope_guard import ScopeAuthorizationGuard
 
 DEFAULT_ENDPOINT_PAGE = 100
 MAX_BODY = 65536
 MIN_DELAY = 0.1
+
+_ACTIVE_AUTHORIZATION_CHECK = ContextVar("hunter350_live_authorization_check", default=None)
+
+
+def _clear_authorization_context(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        token = _ACTIVE_AUTHORIZATION_CHECK.set(None)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _ACTIVE_AUTHORIZATION_CHECK.reset(token)
+    return wrapped
+
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
 AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
@@ -69,6 +86,11 @@ def _current_assets(program: dict) -> list:
 
 def _request(url: str, *, method: str = "GET", body: bytes | None = None,
              headers: dict | None = None, timeout: int = 8) -> dict:
+    authorization_check = _ACTIVE_AUTHORIZATION_CHECK.get()
+    if callable(authorization_check) and not authorization_check():
+        return {"status": None, "error": "AuthorizationRevoked",
+                "authorization_revoked": True, "response_body_collected": False,
+                "redirects_followed": False}
     request_headers = {
         "User-Agent": "Hunter-350/3.0 (bounded authorized security validation)",
         "Accept": "text/html,application/json,text/plain;q=0.9,*/*;q=0.1",
@@ -321,6 +343,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
 
+@_clear_authorization_context
 def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                                      redirector_results: list[dict] | None = None,
                                      retained_redirectors: list[dict] | None = None,
@@ -408,9 +431,6 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
             asset for asset in assets
             if asset.scope_reference == scope_ref
             and asset.eligible_for_submission
-            and asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
             and url_is_in_scope(url, asset)
         ), None)
 
@@ -425,11 +445,34 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                             "status": "BLOCKED_SCOPE_RECHECK", "proof_status": "NOT_PROVEN"})
             processed += 1
             continue
-        redirector = next((
-            row for row in redirectors
-            if row["url"] != fetcher["url"]
-            and current_asset(row["url"], row["scope_reference"])
-        ), None)
+        fetcher_guard = ScopeAuthorizationGuard(program, fetcher_asset, fetcher["url"])
+        if not fetcher_guard():
+            results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                            "status": "BLOCKED_AUTHORIZATION_RECHECK",
+                            "authorization_reason": fetcher_guard.reason,
+                            "proof_status": "NOT_PROVEN"})
+            processed += 1
+            continue
+        redirector = None
+        redirector_guard = None
+        for candidate in redirectors:
+            if candidate["url"] == fetcher["url"]:
+                continue
+            candidate_asset = current_asset(candidate["url"], candidate["scope_reference"])
+            if not candidate_asset:
+                continue
+            candidate_guard = ScopeAuthorizationGuard(program, candidate_asset, candidate["url"])
+            if candidate_guard():
+                redirector = candidate
+                redirector_guard = candidate_guard
+                break
+
+        def authorization_check():
+            return fetcher_guard() and (
+                redirector_guard() if redirector_guard is not None else True
+            )
+
+        _ACTIVE_AUTHORIZATION_CHECK.set(authorization_check)
         if requests + 8 > limit * 8:
             results.append({"url": fetcher["url"], "status": "SKIPPED_REQUEST_BUDGET",
                             "proof_status": "NOT_PROVEN"})
@@ -483,6 +526,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     }
 
 
+@_clear_authorization_context
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = DEFAULT_ENDPOINT_PAGE,
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
@@ -553,16 +597,17 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     pause = max(MIN_DELAY, float(delay))
 
     def permitted(endpoint: dict) -> bool:
-        current = _current_assets(program)
-        return any(
-            a.scope_reference == endpoint["scope_reference"]
-            and a.eligible_for_submission
-            and asset_automation_policy_status(
-                a.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
-            and url_is_in_scope(endpoint["url"], a)
-            for a in current
-        )
+        asset = next((
+            item for item in assets
+            if item.scope_reference == endpoint["scope_reference"]
+            and item.eligible_for_submission
+            and url_is_in_scope(endpoint["url"], item)
+        ), None)
+        if asset is None:
+            return False
+        authorization_check = ScopeAuthorizationGuard(program, asset, endpoint["url"])
+        _ACTIVE_AUTHORIZATION_CHECK.set(authorization_check)
+        return authorization_check()
 
     rate_limited = False
     retry_after_seconds = 0
