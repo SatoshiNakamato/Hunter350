@@ -852,6 +852,55 @@ http:
             self.assertNotIn('"request"', persisted)
             self.assertFalse(raw.exists())
 
+    def test_scope_revocation_interrupts_a_running_nuclei_process(self):
+        import subprocess
+        calls = {"count": 0, "signals": 0}
+
+        def current_assets(_program):
+            calls["count"] += 1
+            return [self.asset] if calls["count"] == 1 else []
+
+        class Interrupted:
+            returncode = -2
+            def __init__(self, command, **kwargs):
+                Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+                self.communications = 0
+            def communicate(self, timeout=None):
+                self.communications += 1
+                if self.communications == 1:
+                    raise subprocess.TimeoutExpired("nuclei", timeout)
+                return "", ""
+            def send_signal(self, _sig):
+                calls["signals"] += 1
+            def kill(self):
+                raise AssertionError("Nuclei should stop after SIGINT")
+
+        with tempfile.TemporaryDirectory() as template_directory, tempfile.TemporaryDirectory() as home:
+            self._write_safe_template(template_directory)
+            env = {
+                "HOME": home,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "60",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }
+            with patch.dict(os.environ, env, clear=False), \\
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \\
+                 patch("hunter350.nuclei_runner._current_assets", side_effect=current_assets), \\
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT"}), \\
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=Interrupted):
+                outcome = run_nuclei_batch(self.program, self.targets, max_targets=1)
+
+        self.assertEqual(outcome["status"], "NUCLEI_SCOPE_CHANGED_DURING_SCAN")
+        self.assertTrue(outcome["scan_terminated"])
+        self.assertEqual(calls["signals"], 1)
+        self.assertFalse(outcome["coverage_complete"])
+
     def test_scope_is_rechecked_after_scan_before_matches_are_retained(self):
         calls = {"count": 0}
         def current_assets(_program):
