@@ -154,6 +154,18 @@ class ResearchResourceTests(unittest.TestCase):
                     {"id": "external-redirect", "class": "open_redirect",
                      "type": "owned_destination_canary", "marker": "https://evil.example/",
                      "status": "signal_only"},
+                    {"id": "template-object-access", "class": "server_side_template_injection",
+                     "type": "inert_expression", "marker": "{{config.__class__}}",
+                     "status": "signal_only"},
+                    {"id": "active-html", "class": "cross_site_scripting",
+                     "type": "inert_reflection_marker", "marker": "<img src=x onload=alert(1)>",
+                     "status": "signal_only"},
+                    {"id": "invalid-host", "class": "host_header_injection",
+                     "type": "controlled_origin_validation", "marker": "invalid",
+                     "status": "controlled_signal_only"},
+                    {"id": "cache-traversal", "class": "web_cache_deception",
+                     "type": "controlled_cache_behavior_check", "marker": "/../../etc/passwd.css",
+                     "status": "controlled_signal_only"},
                 ]
             }), encoding="utf-8")
             with patch.object(research_resources, "_RESOURCE_ROOT", root):
