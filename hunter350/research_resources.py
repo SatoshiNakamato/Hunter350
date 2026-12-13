@@ -38,7 +38,9 @@ def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) 
     base_path = parsed.path.rstrip("/")
     candidates = []
     seen = set()
-    lists = load_wordlists()\n    candidates_words = lists["raft_large_words"] + lists["paths"]\n    for word in candidates_words:
+    lists = load_wordlists()
+    candidates_words = lists["raft_large_words"] + lists["paths"]
+    for word in candidates_words:
         path = "/" + word.lstrip("/")
         url = urlunsplit(("https", parsed.netloc, path, "", ""))
         if url in seen or not url_is_in_scope(url, asset):
