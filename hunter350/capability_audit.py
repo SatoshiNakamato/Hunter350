@@ -76,6 +76,8 @@ def build_capability_snapshot() -> dict[str, Any]:
             "template_directory": str(nuclei_template_dir),
             "templates_present": nuclei_template_dir.is_dir(),
             "dast_fuzzing_enabled": True,
+            "template_preflight": "PARSED_YAML_HTTP_SCOPE_AND_METHOD_VALIDATION",
+            "rescan_interval_seconds": max(60, int(os.getenv("HUNTER350_NUCLEI_RESCAN_INTERVAL_SECONDS", "86400"))),
             "included_default_ignored_tags": ["fuzz", "local", "txt-service", "intrusive", "oast"],
             "default_file_ignore_list_overridden_for_preflighted_templates": True,
             "blocked_template_tags": ["dos", "denial-of-service", "stress", "flood", "load-test", "bruteforce", "brute-force", "password-spray", "destructive", "credential-stuffing"],
