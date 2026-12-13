@@ -20,7 +20,6 @@ class ValidationVDPScopeTests(unittest.TestCase):
 
     def test_two_account_idor_package_has_registered_adapter_and_validator(self):
         import json
-        import tempfile
         from pathlib import Path
         from unittest.mock import patch
         from hunter350.validation import run_validation_plan_data
@@ -74,7 +73,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
         def capture(path):
             captured.update(json.loads(Path(path).read_text(encoding="utf-8")))
         anonymous = {"status": 200, "marker_present": True, "body_bytes": 20,
-                     "body_sha256": "a" * 64, "headers: {}, "authorization_header_present": False}
+                     "body_sha256": "a" * 64, "headers": {},\n                     "authorization_header_present": False}
         owner = {"status": 200, "marker_present": True, "body_bytes": 20,
                  "body_sha256": "b" * 64, "headers": {},
                  "authorization_header_present": True}
