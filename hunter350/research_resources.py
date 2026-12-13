@@ -46,6 +46,11 @@ def wordlist_candidate_page(
     start = max(0, min(int(offset), len(words)))
     page_size = max(1, min(int(limit), 500))
     parsed = urlsplit(seed_url)
+    asset_base = urlsplit(
+        asset.identifier if "://" in asset.identifier
+        else parsed.scheme + "://" + asset.identifier
+    )
+    base_path = (asset_base.path or "/").rstrip("/") or "/"
     rows = []
     seen = set()
     index = start
@@ -56,7 +61,11 @@ def wordlist_candidate_page(
         if (not clean_word or any(part in {".", ".."} for part in clean_word.split("/"))
                 or any(ord(char) < 32 for char in clean_word)):
             continue
-        path = "/" + quote(clean_word, safe="/-._~")
+        relative_path = quote(clean_word, safe="/-._~")
+        path = (
+            base_path.rstrip("/") + "/" + relative_path
+            if base_path != "/" else "/" + relative_path
+        )
         url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
         if url in seen or not url_is_in_scope(url, asset):
             continue

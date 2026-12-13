@@ -68,6 +68,25 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertEqual(offset, page["total_words"])
         self.assertTrue(page["complete"])
 
+    def test_url_asset_wordlist_candidates_stay_under_declared_path_prefix(self):
+        asset = ScopedAsset(
+            identifier="https://example.com/app",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=False,
+            instruction="",
+            max_severity="critical",
+            scope_reference="scope-app",
+            program_handle="sample-program",
+        )
+        page = wordlist_candidate_page(
+            "https://example.com/app/index", asset, offset=0, limit=3
+        )
+        self.assertEqual(len(page["candidates"]), 3)
+        for candidate in page["candidates"]:
+            path = urlsplit(candidate["url"]).path
+            self.assertTrue(path.startswith("/app/"))
+
     def test_wordlist_candidates_preserve_http_seed_scheme(self):
         http_asset = ScopedAsset(
             identifier="http://example.com",
