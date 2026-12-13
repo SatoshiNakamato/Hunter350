@@ -254,7 +254,9 @@ def _unsafe_live_template_payload(value: object) -> bool:
         r"(?i)(?:file://|gopher://|dict://|ftp://|ldap://)",
         r"(?i)(?:127\.0\.0\.1|localhost|169\.254\.169\.254|metadata\.google\.internal|10\.\d{1,3}\.\d{1,3}\.\d{1,3}|192\.168\.\d{1,3}\.\d{1,3}|172\.(?:1[6-9]|2\d|3[01])\.\d{1,3}\.\d{1,3})",
         r"(?i)(?:/etc/passwd|/proc/self|win\.ini|boot\.ini|document\.cookie|localStorage|sessionStorage|onerror\s*=|<\s*script|javascript:)",
-        r"(?:\$\(|\x60)",
+        r"(?i)(?:\.\./|%2e%2e%2f|%252e%252e%252f|php://|phar://|expect://|pickle|ysoserial|objectinputstream)",
+        r"(?i)\b(?:curl|wget|powershell|cmd\.exe|nc|netcat|bash|sh|python|perl)\b",
+        r"(?:;|&&|\|\||\$\(|\x60)",
     )
     return any(re.search(pattern, text) for pattern in patterns)
 
