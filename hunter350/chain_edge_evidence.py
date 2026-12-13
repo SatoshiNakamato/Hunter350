@@ -179,13 +179,8 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                 "registered_edge_adapter": edge_origin_verified,
                 "both_components_in_plan": bool(a and b and a is not b),
                 "both_components_independently_proven": (
-                    ((source, source_class, str(edge.get("from_scope_reference") or "")) in component_proofs
-                     and (target, target_class, str(edge.get("to_scope_reference") or "")) in component_proofs)
-                    or (
-                        edge_origin_verified
-                        and edge.get("class_proof_verified") is True
-                        and int(edge.get("independent_reproduction_count", 0) or 0) >= 2
-                    )
+                    (source, source_class, str(edge.get("from_scope_reference") or "")) in component_proofs
+                    and (target, target_class, str(edge.get("to_scope_reference") or "")) in component_proofs
                 ),
                 "source_scope_match": bool(a and edge.get("from_scope_reference") == a.get("scope_reference")),
                 "target_scope_match": bool(b and edge.get("to_scope_reference") == b.get("scope_reference")),
