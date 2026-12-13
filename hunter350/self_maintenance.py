@@ -129,7 +129,7 @@ Rules:
 - Deletion, rename, move, and file-type changes are forbidden.
 - Do not include secrets, tokens, private URLs, or user data.
 - Prefer small, testable changes over broad rewrites. If no safe useful improvement is justified, return an empty changes array.
-- Maximum 6 files. Each file must be complete, syntactically valid Python.
+- Maximum 6 files. Python files must be complete and syntactically valid; Markdown files must be valid documentation; JSON files must parse and contain only public, non-sensitive learning metadata.
 - Do not return markdown fences or instructions to execute shell commands.
 
 Repository context follows:
