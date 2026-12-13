@@ -1,6 +1,7 @@
 """Short-interval, fail-closed authorization checks for active target requests."""
 from __future__ import annotations
 
+import os
 import threading
 import time
 
@@ -69,6 +70,10 @@ class ScopeAuthorizationGuard:
 
     @staticmethod
     def _refresh(handle: str, checked_at: float) -> dict:
+        if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+            return {"checked_at": checked_at, "authorized": False,
+                    "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                    "program": {}, "assets": []}
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
 
