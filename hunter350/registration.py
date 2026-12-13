@@ -464,12 +464,6 @@ def provision_configured_program_accounts(program: dict) -> dict:
     env_handle = _program_env_handle(handle)
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
         return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "created": 0}
-    try:
-        from .hackerone import fetch_program_details
-        program = fetch_program_details(handle)
-    except Exception as exc:
-        return {"status": "BLOCKED_CURRENT_PROGRAM_REFRESH_FAILED",
-                "error_type": type(exc).__name__, "created": 0}
     from .account_access import credential_env_names, load_program_bearer_tokens
     token_names = credential_env_names(handle)
     env_a = os.getenv(token_names["account_a"], "").strip()
@@ -499,6 +493,19 @@ def provision_configured_program_accounts(program: dict) -> dict:
     endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
     if not endpoint:
         return {"status": "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED", "created": 0}
+    try:
+        from .hackerone import fetch_program_details
+        program = fetch_program_details(handle)
+    except Exception as exc:
+        return {"status": "BLOCKED_CURRENT_PROGRAM_REFRESH_FAILED",
+                "error_type": type(exc).__name__, "created": 0}
+    if program.get("research_eligible") is not True:
+        return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
+    policy = str(program.get("policy") or "")
+    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_PROGRAM_POLICY", "created": 0}
+    if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
     try:
         vault = AccountVault()
     except AccountVaultError:
