@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, _policy_rate_limit, _safe_targets, _template_is_scope_safe, owned_interactsh_url, run_nuclei_batch,
+    _prepare_scope_safe_templates, _policy_rate_limit, _safe_targets, _template_is_scope_safe, _validate_scope_safe_templates, owned_interactsh_url, run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -250,6 +250,7 @@ http:
                  patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update",
                        return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
                 run_nuclei_batch(program, self.targets, max_targets=1)
                 command = runner.call_args.args[0]
@@ -260,6 +261,60 @@ http:
 
     def test_program_per_minute_limit_is_enforced(self):
         self.assertEqual(_policy_rate_limit("Maximum 12 requests per minute", 5), (12, "1m"))
+
+    def test_template_validation_failure_keeps_target_page_pending(self):
+        with tempfile.TemporaryDirectory() as template_directory:
+            self._write_safe_template(template_directory)
+            with patch.dict(os.environ, {
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates",
+                       return_value=False), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen") as runner:
+                outcome = run_nuclei_batch(self.program, self.targets, max_targets=1)
+        self.assertEqual(outcome["status"], "NUCLEI_TEMPLATE_VALIDATION_FAILED")
+        self.assertFalse(outcome["coverage_complete"])
+        self.assertEqual(outcome["next_offset"], 0)
+        runner.assert_not_called()
+
+    def test_network_errors_do_not_acknowledge_nuclei_target_page(self):
+        class Process:
+            returncode = 0
+            def __init__(self, command, **kwargs):
+                self.command = command
+                Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+            def communicate(self, timeout=None):
+                return "", "dial tcp example.com:443: i/o timeout"
+
+        with tempfile.TemporaryDirectory() as template_directory:
+            self._write_safe_template(template_directory)
+            with patch.dict(os.environ, {
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT", "updated_at": 1}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=Process):
+                outcome = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
+        self.assertEqual(outcome["status"], "NUCLEI_INCOMPLETE_NETWORK_ERRORS")
+        self.assertFalse(outcome["coverage_complete"])
+        self.assertEqual(outcome["next_offset"], 0)
 
     def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
         def fake_popen(command, **kwargs):

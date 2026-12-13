@@ -17,6 +17,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE=25 \
     HUNTER350_NUCLEI_CONCURRENCY=1 \
     HUNTER350_NUCLEI_BULK_SIZE=1 \
+    HUNTER350_NUCLEI_RETRIES=1 \
     HUNTER350_NUCLEI_REQUEST_TIMEOUT=8 \
     HUNTER350_NUCLEI_PROCESS_TIMEOUT=1800 \
     HUNTER350_MAX_NUCLEI_TARGETS_PER_CYCLE=5 \
@@ -33,6 +34,7 @@ RUN apt-get update \
     && chmod 0755 /usr/local/bin/nuclei \
     && nuclei -version 2>&1 | grep -q "v${NUCLEI_VERSION}" \
     && nuclei -h 2>&1 | grep -q -- "-include-templates" \
+    && nuclei -h 2>&1 | grep -q -- "-validate" \
     && nuclei -h 2>&1 | grep -q -- "-resume" \
     && nuclei -h 2>&1 | grep -q -- "-include-tags" \
     && nuclei -h 2>&1 | grep -q -- "-fuzz-aggression" \
