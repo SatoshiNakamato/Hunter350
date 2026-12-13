@@ -609,7 +609,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         try:
             nuclei_validation = _run_resumable_nuclei(
                 memory, selected, scan_result,
-                max_targets=_bounded_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 25, 1, 1000),
+                max_targets=_bounded_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1, 1000),
             )
         except Exception as exc:
             nuclei_validation = {

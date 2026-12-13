@@ -601,16 +601,16 @@ def run_nuclei_batch(
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False,
                 "template_update": update}
-    configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 5, 1)
+    configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
     rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
-    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 1, 1, 100)
-    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 1, 1, 100)
+    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 10, 1, 100)
+    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 10, 1, 100)
     retries = _int_setting("HUNTER350_NUCLEI_RETRIES", 1, 0, 5)
     results = []
-    # Keep every input, staged template, output and Nuclei resume file on the
-    # persistent volume. Nuclei writes its resume state after SIGINT.
+    # Keep inputs, staged templates, sanitized matches and resume state on the
+    # persistent volume. Raw Nuclei output is ephemeral and sanitized before persistence.
     template_digest_value = str(fingerprint.get("digest") or "")
     interactsh = owned_interactsh_url()
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
