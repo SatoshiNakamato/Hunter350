@@ -38,7 +38,7 @@ class UpstreamToolTests(unittest.TestCase):
         from hunter350.upstream_tools import run_tlsx_inventory
         raw = '{"host":"93.184.216.34","subject_cn":"example.com","subject_an":["example.com","api.example.com"],"tls_version":"tls13","cipher":"TLS_AES_128_GCM_SHA256"}'
         with patch("hunter350.upstream_tools.resolve_public_https_target",
-                   return_value=("example.com", "93.184.216.34", 443)), \\
+                   return_value=("example.com", "93.184.216.34", 443)), \
              patch("hunter350.upstream_tools._run", return_value=raw) as run:
             result = run_tlsx_inventory(self.domain, ["https://example.com/"])
         args = run.call_args.args[1]
@@ -61,7 +61,7 @@ class UpstreamToolTests(unittest.TestCase):
             self.assertIn("private-ips", args)
             return output
         with patch("hunter350.upstream_tools.resolve_public_https_target",
-                   return_value=("example.com", "93.184.216.34", 443)), \\
+                   return_value=("example.com", "93.184.216.34", 443)), \
              patch("hunter350.upstream_tools._run", side_effect=fake_run):
             result = run_httpx_inventory(self.domain, ["https://example.com/api"])
         self.assertEqual(result["results"][0]["url"], "https://example.com/api")
@@ -70,7 +70,7 @@ class UpstreamToolTests(unittest.TestCase):
         from urllib.error import URLError
         from hunter350.upstream_tools import run_httpx_inventory
         with patch("hunter350.upstream_tools.resolve_public_https_target",
-                   side_effect=URLError("blocked")), \\
+                   side_effect=URLError("blocked")), \
              patch("hunter350.upstream_tools._run") as run:
             result = run_httpx_inventory(self.domain, ["https://example.com/"])
         self.assertEqual(result["status"], "BLOCKED_UNSAFE_OR_UNRESOLVED_DNS")
