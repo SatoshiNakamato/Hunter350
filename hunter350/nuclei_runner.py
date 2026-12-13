@@ -308,6 +308,7 @@ def run_nuclei_batch(
     command = [
         binary, "-l", str(target_file),
         "-templates", str(safe_template_dir),
+        "-include-templates", str(safe_template_dir),
         "-resume", str(resume_file),
         "-severity", "info,low,medium,high,critical",
         "-type", "http",
