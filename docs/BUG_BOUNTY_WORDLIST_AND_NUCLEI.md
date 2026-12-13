@@ -84,11 +84,9 @@ nuclei -tl -tags misconfig,exposure,cors,redirect
 
 Hunter350 now installs **Nuclei v3.11.1** in the runtime image and runs it as a resumable validation phase against discovered in-scope HTTP/HTTPS endpoints. It refreshes official templates daily and re-scans unchanged target inventories when templates change or the configurable rescan interval expires, stores only sanitized match metadata, and rechecks the current structured scope before scanning and before retaining each match. Nuclei runs use a persistent target/template/output directory and graceful SIGINT resume state on process timeout.
 
-The autonomous runner rechecks structured scope and program policy after each Nuclei process; a scope change during a scan leaves that page pending. It uses persistent pagination (100 targets per cycle by default, with a saved cursor and no permanent total-target cap), policy-derived request pacing, and persistent target/template/output state.
+The autonomous runner rechecks structured scope and program policy after each Nuclei process; a scope change during a scan leaves that page pending. It uses persistent pagination (250 targets per cycle by default, with a saved cursor and no permanent total-target cap), policy-derived request pacing, and persistent target/template/output state.
 
 Live-template preflight now supports the full non-mutating HTTP discovery path: GET, HEAD, OPTIONS, plus POST only for a body-only GraphQL `__typename` query. Query-parameter DAST fuzzing and payload dictionaries are enabled for GET templates, including the official `fuzz` tag. Referenced payload files are checked line-by-line and staged with their templates. The runner rejects request mutations (PUT/PATCH/DELETE and WebDAV writes), GraphQL mutations/data reads, redirects, HTTP pipelining, flow/unsafe templates, external authorities, and explicit DoS/brute-force/destructive, time-delay, command-execution, file-read, internal-network and data-extraction payload patterns. There is no fixed total target or payload-count ceiling: work is paginated and resumed; program rate policy, server Retry-After, and process interruption/resume are handled independently. Nuclei matches remain leads until an independent class-specific validator establishes impact.
-
-  -include-tags local,txt-service,intrusive \
 
 For a manual run using the same policy:
 
