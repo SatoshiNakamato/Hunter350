@@ -175,7 +175,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             "observed_at": datetime.now(timezone.utc).isoformat()}
 
 
-def scan_program(program: dict, max_assets: int = 100, delay: float = 1.0,
+def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
                  wildcard_cursors: dict | None = None,
@@ -476,7 +476,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 1.0,
         if result["surface_manifest"].get("rate_limited") is True:
             break
         if index + 1 < len(page):
-            time.sleep(max(1.0, min(float(delay), 10.0)))
+            time.sleep(max(0.1, float(delay)))
     rate_limited = any(
         bool((item.get("surface_manifest") or {}).get("rate_limited"))
         for item in results
