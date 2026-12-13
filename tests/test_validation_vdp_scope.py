@@ -18,6 +18,52 @@ class ValidationVDPScopeTests(unittest.TestCase):
             program_handle="sample-program",
         )
 
+    def test_two_account_idor_package_has_registered_adapter_and_validator(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from hunter350.validation import run_validation_plan_data
+        captured = {}
+        def capture(path):
+            captured.update(json.loads(Path(path).read_text(encoding="utf-8")))
+        account_a = {"status": 200, "marker_present": True, "body_bytes": 20,
+                     "body_sha256": "a" * 64, "headers": {},
+                     "authorization_header_present": True}
+        account_b = {"status": 200, "marker_present": True, "body_bytes": 20,
+                     "body_sha256": "b" * 64, "headers": {},
+                     "authorization_header_present": True}
+        pairs = [{"account_a": account_a, "account_b": account_b}] * 2
+        plan = {
+            "program_handle": "sample-program", "scope_reference": "scope-vdp",
+            "target_url": "https://example.com/app/{{resource_id_b}}",
+            "resource_id_b": "synthetic-id",
+            "expected_synthetic_marker": "SYNTHETIC-MARKER-123",
+            "account_a_token_env": "TEST_ACCOUNT_A",
+            "account_b_token_env": "TEST_ACCOUNT_B",
+            "accounts_are_distinct_researcher_owned": True,
+            "vulnerability_class": "idor",
+        }
+        with patch("hunter350.validation.discover_programs", return_value=[{
+                 "handle": "sample-program", "research_eligible": True,
+                 "policy": "automated testing is allowed"}]), \
+             patch("hunter350.validation.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.validation.fetch_structured_scopes", return_value=[{}]), \
+             patch("hunter350.validation.scope_asset_from_api", return_value=self.asset), \
+             patch("hunter350.validation._asset_matches_submission_scope", return_value=True), \
+             patch("hunter350.validation.differential_check", return_value={
+                 "status": "CONFIRMED_CROSS_ACCOUNT_READ", "account_a": account_a,
+                 "account_b": account_b, "repeated_pairs": pairs,
+                 "reproducible": True, "request_count": 4}), \
+             patch("hunter350.evidence_pipeline.process_evidence_package", side_effect=capture):
+            self.assertEqual(run_validation_plan_data(
+                plan, token_a_override="test-account-a", token_b_override="test-account-b"
+            ), 0)
+        item = captured["packages"][0]
+        self.assertEqual(item["validator"], "idor")
+        self.assertEqual(item["proof_adapter"], "owned_synthetic_authorization.v1")
+        self.assertEqual(item["proof_origin"], "RESEARCHER_OWNED_SYNTHETIC_RESOURCE")
+
     def test_vdp_asset_is_eligible_when_submission_scope_matches(self):
         self.assertTrue(_asset_matches_submission_scope(
             self.asset, "https://example.com/app/api", "scope-vdp"
