@@ -27,6 +27,18 @@ class PocIntelligenceTests(unittest.TestCase):
         self.assertIn("https://hackerone.com/reports/806055", urls)
         self.assertTrue(any("portswigger.net" in url for url in urls))
         self.assertTrue(any("owasp.org" in url for url in urls))
+        self.assertTrue(any("OWASP-Hunting" in url for url in urls))
+        self.assertTrue(any("PayloadsAllTheThings" in url for url in urls))
 
+    def test_safe_reference_summary_omits_executable_examples(self):
+        summary = poc._safe_reference_summary(
+            "OWASP methodology explains the issue. ```bash\\nrm -rf /\\n``` "
+            "Use a safe test. `{{7*7}}` https://example.com/path"
+        )
+        self.assertIn("OWASP methodology", summary)
+        self.assertIn("Use a safe test", summary)
+        self.assertNotIn("rm -rf", summary)
+        self.assertNotIn("{{7*7}}", summary)
+        self.assertNotIn("https://example.com", summary)
 if __name__ == "__main__":
     unittest.main()
