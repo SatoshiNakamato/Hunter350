@@ -77,17 +77,64 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                 "title": "Validated SSRF proof",
             },
         }
+        current_scope = {
+            "id": "scope-a",
+            "attributes": {
+                "asset_type": "DOMAIN",
+                "asset_identifier": "app.example",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "max_severity": "critical",
+                "reference": "scope-a",
+            },
+        }
         with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+             patch("hunter350.evidence_pipeline.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[current_scope]), \
+             patch("hunter350.evidence_pipeline.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.evidence_pipeline.validate_evidence_package",
                    return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
              patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
              patch("hunter350.evidence_pipeline.send_detailed_report") as send:
-            result = process_live_evidence_results([row], "sample-program")
+            result = process_live_evidence_results([row], "sample-program", program={
+                "handle": "sample-program", "policy": "automated testing allowed"
+            })
         self.assertEqual(result["validated"], 1)
         self.assertEqual(result["pending"], 0)
         self.assertTrue(result["email_sent"])
         self.assertEqual(result["hackerone_submissions"], 0)
         send.assert_called_once()
+
+    def test_removed_scope_reference_prevents_email_even_with_valid_adapter_evidence(self):
+        row = {
+            "url": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program",
+                "target": "https://app.example/api/item",
+                "validator": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "scope_reference": "scope-a",
+            },
+        }
+        with patch("hunter350.evidence_pipeline.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[]), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package") as validate, \
+             patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+            result = process_live_evidence_results([row], "sample-program", program={
+                "handle": "sample-program", "policy": "automated testing allowed"
+            })
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["pending"], 1)
+        self.assertFalse(result["email_sent"])
+        validate.assert_not_called()
+        send.assert_not_called()
 
     def test_missing_source_scope_reference_withholds_report_package(self):
         row = {
