@@ -298,7 +298,10 @@ class ContinuousResearchTests(unittest.TestCase):
                 "url": "https://example.com/", "scope_reference": "scope-a",
                 "surface_manifest": {"endpoints": [], "wordlist_candidates": [candidate]},
             }]}
-            with patch.object(memory, "work_rate_limited", return_value=True):
+            with patch.object(
+                memory, "work_rate_limited",
+                side_effect=lambda *args, **kwargs: bool(kwargs.get("asset")),
+            ):
                 outcome = _run_resumable_live_checks(
                     memory, program, inventory, phase="live_validation",
                     max_checks=40, delay=0,
