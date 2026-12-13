@@ -108,6 +108,11 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
     if re.search(r"(?im)^\s*(?:headless|dns|tcp|file|code|javascript|ssl|websocket|whois)\s*:", source):
         return False
     if re.search(r"(?im)^\s*unsafe\s*:\s*true\b", source):
+    # Intrusive POST/PUT/PATCH checks are eligible; destructive verbs are not.
+    if re.search(r"(?im)^\\s*(?:-\\s*)?method\\s*:\\s*(?:DELETE|TRACE|CONNECT)\\b", source):
+        return False
+    if re.search(r"(?im)^\\s*(?:DELETE|TRACE|CONNECT)\\s+/", source):
+        return False
         return False
         return False
         return False
@@ -139,7 +144,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
                 absolute = absolute.strip("\\\"'")
                 if not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\s*\}\}", absolute, re.I):
                     return False
-        raw_absolute = re.match(r"(?i)^\s*[A-Z]+\s+(https?://\S+)", line)
+        raw_absolute = re.match(r"(?i)^\\s*[A-Z]+\\s+(https?://\\S+)", line)
         if raw_absolute and not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host)\s*\}\}", raw_absolute.group(1), re.I):
             return False
         host_header = re.match(r"(?i)^\s*Host\s*:\s*(.+)$", line)
