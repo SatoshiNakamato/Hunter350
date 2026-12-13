@@ -387,7 +387,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         )
         return {"status": "SKIPPED_POLICY", "target_requests": 0}
 
-    delay = _bounded_float("HUNTER350_REQUEST_DELAY", 3.0, 2.0, 10.0)
+    delay = _bounded_float("HUNTER350_REQUEST_DELAY", 1.0, 1.0, 10.0)
     try:
         previous_checkpoint = memory.checkpoint_for(handle)
         previous_phase = str(previous_checkpoint.get("phase") or "")
