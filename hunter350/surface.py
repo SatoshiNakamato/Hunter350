@@ -87,11 +87,11 @@ def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
     candidate = urljoin(base, raw.strip())
     parsed = urlsplit(candidate)
     seed_host = (urlsplit(base).hostname or "").lower().rstrip(".")
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
         return None
     if parsed.hostname.lower().rstrip(".") != seed_host:
         return None
-    clean = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
+    clean = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     return clean if url_is_in_scope(clean, asset) else None
 
 
@@ -297,7 +297,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     def add_external(raw: str, base: str, source: str):
         candidate = urljoin(base, str(raw or "").strip())
         parsed = urlsplit(candidate)
-        if (parsed.scheme != "https" or not parsed.hostname
+        if (parsed.scheme not in {"https", "http"} or not parsed.hostname
                 or parsed.username or parsed.password):
             return
         host = parsed.hostname.lower().rstrip(".")
@@ -310,7 +310,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         key = (host, source)
         external_references[key] = {
             "host": host,
-            "scheme": "https",
+            "scheme": parsed.scheme,
             "source": source[:40],
             "source_scope_reference": str(asset.scope_reference)[:120],
             "scope_status": scope_status,
