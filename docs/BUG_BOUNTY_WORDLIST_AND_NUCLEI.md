@@ -142,14 +142,17 @@ These techniques are represented in `resources/payloads/payload_catalog.json`. T
 Do not copy entire upstream repositories into the Hunter350 image. Pin imported revisions, preserve licenses, select only relevant lists/templates, and review updates before use.
 
 
-## 9. Recommended upstream integrations for the next development phase
+## 9. Next development priorities
 
-These are recommended additions, not yet enabled in Hunter350. Import tools as pinned, reviewed binaries and route every output through the same current-scope guard. Their matches remain leads, not proof.
+The upstream reconnaissance integrations (Katana, Subfinder, httpx, tlsx and optional Amass) are already present and pinned in the production image. See [the integration status](UPSTREAM_TOOL_INTEGRATION.md); do not duplicate these tools or bypass their scope adapters.
 
-1. **ProjectDiscovery Katana v1.9.0 — endpoint discovery first.** Add scope-aware crawling for JavaScript routes, forms and lazy-loaded content, using its headless traffic export. Keep form submission disabled by default; never crawl or request an external host just because a page links to it.
-2. **ProjectDiscovery httpx v1.13.1 — HTTP inventory and target pinning.** Use JSONL input/output with the exact target IP pinned, no redirect following, and program-policy rate limits. Keep its output as surface metadata, not vulnerability evidence.
-3. **ProjectDiscovery Subfinder v2.17.0 — passive wildcard discovery.** Run passive sources for wildcard assets, then compare every hostname against current structured scope before active probing. Keep API keys in runtime secrets, never repository variables or logs.
-4. **ProjectDiscovery tlsx v1.4.0 — TLS inventory.** Add certificate, SAN, protocol and cipher metadata for explicitly in-scope TLS endpoints; do not treat certificate details alone as a vulnerability.
-5. **OWASP Amass v5.1.1 — optional passive asset graph.** Consider only after Subfinder is integrated and durable cursor/state handling is proven; it overlaps with passive discovery and adds operational weight.
+The highest-value remaining work is proof coverage, not adding more raw payload lists:
 
-Recommended order: Subfinder + Katana first, httpx target pinning second, tlsx third. Before enabling any tool, add a per-tool persistent cursor, exact scope-reference propagation, redirect/DNS controls, raw-output sanitization, policy-aware rate limiting, and regression tests for out-of-scope rejection. Keep each tool's output in the observation/signal layer; only independent class-specific validators may create report-grade evidence.
+1. **BOLA/IDOR and authorization:** two independently provisioned researcher-owned accounts and a synthetic object created by account A; prove account B's access without touching real-user records.
+2. **SQL injection:** non-destructive differential proof with negative controls; syntax errors alone remain leads.
+3. **SSTI:** repeated numeric arithmetic canaries with control values; no command execution or sensitive-object access.
+4. **CORS:** browser-origin proof in a fresh context, demonstrating readable cross-origin content without accessing user data.
+5. **Open redirect:** two independent reserved `.invalid` canaries, no redirect following, and a typed proof package before registering the SSRF chain edge.
+6. **XXE:** only an owned callback verifier and synthetic harmless entity; no filesystem or metadata-service reads.
+
+Each adapter must recheck exact current scope and program policy, capture a reproducible typed evidence package, demonstrate impact, and pass negative-control tests before registration. A payload match or scanner result never substitutes for proof.
