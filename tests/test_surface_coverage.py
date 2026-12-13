@@ -26,11 +26,22 @@ class SurfaceCoverageTests(unittest.TestCase):
         )
         with patch("hunter350.surface._fetch_text",
                    return_value=(200, links, "text/html")):
-            result = discover_surface("https://example.com/", self.asset, delay=0)
+            result = discover_surface("https://example.com/", self.asset, max_endpoints=50, delay=0)
 
         self.assertEqual(len(result["endpoints"]), 50)
         self.assertTrue(result["endpoint_inventory_truncated"])
         self.assertTrue(result["inventory_truncated"])
+
+    def test_default_surface_page_exceeds_legacy_fifty_endpoint_ceiling(self):
+        html = "".join(
+            f'<a href="/api/resource-{index}?id={index}">item</a>'
+            for index in range(75)
+        )
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertEqual(len(result["endpoints"]), 75)
+        self.assertFalse(result["endpoint_inventory_truncated"])
 
     def test_surface_does_not_mark_small_inventory_truncated(self):
         html = '<a href="/api/users?id=1">users</a>'
