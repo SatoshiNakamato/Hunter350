@@ -958,7 +958,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
         try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle)
+            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
         except Exception as evidence_exc:
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,

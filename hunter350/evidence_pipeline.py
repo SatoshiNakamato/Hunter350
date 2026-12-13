@@ -11,6 +11,9 @@ from .vulnerability_chaining import discover_chains
 from .reporting import redact
 from .poc_report import render_poc_report
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
+from .hackerone import fetch_structured_scopes
+from .scope import scope_asset_from_api, url_is_in_scope
+from .policy import automation_policy_status, asset_automation_policy_status
 
 class EvidencePackageError(ValueError):
     pass
