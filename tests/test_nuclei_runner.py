@@ -318,7 +318,7 @@ http:
             self.assertTrue(_template_is_scope_safe(scoped_path, owned_oast=False, asset=scoped_url))
             self.assertFalse(_template_is_scope_safe(base_traversal, owned_oast=False, asset=scoped_url))
 
-    def test_raw_pipelined_requests_check_every_method_and_authority(self):
+    def test_raw_pipelining_and_unsafe_templates_are_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
             safe = Path(directory, "safe-pipeline.yaml")
             safe.write_text("""id: safe-pipeline
@@ -366,7 +366,7 @@ http:
     path:
       - "https://{{interactsh-url}}.attacker.example/"
 """, encoding="utf-8")
-            self.assertTrue(_template_is_scope_safe(safe, owned_oast=False))
+            self.assertFalse(_template_is_scope_safe(safe, owned_oast=False))
             self.assertFalse(_template_is_scope_safe(dangerous, owned_oast=False))
             self.assertFalse(_template_is_scope_safe(escaped_oast, owned_oast=True))
 
@@ -378,7 +378,7 @@ info:
   name: target-local redirect parameter
   author: test
   severity: info
-  tags: fuzz
+  tags: intrusive
 http:
   - method: GET
     path:
@@ -604,14 +604,14 @@ http:
                 command = runner.call_args.args[0]
 
         self.assertIn("-dast", command)
-        self.assertIn("-fuzz-aggression", command)
-        self.assertIn("high", command)
+        self.assertNotIn("-fuzz-aggression", command)
         self.assertIn("-disable-redirects", command)
         self.assertIn("-restrict-local-network-access", command)
         self.assertIn("-resume", command)
         self.assertIn("-include-templates", command)
         self.assertIn("-include-tags", command)
-        self.assertIn("fuzz,local,txt-service,intrusive,unsafe,oast", command)
+        self.assertIn("local,txt-service,intrusive,oast", command)
+        self.assertNotIn("fuzz,local,txt-service,intrusive,unsafe,oast", command)
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing", command)
         self.assertIn("-interactsh-server", command)
