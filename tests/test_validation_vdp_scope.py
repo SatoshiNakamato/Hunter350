@@ -64,6 +64,48 @@ class ValidationVDPScopeTests(unittest.TestCase):
         self.assertEqual(item["proof_adapter"], "owned_synthetic_authorization.v1")
         self.assertEqual(item["proof_origin"], "RESEARCHER_OWNED_SYNTHETIC_RESOURCE")
 
+    def test_anonymous_api_exposure_package_has_validator_and_adapter_metadata(self):
+        import json
+        import os
+        from pathlib import Path
+        from unittest.mock import patch
+        from hunter350.validation import run_auth_plan
+        captured = {}
+        def capture(path):
+            captured.update(json.loads(Path(path).read_text(encoding="utf-8")))
+        anonymous = {"status": 200, "marker_present": True, "body_bytes": 20,
+                     "body_sha256": "a" * 64, "headers: {}, "authorization_header_present": False}
+        owner = {"status": 200, "marker_present": True, "body_bytes": 20,
+                 "body_sha256": "b" * 64, "headers": {},
+                 "authorization_header_present": True}
+        plan = {
+            "program_handle": "sample-program", "scope_reference": "scope-vdp",
+            "target_url": "https://example.com/app/{{resource_id}}",
+            "resource_id": "synthetic-id",
+            "expected_synthetic_marker": "SYNTHETIC-MARKER-456",
+            "owner_token_env": "H350_OWNER_TOKEN",
+            "researcher_owns_resource": True, "resource_requires_auth": True,
+        }
+        with patch("hunter350.validation.load_auth_plan", return_value=plan), \
+             patch("hunter350.validation.discover_programs", return_value=[{
+                 "handle": "sample-program", "research_eligible": True,
+                 "policy": "automated testing is allowed"}]), \
+             patch("hunter350.validation.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.validation.fetch_structured_scopes", return_value=[{}]), \
+             patch("hunter350.validation.scope_asset_from_api", return_value=self.asset), \
+             patch("hunter350.validation._asset_matches_submission_scope", return_value=True), \
+             patch("hunter350.validation.anonymous_access_check", return_value={
+                 "reproducible": True,
+                 "pairs": [{"anonymous": anonymous, "owner": owner}] * 2,
+                 "request_count": 4}), \
+             patch("hunter350.evidence_pipeline.process_evidence_package", side_effect=capture), \
+             patch.dict(os.environ, {"H350_OWNER_TOKEN": "test-owner-account"}):
+            self.assertEqual(run_auth_plan("unused-plan.json"), 0)
+        item = captured["packages"][0]
+        self.assertEqual(item["validator"], "api_exposure")
+        self.assertEqual(item["proof_adapter"], "owned_synthetic_authorization.v1")
+        self.assertEqual(item["proof_origin"], "RESEARCHER_OWNED_SYNTHETIC_RESOURCE")
+
     def test_vdp_asset_is_eligible_when_submission_scope_matches(self):
         self.assertTrue(_asset_matches_submission_scope(
             self.asset, "https://example.com/app/api", "scope-vdp"
