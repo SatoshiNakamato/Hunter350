@@ -102,7 +102,7 @@ nuclei -l historical_in_scope_urls.txt \
   -jsonl -omit-raw -omit-template -o nuclei_reviewed_templates.jsonl
 ```
 
-For an explicitly in-scope private-IP asset, use a separate one-target run and omit `-restrict-local-network-access`; the autonomous runner makes this exception only for an exact private IP listed in the current scope. Set `HUNTER350_NUCLEI_INTERACTSH_OWNED=true`, the Interactsh URL and token only for a server you control. If you do not operate an Interactsh server, omit both options; Hunter350 disables OAST rather than sending callbacks to a public third-party service. The runtime command uses `-no-interactsh` in that case.
+Set `HUNTER350_NUCLEI_INTERACTSH_OWNED=true`, the Interactsh URL and token only for a server you control. If you do not operate an Interactsh server, omit both options; Hunter350 disables OAST rather than sending callbacks to a public third-party service. The runtime command uses `-no-interactsh` in that case.
 
 Nuclei matches remain leads, never report-grade proof. Hunter350 drops out-of-scope matches and stores no raw response, extracted secrets, or request/response pairs. A class-specific validator must reproduce the issue and establish impact before an email report is generated. Nuclei is not allowed to submit HackerOne reports.
 
@@ -114,7 +114,15 @@ Nuclei matches remain leads, never report-grade proof. Hunter350 drops out-of-sc
 
 These techniques are represented in `resources/payloads/payload_catalog.json`. Additional user payloads belong in `resources/payloads/custom_payloads.json` and must include class, expected observation, evidence requirements and safety notes.
 
-## 7. Upstream collections
+## 7. Current coverage gaps that must not be disguised as findings
+
+- Scope asset types actively supported: URL, DOMAIN, WILDCARD. Explicit HTTP URL assets are supported; domain and wildcard roots currently start with HTTPS.
+- Not yet actively supported: IP_ADDRESS, CIDR, Android/iOS app assets, source-code assets, and other non-web asset types. Non-default ports and private-IP targets are not supported by the end-to-end live transport.
+- Nuclei execution is HTTP-only. DNS, TCP, SSL, WebSocket, file, code, and Nuclei workflow templates are not currently run. Headless browser checks use the separate scope-aware Playwright stage.
+- Registered live component proof adapters currently cover SSRF and XSS. The registered chain-edge adapter covers the SSRF-to-open-redirect chain only. Other vulnerability classes remain signal-only or fixture-only until independent class-specific live validators and evidence adapters are implemented.
+- Do not expand this coverage by relaxing proof gates. Every new class needs a trusted adapter, origin-bound evidence, fresh scope verification, a reproducible PoC, and demonstrated impact.
+
+## 8. Upstream collections
 
 - [SecLists Web Content common.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/common.txt)
 - [SecLists raft-medium-words.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/raft-medium-words.txt)
