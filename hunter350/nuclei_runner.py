@@ -120,13 +120,29 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         return False
     if not owned_oast and re.search(r"\{\{\s*interactsh-url\s*\}\}", source, re.I):
         return False
+    path_indent = None
     for line in source.splitlines():
-        if re.match(r"(?i)^\s*(?:path|url)\s*:", line):
-            value = line.split(":", 1)[1]
+        path_match = re.match(r"^(\s*)(?:path|url)\s*:\s*(.*)$", line, re.I)
+        if path_match:
+            path_indent = len(path_match.group(1))
+            values = [path_match.group(2)]
+        elif path_indent is not None and line.strip():
+            indent = len(line) - len(line.lstrip())
+            if indent <= path_indent:
+                path_indent = None
+                values = []
+            else:
+                values = [line]
+        else:
+            values = []
+        for value in values:
             for absolute in re.findall(r"https?://\S+", value, re.I):
-                absolute = absolute.strip("\\\"\'")
+                absolute = absolute.strip("\\\"'")
                 if not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host|interactsh-url)\s*\}\}", absolute, re.I):
                     return False
+        raw_absolute = re.match(r"(?i)^\s*(?:GET|HEAD|OPTIONS)\s+(https?://\S+)", line)
+        if raw_absolute and not re.search(r"\{\{\s*(?:BaseURL|RootURL|Hostname|Host)\s*\}\}", raw_absolute.group(1), re.I):
+            return False
         host_header = re.match(r"(?i)^\s*Host\s*:\s*(.+)$", line)
         if host_header and not re.search(r"\{\{\s*(?:Hostname|Host)\s*\}\}", host_header.group(1), re.I):
             return False
