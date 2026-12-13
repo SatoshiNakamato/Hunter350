@@ -117,7 +117,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         ]
         patches = list(self._patches())
         patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -147,7 +147,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         ]
         patches = list(self._patches())
         patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -171,7 +171,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }]},
         }]}
         patches = list(self._patches())
-        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -223,7 +223,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def test_changed_inventory_resets_stale_cursor(self):
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=1, delay=0,
                 start_offset=2, cursor_digest="old-inventory",
@@ -293,7 +293,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }]},
         }]}
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -309,7 +309,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                           "body_bytes": 10, "body_truncated": True,
                           "has_set_cookie": False},
         )
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=1, delay=0,
             )
@@ -324,7 +324,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                           "body": "", "body_bytes": 0, "body_truncated": False,
                           "has_set_cookie": False},
         )
-        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5]:
+        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=3, delay=0,
             )
