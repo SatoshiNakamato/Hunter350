@@ -75,7 +75,7 @@ class NucleiRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
             self._write_safe_template(source, "safe.yaml", "GET", "intrusive, xss")
             self._write_safe_template(source, "unsafe-post.yaml", "POST", "test")
-            Path(source, "external.yaml").write_text("\\n".join([
+            Path(source, "external.yaml").write_text("\n".join([
                 "id: external", "info:", "  name: External host", "  author: test",
                 "  severity: info", "  tags: misconfig", "http:",
                 "  - method: GET", "    path:", '      - "https://outside.example/"',
