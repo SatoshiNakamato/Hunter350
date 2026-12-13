@@ -21,8 +21,8 @@ class EvidencePackageError(ValueError):
 _URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.I)
 
 
-def _endpoint_identity(value: str) -> tuple[str, str] | None:
-    """Canonical HTTPS host/path identity, excluding query and fragment values."""
+def _endpoint_identity(value: str) -> tuple[str, str, int, str] | None:
+    """Canonical HTTP(S) scheme/host/port/path identity, excluding query and fragment values."""
     try:
         parsed = urlsplit(str(value or ""))
         if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname

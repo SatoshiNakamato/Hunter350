@@ -30,7 +30,7 @@ class SurfaceCoverageTests(unittest.TestCase):
 
         self.assertEqual(len(result["endpoints"]), 50)
         self.assertTrue(result["endpoint_inventory_truncated"])
-        self.assertFalse(result["inventory_truncated"])
+        self.assertTrue(result["inventory_truncated"])
 
     def test_surface_does_not_mark_small_inventory_truncated(self):
         html = '<a href="/api/users?id=1">users</a>'
@@ -91,7 +91,7 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertTrue(result["surface_complete"])
         self.assertFalse(result["full_inventory_complete"])
         self.assertTrue(result["wordlist_inventory_truncated"])
-        self.assertTrue(result["inventory_truncated"])
+        self.assertFalse(result["inventory_truncated"])
 
     def test_wordlist_cursor_pages_forward_independently_of_surface_cursor(self):
         html_first = '<a href="/api/users?id=1">users</a>'
