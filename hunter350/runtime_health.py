@@ -7,7 +7,20 @@ import time
 from pathlib import Path
 
 HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
-MAX_AGE_SECONDS = max(120, min(int(os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180")), 3600))
+
+
+def _health_max_age_seconds(value: str | None = None) -> int:
+    """Parse the health threshold without allowing a bad env value to break imports."""
+    raw = os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180") if value is None else value
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError):
+        parsed = 180
+    return max(120, min(parsed, 3600))
+
+
+MAX_AGE_SECONDS = _health_max_age_seconds()
+
 
 def health_status() -> dict:
     automation_approved = os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() == "true"
@@ -42,10 +55,12 @@ def health_status() -> dict:
         result["status"] = "HEALTHY"
     return result
 
+
 def main() -> int:
     status = health_status()
     print(json.dumps(status, sort_keys=True), flush=True)
     return 0 if status["status"] == "HEALTHY" else 1
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
