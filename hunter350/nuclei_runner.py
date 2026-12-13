@@ -653,7 +653,7 @@ def run_nuclei_batch(
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": True}
-    page_size = max(1, min(int(max_targets), 1000))
+    page_size = max(1, int(max_targets))
     page = rows[offset:offset + page_size]
     # A single template set is filtered against one exact HackerOne scope
     # record at a time, so URL-path scopes cannot inherit another asset's paths.
