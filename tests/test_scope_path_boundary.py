@@ -324,7 +324,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
-             patch.object(engine, "observe_url", return_value=observation) as observe, \
+             patch.object(engine, "observe_url", side_effect=lambda url: {**observation, "url": url}) as observe, \
              patch("hunter350.engine.discover_surface", return_value=surface), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
             result = engine.scan_program({
