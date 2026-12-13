@@ -16,6 +16,11 @@ class LiveProofRegistryTests(unittest.TestCase):
         self.assertEqual(snapshot["active_discovery"]["page_size"], 100)
         self.assertTrue(snapshot["active_discovery"]["persistent_resume"])
         self.assertTrue(snapshot["nuclei"]["dast_fuzzing_enabled"])
+        self.assertTrue(snapshot["nuclei"]["query_parameter_fuzzing_templates_enabled"])
+        self.assertTrue(snapshot["nuclei"]["payload_dictionary_templates_enabled"])
+        self.assertTrue(snapshot["nuclei"]["read_only_graphql_post_enabled"])
+        self.assertIn("fuzz", snapshot["nuclei"]["included_tags"])
+        self.assertNotIn("unsafe", snapshot["nuclei"]["included_tags"])
         self.assertTrue(snapshot["nuclei"]["oast_uses_researcher_owned_server_only"])
         self.assertFalse(snapshot["nuclei"]["matches_are_report_proof"])
 
