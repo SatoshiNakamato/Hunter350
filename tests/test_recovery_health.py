@@ -132,13 +132,14 @@ class RecoveryAndHealthTests(unittest.TestCase):
              patch("hunter350.account_vault.AccountVault") as vault, \
              patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true",
                                      "HUNTER350_ACCOUNT_VAULT_KEY": "configured"}):
+            vault.return_value.health_status.return_value = {"status": "READY"}
             status = runtime_health.health_status()
         self.assertEqual(status["status"], "HEALTHY")
         self.assertTrue(status["autonomous_research_enabled"])
         self.assertEqual(status["autonomous_research_state"], "ENABLED")
         self.assertEqual(status["worker_mode"], "CONTINUOUS")
         self.assertEqual(status["cycle_yield_seconds"], 1)
-        vault.return_value.health_status.return_value = {"status": "READY"}
+        self.assertEqual(status["account_vault_status"], "READY")
 
     def test_startup_email_healthcheck_reports_config_without_sending(self):
         from contextlib import redirect_stdout
