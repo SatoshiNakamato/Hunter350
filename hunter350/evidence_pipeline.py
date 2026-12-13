@@ -25,12 +25,12 @@ def _endpoint_identity(value: str) -> tuple[str, str] | None:
     """Canonical HTTPS host/path identity, excluding query and fragment values."""
     try:
         parsed = urlsplit(str(value or ""))
-        if (parsed.scheme.lower() != "https" or not parsed.hostname
+        if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname
                 or parsed.username or parsed.password
-                or parsed.port not in (None, 443)):
+                or parsed.port not in (None, 443 if parsed.scheme.lower() == "https" else 80)):
             return None
         host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
-        return host, parsed.path or "/"
+        return parsed.scheme.lower(), host, parsed.port or (443 if parsed.scheme.lower() == "https" else 80), parsed.path or "/"
     except (TypeError, ValueError, UnicodeError):
         return None
 

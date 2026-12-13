@@ -87,10 +87,10 @@ def _public_host(host: str) -> bool:
 def _clean_url(raw: str, base: str, assets: list) -> str | None:
     candidate = urljoin(base, raw)
     parsed = urlsplit(candidate)
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-            or parsed.port not in (None, 443)):
+    if (parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password
+            or parsed.port not in (None, 443 if parsed.scheme == "https" else 80)):
         return None
-    clean = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
+    clean = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     if not any(url_is_in_scope(clean, asset) for asset in assets):
         return None
     return clean if _public_host(parsed.hostname) else None
@@ -259,8 +259,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                     request = route.request
                     method = request.method.upper()
                     parsed = urlsplit(request.url)
-                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme == "https"
-                            and parsed.hostname and parsed.port in (None, 443)
+                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
+                            and parsed.hostname and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
                             and not parsed.username and not parsed.password
                             and parsed.hostname.lower().rstrip(".") in pinned_hosts
                             and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
@@ -364,7 +364,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                             )
                             parsed_base = urlsplit(base)
                             if (current_assets and url_is_in_scope(base, current_assets[0])
-                                    and parsed_base.scheme == "https"
+                                    and parsed_base.scheme in {"https", "http"}
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
                                 for _attempt in range(2):

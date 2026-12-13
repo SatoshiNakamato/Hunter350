@@ -138,7 +138,7 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             url = str(endpoint.get("url") or "")
             parsed = urlsplit(url)
             binding = (url, scope_ref)
-            if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
+            if (parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password
                     or parsed.query or parsed.fragment or binding in seen):
                 continue
             # Only declared read methods are eligible for generic live probes.
@@ -175,9 +175,9 @@ def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
     """Match a concrete synthetic-resource URL to an observed OpenAPI path template."""
     resolved = urlsplit(resolved_url)
     inventory = urlsplit(inventory_url)
-    if (resolved.scheme != "https" or inventory.scheme != "https"
-            or resolved.hostname != inventory.hostname
-            or resolved.port not in (None, 443) or inventory.port not in (None, 443)
+    if (resolved.scheme not in {"https", "http"} or inventory.scheme not in {"https", "http"}
+            or resolved.scheme != inventory.scheme or resolved.hostname != inventory.hostname
+            or (resolved.port or (443 if resolved.scheme == "https" else 80)) != (inventory.port or (443 if inventory.scheme == "https" else 80))
             or resolved.username or resolved.password or inventory.username or inventory.password):
         return False
     segments = inventory.path.split("/")
