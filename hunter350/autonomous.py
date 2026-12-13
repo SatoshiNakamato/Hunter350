@@ -38,7 +38,7 @@ _PROGRAM_DISCOVERY_CACHE_AT = 0.0
 def _discover_program_inventory() -> list[dict]:
     """Cache the public HackerOne program index briefly; refresh policy before expiry."""
     global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
-    ttl = _positive_int("HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS", 300, 1)
+    ttl = _positive_int("HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS", 60, 1)
     now = time.monotonic()
     if (_PROGRAM_DISCOVERY_CACHE is not None
             and now - _PROGRAM_DISCOVERY_CACHE_AT < ttl):
