@@ -28,11 +28,10 @@ Every adapter must provide:
 
 ## Next proof-adapter development priorities
 
-The current production live proof registry covers SSRF and isolated-browser XSS. The registered production chain edge covers SSRF through an in-scope open redirect to a researcher-owned callback. Other classes remain signal-only or fixture-only until their own validators are independently tested.
+The current production live proof registry covers researcher-owned callback SSRF, isolated-browser XSS, researcher-owned synthetic authorization/IDOR, and anonymous API exposure. The registered production chain edge covers SSRF through an in-scope open redirect to a researcher-owned callback. CORS and standalone open-redirect checks remain live signals; SQLi, NoSQLi, SSTI, XXE, command injection and similar classes remain fixture-backed until a class-specific live validator can prove impact against researcher-owned test data.
 
 Recommended next adapters:
 
-- **BOLA/IDOR and authorization**: two independently provisioned researcher-owned accounts and a synthetic object created by account A; prove account B's access without touching real-user records.
 - **SQL injection**: non-destructive differential checks with negative controls and typed evidence; syntax errors alone remain leads.
 - **SSTI**: numeric arithmetic canaries with repeated controls; no command execution or sensitive-object access.
 - **CORS**: browser-origin proof in a fresh context, demonstrating readable cross-origin content without accessing user data.
