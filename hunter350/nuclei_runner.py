@@ -22,7 +22,7 @@ from .policy import automation_policy_status, asset_automation_policy_status
 from .hackerone import fetch_structured_scopes
 from .scope import scope_asset_from_api, url_is_in_scope
 
-TEMPLATE_PREFLIGHT_VERSION = "4"
+TEMPLATE_PREFLIGHT_VERSION = "5"
 
 
 def _int_setting(name: str, default: int, minimum: int = 1,
