@@ -433,6 +433,7 @@ def run_nuclei_batch(
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
     concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 1, 1, 100)
     bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 1, 1, 100)
+    retries = _int_setting("HUNTER350_NUCLEI_RETRIES", 1, 0, 5)
     results = []
     # Keep every input, staged template, output and Nuclei resume file on the
     # persistent volume. Nuclei writes its resume state after SIGINT.
@@ -487,7 +488,7 @@ def run_nuclei_batch(
         "-type", "http",
         "-rate-limit", str(rate), "-rate-limit-duration", rate_duration,
         "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
-        "-retries", "0", "-timeout", str(timeout),
+        "-retries", str(retries), "-timeout", str(timeout),
         "-disable-redirects",
         "-include-tags", "fuzz,local,txt-service,intrusive,unsafe" + (",oast" if interactsh else ""),
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
@@ -495,17 +496,7 @@ def run_nuclei_batch(
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
         "-output", str(output_file),
     ]
-    # Explicitly in-scope private-IP assets remain eligible. The scope gate is
-    # authoritative; Nuclei's blanket private-network flag would reject them.
-    page_has_explicit_private_ip = False
-    for row in page:
-        try:
-            host = urlsplit(row["url"]).hostname or ""
-            page_has_explicit_private_ip = page_has_explicit_private_ip or ipaddress.ip_address(host).is_private
-        except ValueError:
-            pass
-    if not page_has_explicit_private_ip:
-        command.append("-restrict-local-network-access")
+    command.append("-restrict-local-network-access")
     if interactsh:
         command.extend(["-interactsh-server", interactsh])
         if interactsh_token:
