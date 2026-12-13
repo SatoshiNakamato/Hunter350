@@ -34,13 +34,56 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertFalse(_domain_in_scope("notexample.com", self.wild))
         self.assertFalse(_domain_in_scope("example.com", self.wild))
 
-    def test_tlsx_json_subject_an_is_normalized_as_sans(self):
+    def test_tlsx_json_subject_an_is_normalized_as_sans_and_connection_is_pinned(self):
         from hunter350.upstream_tools import run_tlsx_inventory
-        raw = '{"host":"example.com","subject_cn":"example.com","subject_an":["example.com","api.example.com"],"tls_version":"tls13","cipher":"TLS_AES_128_GCM_SHA256"}'
-        with patch("hunter350.upstream_tools._run", return_value=raw):
+        raw = '{"host":"93.184.216.34","subject_cn":"example.com","subject_an":["example.com","api.example.com"],"tls_version":"tls13","cipher":"TLS_AES_128_GCM_SHA256"}'
+        with patch("hunter350.upstream_tools.resolve_public_https_target",
+                   return_value=("example.com", "93.184.216.34", 443)), \\
+             patch("hunter350.upstream_tools._run", return_value=raw) as run:
             result = run_tlsx_inventory(self.domain, ["https://example.com/"])
+        args = run.call_args.args[1]
+        self.assertEqual(args[args.index("-u") + 1], "93.184.216.34")
+        self.assertEqual(args[args.index("-sni") + 1], "example.com")
+        self.assertEqual(result["results"][0]["host"], "example.com")
         self.assertEqual(result["results"][0]["sans"], ["example.com", "api.example.com"])
         self.assertEqual(result["results"][0]["tls_version"], "tls13")
+
+    def test_httpx_receives_dns_pinned_jsonl_targets_and_no_redirects(self):
+        import json
+        from hunter350.upstream_tools import run_httpx_inventory
+        output = '{"url":"https://example.com/api","status_code":200,"title":"API","tech":["nginx"]}'
+        def fake_run(_name, args, **_kwargs):
+            source = args[args.index("-l") + 1]
+            row = json.loads(open(source, encoding="utf-8").read().strip())
+            self.assertEqual(row, {"ip": "93.184.216.34", "target": "https://example.com/api"})
+            self.assertIn("-no-redirect", args)
+            self.assertIn("-no-fallback-scheme", args)
+            self.assertIn("private-ips", args)
+            return output
+        with patch("hunter350.upstream_tools.resolve_public_https_target",
+                   return_value=("example.com", "93.184.216.34", 443)), \\
+             patch("hunter350.upstream_tools._run", side_effect=fake_run):
+            result = run_httpx_inventory(self.domain, ["https://example.com/api"])
+        self.assertEqual(result["results"][0]["url"], "https://example.com/api")
+
+    def test_httpx_rejects_unresolved_or_private_dns_before_launch(self):
+        from urllib.error import URLError
+        from hunter350.upstream_tools import run_httpx_inventory
+        with patch("hunter350.upstream_tools.resolve_public_https_target",
+                   side_effect=URLError("blocked")), \\
+             patch("hunter350.upstream_tools._run") as run:
+            result = run_httpx_inventory(self.domain, ["https://example.com/"])
+        self.assertEqual(result["status"], "BLOCKED_UNSAFE_OR_UNRESOLVED_DNS")
+        run.assert_not_called()
+
+    def test_katana_disables_redirects_and_excludes_private_ip_destinations(self):
+        from hunter350.upstream_tools import run_katana_crawl
+        with patch("hunter350.upstream_tools._run", return_value="") as run:
+            result = run_katana_crawl(self.domain, "https://example.com/")
+        args = run.call_args.args[1]
+        self.assertIn("-dr", args)
+        self.assertEqual(args[args.index("-e") + 1], "private-ips")
+        self.assertEqual(result["status"], "COMPLETED")
 
     def test_tls_inventory_does_not_probe_path_scoped_url_assets(self):
         from hunter350.upstream_tools import run_tlsx_inventory
