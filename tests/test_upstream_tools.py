@@ -28,6 +28,14 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertFalse(_domain_in_scope("notexample.com", self.wild))
         self.assertFalse(_domain_in_scope("example.com", self.wild))
 
+    def test_tlsx_json_subject_an_is_normalized_as_sans(self):
+        from hunter350.upstream_tools import run_tlsx_inventory
+        raw = '{"host":"example.com","subject_cn":"example.com","subject_an":["example.com","api.example.com"],"tls_version":"tls13","cipher":"TLS_AES_128_GCM_SHA256"}'
+        with patch("hunter350.upstream_tools._run", return_value=raw):
+            result = run_tlsx_inventory(self.domain, ["https://example.com/"])
+        self.assertEqual(result["results"][0]["sans"], ["example.com", "api.example.com"])
+        self.assertEqual(result["results"][0]["tls_version"], "tls13")
+
     def test_tls_inventory_does_not_probe_path_scoped_url_assets(self):
         from hunter350.upstream_tools import run_tlsx_inventory
         result = run_tlsx_inventory(self.path, ["https://example.com/api"])
