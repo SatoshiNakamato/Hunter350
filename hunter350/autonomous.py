@@ -13,7 +13,7 @@ from .ai_analysis import analyze_surface
 from .validation_engine import build_validation_queue
 from .chain_planner import build_chain_validation_queue
 from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
-from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint, nuclei_scope_fingerprint
+from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint, nuclei_scope_fingerprint, owned_interactsh_url
 from .browser import run_browser_recon
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .chain_executor import execute_chain_revalidation
@@ -192,7 +192,7 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     ).encode("utf-8")).hexdigest()
     template_state = nuclei_template_fingerprint()
     scope_state = nuclei_scope_fingerprint(program)
-    interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+    interactsh = owned_interactsh_url()
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
     scan_digest = hashlib.sha256(

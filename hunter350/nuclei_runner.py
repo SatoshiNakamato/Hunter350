@@ -157,7 +157,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         "headless", "dns", "tcp", "file", "code", "javascript", "ssl",
         "websocket", "whois", "workflows", "workflow",
     }
-    blocked_methods = {"DELETE", "TRACE", "CONNECT"}
+    blocked_methods = {"DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND"}
     blocked_tags = {
         "dos", "denial-of-service", "stress", "flood", "load-test",
         "bruteforce", "brute-force", "password-spray", "destructive",
@@ -168,7 +168,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
             return False
         if any(key in document for key in blocked_protocols):
             return False
-        if document.get("self-contained") is True or document.get("unsafe") is True:
+        if document.get("self-contained") is True:
             return False
         info = document.get("info")
         if not isinstance(info, dict):
@@ -190,7 +190,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         if not isinstance(requests, list) or not requests:
             return False
         for request in requests:
-            if not isinstance(request, dict) or request.get("unsafe") is True:
+            if not isinstance(request, dict):
                 return False
             method = str(request.get("method") or "GET").strip().upper()
             if method in blocked_methods or request.get("pipeline") is True:
@@ -264,6 +264,21 @@ def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned
                         shutil.copy2(sibling, sibling_target)
         accepted += 1
     return accepted
+
+
+def owned_interactsh_url() -> str:
+    """Accept OAST only after an explicit operator ownership declaration and HTTPS URL validation."""
+    if os.getenv("HUNTER350_NUCLEI_INTERACTSH_OWNED", "").strip().lower() not in {"true", "1", "yes"}:
+        return ""
+    value = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+    try:
+        parsed = urlsplit(value)
+        if (parsed.scheme.lower() != "https" or not parsed.hostname
+                or parsed.username or parsed.password or parsed.fragment):
+            return ""
+        return value
+    except ValueError:
+        return ""
 
 
 def nuclei_template_fingerprint() -> dict:
@@ -363,7 +378,7 @@ def run_nuclei_batch(
     # Keep every input, staged template, output and Nuclei resume file on the
     # persistent volume. Nuclei writes its resume state after SIGINT.
     template_digest_value = str(fingerprint.get("digest") or "")
-    interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+    interactsh = owned_interactsh_url()
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
     state_key = hashlib.sha256(
@@ -406,7 +421,7 @@ def run_nuclei_batch(
         "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
         "-retries", "0", "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service,intrusive" + (",oast" if interactsh else ""),
+        "-include-tags", "fuzz,local,txt-service,intrusive,unsafe" + (",oast" if interactsh else ""),
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast", "-fuzz-aggression", "high",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
