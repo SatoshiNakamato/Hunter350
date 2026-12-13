@@ -116,7 +116,7 @@ These techniques are represented in `resources/payloads/payload_catalog.json`. A
 
 ## 7. Current coverage gaps that must not be disguised as findings
 
-- Scope asset types actively supported: URL, DOMAIN, WILDCARD. Explicit HTTP URL assets are supported; domain and wildcard roots currently start with HTTPS.
+- Scope asset types actively supported: URL, DOMAIN, WILDCARD. Explicit HTTP or HTTPS URL assets are supported, and DOMAIN/WILDCARD assets are scanned on both default HTTP and HTTPS ports.
 - Not yet actively supported: IP_ADDRESS, CIDR, Android/iOS app assets, source-code assets, and other non-web asset types. Non-default ports and private-IP targets are not supported by the end-to-end live transport.
 - Nuclei execution is HTTP-only. DNS, TCP, SSL, WebSocket, file, code, and Nuclei workflow templates are not currently run. Headless browser checks use the separate scope-aware Playwright stage.
 - Registered live component proof adapters currently cover SSRF and XSS. The registered chain-edge adapter covers the SSRF-to-open-redirect chain only. Other vulnerability classes remain signal-only or fixture-only until independent class-specific live validators and evidence adapters are implemented.
