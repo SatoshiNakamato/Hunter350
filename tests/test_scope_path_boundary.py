@@ -241,9 +241,14 @@ class ScopePathBoundaryTests(unittest.TestCase):
                 "research_eligible": True,
             })
 
-        self.assertEqual(observe.call_count, 1)
-        observe.assert_called_once_with("https://api.example.com/")
-        self.assertEqual(result["scanned"], ["https://api.example.com/"])
+        self.assertEqual(observe.call_count, 2)
+        observe.assert_has_calls([
+            call("https://api.example.com/"),
+            call("http://api.example.com/"),
+        ])
+        self.assertEqual(result["scanned"], [
+            "https://api.example.com/", "http://api.example.com/",
+        ])
         self.assertEqual(
             result["scope_coverage"]["wildcard_inventory_updates"]["wildcard-scope-ref-2"],
             ["api.example.com"],
@@ -285,7 +290,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
             with patch.object(engine, "discover_wildcard_hosts", return_value=next_discovery):
                 second = engine.scan_program({"handle": "sample-program",
                     "policy": "automated testing is permitted", "research_eligible": True}, max_assets=1,
-                    asset_offset=1, asset_cursor_digest=first["scope_coverage"]["scope_digest"],
+                    asset_offset=2, asset_cursor_digest=first["scope_coverage"]["scope_digest"],
                     wildcard_cursors={"wildcard-progress-ref": {"after": "ct-1"}},
                     wildcard_inventory={"wildcard-progress-ref": ["one.example.com"]})
         self.assertEqual(first["scope_coverage"]["scope_digest"], second["scope_coverage"]["scope_digest"])
@@ -327,8 +332,14 @@ class ScopePathBoundaryTests(unittest.TestCase):
                 "policy": "automated testing is permitted",
                 "research_eligible": True,
             })
-        observe.assert_called_once_with("https://vdp.example.com/")
-        self.assertEqual(result["scanned"], ["https://vdp.example.com/"])
+        self.assertEqual(observe.call_count, 2)
+        observe.assert_has_calls([
+            call("https://vdp.example.com/"),
+            call("http://vdp.example.com/"),
+        ])
+        self.assertEqual(result["scanned"], [
+            "https://vdp.example.com/", "http://vdp.example.com/",
+        ])
 
     def test_policy_blocked_scope_entry_never_counts_as_complete_coverage(self):
         raw_scope = {
