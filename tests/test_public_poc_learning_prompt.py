@@ -1,0 +1,21 @@
+import unittest
+from hunter350.ai_analysis import _prompt
+
+class PublicPocPromptTests(unittest.TestCase):
+    def test_public_patterns_are_learning_context_not_authorization_or_proof(self):
+        prompt = _prompt(
+            [{"url": "https://in-scope.example/api", "scope_reference": "scope-1"}],
+            public_patterns=[{
+                "source_url": "https://hackerone.com/reports/806055",
+                "title": "Public disclosure example",
+                "vulnerability_classes": ["idor_bola"],
+                "proof_status": "LEARNING_REFERENCE_NOT_TARGET_PROOF",
+            }],
+        )
+        self.assertIn("https://hackerone.com/reports/806055", prompt)
+        self.assertIn("never proof or authorization", prompt)
+        self.assertIn("Never replay disclosed payloads", prompt)
+        self.assertIn("https://in-scope.example/api", prompt)
+
+if __name__ == "__main__":
+    unittest.main()
