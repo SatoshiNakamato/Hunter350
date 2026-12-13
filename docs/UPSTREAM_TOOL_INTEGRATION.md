@@ -14,7 +14,7 @@ Hunter350 uses pinned upstream executables, not a wholesale copy of five unrelat
 
 Sources: [Katana](https://github.com/projectdiscovery/katana), [Subfinder](https://github.com/projectdiscovery/subfinder), [httpx](https://github.com/projectdiscovery/httpx), [tlsx](https://github.com/projectdiscovery/tlsx), [Amass](https://github.com/owasp-amass/amass). See LICENSES/UPSTREAM_NOTICES.md. The production image carries the exact upstream license files under /usr/share/licenses/hunter350-upstream/.
 
-The adapters retain only scope-verified endpoint and metadata observations. They never promote findings to proof. Subfinder and Amass are passive-only. Katana does not submit forms. httpx does not follow redirects. URL-asset path scopes are preserved in Katana's crawl filter. Missing executables are reported as unavailable, not silently treated as successful.
+The adapters retain only scope-verified endpoint and metadata observations. They never promote findings to proof. Subfinder and Amass are passive-only. Katana does not submit forms and is skipped for path-limited URL assets because its standard redirect handling cannot guarantee that every redirect hop remains within a narrow path boundary; it is used for whole-domain assets. httpx does not follow redirects. URL-asset path scopes are preserved in Katana's crawl filter. Missing executables are reported as unavailable, not silently treated as successful.
 
 Amass is installed but opt-in because it overlaps with Subfinder and has higher operational cost. Set HUNTER350_AMASS_ENABLED=true only after reviewing provider configuration and resource use. This switch does not change scope checks.
 
