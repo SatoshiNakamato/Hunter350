@@ -9,6 +9,16 @@ from hunter350.live_proof_registry import (
 
 
 class LiveProofRegistryTests(unittest.TestCase):
+    def test_capability_audit_reports_real_wordlist_and_nuclei_state(self):
+        from hunter350.capability_audit import build_capability_snapshot
+        snapshot = build_capability_snapshot()
+        self.assertGreater(snapshot["active_discovery"]["wordlist_entries"], 10000)
+        self.assertEqual(snapshot["active_discovery"]["page_size"], 100)
+        self.assertTrue(snapshot["active_discovery"]["persistent_resume"])
+        self.assertTrue(snapshot["nuclei"]["dast_fuzzing_enabled"])
+        self.assertTrue(snapshot["nuclei"]["oast_uses_researcher_owned_server_only"])
+        self.assertFalse(snapshot["nuclei"]["matches_are_report_proof"])
+
     def test_only_explicit_adapter_class_pairs_are_trusted(self):
         self.assertTrue(trusted_live_adapter("owned_callback_ssrf.v1", "ssrf"))
         self.assertTrue(trusted_live_adapter("isolated_browser_dom_canary.v1", "xss"))
