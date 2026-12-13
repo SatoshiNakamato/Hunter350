@@ -211,7 +211,8 @@ def _katana_scope_regex(asset: ScopedAsset) -> str:
     import re as _re
     if asset.asset_type == "WILDCARD":
         root = _re.escape(asset.identifier[2:].lower().rstrip("."))
-        return r"^https?://([a-z0-9-]+\.)*" + root + r"(?::(?:80|443))?/"
+        return (r"^(?:https://([a-z0-9-]+\\.)+" + root + r"(?::443)?/|"
+                r"http://([a-z0-9-]+\\.)+" + root + r"(?::80)?/)")
     if asset.asset_type == "DOMAIN":
         host = _re.escape(asset.identifier.lower().rstrip("."))
         return (r"^(?:https://" + host + r"(?::443)?/|"
