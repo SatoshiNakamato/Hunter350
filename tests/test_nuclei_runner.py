@@ -224,6 +224,50 @@ http:
                          "unsafe-payloads.yaml", "pipelined-raw.yaml"):
                 self.assertFalse(Path(destination, name).exists())
 
+    def test_referenced_payload_files_are_checked_and_staged_recursively(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
+            payload_dir = Path(source, "payloads")
+            payload_dir.mkdir()
+            safe_payload = payload_dir / "safe.txt"
+            safe_payload.write_text("plain-marker\nsecond-marker\n", encoding="utf-8")
+            unsafe_payload = payload_dir / "unsafe.txt"
+            unsafe_payload.write_text("plain-marker\nsleep(10)\n", encoding="utf-8")
+            template = Path(source, "safe-dast.yaml")
+            template.write_text("""id: file-backed-dast
+info:
+  name: File-backed query DAST
+  author: test
+  severity: info
+  tags: fuzz,intrusive
+payloads:
+  value: payloads/safe.txt
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?q={{value}}"
+""", encoding="utf-8")
+            unsafe_template = Path(source, "unsafe-dast.yaml")
+            unsafe_template.write_text("""id: unsafe-file-backed-dast
+info:
+  name: Unsafe file-backed query DAST
+  author: test
+  severity: info
+  tags: fuzz,intrusive
+payloads:
+  value: payloads/unsafe.txt
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?q={{value}}"
+""", encoding="utf-8")
+            count = _prepare_scope_safe_templates(
+                Path(source), Path(destination), owned_oast=False, asset=self.asset,
+            )
+            self.assertEqual(count, 1)
+            self.assertTrue(Path(destination, "safe-dast.yaml").exists())
+            self.assertTrue(Path(destination, "payloads", "safe.txt").exists())
+            self.assertFalse(Path(destination, "unsafe-dast.yaml").exists())
+
     def test_http_pipelining_templates_are_rejected_to_prevent_request_bursts(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "pipeline.yaml")
