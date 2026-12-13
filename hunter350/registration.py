@@ -276,6 +276,10 @@ class ExplicitRestJsonAdapter:
             own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
             own_prefix = f"H350_REG_{handle}_{account_label}_"
             sibling_prefix = f"H350_REG_{handle}_{sibling_label}_"
+            if (identity in {"username", "user_name"}
+                    and own_source == "$GENERATE:USERNAME"
+                    and sibling_source == "$GENERATE:USERNAME"):
+                distinct_identity = True
             if (isinstance(own_source, str) and own_source.startswith("$ENV:")
                     and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")
                     and own_source[5:].startswith(own_prefix)
@@ -288,11 +292,15 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
         payload = {}
         generated_password = secrets.token_urlsafe(32)
+        generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
             if source == "$GENERATE:PASSWORD" and field_name.lower() in {"password", "password_confirmation"}:
                 payload[field_name] = generated_password
+                continue
+            if source == "$GENERATE:USERNAME" and field_name.lower() in {"username", "user_name"}:
+                payload[field_name] = generated_username
                 continue
             if isinstance(source, str) and source.startswith("$ENV:"):
                 env_name = source[5:]
@@ -305,7 +313,7 @@ class ExplicitRestJsonAdapter:
                     raise RegistrationBlocked(f"Required registration input is missing: {env_name}")
                 payload[field_name] = value
             else:
-                raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD.")
+                raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",

@@ -91,10 +91,10 @@ The REST adapter is a library capability, not a universal auto-signup switch. A 
 3. Researcher consent and multiple-account authorization are true.
 4. Program-specific `H350_REG_<HANDLE>_ENABLED=true`.
 5. Per-account `H350_REG_<HANDLE>_<A|B>_CONFIRMED=true`.
-6. `H350_REG_<HANDLE>_<A|B>_FIELDS_JSON` is a JSON mapping of target field names to either account-specific `$ENV:H350_REG_...` secret references or `$GENERATE:PASSWORD` for locally generated passwords. Every secret reference must belong to the exact program and account namespace. Account A and B must have confirmed, distinct email/username/phone identities.
+6. `H350_REG_<HANDLE>_<A|B>_FIELDS_JSON` is a JSON mapping of target field names to either account-specific `$ENV:H350_REG_...` secret references or `$GENERATE:PASSWORD` / `$GENERATE:USERNAME` for locally generated passwords and unique usernames. Every secret reference must belong to the exact program and account namespace. Account A and B must have confirmed, distinct email/username/phone identities.
 7. The configured endpoint is HTTPS and confirmed in current eligible structured scope.
 
-The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Passwords can be supplied through account-scoped runtime secrets or generated locally with `$GENERATE:PASSWORD`; generated passwords are sent only in the signup request and are not persisted or logged.
+The adapter rejects redirects, never submits discovered HTML forms, and does not solve CAPTCHA, MFA, phone/email verification, or other human challenges. A verification-required response is returned as a handoff, not bypassed. Passwords and usernames can be generated locally with `$GENERATE:PASSWORD` and `$GENERATE:USERNAME`; email identities still require distinct configured inboxes if the target requires email; generated passwords are sent only in the signup request and are not persisted or logged.
 
 ### Autonomous REST provisioning configuration
 
