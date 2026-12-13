@@ -885,14 +885,14 @@ http:
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
             }
-            with patch.dict(os.environ, env, clear=False), \\
+            with patch.dict(os.environ, env, clear=False), \
                  patch("hunter350.nuclei_runner.automation_policy_status",
-                       return_value="AUTOMATION_ALLOWED"), \\
-                 patch("hunter350.nuclei_runner._current_assets", side_effect=current_assets), \\
-                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", side_effect=current_assets), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update",
-                       return_value={"status": "CURRENT"}), \\
-                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
+                       return_value={"status": "CURRENT"}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=Interrupted):
                 outcome = run_nuclei_batch(self.program, self.targets, max_targets=1)
 
