@@ -354,7 +354,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     fetched_scripts = []
     for script_url in script_page:
         if requests_made:
-            time.sleep(max(1.0, float(delay)))
+            time.sleep(max(0.1, float(delay)))
         js_status, js_text, js_type = _fetch_text(script_url, timeout)
         requests_made += 1
         if "hunter350-truncated" in js_type:
