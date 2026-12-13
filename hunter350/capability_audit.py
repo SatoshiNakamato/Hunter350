@@ -6,11 +6,15 @@ which still require owned fixtures or protocol-specific engineering.
 from __future__ import annotations
 
 from collections import Counter
+import os
+import shutil
+from pathlib import Path
 from typing import Any
 
 from .class_validators import CLASS_SPECS, coverage_catalog
 from .chain_fixture_adapter import chain_fixture_readiness
 from .live_proof_registry import live_adapter_catalog
+from .research_resources import load_wordlists
 
 
 def build_capability_snapshot() -> dict[str, Any]:
@@ -47,8 +51,36 @@ def build_capability_snapshot() -> dict[str, Any]:
             "required_evidence": list(spec.evidence),
             "prohibited_methods": list(spec.forbidden),
         }
+    wordlists = load_wordlists()
+    nuclei_binary = shutil.which("nuclei")
+    nuclei_home = Path(os.getenv("HOME", "/data"))
+    nuclei_template_dir = Path(os.getenv(
+        "HUNTER350_NUCLEI_TEMPLATE_DIR",
+        str(nuclei_home / ".local" / "nuclei-templates"),
+    ))
+    nuclei_enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() == "true"
     return {
         "schema_version": 1,
+        "active_discovery": {
+            "wordlist_name": "SecLists raft-large-words.txt",
+            "wordlist_entries": len(wordlists.get("raft_large_words", [])),
+            "page_size": 100,
+            "persistent_resume": True,
+            "scope_rechecked_before_active_requests": True,
+            "active_wordlist_validation": "HEAD_AND_OPTIONS_ONLY_UNTIL_ENDPOINT_SEMANTICS_ARE_DISCOVERED",
+        },
+        "nuclei": {
+            "enabled": nuclei_enabled,
+            "binary_available": bool(nuclei_binary),
+            "binary_path": nuclei_binary or "",
+            "template_directory": str(nuclei_template_dir),
+            "templates_present": nuclei_template_dir.is_dir(),
+            "dast_fuzzing_enabled": True,
+            "oast_uses_researcher_owned_server_only": True,
+            "owned_oast_configured": bool(os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()),
+            "headless_testing": "SEPARATE_SCOPE_AWARE_PLAYWRIGHT_STAGE",
+            "matches_are_report_proof": False,
+        },
         "classes_total": len(rows),
         "class_status_counts": dict(categories),
         "classes": rows,
