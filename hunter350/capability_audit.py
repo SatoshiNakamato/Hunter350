@@ -77,6 +77,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "templates_present": nuclei_template_dir.is_dir(),
             "dast_fuzzing_enabled": True,
             "included_default_ignored_tags": ["fuzz", "local", "txt-service", "intrusive", "oast"],
+            "default_file_ignore_list_overridden_for_preflighted_templates": True,
             "blocked_template_tags": ["dos", "denial-of-service", "stress", "flood", "load-test", "bruteforce", "brute-force", "password-spray", "destructive", "credential-stuffing"],
             "persistent_process_resume": "NUCLEI_SIGINT_RESUME_FILE_ON_PERSISTENT_VOLUME",
             "intrusive_http_methods": ["POST", "PUT", "PATCH"],
