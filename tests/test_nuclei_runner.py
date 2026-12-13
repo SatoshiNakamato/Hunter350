@@ -120,6 +120,39 @@ http:
             self.assertFalse(Path(destination, "delete.yaml").exists())
             self.assertFalse(Path(destination, "external.yaml").exists())
 
+    def test_scoped_http_pipeline_templates_are_not_globally_excluded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "pipeline.yaml")
+            path.write_text("""id: scoped-pipeline
+info:
+  name: Scoped HTTP pipeline check
+  author: test
+  severity: info
+  tags: intrusive,unsafe
+http:
+  - method: GET
+    pipeline: true
+    path:
+      - "{{BaseURL}}/"
+""", encoding="utf-8")
+            self.assertTrue(_template_is_scope_safe(path, owned_oast=False))
+
+    def test_state_changing_webdav_methods_remain_blocked(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "purge.yaml")
+            path.write_text("""id: purge
+info:
+  name: Purge request
+  author: test
+  severity: info
+  tags: intrusive
+http:
+  - method: PURGE
+    path:
+      - "{{BaseURL}}/"
+""", encoding="utf-8")
+            self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
+
     def test_yaml_preflight_rejects_external_host_override_and_mixed_protocols(self):
         with tempfile.TemporaryDirectory() as directory:
             external_host = Path(directory, "external-host.yaml")

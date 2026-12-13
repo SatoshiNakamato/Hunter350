@@ -167,7 +167,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
         "headless", "dns", "tcp", "file", "code", "javascript", "ssl",
         "websocket", "whois", "workflows", "workflow",
     }
-    blocked_methods = {"DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND"}
+    blocked_methods = {"DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND", "LINK", "UNLINK", "SUBSCRIBE", "UNSUBSCRIBE"}
     blocked_tags = {
         "dos", "denial-of-service", "stress", "flood", "load-test",
         "bruteforce", "brute-force", "password-spray", "destructive",
@@ -203,7 +203,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool) -> bool:
             if not isinstance(request, dict):
                 return False
             method = str(request.get("method") or "GET").strip().upper()
-            if method in blocked_methods or request.get("pipeline") is True:
+            if method in blocked_methods:
                 return False
             host_value = request.get("host")
             if host_value is not None:
