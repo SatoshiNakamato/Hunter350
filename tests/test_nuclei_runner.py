@@ -77,6 +77,7 @@ class NucleiRunnerTests(unittest.TestCase):
             self._write_safe_template(source, "post-intrusive.yaml", "POST", "intrusive, xss")
             self._write_safe_template(source, "patch-intrusive.yaml", "PATCH", "intrusive, fuzz")
             self._write_safe_template(source, "dos.yaml", "GET", "dos, intrusive")
+            self._write_safe_template(source, "delete.yaml", "DELETE", "intrusive, xss")
             Path(source, "external.yaml").write_text("\n".join([
                 "id: external", "info:", "  name: External host", "  author: test",
                 "  severity: info", "  tags: misconfig", "http:",
@@ -90,6 +91,7 @@ class NucleiRunnerTests(unittest.TestCase):
             self.assertTrue(Path(destination, "post-intrusive.yaml").exists())
             self.assertTrue(Path(destination, "patch-intrusive.yaml").exists())
             self.assertFalse(Path(destination, "dos.yaml").exists())
+            self.assertFalse(Path(destination, "delete.yaml").exists())
             self.assertFalse(Path(destination, "external.yaml").exists())
 
     def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
@@ -136,7 +138,7 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertIn("-restrict-local-network-access", command)
         self.assertIn("-resume", command)
         self.assertIn("-exclude-tags", command)
-        self.assertIn("dos,bruteforce,destructive", command)
+        self.assertIn("dos,denial-of-service,bruteforce,brute-force,destructive,credential-stuffing", command)
         self.assertIn("-interactsh-server", command)
         self.assertIn("https://oast.example.net", command)
         self.assertNotIn("owned-token", json.dumps(result))
