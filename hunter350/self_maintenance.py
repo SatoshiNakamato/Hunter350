@@ -31,7 +31,7 @@ PROTECTED = {
     "account_vault.py", "account_access.py", "approved_fixture_validators.py",
     "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
     "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
-    "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py",
+    "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
     "poc_report.py", "impact_gate.py",
 }
 MAX_CHANGES = 6
