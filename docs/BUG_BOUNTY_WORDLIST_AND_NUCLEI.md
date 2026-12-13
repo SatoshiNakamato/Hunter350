@@ -94,10 +94,14 @@ These techniques are represented in `resources/payloads/payload_catalog.json`. A
 
 ## 6. Upstream collections
 
-- [SecLists](https://github.com/danielmiessler/SecLists)
+- [SecLists Web Content common.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/common.txt)
+- [SecLists raft-medium-words.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/raft-medium-words.txt)
+- [SecLists Web Content directory](https://github.com/danielmiessler/SecLists/tree/master/Discovery/Web-Content)
 - [Assetnote Wordlists](https://wordlists.assetnote.io/)
 - [FuzzDB](https://github.com/fuzzdb-project/fuzzdb)
-- [PayloadsAllTheThings](https://github.com/swisskyrepo/PayloadsAllTheThings)
+- [PayloadsAllTheThings SSTI references](https://github.com/swisskyrepo/PayloadsAllTheThings/tree/master/Server%20Side%20Template%20Injection)
+- [PayloadsAllTheThings Web Cache Deception references](https://github.com/swisskyrepo/PayloadsAllTheThings/tree/master/Web%20Cache%20Deception)
+- [PayloadsAllTheThings repository](https://github.com/swisskyrepo/PayloadsAllTheThings)
 - [Nuclei Templates](https://github.com/projectdiscovery/nuclei-templates)
 - [Nuclei official running guide](https://docs.projectdiscovery.io/tools/nuclei/running)
 
