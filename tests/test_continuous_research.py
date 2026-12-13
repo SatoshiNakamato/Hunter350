@@ -37,6 +37,50 @@ class ContinuousResearchTests(unittest.TestCase):
         }):
             self.assertAlmostEqual(_program_request_delay({}), 2.0)
 
+    def test_program_discovery_cache_avoids_one_second_hackerone_polling_and_expires(self):
+        import os
+        import hunter350.autonomous as autonomous
+        from unittest.mock import patch
+        autonomous._PROGRAM_DISCOVERY_CACHE = None
+        autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+        try:
+            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "300"}), \
+                 patch.object(autonomous, "discover_programs", return_value=[
+                     {"handle": "sample-program", "policy": "automated testing allowed"}
+                 ]) as discover, \
+                 patch.object(autonomous.time, "monotonic", side_effect=[100.0, 200.0, 401.0]):
+                first = autonomous._discover_program_inventory()
+                first[0]["handle"] = "mutated-copy"
+                second = autonomous._discover_program_inventory()
+                self.assertEqual(second[0]["handle"], "sample-program")
+                self.assertEqual(discover.call_count, 1)
+                third = autonomous._discover_program_inventory()
+                self.assertEqual(third[0]["handle"], "sample-program")
+                self.assertEqual(discover.call_count, 2)
+        finally:
+            autonomous._PROGRAM_DISCOVERY_CACHE = None
+            autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
+    def test_program_discovery_cache_never_uses_stale_policy_after_refresh_failure(self):
+        import os
+        import hunter350.autonomous as autonomous
+        from unittest.mock import patch
+        autonomous._PROGRAM_DISCOVERY_CACHE = None
+        autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+        try:
+            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "1"}), \
+                 patch.object(autonomous, "discover_programs", side_effect=[
+                     [{"handle": "sample-program", "policy": "automated testing allowed"}],
+                     RuntimeError("API unavailable"),
+                 ]), \
+                 patch.object(autonomous.time, "monotonic", side_effect=[10.0, 12.0]):
+                self.assertEqual(len(autonomous._discover_program_inventory()), 1)
+                with self.assertRaisesRegex(RuntimeError, "API unavailable"):
+                    autonomous._discover_program_inventory()
+        finally:
+            autonomous._PROGRAM_DISCOVERY_CACHE = None
+            autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
     def test_recently_processed_program_remains_due(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
