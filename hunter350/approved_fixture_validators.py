@@ -22,6 +22,7 @@ from .hackerone import fetch_structured_scopes
 from .policy import automation_policy_status, asset_automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, target_url as scope_target_url, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 
 ADAPTER_ID = "approved_class_fixture.v1"
 ACK_VALUE = "I_OWN_OR_HAVE_WRITTEN_PERMISSION"
