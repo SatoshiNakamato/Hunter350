@@ -82,22 +82,28 @@ First inspect template IDs and metadata. Do not run an unreviewed fuzzing direct
 nuclei -tl -tags misconfig,exposure,cors,redirect
 ```
 
-Broad Nuclei execution with no global tag exclusions. Use a locally reviewed template directory containing the checks permitted by the current program policy. This supports reviewed fuzzing, headless browser and OAST templates when their prerequisites are configured, without blindly running destructive or denial-of-service templates:
+Hunter350 now installs **Nuclei v3.11.1** in the runtime image and runs it as a resumable validation phase against discovered in-scope GET/HEAD endpoints. It refreshes official templates daily, stores only sanitized match metadata, and rechecks the current structured scope before scanning and before retaining each match.
+
+The autonomous runner enables HTTP templates and DAST fuzzing, including intrusive-tagged HTTP templates and OAST templates when a researcher-owned Interactsh server is configured. It does not follow redirects, does not use public Interactsh by default, and blocks DoS, brute-force, and destructive template tags. These are the only template-family exclusions; it does not suppress fuzzing, intrusive, or OAST categories. The separate Hunter350 Playwright stage provides headless browser research with its own scope-aware request controls.
+
+For a manual run using the same policy:
 
 ```bash
-export H350_INTERACTSH_URL="https://interactsh.your-owned-domain.example"
 nuclei -l historical_in_scope_urls.txt \
-  -t ./approved_nuclei_templates \
-  -severity info,low,medium,high,critical \
-  -rl 1 -c 1 -bs 1 -retries 0 -timeout 8 \
-  -headless -interactsh-url "$H350_INTERACTSH_URL" \
-  -jsonl -o nuclei_reviewed_templates.jsonl
+  -type http -severity info,low,medium,high,critical \
+  -rate-limit 1 -concurrency 1 -bulk-size 1 \
+  -retries 0 -timeout 8 -disable-redirects \
+  -restrict-local-network-access \
+  -exclude-tags dos,bruteforce,destructive \
+  -dast -fuzz-aggression low \
+  -interactsh-server "$HUNTER350_NUCLEI_INTERACTSH_URL" \
+  -interactsh-token "$HUNTER350_NUCLEI_INTERACTSH_TOKEN" \
+  -jsonl -omit-raw -omit-template -o nuclei_reviewed_templates.jsonl
 ```
 
-The directory must contain reviewed templates, not a blind copy of every upstream template. Review request methods, payload volume, callback destinations, redirects, authentication, and possible state changes before adding a template. Headless and OAST support are enabled in this command; OAST must point to infrastructure you control. Keep the runner's low request rate and honor every `Retry-After`. Do not run destructive, denial-of-service, brute-force, credential-theft, data-extraction, or out-of-scope templates. These are policy/safety gates, not arbitrary vulnerability-family exclusions.
+Set the Interactsh URL and token only for a server you control. If you do not operate an Interactsh server, omit both options; Hunter350 disables OAST rather than sending callbacks to a public third-party service. The runtime command uses `-no-interactsh` in that case.
 
-Nuclei does not prove a finding by itself. Every match must be independently reproduced by a Hunter350 class-specific validator, bound to the exact current HackerOne scope reference, and supported by evidence of impact. Templates that need unsupported adapters remain leads rather than being silently represented as validated. Nuclei is not allowed to submit HackerOne reports.
-
+Nuclei matches remain leads, never report-grade proof. Hunter350 drops out-of-scope matches and stores no raw response, extracted secrets, or request/response pairs. A class-specific validator must reproduce the issue and establish impact before an email report is generated. Nuclei is not allowed to submit HackerOne reports.
 
 ## 6. Your supplied techniques added to the catalog
 
