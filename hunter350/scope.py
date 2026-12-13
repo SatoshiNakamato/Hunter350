@@ -22,8 +22,8 @@ def _host(value: str) -> str:
     parsed = urlparse(value if "://" in value else "https://" + value)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
-    if parsed.scheme != "https" or parsed.port not in (None, 443):
-        raise ScopeError("Only HTTPS scope hosts on the default port are supported.")
+    if parsed.scheme not in {"https", "http"} or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
+        raise ScopeError("Scope host uses an unsupported scheme or port.")
     host = parsed.hostname.lower().rstrip(".")
     try:
         return host.encode("idna").decode("ascii")
@@ -60,9 +60,9 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         if "*" in ident:
             return None
         parsed = urlparse(ident if "://" in ident else "https://" + ident)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return None
-        if parsed.port not in (None, 443):
+        if parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
             return None
         # Query strings may contain signed URLs, session tokens, or other secrets.
         # Scope authorization is path-based, so never persist or request them.
@@ -108,10 +108,16 @@ def _safe_scope_path(path: str) -> str | None:
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
         parsed = urlparse(url)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return False
-        # A matching hostname/path on another port is a different network service.
-        if parsed.port not in (None, 443):
+        # URL assets bind scheme/port exactly; domain and wildcard assets remain HTTPS-only.
+        if asset.asset_type == "URL":
+            base = urlparse(target_url(asset))
+            if parsed.scheme != base.scheme or (parsed.port or (443 if parsed.scheme == "https" else 80)) != (
+                base.port or (443 if base.scheme == "https" else 80)
+            ):
+                return False
+        elif parsed.scheme != "https" or parsed.port not in (None, 443):
             return False
         candidate = _host(parsed.hostname)
         if asset.asset_type == "WILDCARD":
