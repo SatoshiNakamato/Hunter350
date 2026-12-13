@@ -1,5 +1,6 @@
 """One-shot SSRF validation through a researcher-owned public callback service."""
 from __future__ import annotations
+import os
 import hashlib, ipaddress, json, secrets, socket, ssl, tempfile, time
 from datetime import datetime, timezone
 from pathlib import Path
