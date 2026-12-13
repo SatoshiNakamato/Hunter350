@@ -168,7 +168,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             "observed_at": datetime.now(timezone.utc).isoformat()}
 
 
-def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
+def scan_program(program: dict, max_assets: int = 100, delay: float = 2.0,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
                  wildcard_cursors: dict | None = None,
@@ -367,7 +367,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         requested_offset %= total_assets
     else:
         requested_offset = 0
-    page_size = max(1, min(int(max_assets), 100))
+    page_size = max(1, int(max_assets))
     page = assets[requested_offset:requested_offset + page_size]
     next_offset = requested_offset + len(page)
     cycle_complete = next_offset >= total_assets
