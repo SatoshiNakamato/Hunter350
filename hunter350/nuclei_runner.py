@@ -704,7 +704,7 @@ def run_nuclei_batch(
         "-disable-redirects",
         "-include-tags", "local,txt-service,intrusive" + (",oast" if interactsh else ""),
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
-        "-dast", "-fuzz-aggression", "high",
+        "-dast",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
         "-output", str(raw_output_file),
     ]
