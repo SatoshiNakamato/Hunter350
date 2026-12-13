@@ -25,6 +25,7 @@ from .evidence_pipeline import process_live_evidence_results
 from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
 from .alerts import send_account_setup_request
+from .poc_intelligence import refresh_public_poc_intelligence, public_poc_patterns
 
 
 def _bounded_int(name: str, default: int, low: int, high: int) -> int:
@@ -494,6 +495,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if isinstance(node, dict)
         ]
         research_inventory["validation_feedback"] = sanitize_validation_feedback(prior_leads)
+        research_inventory["public_poc_patterns"] = public_poc_patterns(limit=30)
         ai_phase_key = (
             str(coverage.get("scope_digest") or "unknown")[:20]
             + "_" + str(int(coverage.get("page_start", 0) or 0))
@@ -1591,6 +1593,15 @@ def run_autonomous_hunt() -> int:
     if not storage["ready"]:
         print("Research paused: persistent storage is unavailable or /data is not mounted. No program discovered or target contacted.")
         return 0
+    try:
+        learning = refresh_public_poc_intelligence()
+        print("Public PoC intelligence: " + str(learning.get("status")) +
+              "; checked=" + str(learning.get("sources_checked", 0)) +
+              "; indexed_records=" + str(learning.get("records", 0)) +
+              "; public references guide hypotheses only, never proof.", flush=True)
+    except Exception as exc:
+        print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
+              "; existing research continues without external learning context.", flush=True)
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
         memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"target_requests": 0})
         print("Autonomous research paused: HUNTER350_AUTOMATION_APPROVED is not true.")
