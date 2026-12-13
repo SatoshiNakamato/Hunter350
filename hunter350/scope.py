@@ -110,7 +110,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         parsed = urlparse(url)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return False
-        # URL assets bind scheme/port exactly; domain and wildcard assets remain HTTPS-only.
+        # URL assets bind scheme/port exactly; domain and wildcard assets include both default web ports.
         if asset.asset_type == "URL":
             base = urlparse(target_url(asset))
             if parsed.scheme != base.scheme or (parsed.port or (443 if parsed.scheme == "https" else 80)) != (
@@ -140,11 +140,19 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         return False
 
 def observation_targets(asset: ScopedAsset) -> list[str]:
-    """At most one HTTPS request to the exact declared URL or domain root."""
+    """Return exact in-scope web origins, including both default domain ports."""
     if not asset.eligible_for_submission:
         return []
     if asset.asset_type == "WILDCARD":
         return []
+    if asset.asset_type == "DOMAIN":
+        urls = [
+            "https://" + _host(asset.identifier) + "/",
+            "http://" + _host(asset.identifier) + "/",
+        ]
+        if not all(url_is_in_scope(url, asset) for url in urls):
+            raise ScopeError("Normalized domain targets failed their scope check.")
+        return urls
     url = target_url(asset)
     if not url_is_in_scope(url, asset):
         raise ScopeError("Normalized target failed its own scope check.")
