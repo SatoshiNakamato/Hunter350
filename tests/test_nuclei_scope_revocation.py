@@ -1,5 +1,6 @@
 """Scope revocation during a Nuclei run must fail closed."""
 import hashlib
+import os
 import unittest
 from unittest.mock import patch
 
@@ -9,6 +10,9 @@ from hunter350.scope import ScopedAsset
 
 class NucleiScopeRevocationTests(unittest.TestCase):
     def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
         self.program = {"handle": "sample-program", "policy": "automated security testing is permitted", "research_eligible": True}
         self.asset = ScopedAsset(
             identifier="https://example.com", asset_type="URL",
