@@ -199,7 +199,7 @@ def _public_fixture_host(host: str) -> bool:
         return False
 
 
-def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
+def _request_fixture(kind: str, row: dict, program: dict, asset, authorization_check=None) -> dict:
     fixture_id, url = str(row.get("fixture_id") or "")[:120], str(row.get("url") or "")
     profile, purpose = SUPPORTED_FIXTURES[kind]
     if not _public_fixture_host(urlsplit(url).hostname or ""):
@@ -219,6 +219,9 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
                    "no_arbitrary_commands": True,
                    "reset_required": kind in {"race_condition", "business_logic", "cache_poisoning", "cache_deception"}},
     }
+    if callable(authorization_check) and not authorization_check():
+        return {"class": kind, "status": "BLOCKED_AUTHORIZATION",
+                "authorization_revoked": True, "proof_status": "NOT_PROVEN"}
     request = Request(url, data=json.dumps(body, separators=(",", ":")).encode(),
                       headers={"Content-Type": "application/json", "Accept": "application/json",
                                "User-Agent": "Hunter350-Approved-Fixture/1.1",
@@ -309,6 +312,11 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     }) if tasks is not None else sorted(SUPPORTED_FIXTURES)
     readiness = fixture_readiness()
     mapping = _fixture_map()
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False, "candidate_classes": len(requested_classes),
+                "processed_classes": 0, "next_offset": 0}
     if not requested_classes:
         return {"status": "NO_RELEVANT_FIXTURE_CLASSES", "checks_run": 0,
                 "results": [], "readiness": readiness, "coverage_complete": True,
@@ -368,7 +376,18 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
             executed.add(kind)
             continue
-        fixture_result = _request_fixture(kind, row, program, asset)
+        authorization_check = ScopeAuthorizationGuard(
+            program, asset, str(row.get("target_url") or "")
+        )
+        if not authorization_check(force=True):
+            results.append({"class": kind, "status": "BLOCKED_AUTHORIZATION",
+                            "authorization_reason": authorization_check.reason,
+                            "proof_status": "NOT_PROVEN"})
+            executed.add(kind)
+            continue
+        fixture_result = _request_fixture(
+            kind, row, program, asset, authorization_check=authorization_check
+        )
         # Count outbound fixture POST attempts even when the service times out,
         # returns invalid JSON, or rejects the protocol. DNS/private-host blocks
         # are not counted as network requests.
