@@ -4,12 +4,14 @@ import hashlib
 from dataclasses import replace
 import os
 import re
+import shutil
 import socket
 import ssl
 import time
 from datetime import datetime, timezone
 from urllib.error import HTTPError, URLError
 from urllib.request import HTTPRedirectHandler, Request
+from urllib.parse import urlsplit
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
