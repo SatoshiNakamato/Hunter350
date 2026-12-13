@@ -101,7 +101,7 @@ class LiveChainEdgeProofTests(unittest.TestCase):
         self.assertTrue(result["rejected_edge_claims"])
         self.assertFalse(result["rejected_edge_claims"][0]["checks"]["registered_edge_adapter"])
 
-    def test_registered_ssrf_redirect_chain_adapter_requires_two_exact_callback_matches(self):
+    def test_registered_ssrf_redirect_chain_adapter_cannot_replace_independent_component_proofs(self):
         program = {"handle": "sample-program"}
         fetch_url = "https://app.example.test/fetch"
         redirect_url = "https://app.example.test/redirect"
@@ -148,10 +148,15 @@ class LiveChainEdgeProofTests(unittest.TestCase):
                 {"endpoint": redirect_url, "class": "open_redirect", "scope_reference": "scope-b"},
             ],
         }]
+        # A chain adapter proves the dependency edge only. It cannot silently
+        # stand in for independent live proof of both component vulnerabilities.
         result = assess_chain_edges(program, plans, [row], [])
-        self.assertEqual(result["status"], "CHAIN_EDGE_PROVEN")
-        self.assertEqual(len(result["proven_edges"]), 1)
-        self.assertEqual(result["proven_edges"][0]["proof_origin"], "RESEARCHER_OWNED_CALLBACK")
+        self.assertEqual(result["status"], "CHAIN_EDGE_NOT_PROVEN")
+        self.assertEqual(result["proven_edges"], [])
+        self.assertTrue(result["rejected_edge_claims"])
+        checks = result["rejected_edge_claims"][0]["checks"]
+        self.assertTrue(checks["registered_edge_adapter"])
+        self.assertFalse(checks["both_components_independently_proven"])
 
     def test_fixture_only_components_cannot_prove_live_edge(self):
         program, plans, edges, components = self._inputs()
