@@ -67,7 +67,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "page_size": 100,
             "persistent_resume": True,
             "scope_rechecked_before_active_requests": True,
-            "active_wordlist_validation": "HEAD_AND_OPTIONS_ONLY_UNTIL_ENDPOINT_SEMANTICS_ARE_DISCOVERED",
+            "active_wordlist_validation": "READ_ONLY_HEAD_OPTIONS_HOST_ORIGIN_AND_PRIVATE_ROUTE_CACHE_HEADER_CHECKS",
         },
         "nuclei": {
             "enabled": nuclei_enabled,
