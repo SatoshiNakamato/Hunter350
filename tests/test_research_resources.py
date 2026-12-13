@@ -25,7 +25,7 @@ class ResearchResourceTests(unittest.TestCase):
     def test_wordlists_are_available_without_network(self):
         lists = load_wordlists()
         self.assertIn("api", lists["paths"])
-        self.assertGreater(len(lists["raft_large_words"]), 10000)
+        self.assertEqual(len(lists["raft_large_words"]), 119600)
         self.assertIn("redirect", lists["parameters"])
 
     def test_wordlist_candidates_are_scope_bound_and_not_requested(self):
