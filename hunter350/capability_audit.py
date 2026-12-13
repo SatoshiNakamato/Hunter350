@@ -13,7 +13,7 @@ from typing import Any
 
 from .class_validators import CLASS_SPECS, coverage_catalog
 from .chain_fixture_adapter import chain_fixture_readiness
-from .live_proof_registry import live_adapter_catalog
+from .live_proof_registry import live_adapter_catalog, live_chain_edge_adapter_catalog
 from .research_resources import load_wordlists
 
 
@@ -94,6 +94,7 @@ def build_capability_snapshot() -> dict[str, Any]:
         "class_status_counts": dict(categories),
         "classes": rows,
         "live_proof_adapters": live_adapter_catalog(),
+        "live_chain_edge_adapters": live_chain_edge_adapter_catalog(),
         "chain_capabilities": {
             "generic_live_chain_engine": {
                 "status": "EVIDENCE_GATED_MULTI_HOP_ENGINE",

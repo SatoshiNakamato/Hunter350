@@ -60,7 +60,6 @@ class LiveChainEdgeProofTests(unittest.TestCase):
             "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": "isolated_browser_dom_canary.v1",
             "proof_origin": "ISOLATED_BROWSER_CANARY",
             "scope_reference": target_scope, "target_url": "https://app.example.test/redirect",
-            "proof_origin": "ISOLATED_BROWSER_CANARY",
             "evidence_package": {
                 "target": "https://app.example.test/redirect", "vulnerability_class": "xss",
                 "scope_reference": target_scope, "proof_adapter": "isolated_browser_dom_canary.v1",
