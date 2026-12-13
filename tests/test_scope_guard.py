@@ -3,11 +3,12 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.scope import ScopedAsset
-from hunter350.scope_guard import ScopeAuthorizationGuard
+from hunter350.scope_guard import ScopeAuthorizationGuard, clear_scope_guard_cache
 
 
 class ScopeAuthorizationGuardTests(unittest.TestCase):
     def setUp(self):
+        clear_scope_guard_cache()
         self.program = {"handle": "sample-program", "policy": "allowed", "research_eligible": True}
         self.asset = ScopedAsset(
             identifier="https://example.com/api", asset_type="URL",
