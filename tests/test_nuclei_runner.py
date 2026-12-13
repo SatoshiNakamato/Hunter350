@@ -89,7 +89,7 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["processed_endpoints"], 0)
 
-    def test_template_preflight_allows_only_non_mutating_bounded_http_requests(self):
+    def test_template_preflight_allows_scope_bound_query_dast_and_read_only_graphql(self):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
             self._write_safe_template(source, "safe.yaml", "GET", "intrusive, xss")
             self._write_safe_template(source, "head.yaml", "HEAD", "intrusive, xss")
@@ -158,6 +158,47 @@ http:
     path:
       - "{{BaseURL}}/"
 """, encoding="utf-8")
+            Path(source, "graphql-readonly.yaml").write_text("""id: graphql-readonly
+info:
+  name: Read-only GraphQL typename
+  author: test
+  severity: info
+  tags: graphql,intrusive
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/graphql"
+    headers:
+      Content-Type: application/json
+    body: '{"query":"query Hunter350Probe { __typename }"}'
+""", encoding="utf-8")
+            Path(source, "graphql-mutation.yaml").write_text("""id: graphql-mutation
+info:
+  name: GraphQL mutation
+  author: test
+  severity: info
+  tags: graphql,intrusive
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/graphql"
+    headers:
+      Content-Type: application/json
+    body: '{"query":"mutation { deleteAccount }"}'
+""", encoding="utf-8")
+            Path(source, "unsafe-payloads.yaml").write_text("""id: unsafe-payloads
+info:
+  name: Time-delay payload
+  author: test
+  severity: info
+  tags: fuzz,intrusive
+payloads:
+  value: ["{{BaseURL}}/?q=sleep(10)"]
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/?q={{value}}"
+""", encoding="utf-8")
             Path(source, "pipelined-raw.yaml").write_text("""id: pipelined-raw
 info:
   name: Multiple raw requests
@@ -175,12 +216,12 @@ http:
             count = _prepare_scope_safe_templates(
                 Path(source), Path(destination), owned_oast=False, asset=self.asset,
             )
-            self.assertEqual(count, 4)
-            for name in ("safe.yaml", "head.yaml", "options.yaml", "safe-raw.yaml"):
+            self.assertEqual(count, 8)
+            for name in ("safe.yaml", "head.yaml", "options.yaml", "safe-raw.yaml", "fuzz-tag.yaml", "fuzzing.yaml", "payloads.yaml", "graphql-readonly.yaml"):
                 self.assertTrue(Path(destination, name).exists())
-            for name in ("post.yaml", "patch.yaml", "put.yaml", "dos.yaml", "fuzz-tag.yaml",
-                         "delete.yaml", "external.yaml", "unsafe-raw.yaml", "fuzzing.yaml",
-                         "payloads.yaml", "pipelined-raw.yaml"):
+            for name in ("post.yaml", "patch.yaml", "put.yaml", "dos.yaml", "delete.yaml",
+                         "external.yaml", "unsafe-raw.yaml", "graphql-mutation.yaml",
+                         "unsafe-payloads.yaml", "pipelined-raw.yaml"):
                 self.assertFalse(Path(destination, name).exists())
 
     def test_http_pipelining_templates_are_rejected_to_prevent_request_bursts(self):
@@ -609,8 +650,8 @@ http:
         self.assertIn("-resume", command)
         self.assertIn("-include-templates", command)
         self.assertIn("-include-tags", command)
-        self.assertIn("local,txt-service,intrusive,oast", command)
-        self.assertNotIn("fuzz,local,txt-service,intrusive,unsafe,oast", command)
+        self.assertIn("fuzz,local,txt-service,intrusive,oast", command)
+        self.assertNotIn("unsafe", command[command.index("-include-tags") + 1])
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing", command)
         self.assertIn("-interactsh-server", command)
