@@ -557,7 +557,9 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
 
 
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
-    """Fail closed when current program policy or structured scope changes."""
+    """Fail closed when global approval, current policy or scope changes."""
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return False
     try:
         from .hackerone import fetch_program_details
         handle = str(program.get("handle") or "").strip()
