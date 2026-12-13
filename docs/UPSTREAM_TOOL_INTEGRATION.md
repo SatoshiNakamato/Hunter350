@@ -12,7 +12,7 @@ Hunter350 uses pinned upstream executables, not a wholesale copy of five unrelat
 | ProjectDiscovery tlsx | 1.4.0 | TLS certificate/protocol inventory | MIT |
 | OWASP Amass | 5.1.1 | Optional passive asset graph | Apache-2.0 |
 
-Sources: [Katana](https://github.com/projectdiscovery/katana), [Subfinder](https://github.com/projectdiscovery/subfinder), [httpx](https://github.com/projectdiscovery/httpx), [tlsx](https://github.com/projectdiscovery/tlsx), [Amass](https://github.com/owasp-amass/amass). See LICENSES/UPSTREAM_NOTICES.md.
+Sources: [Katana](https://github.com/projectdiscovery/katana), [Subfinder](https://github.com/projectdiscovery/subfinder), [httpx](https://github.com/projectdiscovery/httpx), [tlsx](https://github.com/projectdiscovery/tlsx), [Amass](https://github.com/owasp-amass/amass). See LICENSES/UPSTREAM_NOTICES.md. The production image carries the exact upstream license files under /usr/share/licenses/hunter350-upstream/.
 
 The adapters retain only scope-verified endpoint and metadata observations. They never promote findings to proof. Subfinder and Amass are passive-only. Katana does not submit forms. httpx does not follow redirects. URL-asset path scopes are preserved in Katana's crawl filter. Missing executables are reported as unavailable, not silently treated as successful.
 
