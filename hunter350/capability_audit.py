@@ -18,6 +18,15 @@ from .research_resources import load_wordlists
 from .nuclei_runner import owned_interactsh_url
 
 
+def _safe_int_env(name: str, default: int, minimum: int = 0, maximum: int | None = None) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+    except (TypeError, ValueError):
+        value = default
+    value = max(minimum, value)
+    return min(value, maximum) if maximum is not None else value
+
+
 def build_capability_snapshot() -> dict[str, Any]:
     catalog = coverage_catalog()
     rows = {}
@@ -80,17 +89,17 @@ def build_capability_snapshot() -> dict[str, Any]:
             "template_preflight_version": "5",
             "template_validation_before_scan": True,
             "network_error_pages_remain_pending": True,
-            "default_retries": int(os.getenv("HUNTER350_NUCLEI_RETRIES", "1")),
-            "rate_limit_default": int(os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")),
+            "default_retries": _safe_int_env("HUNTER350_NUCLEI_RETRIES", 1, 0, 5),
+            "rate_limit_default": _safe_int_env("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1),
             "rate_limit_hard_cap": None,
-            "max_targets_per_cycle_default": int(os.getenv("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", "100")),
+            "max_targets_per_cycle_default": _safe_int_env("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1, 1000),
             "max_targets_per_cycle_hard_cap": 1000,
-            "concurrency_default": int(os.getenv("HUNTER350_NUCLEI_CONCURRENCY", "10")),
+            "concurrency_default": _safe_int_env("HUNTER350_NUCLEI_CONCURRENCY", 10, 1, 100),
             "concurrency_configurable": True,
-            "bulk_size_default": int(os.getenv("HUNTER350_NUCLEI_BULK_SIZE", "10")),
+            "bulk_size_default": _safe_int_env("HUNTER350_NUCLEI_BULK_SIZE", 10, 1, 100),
             "bulk_size_configurable": True,
             "template_preflight": "PARSED_YAML_HTTP_SCOPE_AND_METHOD_VALIDATION",
-            "rescan_interval_seconds": max(60, int(os.getenv("HUNTER350_NUCLEI_RESCAN_INTERVAL_SECONDS", "86400"))),
+            "rescan_interval_seconds": _safe_int_env("HUNTER350_NUCLEI_RESCAN_INTERVAL_SECONDS", 86400, 60),
             "included_default_ignored_tags": ["fuzz", "local", "txt-service", "intrusive", "unsafe"] + (["oast"] if owned_interactsh_url() else []),
             "default_file_ignore_list_overridden_for_preflighted_templates": True,
             "blocked_template_tags": ["dos", "denial-of-service", "stress", "flood", "load-test", "bruteforce", "brute-force", "password-spray", "destructive", "credential-stuffing"],

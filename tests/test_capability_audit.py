@@ -1,5 +1,7 @@
 """Tests for truthful class coverage reporting."""
+import os
 import unittest
+from unittest.mock import patch
 from hunter350.capability_audit import build_capability_snapshot
 
 
@@ -31,6 +33,23 @@ class CapabilityAuditTests(unittest.TestCase):
         xss = snapshot["classes"]["xss"]
         self.assertEqual(xss["category"], "LIVE_TARGET_PROOF_ADAPTER")
         self.assertEqual(xss["proof_status"], "REQUIRES_CAPTURED_CLASS_EVIDENCE")
+
+    def test_invalid_runtime_tuning_values_do_not_crash_capability_audit(self):
+        env = {
+            "HUNTER350_NUCLEI_RETRIES": "invalid",
+            "HUNTER350_NUCLEI_RATE_LIMIT": "invalid",
+            "HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE": "invalid",
+            "HUNTER350_NUCLEI_CONCURRENCY": "invalid",
+            "HUNTER350_NUCLEI_BULK_SIZE": "invalid",
+            "HUNTER350_NUCLEI_RESCAN_INTERVAL_SECONDS": "invalid",
+        }
+        with patch.dict(os.environ, env, clear=False):
+            snapshot = build_capability_snapshot()
+        self.assertEqual(snapshot["nuclei"]["rate_limit_default"], 10)
+        self.assertEqual(snapshot["nuclei"]["max_targets_per_cycle_default"], 100)
+        self.assertEqual(snapshot["nuclei"]["concurrency_default"], 10)
+        self.assertEqual(snapshot["nuclei"]["bulk_size_default"], 10)
+        self.assertEqual(snapshot["nuclei"]["rescan_interval_seconds"], 86400)
 
     def test_readiness_does_not_claim_a_vulnerability_or_submission(self):
         snapshot = build_capability_snapshot()
