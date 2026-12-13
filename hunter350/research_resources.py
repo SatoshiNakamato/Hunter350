@@ -1,6 +1,7 @@
 """Load curated Hunter350 wordlists and payload metadata without network access."""
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
@@ -30,32 +31,44 @@ def load_wordlists() -> dict[str, list[str]]:
     }
 
 
-def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) -> list[dict]:
-    """Build same-scope URL candidates for inventory/research; sends no requests."""
+def wordlist_candidate_page(
+    seed_url: str, asset: ScopedAsset, *, offset: int = 0, limit: int = 100
+) -> dict:
+    """Return a deterministic, resumable page of same-scope wordlist candidates."""
     if not url_is_in_scope(seed_url, asset):
-        return []
-    parsed = urlsplit(seed_url)
-    base_path = parsed.path.rstrip("/")
-    candidates = []
-    seen = set()
+        return {"candidates": [], "next_offset": 0, "total_words": 0,
+                "complete": True, "wordlist_digest": ""}
     lists = load_wordlists()
-    candidates_words = lists["raft_large_words"] + lists["paths"]
-    for word in candidates_words:
+    words = lists["raft_large_words"] + lists["paths"]
+    digest = hashlib.sha256("\n".join(words).encode("utf-8")).hexdigest()
+    start = max(0, min(int(offset), len(words)))
+    page_size = max(1, min(int(limit), 500))
+    parsed = urlsplit(seed_url)
+    rows = []
+    seen = set()
+    index = start
+    while index < len(words) and len(rows) < page_size:
+        word = words[index]
+        index += 1
         path = "/" + word.lstrip("/")
         url = urlunsplit(("https", parsed.netloc, path, "", ""))
         if url in seen or not url_is_in_scope(url, asset):
             continue
         seen.add(url)
-        candidates.append({
-            "url": url,
-            "source": "hunter350_wordlist",
-            "word": word,
-            "status": "CANDIDATE_NOT_REQUESTED",
+        rows.append({
+            "url": url, "source": "hunter350_wordlist", "word": word,
+            "wordlist_index": index - 1, "status": "CANDIDATE_NOT_REQUESTED",
             "scope_reference": asset.scope_reference,
         })
-        if len(candidates) >= max(1, min(int(limit), 100)):
-            break
-    return candidates
+    return {
+        "candidates": rows, "next_offset": index, "total_words": len(words),
+        "complete": index >= len(words), "wordlist_digest": digest,
+    }
+
+
+def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) -> list[dict]:
+    """Backward-compatible first-page helper; use wordlist_candidate_page to resume."""
+    return wordlist_candidate_page(seed_url, asset, limit=limit)["candidates"]
 
 
 def load_payload_catalog() -> dict:
