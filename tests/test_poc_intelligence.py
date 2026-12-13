@@ -21,8 +21,12 @@ class PocIntelligenceTests(unittest.TestCase):
         self.assertNotIn("abcdefghijklmnopqrstuvwxyz123456", text)
         self.assertNotIn("https://example.com", text)
 
-    def test_source_seed_contains_user_report(self):
+    def test_source_seed_contains_user_report_and_external_learning_sources(self):
         self.assertIn("https://hackerone.com/reports/806055", poc.SEED_REPORTS)
+        urls = poc._seed_urls()
+        self.assertIn("https://hackerone.com/reports/806055", urls)
+        self.assertTrue(any("portswigger.net" in url for url in urls))
+        self.assertTrue(any("owasp.org" in url for url in urls))
 
 if __name__ == "__main__":
     unittest.main()
