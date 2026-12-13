@@ -147,7 +147,7 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
         if (not asset or asset.asset_type == "WILDCARD"
-                or not asset.eligible_for_bounty or not asset.eligible_for_submission
+                or not asset.eligible_for_submission
                 or asset_automation_policy_status(asset.instruction, policy) != "AUTOMATION_ALLOWED"):
             continue
         try:
@@ -177,7 +177,7 @@ def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = Non
             return None, "STRUCTURED_SCOPE_REFRESH_FAILED"
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, handle)
-        if (asset and asset.eligible_for_bounty and asset.eligible_for_submission
+        if (asset and asset.eligible_for_submission
                 and asset.scope_reference == str(row.get("scope_reference") or "")
                 and asset_automation_policy_status(asset.instruction, policy) == "AUTOMATION_ALLOWED"
                 and url_is_in_scope(str(row.get("target_url") or ""), asset)):
