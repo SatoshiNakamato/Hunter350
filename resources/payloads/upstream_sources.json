@@ -1,7 +1,17 @@
 {
   "schema_version": 1,
-  "policy": "External payload repositories are untrusted reference material. Hunter350 never executes a downloaded repository wholesale. Only reviewed inert markers in payload_catalog.json or safe custom entries passing load_safe_live_payloads() can be used by the live signal-only canary adapters. Exploit chains, auth bypasses, destructive payloads, brute-force lists, DoS, file reads, command execution, and internal-network targets are fixture-only or excluded.",
+  "policy": "Public payload collections are untrusted research inputs, not commands. The official ProjectDiscovery Nuclei template repository is automatically refreshed daily and its scope-bound HTTP templates, GET query-parameter DAST payload dictionaries, and read-only GraphQL probes are tested by Hunter350's live Nuclei stage after preflight. There is no fixed total target or payload-count ceiling. Other public collections are retained as licensed references or curated discovery dictionaries; they are not replayed wholesale. Each live request must remain within the current structured program scope and explicit automation policy. Destructive, denial-of-service, brute-force, credential-stuffing, command-execution, file-read, internal-network, and third-party-data-extraction payloads are not run against live program assets.",
   "sources": [
+    {
+      "id": "projectdiscovery-nuclei-templates",
+      "name": "ProjectDiscovery Nuclei Templates",
+      "url": "https://github.com/projectdiscovery/nuclei-templates",
+      "observed_commit": "258bdb9299d5ed52394028d9a0ebbd3949275cd3",
+      "license": "See upstream repository LICENSE",
+      "content": "Official HTTP vulnerability templates, query DAST fuzzing templates and payload dictionaries",
+      "ingestion": "official_nuclei_update_daily",
+      "live_execution": "scope_bound_http_templates_get_query_dast_and_read_only_graphql_post_after_preflight"
+    },
     {
       "id": "owasp-hunting",
       "name": "OWASP Hunting",
@@ -11,7 +21,7 @@
       "license": "MIT",
       "content": "65 vulnerability categories; payload and methodology reference collection",
       "ingestion": "reference_only",
-      "live_execution": "reviewed_inert_markers_only",
+      "live_execution": "eligible_non_destructive_http_tests_only_after_class_specific_scope_and_request_preflight",
       "commit": "584cde3844d341e73cb7387e0eba73275d15d6d1"
     },
     {
@@ -21,7 +31,7 @@
       "license": "MIT",
       "content": "Vulnerability-specific techniques, payload references and methodology",
       "ingestion": "reference_only",
-      "live_execution": "reviewed_inert_markers_only",
+      "live_execution": "candidate_reference_only_until_class_specific_request_preflight_and_live_proof_adapter",
       "commit": "e404f83fa710db87a0972d6a404c3a66485fc97f"
     },
     {
@@ -41,7 +51,7 @@
       "license": "Verify upstream license before copying",
       "content": "Application fault-injection patterns and discovery dictionaries",
       "ingestion": "reference_only",
-      "live_execution": "reviewed_inert_markers_only",
+      "live_execution": "candidate_reference_only_until_class_specific_request_preflight_and_live_proof_adapter",
       "commit": "5656ab25dc6bb43bae32236fab775658a90d7380"
     },
     {
