@@ -20,10 +20,7 @@ from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
 from .research_resources import wordlist_candidate_page
 
-MAX_DOCUMENT_BYTES = 256 * 1024
-MAX_SCRIPT_FETCHES = 3
-MAX_OPENAPI_FETCHES = 1
-MAX_ENDPOINTS = 50
+MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 API_PATH = re.compile(
     r"/(?:api|rest|graphql|gql|v[0-9]+|auth|oauth|sso|session|token|"
     r"account|accounts|user|users|admin|internal|webhook|upload|download|"
@@ -192,8 +189,8 @@ def _javascript_signals(source: str, script_url: str, *, max_signals: int = 20) 
     return results
 
 
-def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
-                     max_endpoints: int = 50, delay: float = 2.0,
+def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
+                     max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
                      program_assets: list[ScopedAsset] | None = None) -> dict:
     """Paginated same-origin surface discovery with passive-only external context.
@@ -279,7 +276,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         # the independent 119k-entry wordlist cursor.
         script_offset = openapi_offset = endpoint_offset = 0
         source_failures = {}
-    script_cap = max(1, min(int(max_scripts), MAX_SCRIPT_FETCHES))
+    script_cap = max(1, int(max_scripts))
     script_page = scripts[script_offset:script_offset + script_cap]
     script_page_end = script_offset + len(script_page)
     if scripts and script_offset >= len(scripts):
@@ -361,7 +358,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
     fetched_scripts = []
     for script_url in script_page:
         if requests_made:
-            time.sleep(max(1.0, min(float(delay), 10.0)))
+            time.sleep(max(1.0, float(delay)))
         js_status, js_text, js_type = _fetch_text(script_url, timeout)
         requests_made += 1
         if "hunter350-truncated" in js_type:
@@ -501,7 +498,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 3,
         })
 
     rows = sorted(endpoints.values(), key=lambda row: (row["url"], row["source"]))
-    endpoint_cap = max(1, min(int(max_endpoints), MAX_ENDPOINTS))
+    endpoint_cap = max(1, int(max_endpoints))
     page_rows = rows[endpoint_offset:endpoint_offset + endpoint_cap]
     endpoint_page_end = endpoint_offset + len(page_rows)
     endpoint_inventory_truncated = endpoint_page_end < len(rows)
