@@ -3,7 +3,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.approved_fixture_validators import (
-    SUPPORTED_FIXTURES, run_approved_fixture_validators,
+    SUPPORTED_FIXTURES, run_approved_fixture_validators, _auto_fixture_row, _current_asset,
 )
 
 
@@ -131,5 +131,24 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         self.assertTrue(third["coverage_complete"])
 
 
+    def test_submission_eligible_vdp_asset_is_accepted_for_fixture_context(self):
+        raw = {"id": "scope-vdp", "attributes": {
+            "asset_type": "URL", "asset_identifier": "https://example.com/app",
+            "eligible_for_submission": True, "eligible_for_bounty": False,
+            "instruction": "", "reference": "scope-vdp",
+        }}
+        program = {"handle": "sample-program", "policy": "automated testing allowed",
+                   "research_eligible": True}
+        row, asset, reason = _auto_fixture_row(
+            "sql_injection", "https://fixture.example", program, [raw]
+        )
+        self.assertEqual(reason, "")
+        self.assertIsNotNone(row)
+        self.assertFalse(asset.eligible_for_bounty)
+        current, reason = _current_asset(program, {
+            "target_url": "https://example.com/app/api", "scope_reference": "scope-vdp"
+        }, [raw])
+        self.assertEqual(reason, "")
+        self.assertIsNotNone(current)
 if __name__ == "__main__":
     unittest.main()
