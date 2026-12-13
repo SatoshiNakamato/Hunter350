@@ -17,6 +17,7 @@ from .hackerone import fetch_structured_scopes
 from .safe_http import safe_https_opener
 from .scope import observation_targets, scope_asset_from_api, url_is_in_scope
 from .wildcard_discovery import discover_wildcard_hosts
+from .upstream_tools import enrich_scoped_asset, run_passive_subfinder, run_passive_amass, UpstreamToolError
 from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
 
@@ -262,6 +263,36 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
                     seen_candidate_hosts.add(hostname)
                     candidate_hosts.append(hostname)
             known_hosts = candidate_hosts
+            # Passive upstream sources enrich the CT feed; every returned hostname
+            # is still checked against this exact wildcard asset before queuing.
+            if os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true":
+                if shutil.which("subfinder"):
+                    try:
+                        passive = run_passive_subfinder(asset)
+                        known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                    except UpstreamToolError as exc:
+                        unresolved_wildcards.append({
+                            "scope_reference": asset.scope_reference,
+                            "asset_identifier": asset.identifier,
+                            "reason": "SUBFINDER_" + str(exc)[:120],
+                            "source": "SUBFINDER", "active_requests_made": 0,
+                        })
+                if (os.getenv("HUNTER350_AMASS_ENABLED", "false").strip().lower() == "true"
+                        and shutil.which("amass")):
+                    try:
+                        passive = run_passive_amass(asset)
+                        known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                    except UpstreamToolError as exc:
+                        unresolved_wildcards.append({
+                            "scope_reference": asset.scope_reference,
+                            "asset_identifier": asset.identifier,
+                            "reason": "AMASS_" + str(exc)[:120],
+                            "source": "AMASS", "active_requests_made": 0,
+                        })
+            known_hosts = sorted({
+                host for host in known_hosts
+                if url_is_in_scope("https://" + host + "/", asset)
+            })
             wildcard_hosts_added[wildcard_key] = list(known_hosts)
             if discovery.get("page_complete") is not True:
                 unresolved_wildcards.append({
@@ -391,6 +422,29 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             result["surface_manifest"].get("surface_complete") is True
             and result["surface_manifest"].get("wordlist_complete") is True
         )
+        if (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
+                and any(shutil.which(name) for name in ("katana", "httpx", "tlsx"))):
+            try:
+                upstream = enrich_scoped_asset(asset, result["surface_manifest"], delay_seconds=delay)
+                result["upstream_inventory"] = upstream
+                katana_rows = (upstream.get("tools", {}).get("katana", {}) or {}).get("endpoints", [])
+                existing = {str(row.get("url") or "") for row in result["surface_manifest"].get("endpoints", [])
+                            if isinstance(row, dict)}
+                for discovered in katana_rows:
+                    if discovered not in existing and url_is_in_scope(discovered, asset):
+                        parsed_discovered = urlsplit(discovered)
+                        result["surface_manifest"].setdefault("endpoints", []).append({
+                            "url": discovered, "source": "katana",
+                            "query_parameter_names": [pair.split("=", 1)[0][:80]
+                                for pair in parsed_discovered.query.split("&") if pair][:30],
+                            "class_hints": [], "declared_methods": ["GET"],
+                            "scope_reference": asset.scope_reference,
+                        })
+            except Exception as exc:
+                result["upstream_inventory"] = {
+                    "status": "ERROR", "error_type": type(exc).__name__,
+                    "signal_only": True,
+                }
         if result["surface_manifest"].get("rate_limited") is True:
             result["terminal_recon"] = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
