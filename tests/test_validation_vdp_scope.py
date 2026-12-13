@@ -98,7 +98,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
              patch("hunter350.validation.scope_asset_from_api", return_value=self.asset), \
              patch("hunter350.validation._asset_matches_submission_scope", return_value=True), \
              patch("hunter350.validation.anonymous_access_check", return_value={
-                 "reproducible": True,
+                 "reproducible": True, "status": "CONFIRMED_UNAUTHENTICATED_ACCESS",
                  "pairs": [{"anonymous": anonymous, "owner": owner}] * 2,
                  "request_count": 4}), \
              patch("hunter350.evidence_pipeline.process_evidence_package", side_effect=capture), \
