@@ -16,6 +16,26 @@ class LiveProofAdapter:
     evidence_origin: str
 
 
+@dataclass(frozen=True)
+class LiveChainEdgeAdapter:
+    adapter_id: str
+    source_class: str
+    target_class: str
+    evidence_origin: str
+    chain_contract: str
+
+
+LIVE_CHAIN_EDGE_ADAPTERS: dict[str, LiveChainEdgeAdapter] = {
+    "owned_callback_ssrf_redirect_chain.v1": LiveChainEdgeAdapter(
+        adapter_id="owned_callback_ssrf_redirect_chain.v1",
+        source_class="ssrf",
+        target_class="open_redirect",
+        evidence_origin="RESEARCHER_OWNED_CALLBACK",
+        chain_contract="ssrf_open_redirect_chain",
+    ),
+}
+
+
 LIVE_PROOF_ADAPTERS: dict[str, LiveProofAdapter] = {
     "owned_callback_ssrf.v1": LiveProofAdapter(
         adapter_id="owned_callback_ssrf.v1",
@@ -35,6 +55,19 @@ def trusted_live_adapter(adapter_id: str, vulnerability_class: str) -> bool:
     adapter = LIVE_PROOF_ADAPTERS.get(str(adapter_id or "").strip())
     kind = str(vulnerability_class or "").strip().lower()
     return bool(adapter and kind and kind in adapter.vulnerability_classes)
+
+
+def live_chain_edge_adapter_catalog() -> dict:
+    return {
+        adapter_id: {
+            "source_class": adapter.source_class,
+            "target_class": adapter.target_class,
+            "evidence_origin": adapter.evidence_origin,
+            "chain_contract": adapter.chain_contract,
+            "registration_status": "TRUSTED_CHAIN_EDGE_ADAPTER",
+        }
+        for adapter_id, adapter in sorted(LIVE_CHAIN_EDGE_ADAPTERS.items())
+    }
 
 
 def live_adapter_catalog() -> dict:

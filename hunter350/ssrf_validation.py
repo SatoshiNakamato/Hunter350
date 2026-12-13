@@ -312,6 +312,8 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
                  "scope_reference": plan["redirector_scope_reference"]},
             ],
             "combined_impact_reproduced": bool(verified),
+            "proof_adapter": "owned_callback_ssrf_redirect_chain.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "combined_impact": impact,
             "evidence_artifact": (
                 f"two independent target requests; exact unique callback tokens matched "
