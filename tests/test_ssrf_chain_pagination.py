@@ -128,7 +128,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
             patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
                   side_effect=lambda *args, **kwargs: (lambda: True)),
         ]
-        with patches[0], patches[1], patches[2], patches[3], patches[4] as runner, patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4] as runner, patches[5], patches[6], patches[7]:
             result = run_autonomous_ssrf_chain_checks(
                 self.program, self.scan, [oos_redirector], max_checks=1, delay=0,
             )
@@ -168,7 +168,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
                 "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://callback.example/verify/{{token}}",
             }),
         ]
-        with patches[0], patches[1], patches[2], patches[3], patches[4] as runner, patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4] as runner, patches[5], patches[6], patches[7]:
             run_autonomous_ssrf_chain_checks(
                 self.program, self.scan, [unowned_redirector], max_checks=1, delay=0,
             )
