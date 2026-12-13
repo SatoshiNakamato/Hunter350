@@ -8,11 +8,11 @@ It never submits reports to HackerOne.
 
 The Northflank background worker runs continuously:
 - Starts a hunt immediately.
-- Processes up to five due programs per cycle (configurable up to ten) using persistent fair scheduling: never-attempted programs first, then the oldest attempted programs. Policy skips count as attempts, so they cannot pin the queue.
+- Processes all currently due, policy-eligible programs each cycle using persistent fair scheduling: never-attempted programs first, then the oldest attempted programs. Policy skips count as attempts, so they cannot pin the queue.
 - Skips programs whose policy does not authorize automation and advances to the next.
 - Uses persistent state at /data/research.json when the /data volume is mounted.
 - Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
-- Repeats immediately after each completed cycle with a one-second cooperative yield (configurable from 1 second to 24 hours). The yield prevents a hot loop when a cycle returns quickly; it is not a per-target wait or a permanent research cap. Target request pacing is controlled separately by program policy.
+- Repeats immediately after each completed cycle with a fixed one-second cooperative yield. The yield prevents a hot loop when a cycle returns quickly; it is not a per-target wait or a permanent research cap. Target request pacing is controlled separately by program policy.
 
 Eligible programs remain in the fair rotating queue. A clean result is research history only; it never delays another pass. Scope pagination resumes across all eligible concrete in-scope assets, and unresolved leads remain available for further correlation and chain research. Wildcard entries are expanded from paginated passive Certificate Transparency issuances. Each discovered hostname is checked against the exact wildcard scope reference before it is stored or contacted. Issuance cursors and verified host inventories persist across worker runs. When the CT index returns an empty page, the worker records that the index is caught up and polls again after the provider Retry-After interval. This index covers public, unexpired certificate issuances only: hostnames without such certificates may be absent, so wildcard scope is never reported as exhaustively covered. Discovery errors and pagination gaps remain visible; no names are guessed and no out-of-scope host is contacted.
 
