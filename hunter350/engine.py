@@ -387,7 +387,10 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
         )
         result["surface_cursor_digest"] = result["surface_manifest"].get("inventory_digest", "")
         result["surface_cursor_next"] = result["surface_manifest"].get("next_surface_cursor", {})
-        result["surface_complete"] = result["surface_manifest"].get("surface_complete") is True
+        result["surface_complete"] = (
+            result["surface_manifest"].get("surface_complete") is True
+            and result["surface_manifest"].get("wordlist_complete") is True
+        )
         if result["surface_manifest"].get("rate_limited") is True:
             result["terminal_recon"] = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
