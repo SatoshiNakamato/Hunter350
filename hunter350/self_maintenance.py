@@ -84,9 +84,18 @@ def allowed_change(path_text: str, action: str) -> Path:
             raise MaintenanceError("The agent may create new public learning JSON files only.")
     else:
         raise MaintenanceError("Only approved source, test, documentation and learning-data paths are writable.")
-    full = (ROOT / candidate).resolve()
-    if ROOT not in full.parents:
-        raise MaintenanceError("Output path escapes repository root.")
+    unresolved = ROOT / candidate
+    # Reject symlinks in every existing path component. Resolving only after
+    # accepting a basename would let an innocuous alias overwrite a protected
+    # module such as worker.py.
+    cursor = ROOT
+    for part in candidate.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise MaintenanceError("Symlink output paths are not allowed.")
+    full = unresolved.resolve()
+    if full != unresolved or ROOT not in full.parents:
+        raise MaintenanceError("Output path escapes or aliases another repository path.")
     exists = full.exists()
     if action == "create" and exists:
         raise MaintenanceError("Create action cannot overwrite an existing file.")
