@@ -6,7 +6,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hunter350.nuclei_runner import run_nuclei_batch
+from hunter350.nuclei_runner import (
+    _prepare_scope_safe_templates, run_nuclei_batch,
+)
 from hunter350.scope import ScopedAsset
 
 
@@ -69,6 +71,23 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["processed_endpoints"], 0)
 
+    def test_template_preflight_keeps_same_origin_read_only_and_intrusive_http_templates(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
+            self._write_safe_template(source, "safe.yaml", "GET", "intrusive, xss")
+            self._write_safe_template(source, "unsafe-post.yaml", "POST", "test")
+            Path(source, "external.yaml").write_text("\\n".join([
+                "id: external", "info:", "  name: External host", "  author: test",
+                "  severity: info", "  tags: misconfig", "http:",
+                "  - method: GET", "    path:", '      - "https://outside.example/"',
+            ]), encoding="utf-8")
+            count = _prepare_scope_safe_templates(
+                Path(source), Path(destination), owned_oast=False,
+            )
+            self.assertEqual(count, 1)
+            self.assertTrue(Path(destination, "safe.yaml").exists())
+            self.assertFalse(Path(destination, "unsafe-post.yaml").exists())
+            self.assertFalse(Path(destination, "external.yaml").exists())
+
     def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
         def fake_run(command, **kwargs):
             output = Path(command[command.index("-output") + 1])
@@ -106,9 +125,6 @@ class NucleiRunnerTests(unittest.TestCase):
                  patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
                 result = run_nuclei_batch(self.program, self.targets, max_targets=1)
                 command = runner.call_args.args[0]
-                safe_dir = Path(command[command.index("-templates") + 1])
-                self.assertTrue((safe_dir / "safe.yaml").exists())
-                self.assertFalse((safe_dir / "unsafe-post.yaml").exists())
 
         self.assertIn("-dast", command)
         self.assertIn("-disable-redirects", command)
