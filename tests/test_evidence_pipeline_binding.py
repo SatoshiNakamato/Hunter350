@@ -11,12 +11,16 @@ from hunter350.evidence_pipeline import (
 
 
 class EvidencePipelineBindingTests(unittest.TestCase):
-    def test_endpoint_identity_ignores_query_but_requires_same_https_origin_and_path(self):
+    def test_endpoint_identity_ignores_query_but_binds_http_scheme_origin_port_and_path(self):
         self.assertEqual(
             _endpoint_identity("https://app.example/api/item?id=one"),
             _endpoint_identity("https://APP.example/api/item?id=two"),
         )
-        self.assertIsNone(_endpoint_identity("http://app.example/api/item"))
+        self.assertIsNotNone(_endpoint_identity("http://app.example/api/item"))
+        self.assertNotEqual(
+            _endpoint_identity("http://app.example/api/item"),
+            _endpoint_identity("https://app.example/api/item"),
+        )
         self.assertIsNone(_endpoint_identity("https://app.example:8443/api/item"))
         self.assertNotEqual(
             _endpoint_identity("https://app.example/api/item"),
