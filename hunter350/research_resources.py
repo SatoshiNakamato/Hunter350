@@ -57,7 +57,7 @@ def wordlist_candidate_page(
                 or any(ord(char) < 32 for char in clean_word)):
             continue
         path = "/" + quote(clean_word, safe="/-._~")
-        url = urlunsplit(("https", parsed.netloc, path, "", ""))
+        url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
         if url in seen or not url_is_in_scope(url, asset):
             continue
         seen.add(url)

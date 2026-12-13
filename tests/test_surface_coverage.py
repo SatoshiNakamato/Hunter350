@@ -77,6 +77,21 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertFalse(result["endpoint_inventory_truncated"])
         self.assertTrue(result["surface_complete"])
 
+    def test_surface_is_not_complete_until_full_wordlist_page_sequence_finishes(self):
+        html = '<a href="/api/users?id=1">users</a>'
+        incomplete = {
+            "candidates": [{"url": "https://example.com/admin", "source": "hunter350_wordlist"}],
+            "next_offset": 100, "total_words": 119600, "complete": False,
+            "wordlist_digest": "a" * 64,
+        }
+        with patch("hunter350.surface._fetch_text",
+                   return_value=(200, html, "text/html")), \
+             patch("hunter350.surface.wordlist_candidate_page", return_value=incomplete):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertFalse(result["surface_complete"])
+        self.assertTrue(result["wordlist_inventory_truncated"])
+        self.assertTrue(result["inventory_truncated"])
+
     def test_wordlist_cursor_pages_forward_independently_of_surface_cursor(self):
         html_first = '<a href="/api/users?id=1">users</a>'
         html_second = '<a href="/api/accounts?id=1">accounts</a>'
