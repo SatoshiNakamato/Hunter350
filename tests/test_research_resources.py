@@ -4,6 +4,8 @@ from urllib.parse import urlsplit
 from hunter350.scope import ScopedAsset
 from hunter350.research_resources import (
     load_payload_catalog,
+    load_safe_live_payloads,
+    safe_payload_marker,
     load_wordlists,
     wordlist_candidate_page,
     wordlist_candidate_urls,
@@ -115,5 +117,41 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertTrue(all(row["catalog_origin"] in {"builtin", "custom"} for row in catalog["entries"]))
 
 
+    def test_live_payload_selection_uses_only_reviewed_inert_markers(self):
+        rows = load_safe_live_payloads()
+        ids = {row["id"] for row in rows}
+        self.assertIn("ssti-arithmetic-marker", ids)
+        self.assertIn("host-header-reset-origin-check", ids)
+        self.assertIn("open-redirect-owned-invalid-destination", ids)
+        self.assertIn("cors-origin-canary", ids)
+        self.assertNotIn("ssrf-owned-callback-proof", ids)
+        self.assertEqual(safe_payload_marker("ssti-arithmetic-marker", "fallback"), "{{7*7}}")
+
+    def test_custom_payload_markers_are_filtered_before_live_use(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        from hunter350 import research_resources
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "payloads").mkdir()
+            (root / "payloads" / "payload_catalog.json").write_text(
+                json.dumps({"schema_version": 1, "entries": []}), encoding="utf-8"
+            )
+            (root / "payloads" / "custom_payloads.json").write_text(json.dumps({
+                "schema_version": 1, "entries": [
+                    {"id": "safe-custom", "class": "server_side_template_injection",
+                     "type": "inert_expression", "marker": "{{9*9}}", "status": "signal_only"},
+                    {"id": "unsafe-custom", "class": "sql_injection",
+                     "type": "inert_expression", "marker": "x; DROP TABLE users",
+                     "status": "signal_only"},
+                    {"id": "unknown-type", "class": "xss", "type": "arbitrary",
+                     "marker": "plain-marker", "status": "signal_only"},
+                ]
+            }), encoding="utf-8")
+            with patch.object(research_resources, "_RESOURCE_ROOT", root):
+                selected = research_resources.load_safe_live_payloads()
+            self.assertEqual([row["id"] for row in selected], ["safe-custom"])
 if __name__ == "__main__":
     unittest.main()
