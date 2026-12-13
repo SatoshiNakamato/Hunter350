@@ -71,10 +71,12 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["processed_endpoints"], 0)
 
-    def test_template_preflight_keeps_same_origin_read_only_and_intrusive_http_templates(self):
+    def test_template_preflight_keeps_intrusive_http_methods_but_blocks_dangerous_tags(self):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
             self._write_safe_template(source, "safe.yaml", "GET", "intrusive, xss")
-            self._write_safe_template(source, "unsafe-post.yaml", "POST", "test")
+            self._write_safe_template(source, "post-intrusive.yaml", "POST", "intrusive, xss")
+            self._write_safe_template(source, "patch-intrusive.yaml", "PATCH", "intrusive, fuzz")
+            self._write_safe_template(source, "dos.yaml", "GET", "dos, intrusive")
             Path(source, "external.yaml").write_text("\n".join([
                 "id: external", "info:", "  name: External host", "  author: test",
                 "  severity: info", "  tags: misconfig", "http:",
@@ -83,13 +85,15 @@ class NucleiRunnerTests(unittest.TestCase):
             count = _prepare_scope_safe_templates(
                 Path(source), Path(destination), owned_oast=False,
             )
-            self.assertEqual(count, 1)
+            self.assertEqual(count, 3)
             self.assertTrue(Path(destination, "safe.yaml").exists())
-            self.assertFalse(Path(destination, "unsafe-post.yaml").exists())
+            self.assertTrue(Path(destination, "post-intrusive.yaml").exists())
+            self.assertTrue(Path(destination, "patch-intrusive.yaml").exists())
+            self.assertFalse(Path(destination, "dos.yaml").exists())
             self.assertFalse(Path(destination, "external.yaml").exists())
 
     def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
-        def fake_run(command, **kwargs):
+        def fake_popen(command, **kwargs):
             output = Path(command[command.index("-output") + 1])
             output.write_text(json.dumps({
                 "template-id": "test-template",
@@ -99,8 +103,9 @@ class NucleiRunnerTests(unittest.TestCase):
                          "tags": ["intrusive", "xss"]},
                 "extracted-results": ["SECRET-MUST-NOT-BE-RETAINED"],
             }), encoding="utf-8")
-            return type("Completed", (), {
-                "returncode": 0, "stdout": "", "stderr": "",
+            return type("Process", (), {
+                "returncode": 0,
+                "communicate": lambda self, timeout=None: ("", ""),
             })()
 
         with tempfile.TemporaryDirectory() as template_directory:
@@ -122,13 +127,14 @@ class NucleiRunnerTests(unittest.TestCase):
                  patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update",
                        return_value={"status": "CURRENT", "updated_at": 1}), \
-                 patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
                 result = run_nuclei_batch(self.program, self.targets, max_targets=1)
                 command = runner.call_args.args[0]
 
         self.assertIn("-dast", command)
         self.assertIn("-disable-redirects", command)
         self.assertIn("-restrict-local-network-access", command)
+        self.assertIn("-resume", command)
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,bruteforce,destructive", command)
         self.assertIn("-interactsh-server", command)
@@ -143,9 +149,10 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertFalse(row["raw_response_retained"])
 
     def test_public_interactsh_is_not_used_without_owned_server(self):
-        def fake_run(command, **kwargs):
-            return type("Completed", (), {
-                "returncode": 0, "stdout": "", "stderr": "",
+        def fake_popen(command, **kwargs):
+            return type("Process", (), {
+                "returncode": 0,
+                "communicate": lambda self, timeout=None: ("", ""),
             })()
 
         with tempfile.TemporaryDirectory() as template_directory:
@@ -163,12 +170,14 @@ class NucleiRunnerTests(unittest.TestCase):
                  patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update",
                        return_value={"status": "CURRENT", "updated_at": 1}), \
-                 patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
                 run_nuclei_batch(self.program, self.targets, max_targets=1)
                 command = runner.call_args.args[0]
         self.assertIn("-no-interactsh", command)
+        self.assertIn("-dast", command)
         self.assertNotIn("-interactsh-server", command)
 
 
 if __name__ == "__main__":
     unittest.main()
+

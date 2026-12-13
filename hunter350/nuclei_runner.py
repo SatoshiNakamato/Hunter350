@@ -5,12 +5,13 @@ Scanner matches are leads only. Raw request/response material is never retained.
 from __future__ import annotations
 
 import hashlib
+import ipaddress
+import signal
 import json
 import os
 import re
 import shutil
 import subprocess
-import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -79,7 +80,7 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         url = str(row.get("url") or "").strip()
         scope_ref = str(row.get("scope_reference") or "").strip()
         parsed = urlsplit(url)
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username
                 or parsed.password or parsed.fragment or parsed.query):
             continue
         asset = next((
@@ -230,100 +231,158 @@ def run_nuclei_batch(
     timeout = max(3, min(int(os.getenv("HUNTER350_NUCLEI_REQUEST_TIMEOUT", "8")), 20))
     process_timeout = max(60, min(int(os.getenv("HUNTER350_NUCLEI_PROCESS_TIMEOUT", "600")), 1800))
     results = []
+    # Keep every input, staged template, output and Nuclei resume file on the
+    # persistent volume. Nuclei writes its resume state after SIGINT.
+    template_digest = hashlib.sha256()
+    for template in sorted(template_root.rglob("*")):
+        if template.is_file() and template.suffix.lower() in {".yaml", ".yml"}:
+            try:
+                template_digest.update(str(template.relative_to(template_root)).encode())
+                template_digest.update(template.read_bytes())
+            except OSError:
+                continue
+    state_key = hashlib.sha256(
+        f"{digest}|{offset}|{template_digest.hexdigest()}".encode()
+    ).hexdigest()[:32]
+    state_root = Path(home) / ".hunter350" / "nuclei-state" / state_key
+    state_root.mkdir(parents=True, exist_ok=True)
+    target_file = state_root / "targets.txt"
+    output_file = state_root / "matches.jsonl"
+    resume_file = state_root / "resume.cfg"
+    safe_template_dir = state_root / "scope-safe-templates"
+    target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
+    interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
+    safe_template_count = _prepare_scope_safe_templates(
+        template_root, safe_template_dir, owned_oast=bool(interactsh)
+    ) if not safe_template_dir.exists() else sum(
+        1 for item in safe_template_dir.rglob("*")
+        if item.is_file() or item.is_symlink()
+        if item.suffix.lower() in {".yaml", ".yml"}
+    )
+    if safe_template_count == 0:
+        return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
+                "checks_run": 0, "candidate_endpoints": total,
+                "processed_endpoints": 0, "next_offset": offset,
+                "inventory_digest": digest, "cycle_complete": True,
+                "coverage_complete": False, "template_update": update}
+    command = [
+        binary, "-l", str(target_file),
+        "-templates", str(safe_template_dir),
+        "-resume", str(resume_file),
+        "-severity", "info,low,medium,high,critical",
+        "-type", "http",
+        "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
+        "-retries", "0", "-timeout", str(timeout),
+        "-disable-redirects",
+        "-exclude-tags", "dos,bruteforce,destructive",
+        "-dast", "-fuzz-aggression", "low",
+        "-jsonl", "-omit-raw", "-omit-template", "-silent",
+        "-output", str(output_file),
+    ]
+    # Explicitly in-scope private-IP assets remain eligible. The scope gate is
+    # authoritative; Nuclei's blanket private-network flag would reject them.
+    page_has_explicit_private_ip = False
+    for row in page:
+        try:
+            host = urlsplit(row["url"]).hostname or ""
+            page_has_explicit_private_ip = page_has_explicit_private_ip or ipaddress.ip_address(host).is_private
+        except ValueError:
+            pass
+    if not page_has_explicit_private_ip:
+        command.append("-restrict-local-network-access")
+    interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
+    if interactsh:
+        command.extend(["-interactsh-server", interactsh])
+        if interactsh_token:
+            command.extend(["-interactsh-token", interactsh_token])
+    else:
+        command.append("-no-interactsh")
     try:
-        with tempfile.TemporaryDirectory(prefix="hunter350-nuclei-") as directory:
-            root = Path(directory)
-            target_file = root / "targets.txt"
-            output_file = root / "matches.jsonl"
-            target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
-            safe_template_dir = root / "scope-safe-templates"
-            interactsh = os.getenv("HUNTER350_NUCLEI_INTERACTSH_URL", "").strip()
-            safe_template_count = _prepare_scope_safe_templates(
-                template_root, safe_template_dir, owned_oast=bool(interactsh)
-            )
-            if safe_template_count == 0:
-                return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
-                        "checks_run": 0, "candidate_endpoints": total,
-                        "processed_endpoints": 0, "next_offset": offset,
-                        "inventory_digest": digest, "cycle_complete": True,
-                        "coverage_complete": False, "template_update": update}
-            command = [
-                binary, "-l", str(target_file),
-                "-templates", str(safe_template_dir),
-                "-severity", "info,low,medium,high,critical",
-                "-type", "http",
-                "-rate-limit", str(rate), "-concurrency", "1", "-bulk-size", "1",
-                "-retries", "0", "-timeout", str(timeout),
-                "-disable-redirects", "-restrict-local-network-access",
-                "-exclude-tags", "dos,bruteforce,destructive",
-                "-dast", "-fuzz-aggression", "low",
-                "-jsonl", "-omit-raw", "-omit-template", "-silent",
-                "-output", str(output_file),
-            ]
-            interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
-            if interactsh:
-                command.extend(["-interactsh-server", interactsh])
-                if interactsh_token:
-                    command.extend(["-interactsh-token", interactsh_token])
-            else:
-                command.append("-no-interactsh")
-            completed = subprocess.run(
-                command, capture_output=True, text=True, timeout=process_timeout,
-                check=False, env={**os.environ, "HOME": home},
-            )
-            if output_file.exists():
-                for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():
-                    try:
-                        match = json.loads(line)
-                    except json.JSONDecodeError:
-                        continue
-                    matched_at = str(match.get("matched-at") or match.get("host") or "")
-                    parsed = urlsplit(matched_at if "://" in matched_at else "https://" + matched_at)
-                    matched_url = matched_at if "://" in matched_at else (
-                        "https://" + matched_at if parsed.hostname else ""
-                    )
-                    asset = next((
-                        item for item in assets
-                        if url_is_in_scope(matched_url, item)
-                        and any(item.scope_reference == row["scope_reference"]
-                                and urlsplit(row["url"]).hostname == parsed.hostname
-                                for row in page)
-                    ), None)
-                    if not asset:
-                        continue
-                    info = match.get("info") if isinstance(match.get("info"), dict) else {}
-                    raw_tags = info.get("tags") or []
-                    if isinstance(raw_tags, str):
-                        raw_tags = [tag.strip() for tag in raw_tags.split(",") if tag.strip()]
-                    if not isinstance(raw_tags, list):
-                        raw_tags = []
-                    results.append({
-                        "url": matched_url[:1000],
-                        "scope_reference": asset.scope_reference,
-                        "check": "NUCLEI_TEMPLATE_MATCH",
-                        "template_id": str(match.get("template-id") or "")[:160],
-                        "name": str(info.get("name") or "")[:240],
-                        "severity": str(info.get("severity") or "unknown")[:40].lower(),
-                        "tags": [str(tag)[:60] for tag in raw_tags[:30]],
-                        "matcher_name": str(match.get("matcher-name") or "")[:120],
-                        "status": "MATCH_REQUIRES_INDEPENDENT_VALIDATION",
-                        "proof_status": "NOT_PROVEN",
-                        "raw_response_retained": False,
-                        "report_submitted": False,
-                    })
-            if completed.returncode != 0:
-                return {"status": "NUCLEI_EXECUTION_FAILED", "results": results,
+        process = subprocess.Popen(
+            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            env={**os.environ, "HOME": home},
+        )
+        try:
+            stdout, stderr = process.communicate(timeout=process_timeout)
+        except subprocess.TimeoutExpired:
+            process.send_signal(signal.SIGINT)
+            try:
+                stdout, stderr = process.communicate(timeout=30)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                stdout, stderr = process.communicate()
+            if resume_file.exists():
+                return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
                         "checks_run": 0, "candidate_endpoints": total,
                         "processed_endpoints": 0, "next_offset": offset,
                         "inventory_digest": digest, "cycle_complete": False,
-                        "coverage_complete": False, "returncode": completed.returncode,
+                        "coverage_complete": False, "resume_state_saved": True,
                         "template_update": update}
-    except subprocess.TimeoutExpired:
-        return {"status": "NUCLEI_TIMEOUT", "results": results, "checks_run": 0,
-                "candidate_endpoints": total, "processed_endpoints": 0,
-                "next_offset": offset, "inventory_digest": digest,
-                "cycle_complete": False, "coverage_complete": False,
-                "template_update": update}
+            return {"status": "NUCLEI_TIMEOUT", "results": [], "checks_run": 0,
+                    "candidate_endpoints": total, "processed_endpoints": 0,
+                    "next_offset": offset, "inventory_digest": digest,
+                    "cycle_complete": False, "coverage_complete": False,
+                    "resume_state_saved": False, "template_update": update}
+        if process.returncode != 0 and resume_file.exists():
+            return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "resume_state_saved": True,
+                    "returncode": process.returncode, "template_update": update}
+        if process.returncode != 0:
+            return {"status": "NUCLEI_EXECUTION_FAILED", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "returncode": process.returncode,
+                    "template_update": update}
+        if output_file.exists():
+            seen_matches = set()
+            for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():
+                try:
+                    match = json.loads(line)
+                except json.JSONDecodeError:
+                    continue
+                matched_at = str(match.get("matched-at") or match.get("host") or "")
+                parsed = urlsplit(matched_at if "://" in matched_at else "https://" + matched_at)
+                matched_url = matched_at if "://" in matched_at else (
+                    "https://" + matched_at if parsed.hostname else ""
+                )
+                asset = next((
+                    item for item in assets
+                    if url_is_in_scope(matched_url, item)
+                    and any(item.scope_reference == row["scope_reference"]
+                            and urlsplit(row["url"]).hostname == parsed.hostname
+                            for row in page)
+                ), None)
+                if not asset:
+                    continue
+                info = match.get("info") if isinstance(match.get("info"), dict) else {}
+                raw_tags = info.get("tags") or []
+                if isinstance(raw_tags, str):
+                    raw_tags = [tag.strip() for tag in raw_tags.split(",") if tag.strip()]
+                if not isinstance(raw_tags, list):
+                    raw_tags = []
+                sanitized = {
+                    "url": matched_url[:1000],
+                    "scope_reference": asset.scope_reference,
+                    "check": "NUCLEI_TEMPLATE_MATCH",
+                    "template_id": str(match.get("template-id") or "")[:160],
+                    "name": str(info.get("name") or "")[:240],
+                    "severity": str(info.get("severity") or "unknown")[:40].lower(),
+                    "tags": [str(tag)[:60] for tag in raw_tags[:30]],
+                    "matcher_name": str(match.get("matcher-name") or "")[:120],
+                    "status": "MATCH_REQUIRES_INDEPENDENT_VALIDATION",
+                    "proof_status": "NOT_PROVEN",
+                    "raw_response_retained": False,
+                    "report_submitted": False,
+                }
+                match_key = (sanitized["url"], sanitized["template_id"], sanitized["matcher_name"])
+                if match_key not in seen_matches:
+                    seen_matches.add(match_key)
+                    results.append(sanitized)
+        resume_file.unlink(missing_ok=True)
     except (OSError, ValueError) as exc:
         return {"status": "NUCLEI_LAUNCH_FAILED", "results": results, "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,

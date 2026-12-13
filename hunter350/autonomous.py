@@ -180,9 +180,6 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
         for endpoint in manifest.get("endpoints", []):
             if not isinstance(endpoint, dict) or endpoint.get("source") == "hunter350_wordlist":
                 continue
-            methods = endpoint.get("declared_methods")
-            if isinstance(methods, list) and not {str(m).upper() for m in methods}.intersection({"GET", "HEAD"}):
-                continue
             url = str(endpoint.get("url") or "")
             key = (url, scope_ref)
             if url and scope_ref and key not in seen:

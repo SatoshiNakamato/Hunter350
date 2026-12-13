@@ -82,9 +82,9 @@ First inspect template IDs and metadata. Do not run an unreviewed fuzzing direct
 nuclei -tl -tags misconfig,exposure,cors,redirect
 ```
 
-Hunter350 now installs **Nuclei v3.11.1** in the runtime image and runs it as a resumable validation phase against discovered in-scope GET/HEAD endpoints. It refreshes official templates daily, stores only sanitized match metadata, and rechecks the current structured scope before scanning and before retaining each match.
+Hunter350 now installs **Nuclei v3.11.1** in the runtime image and runs it as a resumable validation phase against discovered in-scope HTTP/HTTPS endpoints. It refreshes official templates daily, stores only sanitized match metadata, and rechecks the current structured scope before scanning and before retaining each match. Nuclei runs use a persistent target/template/output directory and graceful SIGINT resume state on process timeout.
 
-The autonomous runner enables HTTP templates and DAST fuzzing, including intrusive-tagged HTTP templates and OAST templates when a researcher-owned Interactsh server is configured. It does not follow redirects, does not use public Interactsh by default, and blocks DoS, brute-force, and destructive template tags. These are the only template-family exclusions; it does not suppress fuzzing, intrusive, or OAST categories. The separate Hunter350 Playwright stage provides headless browser research with its own scope-aware request controls.
+The autonomous runner enables HTTP templates and DAST fuzzing, including intrusive-tagged HTTP templates across their declared HTTP methods when they pass the destructive-template preflight, and OAST templates when a researcher-owned Interactsh server is configured. It does not follow redirects, does not use public Interactsh by default, and blocks DoS, brute-force, and destructive template tags. These are the only template-family exclusions; it does not suppress fuzzing, intrusive, or OAST categories. The separate Hunter350 Playwright stage provides headless browser research with its own scope-aware request controls.
 
 For a manual run using the same policy:
 
