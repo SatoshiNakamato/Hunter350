@@ -18,6 +18,25 @@ class ContinuousResearchTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE": "750"}):
             self.assertEqual(_positive_int("HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE", 250, 1), 750)
 
+    def test_active_request_delay_uses_program_rate_policy_without_hidden_one_rps_cap(self):
+        import os
+        from unittest.mock import patch
+        from hunter350.autonomous import _program_request_delay
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_RATE_LIMIT": "10",
+            "HUNTER350_REQUEST_DELAY": "0.1",
+        }):
+            self.assertAlmostEqual(
+                _program_request_delay({"policy_text": "no more than 2 requests per second"}),
+                0.5,
+            )
+            self.assertAlmostEqual(_program_request_delay({}), 0.1)
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_RATE_LIMIT": "10",
+            "HUNTER350_REQUEST_DELAY": "2",
+        }):
+            self.assertAlmostEqual(_program_request_delay({}), 2.0)
+
     def test_recently_processed_program_remains_due(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
