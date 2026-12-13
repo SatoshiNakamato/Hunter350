@@ -186,13 +186,13 @@ class NucleiRunnerTests(unittest.TestCase):
                     self.resume_path.write_text("resume-state", encoding="utf-8")
                 def kill(self):
                     pass
-            with patch.dict(os.environ, env, clear=False), \\
+            with patch.dict(os.environ, env, clear=False), \
                  patch("hunter350.nuclei_runner.automation_policy_status",
-                       return_value="AUTOMATION_ALLOWED"), \\
-                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \\
-                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
                  patch("hunter350.nuclei_runner._template_update",
-                       return_value={"status": "CURRENT", "updated_at": 1}), \\
+                       return_value={"status": "CURRENT", "updated_at": 1}), \
                  patch("hunter350.nuclei_runner.subprocess.Popen",
                        side_effect=lambda command, **kwargs: Interrupted(command)):
                 result = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
