@@ -373,7 +373,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
                                                      for raw in latest_raw]
                                     latest_assets = [
                                         current for current in latest_assets
-                                        if current and current.eligible_for_bounty and current.eligible_for_submission
+                                        if current and current.eligible_for_submission
                                         and current.scope_reference == observation.get("scope_reference")
                                         and asset_automation_policy_status(
                                             current.instruction, str(program.get("policy") or "")
