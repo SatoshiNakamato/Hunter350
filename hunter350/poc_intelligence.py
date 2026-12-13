@@ -31,6 +31,7 @@ SEED_REPORTS = (
     "https://hackerone.com/reports/806055",
 )
 STORE_PATH = Path(os.getenv("HUNTER350_POC_INTELLIGENCE_PATH", "/data/poc-intelligence.json"))
+REFRESH_INTERVAL_SECONDS = 86400
 MAX_SOURCE_BYTES = 1_500_000
 MAX_RECORDS = 5000
 
@@ -185,9 +186,29 @@ def _load_records() -> list[dict]:
     return value if isinstance(value, list) else []
 
 
+def _state_path() -> Path:
+    return STORE_PATH.with_suffix(".state.json")
+
+
 def refresh_public_poc_intelligence(urls: tuple[str, ...] = SEED_REPORTS,
                                     *, force: bool = False) -> dict:
-    """Refresh public seed disclosures; unavailable reports remain pending, not fabricated."""
+    """Refresh public seed disclosures at most daily; unavailable pages remain pending."""
+    now = datetime.now(timezone.utc)
+    state_path = _state_path()
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    if not force:
+        try:
+            previous = datetime.fromisoformat(str(state.get("last_attempt_at") or ""))
+            if previous.tzinfo is None:
+                previous = previous.replace(tzinfo=timezone.utc)
+            if (now - previous).total_seconds() < REFRESH_INTERVAL_SECONDS:
+                return {"status": "THROTTLED_DAILY_REFRESH", "sources_checked": 0,
+                        "records": len(_load_records())}
+        except (TypeError, ValueError):
+            pass
     records = _load_records()
     known = {str(row.get("source_url")): row for row in records if isinstance(row, dict)}
     statuses = {}
@@ -214,6 +235,10 @@ def refresh_public_poc_intelligence(urls: tuple[str, ...] = SEED_REPORTS,
             os.unlink(temp_name)
         except OSError:
             pass
+    state_path.parent.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({
+        "last_attempt_at": now.isoformat(), "source_statuses": statuses,
+    }, separators=(",", ":")), encoding="utf-8")
     return {"status": "COMPLETED", "sources_checked": len(urls),
             "ingested": sum(v.startswith("INGESTED") for v in statuses.values() if isinstance(v, str)),
             "source_statuses": statuses, "records": len(merged)}
