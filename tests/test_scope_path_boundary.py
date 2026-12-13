@@ -1,4 +1,5 @@
 """Regression tests for URL scope boundaries and wildcard coverage reporting."""
+import os
 import unittest
 from unittest.mock import call, patch
 
@@ -10,6 +11,9 @@ from hunter350.scope_guard import clear_scope_guard_cache
 class ScopePathBoundaryTests(unittest.TestCase):
     def setUp(self):
         clear_scope_guard_cache()
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
         self.asset = ScopedAsset(
             identifier="https://example.com/app",
             asset_type="URL",
