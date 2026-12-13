@@ -11,7 +11,7 @@ import ipaddress
 import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPSHandler, ProxyHandler, build_opener
+from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, build_opener
 
 
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
@@ -71,7 +71,7 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         self.sock = sock
 
 
-class _PinnedHTTPHandler(__import__("urllib.request", fromlist=["HTTPHandler"]).HTTPHandler):
+class _PinnedHTTPHandler(HTTPHandler):
     def __init__(self, host: str, pinned_ip: str, port: int):
         super().__init__()
         self._pinned_host = host

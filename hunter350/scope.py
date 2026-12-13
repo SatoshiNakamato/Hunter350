@@ -53,7 +53,7 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
             return None
         _host(ident[2:])
     elif kind == "DOMAIN":
-        if "*" in ident or "/" in ident:
+        if "*" in ident or "/" in ident or "://" in ident:
             return None
         _host(ident)
     else:
