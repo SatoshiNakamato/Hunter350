@@ -58,7 +58,12 @@ def allowed_change(path_text: str, action: str) -> Path:
     if action not in {"create", "update"}:
         raise MaintenanceError("Deletion and all unsupported file actions are forbidden.")
     parts = candidate.parts
-    if len(parts) != 2:
+    if not parts:
+        raise MaintenanceError("An approved repository path is required.")
+    if parts[0] == "resources":
+        if len(parts) != 3 or parts[1] != "poc_intelligence":
+            raise MaintenanceError("Only resources/poc_intelligence/*.json may be created.")
+    elif len(parts) != 2:
         raise MaintenanceError("Only approved top-level repository directories are writable.")
     if parts[0] == "hunter350":
         if candidate.suffix != ".py":
@@ -116,7 +121,7 @@ Return ONLY JSON in this exact shape:
 Rules:
 - Do not change or weaken authorization, scope checks, impact gates, report gates, rate limits, or safety restrictions.
 - Do not modify protected research memory, validator, vulnerability chaining, evidence pipeline, or autonomous orchestration modules.
-- Do not add arbitrary scanning, subdomain/path enumeration, credential attacks, brute force, destructive actions, unauthorized access, or automatic HackerOne submissions.
+- Do not add unscoped scanning or discovery, credential attacks, brute force, destructive actions, unauthorized access, or automatic HackerOne submissions. Passive asset discovery and active endpoint research are allowed only when every target is bound to current program scope and policy.
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use only researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, README, or existing tests.
 - You may update only existing non-protected top-level hunter350/*.py modules.
@@ -303,6 +308,9 @@ def validate() -> int:
     _run([sys.executable, "-m", "compileall", "-q", "hunter350", "tests"])
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
     _run(["git", "diff", "--check"])
+    diff_status = _run(["git", "diff", "--name-status", "HEAD"]).splitlines()
+    if any(line.startswith(("D\\t", "R", "C", "T")) for line in diff_status):
+        raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
     diff_status = _run(["git", "diff", "--name-status", "HEAD"]).splitlines()
     if any(line.startswith(("D\\t", "R", "C", "T")) for line in diff_status):
         raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
