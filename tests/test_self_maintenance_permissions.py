@@ -53,6 +53,10 @@ class SelfMaintenancePermissionsTests(unittest.TestCase):
                 with self.assertRaises(maintenance.MaintenanceError):
                     maintenance.allowed_change("hunter350/scope.py", "create")
                 with self.assertRaises(maintenance.MaintenanceError):
+                    maintenance.allowed_change("hunter350/upstream_tools.py", "update")
+                with self.assertRaises(maintenance.MaintenanceError):
+                    maintenance.allowed_change("hunter350/poc_intelligence.py", "update")
+                with self.assertRaises(maintenance.MaintenanceError):
                     maintenance.allowed_change("tests/test_existing.py", "update")
 
     def test_path_traversal_is_rejected(self):
