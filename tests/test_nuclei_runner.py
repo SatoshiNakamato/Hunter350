@@ -1,0 +1,127 @@
+"""Scope and output-sanitization tests for the autonomous Nuclei adapter."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hunter350.nuclei_runner import run_nuclei_batch
+from hunter350.scope import ScopedAsset
+
+
+class NucleiRunnerTests(unittest.TestCase):
+    def setUp(self):
+        self.program = {
+            "handle": "sample-program",
+            "policy": "allowed",
+            "research_eligible": True,
+        }
+        self.asset = ScopedAsset(
+            identifier="https://example.com",
+            asset_type="URL",
+            eligible_for_submission=True,
+            eligible_for_bounty=True,
+            instruction="",
+            max_severity="critical",
+            scope_reference="scope-a",
+            program_handle="sample-program",
+        )
+        self.targets = [{"url": "https://example.com/api/users",
+                         "scope_reference": "scope-a"}]
+
+    def test_out_of_scope_targets_are_dropped_before_scanner_launch(self):
+        with patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+             patch("hunter350.nuclei_runner.shutil.which", return_value=None):
+            result = run_nuclei_batch(
+                self.program,
+                [{"url": "https://outside.test/api/users", "scope_reference": "scope-a"}],
+            )
+        self.assertEqual(result["status"], "NO_ELIGIBLE_TARGETS")
+        self.assertTrue(result["coverage_complete"])
+
+    def test_missing_binary_is_reported_without_claiming_a_scan(self):
+        with patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+             patch("hunter350.nuclei_runner.shutil.which", return_value=None):
+            result = run_nuclei_batch(self.program, self.targets)
+        self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["processed_endpoints"], 0)
+
+    def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
+        def fake_run(command, **kwargs):
+            output = Path(command[command.index("-output") + 1])
+            output.write_text(json.dumps({
+                "template-id": "test-template",
+                "matched-at": "https://example.com/api/users",
+                "matcher-name": "confirmed",
+                "info": {"name": "Test match", "severity": "medium",
+                         "tags": ["intrusive", "xss"]},
+                "extracted-results": ["SECRET-MUST-NOT-BE-RETAINED"],
+            }) + "\\n", encoding="utf-8")
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        env = {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_RATE_LIMIT": "1",
+            "HUNTER350_NUCLEI_REQUEST_TIMEOUT": "8",
+            "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "600",
+            "HUNTER350_NUCLEI_INTERACTSH_URL": "https://oast.example.net",
+            "HUNTER350_NUCLEI_INTERACTSH_TOKEN": "owned-token",
+        }
+        with patch.dict(os.environ, env, clear=False), \
+             patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+             patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+             patch("hunter350.nuclei_runner._template_update",
+                   return_value={"status": "CURRENT", "updated_at": 1}), \
+             patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
+            result = run_nuclei_batch(self.program, self.targets, max_targets=1)
+
+        command = runner.call_args.args[0]
+        self.assertIn("-dast", command)
+        self.assertIn("-disable-redirects", command)
+        self.assertIn("-restrict-local-network-access", command)
+        self.assertIn("-exclude-tags", command)
+        self.assertIn("dos,bruteforce,destructive", command)
+        self.assertIn("-interactsh-server", command)
+        self.assertIn("https://oast.example.net", command)
+        self.assertNotIn("owned-token", " ".join(command))
+        self.assertEqual(len(result["results"]), 1)
+        row = result["results"][0]
+        self.assertEqual(row["status"], "MATCH_REQUIRES_INDEPENDENT_VALIDATION")
+        self.assertEqual(row["tags"], ["intrusive", "xss"])
+        self.assertNotIn("extracted-results", row)
+        self.assertNotIn("SECRET-MUST-NOT-BE-RETAINED", json.dumps(row))
+        self.assertFalse(row["raw_response_retained"])
+
+    def test_public_interactsh_is_not_used_without_owned_server(self):
+        def fake_run(command, **kwargs):
+            return type("Completed", (), {"returncode": 0, "stdout": "", "stderr": ""})()
+
+        env = {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+            "HUNTER350_NUCLEI_INTERACTSH_TOKEN": "",
+        }
+        with patch.dict(os.environ, env, clear=False), \
+             patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+             patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+             patch("hunter350.nuclei_runner._template_update",
+                   return_value={"status": "CURRENT", "updated_at": 1}), \
+             patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_run) as runner:
+            run_nuclei_batch(self.program, self.targets, max_targets=1)
+        command = runner.call_args.args[0]
+        self.assertIn("-no-interactsh", command)
+        self.assertNotIn("-interactsh-server", command)
+
+
+if __name__ == "__main__":
+    unittest.main()
