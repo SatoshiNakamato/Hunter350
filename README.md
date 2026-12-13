@@ -59,7 +59,7 @@ These pillars make the system autonomous within program authorization and techni
 - The global automation approval flag, current program policy, structured scope, submission eligibility and asset-specific restrictions are rechecked at five-second intervals during active work; failed refreshes stop target activity. Bounty eligibility is reward metadata only and is never a research gate.
 - Scanner-rate limits authorize reconnaissance only, not active validation.
 - AI recommendations are hypotheses, never proof or authorization.
-- Every native HTTP(S) request and HTTPX/TLSX CLI probe is pinned to a globally routable DNS answer; mixed/private DNS answers are rejected. Katana is configured to exclude private-IP destinations and disable redirects. Target-tool subprocesses do not inherit environment proxy settings. TLS SNI and certificate verification retain the original hostname.
+- Every native HTTP(S) request and HTTPX/TLSX CLI probe is pinned to a globally routable DNS answer; Chromium uses pinned host-resolver rules for browser sessions. Mixed/private DNS answers are rejected. Katana is configured to exclude private-IP destinations and disable redirects. Target-tool subprocesses do not inherit environment proxy settings. TLS SNI and certificate verification retain the original hostname.
 - URL-scoped path checks reject literal and encoded traversal before any request.
 - No brute force, destructive requests, real-user data access, private-network/metadata probing, persistence, or exfiltration.
 - Only reproducible findings with class-specific proof and demonstrated impact can be emailed.
