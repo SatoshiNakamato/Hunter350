@@ -129,7 +129,7 @@ SAFE_LIVE_PAYLOAD_CLASSES = {
 }
 SAFE_ARITHMETIC_MARKER = re.compile(r"^\{\{\s*\d+(?:\s*[+\-*/%]\s*\d+)+\s*\}\}$")
 SAFE_TEXT_MARKER = re.compile(r"^[A-Za-z0-9._:-]{8,160}$")
-SAFE_INVALID_HOST_MARKER = re.compile(r"^(?:[A-Za-z0-9-]+\.)*invalid$")
+SAFE_INVALID_HOST_MARKER = re.compile(r"^(?:[A-Za-z0-9-]+\.)+invalid$")
 SAFE_CACHE_PATH_MARKER = re.compile(r"^/[A-Za-z0-9/_-]+\.css$")
 UNSAFE_PAYLOAD_MARKER = re.compile(
     r"(?i)(?:<\s*script|javascript:|data:text/html|file://|gopher://|"
