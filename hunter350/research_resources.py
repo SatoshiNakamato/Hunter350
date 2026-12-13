@@ -39,7 +39,9 @@ def wordlist_candidate_page(
         return {"candidates": [], "next_offset": 0, "total_words": 0,
                 "complete": True, "wordlist_digest": ""}
     lists = load_wordlists()
-    words = lists["raft_large_words"] + lists["paths"]
+    # Deduplicate across source dictionaries while preserving stable source order.
+    # Repeated words do not cause the same URL to be requested on different pages.
+    words = list(dict.fromkeys(lists["raft_large_words"] + lists["paths"]))
     digest = hashlib.sha256("\n".join(words).encode("utf-8")).hexdigest()
     start = max(0, min(int(offset), len(words)))
     page_size = max(1, min(int(limit), 500))
