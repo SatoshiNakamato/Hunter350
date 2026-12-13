@@ -135,6 +135,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
             "instruction": "", "max_severity": "high", "reference": "unsafe-url-ref"}}
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "observe_url") as observe:
             result = engine.scan_program({"handle": "sample-program",
                 "policy": "automated testing is permitted", "research_eligible": True})
@@ -234,6 +238,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "_automation_prohibited", return_value=False), \
              patch.object(engine, "discover_wildcard_hosts", return_value=discovery), \
              patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {**observation, "url": url}) as observe, \
@@ -287,7 +295,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
              patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "_automation_prohibited", return_value=False), \
-             patch.object(engine, "observe_url", side_effect=lambda url: {**observation, "url": url}) as observe, \
+             patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {**observation, "url": url}) as observe, \
              patch("hunter350.engine.discover_surface", return_value=surface), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
             with patch.object(engine, "discover_wildcard_hosts", return_value=first_discovery):
@@ -330,7 +338,11 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
-             patch.object(engine, "observe_url", side_effect=lambda url: {**observation, "url": url}) as observe, \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {**observation, "url": url}) as observe, \
              patch("hunter350.engine.discover_surface", return_value=surface), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
             result = engine.scan_program({
@@ -360,6 +372,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "_automation_prohibited", return_value=True), \
              patch.object(engine, "discover_wildcard_hosts") as discover:
             result = engine.scan_program({
@@ -386,6 +402,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]):
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
             result = engine.scan_program({
                 "handle": "sample-program",
                 "policy": "automated testing is permitted",
