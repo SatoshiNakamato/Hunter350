@@ -324,6 +324,12 @@ def run_nuclei_batch(
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": False, "coverage_complete": False,
                 "template_update": update}
+    except (OSError, ValueError) as exc:
+        return {"status": "NUCLEI_LAUNCH_FAILED", "results": results, "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": False, "coverage_complete": False,
+                "error_type": type(exc).__name__, "template_update": update}
     processed = len(page)
     next_offset = offset + processed
     cycle_complete = next_offset >= total
