@@ -567,10 +567,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 max_checks=_bounded_int("HUNTER350_MAX_LIVE_CHECKS", 40, 1, 100),
                 delay=delay,
             )
-        nuclei_validation = _run_resumable_nuclei(
-            memory, selected, scan_result,
-            max_targets=_bounded_int("HUNTER350_MAX_NUCLEI_TARGETS_PER_CYCLE", 5, 1, 10),
-        )
+        try:
+            nuclei_validation = _run_resumable_nuclei(
+                memory, selected, scan_result,
+                max_targets=_bounded_int("HUNTER350_MAX_NUCLEI_TARGETS_PER_CYCLE", 5, 1, 10),
+            )
+        except Exception as exc:
+            nuclei_validation = {
+                "status": "NUCLEI_RUNTIME_ERROR", "error_type": type(exc).__name__,
+                "results": [], "checks_run": 0, "candidate_endpoints": 0,
+                "processed_endpoints": 0, "cycle_complete": False,
+                "coverage_complete": False,
+            }
         print(
             f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
             f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
