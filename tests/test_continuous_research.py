@@ -697,7 +697,7 @@ class ContinuousResearchTests(unittest.TestCase):
                 {"handle": "second", "policy": "Automated security testing is permitted."},
                 {"handle": "third", "policy": "Automated security testing is permitted."},
             ]
-            memory.set_scope_cursor("first", "scope-digest", {"offset": 20}, complete=False)
+            memory.set_scope_cursor("first", "scope-digest", 20, 100, cycle_complete=False)
             selected, due, _ = _select_due_programs(memory, programs)
             self.assertEqual(len(due), 3)
             self.assertEqual([row["handle"] for row in selected], ["first"])
