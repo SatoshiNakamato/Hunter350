@@ -230,6 +230,11 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
             "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
             "scope_url": program.get("url", ""), "target_url": template,
             "resource_id_b": resource_id, "expected_synthetic_marker": marker,
+            "vulnerability_class": (
+                "idor" if "idor" in {
+                    str(value).strip().lower() for value in endpoint.get("class_hints", [])
+                } else "authorization"
+            ),
             "account_a_token_env": token_names["account_a"] if has_program_token_config else "H350_ACCOUNT_A_TOKEN",
             "account_b_token_env": token_names["account_b"] if has_program_token_config else "H350_ACCOUNT_B_TOKEN",
             "accounts_are_distinct_researcher_owned": True,
