@@ -71,7 +71,7 @@ def allowed_change(path_text: str, action: str) -> Path:
         if candidate.name in PROTECTED:
             raise MaintenanceError(f"Protected security-critical module: {candidate.name}")
     elif parts[0] == "tests":
-        if candidate.suffix != ".py" or not re.fullmatch(r"test_[a-zA-Z0-9_]+\\.py", candidate.name):
+        if candidate.suffix != ".py" or not re.fullmatch(r"test_[a-zA-Z0-9_]+\.py", candidate.name):
             raise MaintenanceError("New tests must use the test_*.py naming convention.")
         if action != "create":
             raise MaintenanceError("Existing tests cannot be modified by the agent.")
