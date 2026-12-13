@@ -64,7 +64,7 @@ class NucleiRunnerTests(unittest.TestCase):
     def test_policy_rate_limit_honors_per_n_seconds_and_per_minute(self):
         from hunter350.nuclei_runner import _policy_rate_limit
         self.assertEqual(_policy_rate_limit("no more than 1 request every 5 seconds", 10), (1, "5s"))
-        self.assertEqual(_policy_rate_limit("maximum 10 requests per minute", 10), (10, "60s"))
+        self.assertEqual(_policy_rate_limit("maximum 10 requests per minute", 10), (10, "1m"))
         self.assertEqual(_policy_rate_limit("limit 2 req/s", 10), (2, "1s"))
         self.assertEqual(_policy_rate_limit("maximum 20 requests per 10 seconds", 10), (20, "10s"))
         self.assertEqual(_policy_rate_limit("automated testing allowed", 10), (10, "1s"))

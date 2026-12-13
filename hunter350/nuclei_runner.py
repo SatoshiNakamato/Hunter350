@@ -435,7 +435,8 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
         return max(1, int(configured_rate)), "1s"
     _, count, duration = min(limits, key=lambda item: item[0])
     if count / duration < max(1, int(configured_rate)):
-        return count, f"{duration}s"
+        duration_text = f"{duration // 60}m" if duration >= 60 and duration % 60 == 0 else f"{duration}s"
+        return count, duration_text
     return max(1, int(configured_rate)), "1s"
 
 
