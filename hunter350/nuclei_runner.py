@@ -222,19 +222,20 @@ def run_nuclei_batch(
                 "next_offset": 0, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": True}
     page_size = max(1, min(int(max_targets), 10))
-    # Keep explicitly in-scope private IPs in their own one-target page so
-    # private-network access is enabled only for that exact listed IP.
-    has_private_ip_target = False
-    for row in rows:
+    page = rows[offset:offset + page_size]
+    # Isolate only the current explicitly in-scope private-IP page. Public
+    # targets retain the configured page size and private-network restriction.
+    page_has_private_ip = False
+    for row in page:
         try:
-            has_private_ip_target = has_private_ip_target or ipaddress.ip_address(
+            page_has_private_ip = page_has_private_ip or ipaddress.ip_address(
                 urlsplit(row["url"]).hostname or ""
             ).is_private
         except ValueError:
             pass
-    if has_private_ip_target:
+    if page_has_private_ip:
         page_size = 1
-    page = rows[offset:offset + page_size]
+        page = rows[offset:offset + page_size]
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
