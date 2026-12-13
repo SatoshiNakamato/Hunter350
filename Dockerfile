@@ -1,3 +1,17 @@
+FROM golang:1.27.4-bookworm AS upstream-tools
+ENV CGO_ENABLED=0 GOBIN=/out
+RUN mkdir -p /out /licenses \
+    && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/katana/cmd/katana@v1.9.0 \
+    && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.17.0 \
+    && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/httpx/cmd/httpx@v1.13.1 \
+    && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/tlsx/cmd/tlsx@v1.4.0 \
+    && go install -trimpath -ldflags='-s -w' github.com/owasp-amass/amass/v5/cmd/amass@v5.1.1 \
+    && cp /go/pkg/mod/github.com/projectdiscovery/katana@v1.9.0/LICENSE.md /licenses/KATANA-MIT.txt \
+    && cp /go/pkg/mod/github.com/projectdiscovery/subfinder/v2@v2.17.0/LICENSE.md /licenses/SUBFINDER-MIT.txt \
+    && cp /go/pkg/mod/github.com/projectdiscovery/httpx@v1.13.1/LICENSE.md /licenses/HTTPX-MIT.txt \
+    && cp /go/pkg/mod/github.com/projectdiscovery/tlsx@v1.4.0/LICENSE /licenses/TLSX-MIT.txt \
+    && cp /go/pkg/mod/github.com/owasp-amass/amass/v5@v5.1.1/LICENSE /licenses/AMASS-APACHE-2.0.txt
+
 FROM python:3.12-slim
 
 ARG TARGETARCH
@@ -13,6 +27,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HUNTER350_BROWSER_ENABLED=true \
     HUNTER350_BROWSER_MAX_PAGES=2 \
     HUNTER350_NUCLEI_ENABLED=true \
+    HUNTER350_UPSTREAM_TOOLS_ENABLED=true \
+    HUNTER350_AMASS_ENABLED=false \
     HUNTER350_NUCLEI_RATE_LIMIT=10 \
     HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE=100 \
     HUNTER350_NUCLEI_CONCURRENCY=10 \
@@ -23,6 +39,13 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
+
+COPY --from=upstream-tools /out/katana /usr/local/bin/katana
+COPY --from=upstream-tools /out/subfinder /usr/local/bin/subfinder
+COPY --from=upstream-tools /out/httpx /usr/local/bin/httpx
+COPY --from=upstream-tools /out/tlsx /usr/local/bin/tlsx
+COPY --from=upstream-tools /out/amass /usr/local/bin/amass
+COPY --from=upstream-tools /licenses/ /usr/share/licenses/hunter350-upstream/
 
 COPY requirements.txt ./
 RUN apt-get update \
