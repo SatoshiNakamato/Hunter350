@@ -814,7 +814,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
         if requests < request_limit and permitted(endpoint):
-            cors = probe_cors(url, timeout=8)
+            cors = probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
             requests += 1
             retry_after_seconds = _retry_after_seconds(cors)
             if retry_after_seconds:
