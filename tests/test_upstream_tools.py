@@ -98,5 +98,35 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertTrue(url_is_in_scope("https://example.com/api/v1", self.path))
         self.assertFalse(url_is_in_scope("https://example.com/admin", self.path))
 
+    def test_active_upstream_process_is_interrupted_when_authorization_changes(self):
+        import subprocess
+        from hunter350.upstream_tools import UpstreamToolError, _run
+
+        checks = {"count": 0, "signals": 0}
+        def authorization_check():
+            checks["count"] += 1
+            return checks["count"] == 1
+
+        class Process:
+            returncode = -2
+            def __init__(self, *args, **kwargs):
+                self.calls = 0
+            def communicate(self, input=None, timeout=None):
+                self.calls += 1
+                if self.calls == 1:
+                    raise subprocess.TimeoutExpired("httpx", timeout)
+                return "", ""
+            def send_signal(self, _sig):
+                checks["signals"] += 1
+            def kill(self):
+                raise AssertionError("process should stop after SIGINT")
+
+        with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"), \
+             patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process):
+            with self.assertRaises(UpstreamToolError):
+                _run("httpx", ["-version"], timeout=60,
+                     authorization_check=authorization_check)
+        self.assertEqual(checks["signals"], 1)
+
 if __name__ == "__main__":
     unittest.main()
