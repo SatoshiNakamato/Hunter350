@@ -255,7 +255,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
         "websocket", "whois", "workflows", "workflow",
     }
     blocked_methods = {"DELETE", "TRACE", "CONNECT", "PURGE", "MKCOL", "MOVE", "COPY", "LOCK", "UNLOCK", "PROPPATCH", "BIND", "UNBIND", "LINK", "UNLINK", "SUBSCRIBE", "UNSUBSCRIBE"}
-    allowed_methods = {"GET", "HEAD", "OPTIONS", "POST", "PUT", "PATCH", "PROPFIND", "REPORT", "SEARCH"}
+    allowed_methods = {"GET", "HEAD", "OPTIONS"}
     blocked_tags = {
         "dos", "denial-of-service", "stress", "flood", "load-test",
         "bruteforce", "brute-force", "password-spray", "destructive",
@@ -268,6 +268,8 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             return False
         if document.get("self-contained") is True:
             return False
+        if any(key in document for key in {"payloads", "attack", "fuzzing", "flow", "unsafe"}):
+            return False
         info = document.get("info")
         if not isinstance(info, dict):
             return False
@@ -278,20 +280,24 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             tags = {str(part).strip().lower() for part in raw_tags if str(part).strip()}
         else:
             return False
-        if tags.intersection(blocked_tags):
+        if tags.intersection(blocked_tags | {"unsafe", "fuzz", "fuzzing"}):
             return False
         if "oast" in tags and not owned_oast:
             return False
         requests = document.get("http")
         if isinstance(requests, dict):
             requests = [requests]
-        if not isinstance(requests, list) or not requests:
+        if not isinstance(requests, list) or not requests or len(requests) > 5:
             return False
         for request in requests:
             if not isinstance(request, dict):
                 return False
             method = str(request.get("method") or "GET").strip().upper()
             if method in blocked_methods or method not in allowed_methods:
+                return False
+            if any(key in request for key in {"payloads", "attack", "fuzzing", "flow", "unsafe", "pipeline"}):
+                return False
+            if request.get("redirects") is True or request.get("body") not in (None, ""):
                 return False
             host_value = request.get("host")
             if host_value is not None:
@@ -308,12 +314,15 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             paths = request.get("path")
             if paths is not None:
                 path_values = paths if isinstance(paths, list) else [paths]
-                if not all(_is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
-                           for value in path_values):
+                if len(path_values) > 10 or not all(
+                        _is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
+                        for value in path_values):
                     return False
             raw_requests = request.get("raw")
             if raw_requests is not None:
                 raw_values = raw_requests if isinstance(raw_requests, list) else [raw_requests]
+                if len(raw_values) > 1:
+                    return False
                 for raw in raw_values:
                     if not isinstance(raw, str):
                         return False
@@ -326,9 +335,16 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                         host = re.match(r"(?i)^\s*(?:Host|:authority)\s*:\s*(.*?)\s*$", line)
                         if host and not _is_target_bound_host(host.group(1)):
                             return False
-                    if not request_lines:
+                    if len(request_lines) != 1:
                         return False
-                    # Check every request in a pipelined raw block.
+                    first_request = next((index for index, line in enumerate(lines)
+                                          if re.match(r"^\\s*[A-Z]+\\s+\\S+\\s+HTTP/\\d(?:\\.\\d)?\\s*$", line, re.I)), -1)
+                    if first_request < 0:
+                        return False
+                    blank = next((index for index in range(first_request + 1, len(lines))
+                                  if not lines[index].strip()), len(lines))
+                    if any(line.strip() for line in lines[blank + 1:]):
+                        return False
                     for match in request_lines:
                         method_name = match.group(1).upper()
                         if method_name in blocked_methods or method_name not in allowed_methods:
@@ -686,7 +702,7 @@ def run_nuclei_batch(
         "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", str(retries), "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service,intrusive,unsafe" + (",oast" if interactsh else ""),
+        "-include-tags", "local,txt-service,intrusive" + (",oast" if interactsh else ""),
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast", "-fuzz-aggression", "high",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
