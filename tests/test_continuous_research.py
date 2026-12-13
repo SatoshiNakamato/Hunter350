@@ -667,20 +667,40 @@ class ContinuousResearchTests(unittest.TestCase):
                 "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
             })
 
-    def test_queue_filter_does_not_restore_legacy_five_program_cap(self):
-        from hunter350.autonomous import _policy_eligible_programs
-        programs = [
-            {"handle": f"allowed-{index}", "research_eligible": True,
-             "policy": "Automated security testing is permitted within scope."}
-            for index in range(12)
-        ]
-        programs.extend([
-            {"handle": f"unclear-{index}", "research_eligible": True, "policy": "Be respectful."}
-            for index in range(3)
-        ])
-        eligible, blocked = _policy_eligible_programs(programs)
-        self.assertEqual(len(eligible), 12)
-        self.assertEqual(sum(blocked.values()), 3)
+    def test_queue_selection_processes_all_due_eligible_programs_without_legacy_cap(self):
+        from hunter350.autonomous import _policy_eligible_programs, _select_due_programs
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            programs = [
+                {"handle": f"allowed-{index}", "research_eligible": True,
+                 "policy": "Automated security testing is permitted within scope."}
+                for index in range(12)
+            ]
+            programs.extend([
+                {"handle": f"unclear-{index}", "research_eligible": True, "policy": "Be respectful."}
+                for index in range(3)
+            ])
+            eligible, blocked = _policy_eligible_programs(programs)
+            selected, due, rate_limited = _select_due_programs(memory, eligible)
+            self.assertEqual(len(due), 12)
+            self.assertEqual(len(selected), 12)
+            self.assertEqual(rate_limited, [])
+            self.assertEqual(sum(blocked.values()), 3)
+            self.assertTrue(all(row["handle"].startswith("allowed-") for row in selected))
+
+    def test_incomplete_scope_page_is_resumed_before_other_due_programs(self):
+        from hunter350.autonomous import _select_due_programs
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            programs = [
+                {"handle": "first", "policy": "Automated security testing is permitted."},
+                {"handle": "second", "policy": "Automated security testing is permitted."},
+                {"handle": "third", "policy": "Automated security testing is permitted."},
+            ]
+            memory.set_scope_cursor("first", "scope-digest", {"offset": 20}, complete=False)
+            selected, due, _ = _select_due_programs(memory, programs)
+            self.assertEqual(len(due), 3)
+            self.assertEqual([row["handle"] for row in selected], ["first"])
 
     def test_policy_skip_is_a_terminal_checkpoint_and_never_scans(self):
         from hunter350.autonomous import _research_program
