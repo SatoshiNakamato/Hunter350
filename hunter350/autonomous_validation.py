@@ -1,7 +1,7 @@
 """Plan-free, policy-gated autonomous validation adapters.
 
 The worker derives candidates from the discovered surface and current structured
-scope. Live probes are bounded, non-destructive, and class-specific. Observations
+scope. Live probes are policy-paced, non-destructive, and class-specific. Observations
 are never promoted to findings without reproducible impact evidence.
 """
 from __future__ import annotations
@@ -29,7 +29,7 @@ from .research_resources import safe_payload_marker
 
 DEFAULT_ENDPOINT_PAGE = 100
 MAX_BODY = 65536
-MIN_DELAY = 1.0
+MIN_DELAY = 0.1
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
 AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
