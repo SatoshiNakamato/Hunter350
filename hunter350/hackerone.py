@@ -6,7 +6,7 @@ import os
 import time
 import re
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
+from urllib.parse import quote, urlencode
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
@@ -109,6 +109,23 @@ def _program(item: dict) -> dict | None:
         "submission_state": submission,
         "research_eligible": state in {"public_mode", "private_mode"} and submission == "open",
     }
+
+
+def fetch_program_details(handle: str) -> dict:
+    """Fetch one program's current policy/state; fail closed on malformed responses."""
+    normalized = str(handle or "").strip()
+    if not normalized or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", normalized):
+        raise HackerOneError("Invalid HackerOne program handle.")
+    payload = _get_json(
+        "https://api.hackerone.com/v1/hackers/programs/" + quote(normalized, safe="")
+    )
+    item = payload.get("data")
+    if not isinstance(item, dict):
+        raise HackerOneError("Unexpected HackerOne program response.")
+    program = _program(item)
+    if not program or program.get("handle") != normalized:
+        raise HackerOneError("HackerOne returned a mismatched program.")
+    return program
 
 
 def discover_programs(max_pages: int | None = None, page_size: int = 100) -> list[dict]:
