@@ -1,0 +1,49 @@
+"""Scope revocation during a Nuclei run must fail closed."""
+import hashlib
+import unittest
+from unittest.mock import patch
+
+from hunter350.nuclei_runner import _scope_snapshot_matches
+from hunter350.scope import ScopedAsset
+
+
+class NucleiScopeRevocationTests(unittest.TestCase):
+    def setUp(self):
+        self.program = {"policy": "automated security testing is permitted"}
+        self.asset = ScopedAsset(
+            identifier="https://example.com", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical", scope_reference="scope-a",
+            program_handle="sample-program",
+        )
+        self.page = [{"url": "https://example.com/api", "scope_reference": "scope-a"}]
+        material = "|".join((
+            self.asset.scope_reference, self.asset.asset_type, self.asset.identifier,
+            self.asset.instruction, str(self.asset.eligible_for_submission),
+            str(self.asset.eligible_for_bounty),
+        ))
+        self.digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+    def test_current_scope_and_policy_allow_scan_to_continue(self):
+        with patch("hunter350.nuclei_runner._safe_targets",
+                   return_value=(self.page, [self.asset])):
+            self.assertTrue(_scope_snapshot_matches(self.program, self.page, self.digest))
+
+    def test_scope_revocation_stops_scan(self):
+        with patch("hunter350.nuclei_runner._safe_targets", return_value=([], [])):
+            self.assertFalse(_scope_snapshot_matches(self.program, self.page, self.digest))
+
+    def test_policy_revocation_stops_scan(self):
+        with patch("hunter350.nuclei_runner._safe_targets",
+                   return_value=(self.page, [self.asset])):
+            self.assertFalse(_scope_snapshot_matches(
+                {"policy": "manual testing only"}, self.page, self.digest
+            ))
+
+    def test_scope_api_error_stops_scan(self):
+        with patch("hunter350.nuclei_runner._safe_targets", side_effect=RuntimeError("unavailable")):
+            self.assertFalse(_scope_snapshot_matches(self.program, self.page, self.digest))
+
+
+if __name__ == "__main__":
+    unittest.main()
