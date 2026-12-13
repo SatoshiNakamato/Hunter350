@@ -16,8 +16,7 @@ from .scope import scope_asset_from_api, url_is_in_scope
 from .surface import _hints
 from .registration import discover_browser_form_metadata
 
-MAX_PAGES = 2
-MAX_ENDPOINTS = 60
+DEFAULT_PAGE_COUNT = 10
 NAVIGATION_TIMEOUT_MS = 15000
 _HOST_CACHE: dict[str, bool] = {}
 
@@ -131,7 +130,7 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
     return added
 
 
-def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAGES,
+def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
     policy = automation_policy_status(str(program.get("policy") or ""))
@@ -166,7 +165,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = MAX_PAG
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
-    page_limit = max(1, min(int(max_pages), MAX_PAGES))
+    page_limit = max(1, int(max_pages))
     if eligible_pages:
         offset %= len(eligible_pages)
     else:
