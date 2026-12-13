@@ -36,7 +36,7 @@ def build_capability_snapshot() -> dict[str, Any]:
         if spec.mode in {"signal_only", "bounded_live_signal"}:
             category = "LIVE_TARGET_SIGNAL_ONLY"
             proof = "NOT_REPORT_PROOF"
-        elif spec.mode == "bounded_live_proof":
+        elif spec.mode in {"bounded_live_proof", "owned_live_proof"}:
             category = "LIVE_TARGET_PROOF_ADAPTER"
             proof = "REQUIRES_CAPTURED_CLASS_EVIDENCE"
         elif spec.mode == "owned_callback":
