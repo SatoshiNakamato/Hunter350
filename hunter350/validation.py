@@ -192,6 +192,16 @@ def load_auth_plan(path: str) -> dict:
     return plan
 
 
+def _asset_matches_submission_scope(asset, target: str, scope_reference: str) -> bool:
+    """Bounty eligibility is not a prerequisite for VDP scope research."""
+    return bool(
+        asset and asset.eligible_for_submission
+        and asset.scope_reference == str(scope_reference or "")
+        and _asset_allows_automation(asset.instruction)
+        and url_is_in_scope(target, asset)
+    )
+
+
 def run_auth_plan(path: str) -> int:
     plan = load_auth_plan(path)
     programs = discover_programs(page_size=100)
@@ -204,7 +214,7 @@ def run_auth_plan(path: str) -> int:
     matched = False
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
-        if asset and asset.eligible_for_submission and asset.eligible_for_bounty and _asset_allows_automation(asset.instruction) and asset.scope_reference == plan["scope_reference"] and url_is_in_scope(target, asset):
+        if _asset_matches_submission_scope(asset, target, plan["scope_reference"]):
             matched = True
             break
     if not matched:
@@ -339,10 +349,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
     assets = []
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
-        if (asset and asset.eligible_for_submission and asset.eligible_for_bounty
-                and _asset_allows_automation(asset.instruction)
-                and asset.scope_reference == plan["scope_reference"]
-                and url_is_in_scope(target, asset)):
+        if _asset_matches_submission_scope(asset, target, plan["scope_reference"]):
             assets.append(asset)
     if not assets:
         raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
