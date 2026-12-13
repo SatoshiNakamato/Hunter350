@@ -59,7 +59,7 @@ These pillars make the system autonomous within program authorization and techni
 - Current structured scope, submission eligibility and asset-specific restrictions are rechecked. Bounty eligibility is reward metadata only and is never a research gate.
 - Scanner-rate limits authorize reconnaissance only, not active validation.
 - AI recommendations are hypotheses, never proof or authorization.
-- Every worker HTTPS request to targets, fixtures, callbacks, and configured registration/API endpoints is DNS-pinned to a globally routable address; mixed/private DNS answers and environment proxies are blocked. TLS verification still uses the original hostname.
+- Every native HTTP(S) request and HTTPX/TLSX CLI probe is pinned to a globally routable DNS answer; mixed/private DNS answers are rejected. Katana is configured to exclude private-IP destinations and disable redirects. Target-tool subprocesses do not inherit environment proxy settings. TLS SNI and certificate verification retain the original hostname.
 - URL-scoped path checks reject literal and encoded traversal before any request.
 - No brute force, destructive requests, real-user data access, private-network/metadata probing, persistence, or exfiltration.
 - Only reproducible findings with class-specific proof and demonstrated impact can be emailed.
@@ -81,7 +81,7 @@ Optional:
 - All currently due, policy-eligible programs are processed each worker cycle; there is no program-count batch ceiling. Per-program asset, endpoint, browser, Nuclei and chain cursors resume unfinished pages.
 - Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling.
 - Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
-- HUNTER350_WORKER_INTERVAL_SECONDS (fixed one-second cooperative yield between completed cycles; not a target-request delay)
+- Worker scheduler yield is fixed at one second; HUNTER350_WORKER_INTERVAL_SECONDS is not read by the current worker.
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 10; persistent cursor continues through all eligible pages)
 - HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_MAX_FOLLOWUP_CHECKS, HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE, HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE and related throughput variables (positive integer page sizes; no fixed total-coverage ceiling)
