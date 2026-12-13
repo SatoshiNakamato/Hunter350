@@ -231,6 +231,10 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
     """Scope-filtered, non-submitting crawl; only URL inventory is retained."""
     if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
+    if asset.asset_type == "URL":
+        parsed_scope = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
+        if parsed_scope.path not in {"", "/"}:
+            return {"status": "SKIPPED_PATH_SCOPED_REDIRECT_BOUNDARY", "endpoints": []}
     scope_regex = _katana_scope_regex(asset)
     raw = _run("katana", ["-u", start_url, "-d", "2", "-jc", "-jsonl",
         "-silent", "-fs", "fqdn", "-cs", scope_regex,
