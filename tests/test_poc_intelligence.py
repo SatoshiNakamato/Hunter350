@@ -1,0 +1,28 @@
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from hunter350 import poc_intelligence as poc
+
+class PocIntelligenceTests(unittest.TestCase):
+    def test_only_allowlisted_https_sources_are_accepted(self):
+        self.assertTrue(poc._safe_public_url("https://hackerone.com/reports/806055"))
+        self.assertFalse(poc._safe_public_url("http://hackerone.com/reports/806055"))
+        self.assertFalse(poc._safe_public_url("https://evil.example/reports/806055"))
+        self.assertFalse(poc._safe_public_url("https://hackerone.com/reports/806055?token=x"))
+
+    def test_classification_extracts_methodology_without_replayable_payloads(self):
+        result = poc._classify("IDOR: two accounts, attacker account and victim account; compare object access.")
+        self.assertIn("idor_bola", result["vulnerability_classes"])
+        self.assertTrue(result["methodology_signals"]["two_account_comparison"])
+
+    def test_redaction_removes_secrets_and_urls(self):
+        text = poc._redact("Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456 https://example.com/path?token=secret")
+        self.assertNotIn("abcdefghijklmnopqrstuvwxyz123456", text)
+        self.assertNotIn("https://example.com", text)
+
+    def test_source_seed_contains_user_report(self):
+        self.assertIn("https://hackerone.com/reports/806055", poc.SEED_REPORTS)
+
+if __name__ == "__main__":
+    unittest.main()
