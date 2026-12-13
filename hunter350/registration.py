@@ -400,6 +400,31 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
     }
 
 
+def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
+    from .hackerone import fetch_structured_scopes
+    from .policy import asset_automation_policy_status
+    from .scope import scope_asset_from_api, url_is_in_scope
+    assets = []
+    for raw in fetch_structured_scopes(program_handle):
+        asset = scope_asset_from_api(raw, program_handle)
+        if not asset or not asset.eligible_for_submission:
+            continue
+        if asset_automation_policy_status(str(asset.instruction or ""), policy) != "AUTOMATION_ALLOWED":
+            continue
+        if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+            continue
+        if url_is_in_scope(endpoint, asset):
+            assets.append(asset)
+    return assets
+
+
+def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
+    try:
+        return bool(_eligible_registration_assets(program_handle, policy, endpoint))
+    except Exception:
+        return False
+
+
 def provision_configured_program_accounts(program: dict) -> dict:
     """Create explicitly authorized REST accounts once and store tokens encrypted.
 
@@ -427,9 +452,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
     from .account_vault import AccountVault, AccountVaultError
     from .account_access import signup_permission_status
-    from .hackerone import fetch_structured_scopes
-    from .policy import automation_policy_status, asset_automation_policy_status
-    from .scope import scope_asset_from_api, url_is_in_scope
+    from .policy import automation_policy_status
 
     policy = str(program.get("policy") or "")
     if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
@@ -446,21 +469,9 @@ def provision_configured_program_accounts(program: dict) -> dict:
     except AccountVaultError:
         return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
     try:
-        raw_scopes = fetch_structured_scopes(handle)
+        eligible_assets = _eligible_registration_assets(handle, policy, endpoint)
     except Exception as exc:
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
-    eligible_assets = []
-    for raw in raw_scopes:
-        asset = scope_asset_from_api(raw, handle)
-        if not asset or not asset.eligible_for_submission or not asset.eligible_for_bounty:
-            continue
-        if asset_automation_policy_status(str(asset.instruction or ""), policy) != "AUTOMATION_ALLOWED":
-            continue
-        if not url_is_in_scope(endpoint, asset):
-            continue
-        if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
-            continue
-        eligible_assets.append(asset)
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
 
@@ -486,8 +497,9 @@ def provision_configured_program_accounts(program: dict) -> dict:
                 policy_status="AUTOMATION_ALLOWED",
                 signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
                 multiple_accounts_allowed=True, consent=True,
-                scope_check=lambda candidate: candidate == endpoint and any(
-                    url_is_in_scope(candidate, asset) for asset in eligible_assets
+                scope_check=lambda candidate: (
+                    candidate == endpoint
+                    and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
                 ),
                 idempotency_key=idempotency_key,
             )
