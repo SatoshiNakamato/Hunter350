@@ -30,7 +30,7 @@ def _current_assets(program: dict) -> list:
         return assets
     for raw in fetch_structured_scopes(handle):
         asset = scope_asset_from_api(raw, handle)
-        if not asset or not asset.eligible_for_bounty or not asset.eligible_for_submission:
+        if not asset or not asset.eligible_for_submission:
             continue
         if asset_automation_policy_status(
             asset.instruction, str(program.get("policy") or "")

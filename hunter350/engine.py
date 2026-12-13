@@ -200,7 +200,7 @@ def scan_program(program: dict, max_assets: int = 20, delay: float = 2.0,
             })
             skipped.append("Unsupported or malformed scope asset")
             continue
-        if not asset.eligible_for_submission or not asset.eligible_for_bounty:
+        if not asset.eligible_for_submission:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
             continue
         context_assets.append(asset)

@@ -133,7 +133,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
 
 def observation_targets(asset: ScopedAsset) -> list[str]:
     """At most one HTTPS request to the exact declared URL or domain root."""
-    if not asset.eligible_for_submission or not asset.eligible_for_bounty:
+    if not asset.eligible_for_submission:
         return []
     if asset.asset_type == "WILDCARD":
         return []

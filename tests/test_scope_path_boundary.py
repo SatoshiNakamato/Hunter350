@@ -252,6 +252,43 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertEqual(second["scanned"], ["https://one.example.com/"])
         self.assertEqual(observe.call_count, 2)
 
+    def test_in_scope_non_bounty_asset_is_still_researched(self):
+        raw_scope = {
+            "id": "vdp-asset",
+            "attributes": {
+                "asset_type": "DOMAIN",
+                "asset_identifier": "vdp.example.com",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": False,
+                "instruction": "",
+                "max_severity": "high",
+                "reference": "vdp-scope-ref",
+            },
+        }
+        observation = {
+            "url": "https://vdp.example.com/", "status": 200, "headers": {},
+            "observations": [], "elapsed_seconds": 0.1,
+            "observed_at": "2026-12-13T00:00:00Z",
+        }
+        surface = {
+            "inventory_digest": "c" * 64, "next_surface_cursor": {},
+            "surface_complete": True, "wordlist_complete": False,
+            "surface_cycle_complete": True, "rate_limited": False,
+            "endpoints": [], "external_references": [],
+        }
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch.object(engine, "observe_url", return_value=observation) as observe, \
+             patch("hunter350.engine.discover_surface", return_value=surface), \
+             patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
+            result = engine.scan_program({
+                "handle": "sample-program",
+                "policy": "automated testing is permitted",
+                "research_eligible": True,
+            })
+        observe.assert_called_once_with("https://vdp.example.com/")
+        self.assertEqual(result["scanned"], ["https://vdp.example.com/"])
+
     def test_policy_blocked_scope_entry_never_counts_as_complete_coverage(self):
         raw_scope = {
             "id": "blocked-1",
