@@ -46,7 +46,7 @@ class CapabilityAuditTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=False):
             snapshot = build_capability_snapshot()
         self.assertEqual(snapshot["nuclei"]["rate_limit_default"], 10)
-        self.assertEqual(snapshot["nuclei"]["max_targets_per_cycle_default"], 100)
+        self.assertEqual(snapshot["nuclei"]["max_targets_per_cycle_default"], 250)
         self.assertEqual(snapshot["nuclei"]["concurrency_default"], 10)
         self.assertEqual(snapshot["nuclei"]["bulk_size_default"], 10)
         self.assertEqual(snapshot["nuclei"]["rescan_interval_seconds"], 86400)
