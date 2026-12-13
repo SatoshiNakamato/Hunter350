@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, _safe_targets, run_nuclei_batch,
+    _prepare_scope_safe_templates, _safe_targets, _template_is_scope_safe, run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -102,6 +102,63 @@ class NucleiRunnerTests(unittest.TestCase):
             self.assertFalse(Path(destination, "dos.yaml").exists())
             self.assertFalse(Path(destination, "delete.yaml").exists())
             self.assertFalse(Path(destination, "external.yaml").exists())
+
+    def test_yaml_preflight_rejects_external_host_override_and_mixed_protocols(self):
+        with tempfile.TemporaryDirectory() as directory:
+            external_host = Path(directory, "external-host.yaml")
+            external_host.write_text("""id: external-host
+info:
+  name: External host override
+  author: test
+  severity: info
+  tags: intrusive
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    headers:
+      Host: attacker.example
+""", encoding="utf-8")
+            mixed = Path(directory, "mixed.yaml")
+            mixed.write_text("""id: mixed
+info:
+  name: Mixed protocols
+  author: test
+  severity: info
+  tags: xss
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+dns:
+  - name: "{{Hostname}}"
+""", encoding="utf-8")
+            self.assertFalse(_template_is_scope_safe(external_host, owned_oast=False))
+            self.assertFalse(_template_is_scope_safe(mixed, owned_oast=False))
+
+    def test_yaml_preflight_keeps_oast_only_with_owned_server(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "oast.yaml")
+            path.write_text("""id: oast-check
+info:
+  name: OAST check
+  author: test
+  severity: info
+  tags: oast,intrusive
+http:
+  - method: POST
+    path:
+      - "{{BaseURL}}/"
+    body: "{{interactsh-url}}"
+""", encoding="utf-8")
+            self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
+            self.assertTrue(_template_is_scope_safe(path, owned_oast=True))
+
+    def test_malformed_yaml_template_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory, "broken.yaml")
+            path.write_text("id: [broken", encoding="utf-8")
+            self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
 
     def test_scanner_uses_owned_oast_and_sanitizes_template_matches(self):
         def fake_popen(command, **kwargs):
@@ -237,6 +294,8 @@ class NucleiRunnerTests(unittest.TestCase):
         }
         with patch("hunter350.autonomous.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": "template-v2"}), \
+             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+                   return_value={"digest": "scope-v2", "eligible_assets": 1}), \
              patch("hunter350.autonomous.run_nuclei_batch", return_value=completed) as run:
             outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
         run.assert_called_once()
@@ -266,7 +325,7 @@ class NucleiRunnerTests(unittest.TestCase):
         template_digest = "template-v1"
         oast_digest = __import__("hashlib").sha256(b"|").hexdigest()
         scan_digest = __import__("hashlib").sha256(
-            (target_digest + "|" + template_digest + "|" + oast_digest).encode()
+            (target_digest + "|" + template_digest + "|scope-v1|" + oast_digest).encode()
         ).hexdigest()
         memory = Memory({
             "inventory_digest": scan_digest, "next_offset": 0,
@@ -275,6 +334,8 @@ class NucleiRunnerTests(unittest.TestCase):
         })
         with patch("hunter350.autonomous.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": template_digest}), \
+             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+                   return_value={"digest": "scope-v1", "eligible_assets": 1}), \
              patch("hunter350.autonomous.run_nuclei_batch") as run:
             outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
         run.assert_not_called()
