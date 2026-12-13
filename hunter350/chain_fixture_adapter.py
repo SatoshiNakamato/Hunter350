@@ -256,7 +256,6 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 candidate_asset = scope_asset_from_api(raw, handle)
                 if (candidate_asset
                         and candidate_asset.scope_reference == scope_ref
-                        and candidate_asset.eligible_for_bounty
                         and candidate_asset.eligible_for_submission
                         and asset_automation_policy_status(
                             candidate_asset.instruction, str(program.get("policy") or "")
