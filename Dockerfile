@@ -73,6 +73,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 
 COPY hunter350/ ./hunter350/
+COPY resources/ ./resources/
 
 # A persistent Northflank volume should be mounted at /data.
 COPY docker-entrypoint.sh /usr/local/bin/hunter350-entrypoint
