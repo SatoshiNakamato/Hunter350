@@ -138,7 +138,9 @@ def build_capability_snapshot() -> dict[str, Any]:
                 "component_proofs_require_registered_live_adapters": True,
                 "edge_proofs_require_explicit_dependency_and_combined_impact": True,
                 "universal_class_live_coverage": False,
-        "scope_protocol_coverage": {
+                "note": "The engine is class-agnostic; live proof coverage is limited to registered class-specific adapters.",
+            },
+            "scope_protocol_coverage": {
             "explicit_http_url_assets": True,
             "domain_and_wildcard_assets": "HTTP_AND_HTTPS_DEFAULT_PORTS",
             "supported_scope_asset_types": ["URL", "DOMAIN", "WILDCARD"],
@@ -149,8 +151,6 @@ def build_capability_snapshot() -> dict[str, Any]:
             "nuclei_non_http_protocols": ["dns", "tcp", "ssl", "websocket", "file", "code"],
             "nuclei_http_workflows": False,
         },
-                "note": "The engine is class-agnostic; live proof coverage is limited to registered class-specific adapters.",
-            },
             "ssrf_to_open_redirect_to_owned_callback": {
                 "status": "BOUNDED_CLASS_SPECIFIC_LIVE_EDGE_ADAPTER",
                 "runtime_ready": catalog.get("ssrf_open_redirect_chain", {}).get("runtime_ready") is True,
