@@ -260,12 +260,25 @@ class ContinuousResearchTests(unittest.TestCase):
             memory = ResearchMemory(path)
             memory.set_surface_cursor(
                 "sample-program", "asset-key", "digest-a",
-                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 50},
+                {"script_offset": 3, "openapi_offset": 1, "endpoint_offset": 50,
+                 "wordlist_offset": 12500, "wordlist_digest": "a" * 64},
             )
             restarted = ResearchMemory(path)
             cursor = restarted.surface_cursor_for("sample-program", "asset-key", "digest-a")
             self.assertEqual(cursor["cursor"]["script_offset"], 3)
             self.assertEqual(cursor["cursor"]["endpoint_offset"], 50)
+            self.assertEqual(cursor["cursor"]["wordlist_offset"], 12500)
+            self.assertEqual(cursor["cursor"]["wordlist_digest"], "a" * 64)
+            restarted.set_surface_cursor(
+                "sample-program", "asset-key", "digest-a",
+                {"script_offset": 4, "openapi_offset": 2, "endpoint_offset": 0,
+                 "wordlist_offset": 119600, "wordlist_digest": "a" * 64},
+                complete=True,
+            )
+            completed = ResearchMemory(path).surface_cursor_for(
+                "sample-program", "asset-key", "digest-a"
+            )
+            self.assertEqual(completed["cursor"]["wordlist_offset"], 0)
             self.assertEqual(restarted.surface_cursor_for(
                 "sample-program", "asset-key", "digest-b"), {})
 
