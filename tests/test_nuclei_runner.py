@@ -33,6 +33,9 @@ class NucleiRunnerTests(unittest.TestCase):
             "url": "https://example.com/api/users",
             "scope_reference": "scope-a",
         }]
+        self._approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self._approval_patcher.start()
+        self.addCleanup(self._approval_patcher.stop)
         self._fresh_program_patcher = patch(
             "hunter350.hackerone.fetch_program_details", return_value=self.program
         )
