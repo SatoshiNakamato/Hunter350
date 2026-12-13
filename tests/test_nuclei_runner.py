@@ -827,6 +827,7 @@ http:
                 command = runner.call_args.args[0]
         self.assertIn("-no-interactsh", command)
         self.assertIn("-dast", command)
+        self.assertNotIn("-fuzz-aggression", command)
         self.assertNotIn("-interactsh-server", command)
 
 
