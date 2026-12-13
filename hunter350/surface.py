@@ -190,7 +190,8 @@ def _javascript_signals(source: str, script_url: str) -> list[dict]:
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                      max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
-                     program_assets: list[ScopedAsset] | None = None) -> dict:
+                     program_assets: list[ScopedAsset] | None = None,
+                     authorization_check=None) -> dict:
     """Paginated same-origin surface discovery with passive-only external context.
 
     Each call advances one endpoint/OpenAPI/script page. Cursor values contain
