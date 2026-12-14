@@ -510,8 +510,12 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         int(row.get("retry_after_seconds", 60) or 60)
         for row in results if isinstance(row, dict) and row.get("rate_limited") is True
     ), default=0)
-    skipped = any(str(row.get("status") or "").upper().startswith(("SKIPPED", "SSRF_VALIDATOR_ERROR"))
-                  for row in results)
+    skipped = any(
+        str(row.get("status") or "").upper().startswith(
+            ("SKIPPED", "BLOCKED", "SSRF_VALIDATOR_ERROR")
+        )
+        for row in results if isinstance(row, dict)
+    )
     return {
         "status": "COMPLETED" if results else "PENDING",
         "checks_run": requests, "results": results,
