@@ -198,6 +198,10 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"program": program, "status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "scanned": [], "skipped": [], "observations": [],
+                "active_requests_made": 0, "coverage_complete": False}
     if program.get("research_eligible") is not True:
         return {"program": program, "status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "scanned": [], "skipped": [], "observations": []}
@@ -256,11 +260,26 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             saved_cursor = wildcard_cursors.get(wildcard_key, {})
             if not isinstance(saved_cursor, dict):
                 saved_cursor = {}
+            wildcard_root = asset.identifier[2:].lower().rstrip(".")
+            wildcard_authorization = ScopeAuthorizationGuard(
+                program, asset, "https://hunter350-authorization-check." + wildcard_root + "/"
+            )
+            if not wildcard_authorization():
+                blocked = {
+                    "scope_reference": asset.scope_reference,
+                    "asset_identifier": asset.identifier,
+                    "reason": "WILDCARD_DISCOVERY_BLOCKED_CURRENT_AUTHORIZATION",
+                    "active_requests_made": 0,
+                }
+                scope_inventory_gaps.append(blocked)
+                unresolved_wildcards.append(dict(blocked))
+                continue
             try:
                 discovery = discover_wildcard_hosts(
                     asset.identifier,
                     saved_cursor,
                     api_key=os.getenv("HUNTER350_CERTSPOTTER_API_KEY") or os.getenv("CERTSPOTTER_API_KEY") or "",
+                    authorization_check=wildcard_authorization,
                 )
             except (TypeError, ValueError) as exc:
                 discovery = {
@@ -299,7 +318,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             if os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true":
                 if shutil.which("subfinder"):
                     try:
-                        passive = run_passive_subfinder(asset)
+                        passive = run_passive_subfinder(asset, authorization_check=wildcard_authorization)
                         known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
                     except UpstreamToolError as exc:
                         unresolved_wildcards.append({
@@ -311,7 +330,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 if (os.getenv("HUNTER350_AMASS_ENABLED", "false").strip().lower() == "true"
                         and shutil.which("amass")):
                     try:
-                        passive = run_passive_amass(asset)
+                        passive = run_passive_amass(asset, authorization_check=wildcard_authorization)
                         known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
                     except UpstreamToolError as exc:
                         unresolved_wildcards.append({
