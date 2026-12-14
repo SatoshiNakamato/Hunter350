@@ -41,7 +41,8 @@ class WorkerLifecycleTests(unittest.TestCase):
                 raise RuntimeError("temporary internal failure")
             return 0
 
-        with tempfile.TemporaryDirectory() as directory, (
+        with (
+            tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
             patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
             patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
