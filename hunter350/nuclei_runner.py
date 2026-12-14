@@ -814,7 +814,9 @@ def run_nuclei_batch(
         "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", str(retries), "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service" + (",oast" if interactsh else ""),
+        # Do not filter by a narrow tag allowlist: every staged template has
+        # already passed the method/payload/scope preflight. This preserves
+        # coverage for safe XSS, exposure, misconfiguration and other checks.
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
@@ -850,7 +852,7 @@ def run_nuclei_batch(
                 # active. Re-fetch structured scope during execution, not only
                 # after it finishes, and stop immediately on any mismatch.
                 fresh_rows, fresh_assets = _safe_targets(program, page)
-                fresh_material = "\\n".join(sorted(
+                fresh_material = "\n".join(sorted(
                     "|".join((str(asset.scope_reference), str(asset.asset_type),
                               str(asset.identifier), str(asset.instruction),
                               str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
