@@ -1,6 +1,8 @@
 name: Daily Hunter350 repository audit
 
 on:
+  push:
+    branches: [automation/daily-repository-audit]
   pull_request:
     branches: [main]
   schedule:
