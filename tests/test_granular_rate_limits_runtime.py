@@ -72,6 +72,8 @@ class GranularRateLimitTests(unittest.TestCase):
             with patch.dict(os.environ, {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
                  patch.object(ResearchMemory, "storage_status",
                               return_value={"ready": True, "data_mount_active": True}):
+                progress = heartbeat.with_name("worker-cycle.json")
+                progress.write_text('{"phase":"IDLE","cycle":1,"updated_at":' + str(time.time()) + '}')
                 with patch.object(runtime_health, "HEARTBEAT", heartbeat):
                     self.assertEqual(runtime_health.health_status()["status"], "HEALTHY")
                     os.utime(heartbeat, (time.time() - 600, time.time() - 600))
