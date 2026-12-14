@@ -109,7 +109,8 @@ class ResearchKnowledgeTests(unittest.TestCase):
         results = self.store.search("two researcher-owned accounts", vulnerability_class="idor")
         self.assertTrue(results)
         self.assertEqual(results[0]["trust_tier"], "hypothesis")
-        self.assertEqual(results[0]["source_url"], "https://github.com/juice-shop/juice-shop")
+        self.assertEqual(results[0]["source_url"], "")
+        self.assertEqual(results[0]["source_revision"], "hunter350-web-security-scenarios-v1")
 
     def test_builtin_catalog_covers_every_registered_class(self):
         import json
