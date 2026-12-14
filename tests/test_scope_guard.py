@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from hunter350.scope import ScopedAsset
+from hunter350.scope import ScopedAsset, scope_asset_from_api
 from hunter350.scope_guard import ScopeAuthorizationGuard, clear_scope_guard_cache
 
 
@@ -29,6 +29,41 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"),
             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"),
         )
+
+    def test_public_ip_asset_is_reauthorized_against_current_scope(self):
+        raw_scope = {"id": "ip-scope", "attributes": {
+            "asset_type": "IP_ADDRESS", "asset_identifier": "8.8.8.8",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "max_severity": "high", "reference": "ip-scope-ref",
+        }}
+        asset = scope_asset_from_api(raw_scope, "sample-program")
+        self.assertIsNotNone(asset)
+        guard = ScopeAuthorizationGuard(self.program, asset, "https://8.8.8.8/")
+        with (
+            patch("hunter350.hackerone.fetch_program_details", return_value=self.program),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]),
+            patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+        ):
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
+
+    def test_public_ip_scope_guard_rejects_nonstandard_port(self):
+        raw_scope = {"id": "ip-scope", "attributes": {
+            "asset_type": "IP_ADDRESS", "asset_identifier": "8.8.8.8",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "max_severity": "high", "reference": "ip-scope-ref",
+        }}
+        asset = scope_asset_from_api(raw_scope, "sample-program")
+        guard = ScopeAuthorizationGuard(self.program, asset, "https://8.8.8.8:8443/")
+        with (
+            patch("hunter350.hackerone.fetch_program_details", return_value=self.program),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]),
+            patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+        ):
+            self.assertFalse(guard(force=True))
+            self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
 
     def test_current_program_and_exact_scope_authorize_request(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
