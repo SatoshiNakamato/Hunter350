@@ -31,18 +31,22 @@ def _send(msg: EmailMessage) -> None:
         attempts = 3
     last_error = None
     for attempt in range(attempts):
+        send_started = False
         try:
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
                 server.starttls()
                 server.ehlo()
                 server.login(user, password)
+                # Do not retry an ambiguous send failure: the server may already
+                # have accepted the message, and a retry could create duplicate reports.
+                send_started = True
                 server.send_message(msg)
             return
         except (OSError, TimeoutError, smtplib.SMTPServerDisconnected,
                 smtplib.SMTPConnectError) as exc:
             last_error = exc
-            if attempt + 1 >= attempts:
+            if send_started or attempt + 1 >= attempts:
                 raise
             time.sleep(min(2 ** attempt, 8))
     if last_error is not None:
