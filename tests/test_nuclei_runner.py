@@ -693,9 +693,9 @@ http:
         self.assertIn("-restrict-local-network-access", command)
         self.assertIn("-resume", command)
         self.assertIn("-include-templates", command)
-        self.assertIn("-include-tags", command)
-        self.assertIn("fuzz,local,txt-service,oast", command)
-        self.assertNotIn("unsafe", command[command.index("-include-tags") + 1])
+        # All staged templates are preflighted; no narrow tag allowlist may
+        # silently suppress otherwise safe vulnerability-class coverage.
+        self.assertNotIn("-include-tags", command)
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing", command)
         self.assertIn("-interactsh-server", command)
