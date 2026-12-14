@@ -304,7 +304,7 @@ class KnowledgeStore:
                 rows = connection.execute("""
                     SELECT d.id,d.kind,d.title,d.body,d.vulnerability_class,
                            d.source_url,d.source_revision,d.trust_tier,d.created_at
-                    FROM knowledge_fts f JOIN knowledge_documents d ON d.id=f.rowid
+                    FROM knowledge_fts JOIN knowledge_documents d ON d.id=knowledge_fts.rowid
                     WHERE knowledge_fts MATCH ? AND (?='' OR d.vulnerability_class=?)
                     ORDER BY rank LIMIT ?
                 """, (query, vulnerability_class.lower(), vulnerability_class.lower(), limit)).fetchall()
