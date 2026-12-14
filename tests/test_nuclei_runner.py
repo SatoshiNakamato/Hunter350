@@ -860,7 +860,7 @@ http:
         calls = {"count": 0}
         def current_assets(_program):
             calls["count"] += 1
-            return [self.asset] if calls["count"] == 1 else []
+            return [self.asset] if calls["count"] <= 2 else []
 
         class Running:
             returncode = 0
