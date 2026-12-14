@@ -434,17 +434,16 @@ class ScopePathBoundaryTests(unittest.TestCase):
              "asset_identifier": "com.example.app", "reference": "apk-ref",
              "eligible_for_submission": True, "eligible_for_bounty": True}},
         ]
-        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
-             patch.object(engine, "fetch_structured_scopes", return_value=raw_assets):
-            result = engine.scan_program({"handle": "sample-program",
-                "policy": "automated testing is permitted", "research_eligible": True})
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+            with patch.object(engine, "fetch_structured_scopes", return_value=raw_assets):
+                result = engine.scan_program({"handle": "sample-program",
+                    "policy": "automated testing is permitted", "research_eligible": True})
         gaps = result["scope_coverage"]["scope_inventory_gaps"]
         self.assertEqual(len(gaps), 3)
         self.assertTrue(all(row["reason"] == "OFFLINE_WORKFLOW_NOT_ORCHESTRATED" for row in gaps))
         self.assertTrue(all(row["offline_workflow_available"] for row in gaps))
         self.assertEqual(sum(row["active_requests_made"] for row in gaps), 0)
         self.assertFalse(result["scope_coverage"]["coverage_complete"])
-
 
 if __name__ == "__main__":
     unittest.main()
