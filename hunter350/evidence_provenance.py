@@ -70,18 +70,33 @@ def _digest_file(path: Path) -> tuple[str, int, os.stat_result]:
         os.close(fd)
 
 def _safe_artifact(root: Path, value: str | Path) -> tuple[Path, str]:
+    """Resolve an evidence file without traversing any symlink component."""
     raw = Path(value)
+    if not str(value):
+        raise ProvenanceError("Evidence path must not be empty.")
+    if any(part == ".." for part in raw.parts):
+        raise ProvenanceError("Evidence paths may not contain parent traversal.")
     candidate = raw if raw.is_absolute() else root / raw
-    if candidate.is_symlink():
-        raise ProvenanceError("Symbolic-link evidence paths are not accepted.")
-    resolved = candidate.resolve(strict=True)
+    candidate = Path(os.path.abspath(candidate))
     try:
-        relative = resolved.relative_to(root)
+        relative = candidate.relative_to(root)
     except ValueError as exc:
         raise ProvenanceError("Evidence file must be inside the evidence root.") from exc
-    if resolved == root:
+    if not relative.parts:
         raise ProvenanceError("Evidence path must identify a file.")
-    return resolved, relative.as_posix()
+    current = root
+    for part in relative.parts:
+        current = current / part
+        try:
+            metadata = current.lstat()
+        except OSError as exc:
+            raise ProvenanceError("Evidence path could not be inspected safely.") from exc
+        if stat.S_ISLNK(metadata.st_mode):
+            raise ProvenanceError("Symbolic-link evidence paths are not accepted.")
+    resolved = current.resolve(strict=True)
+    if resolved != current or not stat.S_ISREG(current.stat().st_mode):
+        raise ProvenanceError("Evidence path must identify a regular file without symlinks.")
+    return current, relative.as_posix()
 
 def record_evidence_event(
     evidence_root: str | Path,
