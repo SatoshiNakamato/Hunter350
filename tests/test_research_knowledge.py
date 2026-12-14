@@ -111,6 +111,24 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertEqual(results[0]["trust_tier"], "hypothesis")
         self.assertEqual(results[0]["source_url"], "https://github.com/juice-shop/juice-shop")
 
+    def test_builtin_catalog_covers_every_registered_class(self):
+        import json
+        from hunter350.class_validators import CLASS_SPECS
+        catalog_path = Path(__file__).resolve().parents[1] / "resources" / "knowledge" / "scenario_catalog.json"
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(catalog["classes"]), set(CLASS_SPECS))
+
+    def test_anomalies_are_queryable_with_falsifiers(self):
+        self.store.record_anomaly(
+            "Response changed unexpectedly", program="program-a",
+            vulnerability_class="authorization",
+            benign_alternatives="Public cache variation",
+            falsifier="Repeat using two owned identities and a synthetic object.",
+        )
+        rows = self.store.anomalies(program="program-a", disposition="OPEN")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("two owned identities", rows[0]["falsifier"])
+
     def test_quiet_result_is_not_relabelled_as_a_negative(self):
         event = prepare_validation_events("program-a", [{
             "class": "authorization", "status": "COMPLETED",
