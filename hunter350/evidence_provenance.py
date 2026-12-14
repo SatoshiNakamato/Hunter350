@@ -96,7 +96,7 @@ def record_evidence_event(
             raise ProvenanceError("Chronology details must contain scalar values only.")
         safe_details[str(key)[:80]] = value if not isinstance(value, str) else value[:500]
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(manifest, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    fd = os.open(manifest, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         with os.fdopen(os.dup(fd), "rb") as reader:
