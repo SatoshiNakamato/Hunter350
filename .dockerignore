@@ -21,6 +21,3 @@ docs/
 tests/
 fixture_service/
 README*
-*.md
-*.txt
-!requirements.txt
