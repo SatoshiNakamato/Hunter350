@@ -150,7 +150,7 @@ class EvidenceProvenanceTests(unittest.TestCase):
             }
             from hunter350.evidence_provenance import _canonical
             event["event_hash"] = __import__("hashlib").sha256(_canonical(event)).hexdigest()
-            ledger.write_bytes(_canonical(event) + b"\\n")
+            ledger.write_bytes(_canonical(event) + b"\n")
             result = verify_provenance(root, ledger)
             self.assertEqual(result["status"], "INTEGRITY_FAILURE")
             self.assertIn("MALFORMED_ARTIFACT", [item["status"] for item in result["issues"]])
