@@ -841,7 +841,7 @@ def run_nuclei_batch(
             env={**os.environ, "HOME": home},
         )
         try:
-            stdout, stderr = process.communicate(timeout=process_timeout)
+            _, stderr = process.communicate(timeout=process_timeout)
         except subprocess.TimeoutExpired:
             process.send_signal(signal.SIGINT)
             try:
