@@ -25,8 +25,7 @@ class SafeHttpTests(unittest.TestCase):
 
     def test_rejects_mixed_public_and_private_dns_answers(self):
         answers = _answer("93.184.216.34") + _answer("10.0.0.4")
-        with patch("hunter350.safe_http.socket.getaddrinfo", return_value=answers):
-            with self.assertRaises(URLError):
+        with patch("hunter350.safe_http.socket.getaddrinfo", return_value=answers), self.assertRaises(URLError):
                 resolve_public_https_target("https://target.example/")
 
     def test_rejects_credentials_and_nonstandard_ports(self):
