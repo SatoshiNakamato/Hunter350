@@ -586,10 +586,10 @@ http:
                     max_targets=2,
                 )
 
-        self.assertIn("-restrict-local-network-access", runs[0]["command"])
-        self.assertEqual(runs[0]["targets"], ["https://example.com/api/users"])
-        self.assertNotIn("-restrict-local-network-access", runs[1]["command"])
-        self.assertEqual(runs[1]["targets"], ["http://10.20.30.40/admin"])
+        self.assertNotIn("-restrict-local-network-access", runs[0]["command"])
+        self.assertEqual(runs[0]["targets"], ["http://10.20.30.40/admin"])
+        self.assertIn("-restrict-local-network-access", runs[1]["command"])
+        self.assertEqual(runs[1]["targets"], ["https://example.com/api/users"])
         self.assertTrue(next_outcome["coverage_complete"])
 
     def test_loopback_and_link_local_targets_remain_blocked(self):
