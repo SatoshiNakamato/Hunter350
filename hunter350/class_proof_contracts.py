@@ -300,8 +300,8 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
                                       for code in proof[field])):
             invalid.append(field + ":must_contain_two_http_statuses")
     kind_name = str(kind or "").strip().lower()
-    if kind_name in {"ssrf", "ssrf_open_redirect_chain"}:
-        if proof.get("independent_token_matches") != 2:
+    if (kind_name in {"ssrf", "ssrf_open_redirect_chain"}
+            and proof.get("independent_token_matches") != 2):
             invalid.append("independent_token_matches:must_equal_two")
     if kind_name in {"authorization", "idor"}:
         for field in ("account_a_statuses", "account_b_owner_statuses"):
