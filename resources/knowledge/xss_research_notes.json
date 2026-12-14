@@ -1,0 +1,42 @@
+{
+  "schema_version": 1,
+  "catalog_id": "hunter350-xss-research-notes-2026-12-14-v1",
+  "notes": [
+    {
+      "id": "xss-context-aware-validation",
+      "title": "XSS context-aware validation and WAF research",
+      "vulnerability_class": "cross_site_scripting",
+      "trust_tier": "unverified",
+      "source_revision": "Hunter350 original synthesis; sources reviewed 2026-12-14",
+      "source_url": "https://github.com/hahwul/dalfox/releases/tag/v3.3.0",
+      "body": "Use a staged workflow: start with a unique inert marker; locate every reflection and identify HTML text, attribute, JavaScript, URL, CSS, template, or DOM source-to-sink context; model the parser and transformations before selecting a minimal proof. Reflection is not execution. A WAF response difference is not proof of bypass. A bypass claim requires a controlled comparison showing the filter decision and harmless browser execution in an isolated fixture. Record the exact payload hash, Unicode normalization/code points, request context, response transformation, browser/version, CSP, WAF fingerprint confidence, and negative controls. Keep third-party and user-submitted payloads unverified until independently reproduced. Do not replay reference payloads automatically or use exfiltration, credential access, redirects, or destructive actions."
+    },
+    {
+      "id": "xss-dom-analysis-and-benchmarking",
+      "title": "DOM-XSS source-to-sink analysis and repeatable benchmarking",
+      "vulnerability_class": "cross_site_scripting",
+      "trust_tier": "unverified",
+      "source_revision": "XSSMaze main; reviewed 2026-12-14",
+      "source_url": "https://github.com/hahwul/xssmaze",
+      "body": "Benchmark scanners against an isolated intentionally vulnerable fixture with explicit metadata for vulnerability class, injection point, reachability, source, sink, expected result, and true-negative controls. Cover reflected, stored, DOM, header, path, and body sources; parser/context variations; CSP and sanitizer behavior; and modern DOM sinks. Score expected vulnerable and non-vulnerable cases separately. Keep fixture findings labelled fixture and never promote them into live evidence. XSSMaze documents a large categorized endpoint catalog and an execution beacon; self-host only and keep its deliberately vulnerable service bound to loopback."
+    },
+    {
+      "id": "waf-payload-corpus-methodology",
+      "title": "WAF corpus hygiene and false-positive controls",
+      "vulnerability_class": "cross_site_scripting",
+      "trust_tier": "unverified",
+      "source_revision": "WAF-Payload-Collection main; source repository reports only two commits and old source snapshots",
+      "source_url": "https://github.com/mgm-sp/WAF-Payload-Collection",
+      "body": "A WAF corpus should separate true-positive and false-positive cases, preserve categories, remove duplicates, and record source provenance. Historical community payload lists are stale leads, not proof of current bypasses. Do not copy the GPL-3.0 corpus into Hunter350 without a separate license and attribution review; use its public methodology as a reference only. Revalidate each candidate in a controlled fixture and retain a negative control for every positive."
+    },
+    {
+      "id": "dalfox-xss-analysis-capabilities",
+      "title": "Modern XSS scanner capability reference",
+      "vulnerability_class": "cross_site_scripting",
+      "trust_tier": "unverified",
+      "source_revision": "Dalfox v3.3.0",
+      "source_url": "https://github.com/hahwul/dalfox/releases/tag/v3.3.0",
+      "body": "Dalfox documents parameter mining, reflection analysis, DOM/AST verification, stored and blind XSS modes, WAF fingerprint confidence, payload encoders, and adaptive WAF handling. These are capability references, not permission to enable high-volume or bypass-oriented live testing. Any future adapter must accept only current scope-guard-approved endpoints, disable redirects and OAST by default, cap requests, stop immediately on authorization revocation, preserve response privacy, and return leads until Hunter350's independent proof pipeline validates them."
+    }
+  ]
+}
