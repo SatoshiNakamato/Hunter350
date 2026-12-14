@@ -36,7 +36,7 @@ class AuthorizedAsset:
 
 
 def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit_port_grant=None, port_grant_reference: str | None = None) -> AuthorizedAsset | None:
-    """Parse scope rows. Port grants must come from a separate auditable authorization record."""
+    """Parse scope rows. Port grants must come from a separately verified authorization record."""
     if not isinstance(row, dict) or not isinstance(row.get("attributes"), dict):
         return None
     attrs = row["attributes"]
@@ -170,7 +170,10 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
         decoded = path if path is not None else (parsed.path or "/")
         if _unsafe_url_path(decoded):
             return False
-        base_path = parsed.path or "/"
+        from urllib.parse import unquote
+        base_path = unquote(parsed.path or "/")
+        if _unsafe_url_path(base_path):
+            return False
         return decoded == base_path or decoded.startswith(base_path.rstrip("/") + "/")
     if int(port) != (443 if scheme == "https" else 80):
         return False
@@ -376,7 +379,7 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
             "secret_leads_truncated": truncated_leads,
             "skipped_files": skipped_files,
             "excluded_directories": sorted(set(excluded_directories)),
-            "inventory_complete": not skipped_files and not truncated_leads,
+            "inventory_complete": not skipped_files and not excluded_directories and not truncated_leads,
             "secret_values_persisted": False,
             "network_activity_performed": False,
             "findings_confirmed": False}
