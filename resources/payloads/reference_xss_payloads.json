@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "description": "Reference-only XSS research payloads. Entries are inert data and are never passed to a live scanner or executed by Hunter350.",
+  "entries": [
+    {
+      "id": "xss-cuneiform-unicode-identifier-obfuscation-001",
+      "vulnerability_class": "cross_site_scripting",
+      "title": "Cuneiform Unicode-identifier JavaScript obfuscation",
+      "payload": "𒀀='',𒉺=!𒀀+𒀀,𒀃=!𒉺+𒀀,𒇺=𒀀+{},𒌐=𒉺[𒀀++],\n\n𒀟=𒉺[𒈫=𒀀],𒀆=++𒈫+𒀀,𒁹=𒇺[𒈫+𒀆],𒉺[𒁹+=𒇺[𒀀]\n\n+(𒉺.𒀃+𒇺)[𒀀]+𒀃[𒀆]+𒌐+𒀟+𒉺[𒈫]+𒁹+𒌐+𒇺[𒀀]\n\n+𒀟][𒁹]\\(𒀃[𒀀]+𒀃[𒈫]+𒉺[𒀆]+𒀟+𒌐+\"(𒀀)\")()",
+      "claimed_technique": [
+        "Unicode identifier obfuscation",
+        "dynamic property resolution",
+        "runtime function construction"
+      ],
+      "claimed_effect": "WAF bypass (claim supplied with the payload; not independently verified).",
+      "status": "UNVERIFIED_MANUAL_ONLY",
+      "execution_status": "NOT_EXECUTED",
+      "automatic_replay": false,
+      "live_payload_eligible": false,
+      "source": {
+        "type": "user_supplied",
+        "recorded_at": "2026-12-14"
+      },
+      "validation_requirements": [
+        "Check exact Unicode code points and browser parsing in an isolated local fixture.",
+        "Record the injection context and the exact request/response transformation.",
+        "Compare with a benign control and a blocked/non-executing control.",
+        "Confirm browser-side execution with a harmless local canary; do not use data access, exfiltration, redirects, or account actions.",
+        "Only test a live target after exact program scope and policy authorization is rechecked."
+      ],
+      "notes": "The payload is stored for researcher review only. It is not evidence of a WAF bypass or an XSS vulnerability until independently reproduced."
+    }
+  ]
+}
