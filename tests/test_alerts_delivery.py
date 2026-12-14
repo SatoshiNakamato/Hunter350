@@ -72,6 +72,18 @@ class SMTPDeliveryTests(unittest.TestCase):
         self.assertEqual(connect.call_count, 1)
         sleep.assert_not_called()
 
+    def test_ambiguous_disconnect_during_send_is_not_retried(self):
+        class FailingSend(_SMTP):
+            def send_message(self, message):
+                raise smtplib.SMTPServerDisconnected("delivery outcome ambiguous")
+
+        with patch("hunter350.alerts.smtplib.SMTP", return_value=FailingSend()) as connect, \\
+             patch("hunter350.alerts.time.sleep") as sleep:
+            with self.assertRaises(smtplib.SMTPServerDisconnected):
+                _send(self._message())
+        self.assertEqual(connect.call_count, 1)
+        sleep.assert_not_called()
+
     def test_invalid_port_is_rejected_before_connect(self):
         with patch.dict("os.environ", {"SMTP_PORT": "70000"}), \
              patch("hunter350.alerts.smtplib.SMTP") as connect:
