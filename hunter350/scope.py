@@ -1,6 +1,7 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
 from dataclasses import dataclass
+import ipaddress
 import re
 from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
@@ -70,9 +71,16 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         return None
     kind = str(attrs.get("asset_type") or "").upper()
     ident = str(attrs.get("asset_identifier") or "").strip()
-    if not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}:
+    if not ident or kind not in {"URL", "DOMAIN", "WILDCARD", "IP_ADDRESS"}:
         return None
-    if kind == "WILDCARD":
+    if kind == "IP_ADDRESS":
+        if "%" in ident:
+            return None
+        try:
+            ident = ipaddress.ip_address(ident).compressed
+        except ValueError:
+            return None
+    elif kind == "WILDCARD":
         if not ident.startswith("*.") or "/" in ident:
             return None
         _host(ident[2:])
@@ -111,6 +119,10 @@ def target_url(asset: ScopedAsset) -> str:
         return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
     if asset.asset_type == "DOMAIN":
         return "https://" + _host(asset.identifier) + "/"
+    if asset.asset_type == "IP_ADDRESS":
+        address = ipaddress.ip_address(asset.identifier)
+        host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+        return "https://" + host + "/"
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
 
 def _safe_scope_path(path: str) -> str | None:
@@ -145,13 +157,22 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
             None, 443 if parsed.scheme == "https" else 80
         ):
             return False
-        candidate = _host(parsed.hostname)
-        if asset.asset_type == "WILDCARD":
-            root = _host(asset.identifier[2:])
-            return candidate.endswith("." + root) and candidate != root
-        base = urlparse(target_url(asset))
-        if candidate != (base.hostname or "").lower():
-            return False
+        if asset.asset_type == "IP_ADDRESS":
+            try:
+                candidate_ip = ipaddress.ip_address(parsed.hostname)
+                base_ip = ipaddress.ip_address(urlparse(target_url(asset)).hostname or "")
+            except ValueError:
+                return False
+            if candidate_ip != base_ip:
+                return False
+        else:
+            candidate = _host(parsed.hostname)
+            if asset.asset_type == "WILDCARD":
+                root = _host(asset.identifier[2:])
+                return candidate.endswith("." + root) and candidate != root
+            base = urlparse(target_url(asset))
+            if candidate != (base.hostname or "").lower():
+                return False
         if asset.asset_type == "DOMAIN":
             return True
         candidate_path = _safe_scope_path(parsed.path)
@@ -169,13 +190,17 @@ def observation_targets(asset: ScopedAsset) -> list[str]:
         return []
     if asset.asset_type == "WILDCARD":
         return []
-    if asset.asset_type == "DOMAIN":
-        urls = [
-            "https://" + _host(asset.identifier) + "/",
-            "http://" + _host(asset.identifier) + "/",
-        ]
+    if asset.asset_type in {"DOMAIN", "IP_ADDRESS"}:
+        if asset.asset_type == "DOMAIN":
+            host = _host(asset.identifier)
+        else:
+            address = ipaddress.ip_address(asset.identifier)
+            if not address.is_global:
+                raise ScopeError("Direct HTTP research is limited to explicitly scoped public IP addresses.")
+            host = f"[{address.compressed}]" if address.version == 6 else address.compressed
+        urls = ["https://" + host + "/", "http://" + host + "/"]
         if not all(url_is_in_scope(url, asset) for url in urls):
-            raise ScopeError("Normalized domain targets failed their scope check.")
+            raise ScopeError("Normalized host targets failed their scope check.")
         return urls
     url = target_url(asset)
     if not url_is_in_scope(url, asset):
