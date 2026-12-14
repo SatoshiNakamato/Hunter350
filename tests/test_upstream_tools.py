@@ -105,8 +105,10 @@ class UpstreamToolTests(unittest.TestCase):
 
     def test_passive_subfinder_is_blocked_when_global_approval_is_disabled(self):
         from hunter350.upstream_tools import run_passive_subfinder
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \\
-             patch("hunter350.upstream_tools._run") as run:
+        with (
+            patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}),
+            patch("hunter350.upstream_tools._run") as run,
+        ):
             result = run_passive_subfinder(self.wild, authorization_check=lambda: True)
         self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
         run.assert_not_called()
