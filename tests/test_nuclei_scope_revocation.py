@@ -63,7 +63,6 @@ class NucleiScopeRevocationTests(unittest.TestCase):
     def test_revocation_after_template_preflight_blocks_nuclei_launch(self):
         import tempfile
         from pathlib import Path
-        from unittest.mock import Mock
         from hunter350.nuclei_runner import run_nuclei_batch
 
         with tempfile.TemporaryDirectory() as home:
@@ -81,7 +80,7 @@ class NucleiScopeRevocationTests(unittest.TestCase):
                            return_value={"status": "READY", "digest": "template-digest",
                                          "template_update": {"status": "CURRENT"}}), \
                      patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
-                     patch("hunter350.nuclei_runner._prepare_scope_safe_templates", return_value=1), \
+                     patch("hunter350.nuclei_runner._prepare_scope_safe_templates", side_effect=lambda source, destination, **kwargs: (Path(destination).mkdir(parents=True, exist_ok=True) or 1)), \
                      patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                      patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=False), \
                      patch("hunter350.nuclei_runner.subprocess.Popen") as popen:
