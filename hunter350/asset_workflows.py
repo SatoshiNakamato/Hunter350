@@ -6,6 +6,7 @@ HTTP worker does not yet orchestrate. It does not perform network activity.
 from __future__ import annotations
 
 from dataclasses import dataclass
+import ast
 import hashlib
 import ipaddress
 import os
@@ -284,6 +285,142 @@ def inspect_mobile_archive(path: str | Path, platform: str,
             "execution_performed": False, "network_activity_performed": False}
 
 
+_CODE_EXTENSIONS = {
+    ".py": "python", ".js": "javascript", ".jsx": "javascript",
+    ".mjs": "javascript", ".cjs": "javascript", ".ts": "typescript",
+    ".tsx": "typescript", ".java": "java", ".kt": "kotlin", ".kts": "kotlin",
+    ".go": "go", ".php": "php", ".rb": "ruby", ".swift": "swift",
+    ".c": "c", ".h": "c", ".cc": "cpp", ".cpp": "cpp", ".hpp": "cpp",
+    ".rs": "rust", ".cs": "csharp",
+}
+
+
+def _python_static_leads(source: str, relative: str) -> list[dict[str, Any]]:
+    try:
+        tree = ast.parse(source)
+    except (SyntaxError, ValueError, TypeError):
+        return []
+    leads = []
+    def dotted(node):
+        parts = []
+        while isinstance(node, ast.Attribute):
+            parts.append(node.attr)
+            node = node.value
+        if isinstance(node, ast.Name):
+            parts.append(node.id)
+        return ".".join(reversed(parts))
+    for node in ast.walk(tree):
+        if not isinstance(node, ast.Call):
+            continue
+        name = dotted(node.func)
+        rule = severity = detail = None
+        if name in {"eval", "exec"}:
+            rule, severity, detail = "PY_DYNAMIC_CODE_EXECUTION", "high", "Dynamic code execution primitive."
+        elif name in {"os.system", "os.popen"}:
+            rule, severity, detail = "PY_OS_SHELL_EXECUTION", "high", "Shell execution primitive; trace input provenance."
+        elif name.startswith("subprocess.") and any(
+            keyword.arg == "shell" and isinstance(keyword.value, ast.Constant) and keyword.value.value is True
+            for keyword in node.keywords
+        ):
+            rule, severity, detail = "PY_SUBPROCESS_SHELL_TRUE", "high", "Subprocess enables shell parsing; verify whether arguments are attacker-controlled."
+        elif name in {"pickle.load", "pickle.loads", "marshal.load", "marshal.loads"}:
+            rule, severity, detail = "PY_UNSAFE_DESERIALIZATION", "high", "Unsafe object deserialization primitive."
+        elif name == "yaml.load" and not any(
+            keyword.arg == "Loader" and "SafeLoader" in ast.unparse(keyword.value)
+            for keyword in node.keywords
+        ):
+            rule, severity, detail = "PY_UNSAFE_YAML_LOAD", "medium", "YAML loader may construct arbitrary Python objects."
+        elif name.endswith((".execute", ".executemany")) and node.args and isinstance(node.args[0], (ast.BinOp, ast.JoinedStr, ast.Call)):
+            rule, severity, detail = "PY_POTENTIAL_SQL_INJECTION", "high", "SQL execution receives a dynamically constructed expression."
+        elif name in {"hashlib.md5", "hashlib.sha1"}:
+            rule, severity, detail = "PY_WEAK_HASH", "low", "Legacy hash primitive; verify whether used for security decisions."
+        if rule:
+            leads.append({"rule_id": rule, "severity": severity, "path": relative[:500],
+                          "line": int(getattr(node, "lineno", 0)), "detail": detail,
+                          "status": "UNVALIDATED_STATIC_ANALYSIS_LEAD"})
+    return leads
+
+
+_STATIC_REGEX_RULES = {
+    "javascript": [
+        ("JS_EVAL", "high", r"\beval\s*\("),
+        ("JS_FUNCTION_CONSTRUCTOR", "high", r"\bnew\s+Function\s*\("),
+        ("JS_DANGEROUS_HTML_SINK", "medium", r"\.innerHTML\s*="),
+        ("JS_CHILD_PROCESS_EXEC", "high", r"\b(?:child_process\.)?(?:exec|execSync)\s*\("),
+        ("JS_WEAK_RANDOM", "low", r"\bMath\.random\s*\("),
+    ],
+    "typescript": [
+        ("TS_EVAL", "high", r"\beval\s*\("),
+        ("TS_FUNCTION_CONSTRUCTOR", "high", r"\bnew\s+Function\s*\("),
+        ("TS_DANGEROUS_HTML_SINK", "medium", r"\.innerHTML\s*="),
+        ("TS_CHILD_PROCESS_EXEC", "high", r"\b(?:child_process\.)?(?:exec|execSync)\s*\("),
+    ],
+    "java": [
+        ("JAVA_RUNTIME_EXEC", "high", r"Runtime\.getRuntime\s*\(\)\s*\.exec\s*\("),
+        ("JAVA_UNSAFE_DESERIALIZATION", "high", r"\bObjectInputStream\b"),
+        ("JAVA_TRUST_ALL_TLS", "high", r"(?i)(?:trustAll|ALLOW_ALL_HOSTNAME_VERIFIER|checkServerTrusted\s*\([^)]*\)\s*\{\s*\})"),
+        ("JAVA_SQL_DYNAMIC", "high", r"\.execute(?:Query|Update)?\s*\([^\"']*\+"),
+    ],
+    "kotlin": [
+        ("KOTLIN_RUNTIME_EXEC", "high", r"Runtime\.getRuntime\s*\(\)\s*\.exec\s*\("),
+        ("KOTLIN_UNSAFE_DESERIALIZATION", "high", r"\bObjectInputStream\b"),
+        ("KOTLIN_TRUST_ALL_TLS", "high", r"(?i)(?:trustAll|HostnameVerifier\s*\{\s*_,\s*_\s*->\s*true)"),
+    ],
+    "go": [
+        ("GO_TLS_SKIP_VERIFY", "high", r"InsecureSkipVerify\s*:\s*true"),
+        ("GO_SHELL_EXECUTION", "high", r'exec\.Command\s*\(\s*"(?:sh|bash|cmd)"'),
+        ("GO_UNSAFE_HTML_TEMPLATE", "medium", r"template\.HTML\s*\("),
+    ],
+    "php": [
+        ("PHP_EVAL", "high", r"\beval\s*\("),
+        ("PHP_SHELL_EXECUTION", "high", r"\b(?:shell_exec|system|passthru|proc_open)\s*\("),
+        ("PHP_UNSAFE_UNSERIALIZE", "high", r"\bunserialize\s*\("),
+        ("PHP_DYNAMIC_INCLUDE", "high", r"\b(?:include|require)(?:_once)?\s*\(?\s*\$_(?:GET|POST|REQUEST)"),
+    ],
+    "ruby": [
+        ("RUBY_EVAL", "high", r"\b(?:eval|instance_eval|class_eval)\s*\("),
+        ("RUBY_UNSAFE_MARSHAL", "high", r"\bMarshal\.load\s*\("),
+        ("RUBY_SHELL_EXECUTION", "high", r"\b(?:system|exec|spawn)\s*\("),
+    ],
+    "swift": [
+        ("SWIFT_INSECURE_TLS_OVERRIDE", "high", r"(?i)serverTrust\s*.*\.useCredential|NSAllowsArbitraryLoads"),
+        ("SWIFT_WEBVIEW_JS", "medium", r"evaluateJavaScript\s*\("),
+    ],
+    "c": [
+        ("C_UNBOUNDED_COPY", "high", r"\b(?:strcpy|strcat|gets|sprintf)\s*\("),
+        ("C_SHELL_EXECUTION", "high", r"\b(?:system|popen)\s*\("),
+    ],
+    "cpp": [
+        ("CPP_UNBOUNDED_COPY", "high", r"\b(?:strcpy|strcat|gets|sprintf)\s*\("),
+        ("CPP_SHELL_EXECUTION", "high", r"\b(?:system|popen)\s*\("),
+    ],
+    "rust": [
+        ("RUST_UNSAFE_BLOCK", "medium", r"\bunsafe\s*\{"),
+        ("RUST_COMMAND_EXECUTION", "high", r"Command::new\s*\("),
+    ],
+    "csharp": [
+        ("CSHARP_PROCESS_START", "high", r"Process\.Start\s*\("),
+        ("CSHARP_UNSAFE_DESERIALIZATION", "high", r"BinaryFormatter\s*\("),
+        ("CSHARP_SQL_DYNAMIC", "high", r"CommandText\s*=\s*[^;]*\+"),
+    ],
+}
+
+
+def _static_analysis_leads(source: str, relative: str, language: str) -> list[dict[str, Any]]:
+    if language == "python":
+        return _python_static_leads(source, relative)
+    leads = []
+    for rule, severity, pattern in _STATIC_REGEX_RULES.get(language, []):
+        for match in re.finditer(pattern, source, re.MULTILINE):
+            line = source.count("\n", 0, match.start()) + 1
+            leads.append({"rule_id": rule, "severity": severity, "path": relative[:500],
+                          "line": line, "detail": "Potentially risky source construct; validate reachability and attacker control.",
+                          "status": "UNVALIDATED_STATIC_ANALYSIS_LEAD"})
+            if len(leads) >= 500:
+                return leads
+    return leads
+
+
 _SECRET_PATTERNS = (
     ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
     ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
@@ -317,6 +454,9 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
     skipped_files: list[dict[str, str]] = []
     excluded_directories: list[str] = []
     truncated_leads = False
+    static_leads: list[dict[str, Any]] = []
+    languages_seen: set[str] = set()
+    unsupported_code_files: list[str] = []
     def _walk_error(exc: OSError) -> None:
         raise AssetWorkflowError("Source tree traversal failed; inventory is incomplete.") from exc
     for current, dirs, files in os.walk(base, followlinks=False, onerror=_walk_error):
@@ -353,6 +493,13 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
                 if b"\x00" in raw:
                     continue
                 content = raw.decode("utf-8", errors="replace")
+                language = _CODE_EXTENSIONS.get(path.suffix.lower())
+                if language:
+                    languages_seen.add(language)
+                    if len(static_leads) < 10000:
+                        static_leads.extend(_static_analysis_leads(content, relative, language)[:10000 - len(static_leads)])
+                elif path.suffix.lower() in {".scala", ".ex", ".exs", ".erl", ".hrl", ".dart", ".vue", ".svelte"}:
+                    unsupported_code_files.append(relative[:500])
             except OSError as exc:
                 skipped_files.append({"path": relative[:500], "reason": "READ_ERROR_" + type(exc).__name__})
                 continue
