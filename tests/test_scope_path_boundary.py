@@ -401,7 +401,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
             "id": "unsupported-1",
             "attributes": {
                 "asset_type": "IP",
-                "asset_identifier": "192.0.2.10",
+                "asset_identifier": "https://192.0.2.10/admin?access_token=secret-value#session",
                 "eligible_for_submission": True,
                 "eligible_for_bounty": True,
             },
@@ -417,6 +417,9 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertFalse(coverage["coverage_complete"])
         self.assertEqual(coverage["scope_inventory_gaps"][0]["reason"],
                          "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET")
+        self.assertEqual(coverage["scope_inventory_gaps"][0]["asset_identifier"],
+                         "https://192.0.2.10/admin")
+        self.assertNotIn("secret-value", repr(coverage["scope_inventory_gaps"]))
 
 
 if __name__ == "__main__":
