@@ -1,0 +1,269 @@
+"""Offline asset workflows for explicitly authorized Hunter350 research.
+
+This module provides reusable, fail-closed primitives for asset types that the
+HTTP worker does not yet orchestrate. It does not perform network activity.
+"""
+from __future__ import annotations
+
+from dataclasses import dataclass
+import hashlib
+import ipaddress
+import os
+from pathlib import Path, PurePosixPath
+import plistlib
+import re
+import zipfile
+from typing import Any
+from urllib.parse import urlsplit
+
+
+class AssetWorkflowError(ValueError):
+    """Invalid, ambiguous, or unauthorized asset input."""
+
+
+@dataclass(frozen=True)
+class AuthorizedAsset:
+    asset_type: str
+    identifier: str
+    scope_reference: str
+    program_handle: str
+    eligible_for_bounty: bool
+    eligible_for_submission: bool
+    instruction: str = ""
+    max_severity: str = "unknown"
+
+
+def parse_authorized_asset(row: dict[str, Any], program_handle: str) -> AuthorizedAsset | None:
+    """Parse exact H1 scope rows without guessing or expanding identifiers."""
+    if not isinstance(row, dict) or not isinstance(row.get("attributes"), dict):
+        return None
+    attrs = row["attributes"]
+    kind = str(attrs.get("asset_type") or "").strip().upper()
+    identifier = str(attrs.get("asset_identifier") or "").strip()
+    reference = str(attrs.get("reference") or row.get("id") or "").strip()
+    supported = {"URL", "DOMAIN", "WILDCARD", "IP_ADDRESS", "CIDR",
+                 "ANDROID_APP", "IOS_APP", "SOURCE_CODE"}
+    if kind not in supported or not identifier or not reference or not program_handle:
+        return None
+    try:
+        if kind == "URL":
+            p = urlsplit(identifier)
+            if (p.scheme not in {"http", "https"} or not p.hostname or
+                    p.username or p.password or p.query or p.fragment):
+                return None
+            _ = p.port  # Reject malformed ports.
+        elif kind in {"DOMAIN", "WILDCARD"}:
+            host = identifier[2:] if kind == "WILDCARD" and identifier.startswith("*.") else identifier
+            if "*" in host or "/" in host or ":" in host:
+                return None
+            if kind == "WILDCARD" and not identifier.startswith("*."):
+                return None
+            if not host or "." not in host:
+                return None
+            host.encode("idna")
+        elif kind == "IP_ADDRESS":
+            ipaddress.ip_address(identifier)
+        elif kind == "CIDR":
+            ipaddress.ip_network(identifier, strict=True)
+        elif kind in {"ANDROID_APP", "IOS_APP"}:
+            # Exact store/package identifiers only; no URL or wildcard expansion.
+            if any(c in identifier for c in ("*", "/", "\\", " ", "\n", "\r")):
+                return None
+        elif kind == "SOURCE_CODE":
+            p = urlsplit(identifier)
+            if p.scheme not in {"https", "ssh"} or not p.hostname or p.username or p.password:
+                return None
+    except (ValueError, UnicodeError):
+        return None
+    return AuthorizedAsset(
+        asset_type=kind, identifier=identifier, scope_reference=reference,
+        program_handle=str(program_handle),
+        eligible_for_bounty=attrs.get("eligible_for_bounty") is True,
+        eligible_for_submission=attrs.get("eligible_for_submission") is True,
+        instruction=str(attrs.get("instruction") or ""),
+        max_severity=str(attrs.get("max_severity") or "unknown"),
+    )
+
+
+def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
+                         scheme: str | None = None) -> bool:
+    """Check an endpoint against the exact asset; never infer port authorization.
+
+    URL scope authorizes only its explicit/default port. Domain and wildcard
+    scope authorize only default HTTP(S) ports. IP/CIDR authorize the address,
+    but this function intentionally authorizes no port absent a port-bearing
+    scope row. Callers must obtain a separate explicit port grant.
+    """
+    if not 1 <= int(port) <= 65535:
+        return False
+    try:
+        candidate = ipaddress.ip_address(host)
+    except ValueError:
+        candidate = None
+    if asset.asset_type in {"IP_ADDRESS", "CIDR"}:
+        if candidate is None:
+            return False
+        try:
+            network = (ipaddress.ip_network(asset.identifier, strict=True)
+                       if asset.asset_type == "CIDR"
+                       else ipaddress.ip_network(asset.identifier + ("/32" if candidate.version == 4 else "/128"), strict=True))
+            return candidate in network and False  # Address scope alone does not grant a service port.
+        except ValueError:
+            return False
+    if candidate is not None or scheme not in {"http", "https"}:
+        return False
+    try:
+        parsed = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
+        expected_host = (parsed.hostname or "").encode("idna").decode("ascii").lower().rstrip(".")
+        actual_host = host.encode("idna").decode("ascii").lower().rstrip(".")
+        expected_port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    except (ValueError, UnicodeError):
+        return False
+    if asset.asset_type == "URL":
+        return (actual_host == expected_host and scheme == parsed.scheme and
+                int(port) == expected_port)
+    if int(port) != (443 if scheme == "https" else 80):
+        return False
+    if asset.asset_type == "DOMAIN":
+        return actual_host == expected_host
+    if asset.asset_type == "WILDCARD":
+        return actual_host.endswith("." + expected_host) and actual_host != expected_host
+    return False
+
+
+def _sha256_file(path: Path) -> str:
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def inspect_mobile_archive(path: str | Path, platform: str,
+                           max_entries: int = 20000,
+                           max_uncompressed_bytes: int = 2_000_000_000) -> dict[str, Any]:
+    """Safely inventory an APK/IPA ZIP and extract non-executable metadata.
+
+    No archive members are extracted or executed. APK binary XML is identified
+    but not misrepresented as parsed; IPA Info.plist files are parsed when valid.
+    """
+    artifact = Path(path)
+    platform = platform.strip().lower()
+    expected = {"android": ".apk", "ios": ".ipa"}
+    if platform not in expected or artifact.suffix.lower() != expected[platform]:
+        raise AssetWorkflowError("Artifact extension does not match the selected platform.")
+    if not artifact.is_file() or artifact.is_symlink():
+        raise AssetWorkflowError("Artifact must be a regular, non-symlink file.")
+    digest = _sha256_file(artifact)
+    inventory: list[dict[str, Any]] = []
+    total = 0
+    metadata: dict[str, Any] = {}
+    try:
+        with zipfile.ZipFile(artifact) as archive:
+            infos = archive.infolist()
+            if len(infos) > max_entries:
+                raise AssetWorkflowError("Archive contains too many entries.")
+            for info in infos:
+                name = info.filename.replace("\\", "/")
+                member = PurePosixPath(name)
+                if member.is_absolute() or ".." in member.parts:
+                    raise AssetWorkflowError("Archive contains an unsafe member path.")
+                total += info.file_size
+                if total > max_uncompressed_bytes:
+                    raise AssetWorkflowError("Archive exceeds the uncompressed size limit.")
+                inventory.append({"path": name[:300], "size": info.file_size,
+                                  "compressed_size": info.compress_size})
+            names = {item["path"] for item in inventory}
+            if platform == "android":
+                metadata["manifest_present"] = "AndroidManifest.xml" in names
+                metadata["dex_files"] = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9][0-9]*)?\.dex", n))
+                metadata["native_libraries"] = sorted(n for n in names if n.startswith("lib/") and n.endswith(".so"))[:500]
+                metadata["manifest_format"] = "BINARY_XML_REQUIRES_DEDICATED_PARSER"
+            else:
+                plist_names = [n for n in names if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
+                metadata["app_info_plists"] = []
+                for name in plist_names[:20]:
+                    raw = archive.read(name)
+                    try:
+                        plist = plistlib.loads(raw)
+                        metadata["app_info_plists"].append({
+                            "path": name,
+                            "bundle_identifier": str(plist.get("CFBundleIdentifier", ""))[:200],
+                            "bundle_name": str(plist.get("CFBundleName", ""))[:200],
+                            "bundle_version": str(plist.get("CFBundleVersion", ""))[:100],
+                            "minimum_os": str(plist.get("MinimumOSVersion", ""))[:50],
+                        })
+                    except (ValueError, plistlib.InvalidFileException):
+                        metadata["app_info_plists"].append({"path": name, "parse_status": "INVALID_PLIST"})
+    except zipfile.BadZipFile as exc:
+        raise AssetWorkflowError("Artifact is not a valid ZIP-based mobile package.") from exc
+    return {"platform": platform, "file_name": artifact.name[:255],
+            "size": artifact.stat().st_size, "sha256": digest,
+            "entry_count": len(inventory), "uncompressed_size": total,
+            "metadata": metadata, "inventory": inventory,
+            "execution_performed": False, "network_activity_performed": False}
+
+
+_SECRET_PATTERNS = (
+    ("private_key", re.compile(r"-----BEGIN (?:RSA |EC |OPENSSH )?PRIVATE KEY-----")),
+    ("aws_access_key", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("generic_token_assignment", re.compile(r"(?i)\b(?:api[_-]?key|access[_-]?token|client[_-]?secret)\s*[:=]\s*['\"][^'\"]{12,}['\"]")),
+)
+_MANIFEST_NAMES = {
+    "requirements.txt", "pyproject.toml", "poetry.lock", "Pipfile.lock",
+    "package.json", "package-lock.json", "yarn.lock", "pnpm-lock.yaml",
+    "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "Gemfile.lock",
+    "composer.lock", "pom.xml", "build.gradle", "build.gradle.kts",
+}
+
+
+def inspect_source_tree(root: str | Path, max_files: int = 100000,
+                        max_file_bytes: int = 2_000_000) -> dict[str, Any]:
+    """Offline source/dependency inventory and redacted secret-pattern leads."""
+    base = Path(root).resolve(strict=True)
+    if not base.is_dir():
+        raise AssetWorkflowError("Source input must be a directory.")
+    manifests: list[str] = []
+    leads: list[dict[str, Any]] = []
+    scanned = 0
+    for current, dirs, files in os.walk(base, followlinks=False):
+        dirs[:] = sorted(d for d in dirs if d not in {".git", ".venv", "node_modules", "__pycache__", "vendor"})
+        for filename in sorted(files):
+            path = Path(current) / filename
+            if path.is_symlink() or not path.is_file():
+                continue
+            relative = path.relative_to(base).as_posix()
+            scanned += 1
+            if scanned > max_files:
+                raise AssetWorkflowError("Source tree exceeds the file-count limit.")
+            if filename in _MANIFEST_NAMES:
+                manifests.append(relative)
+            try:
+                if path.stat().st_size > max_file_bytes:
+                    continue
+                raw = path.read_bytes()
+                if b"\x00" in raw:
+                    continue
+                content = raw.decode("utf-8", errors="replace")
+            except OSError:
+                continue
+            for kind, pattern in _SECRET_PATTERNS:
+                for match in pattern.finditer(content):
+                    line = content.count("\n", 0, match.start()) + 1
+                    leads.append({"type": kind, "path": relative[:500],
+                                  "line": line, "value": "[REDACTED]",
+                                  "status": "UNVALIDATED_SECRET_LEAD"})
+                    if len(leads) >= 5000:
+                        break
+                if len(leads) >= 5000:
+                    break
+            if len(leads) >= 5000:
+                break
+        if len(leads) >= 5000:
+            break
+    return {"root_name": base.name[:200], "files_scanned": scanned,
+            "dependency_manifests": sorted(set(manifests)),
+            "secret_pattern_leads": leads,
+            "secret_values_persisted": False,
+            "network_activity_performed": False,
+            "findings_confirmed": False}
