@@ -823,7 +823,8 @@ def run_nuclei_batch(
         "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", str(retries), "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service,intrusive" + (",oast" if interactsh else ""),
+        # All staged templates already passed scope/method/payload preflight; do not
+        # narrow coverage to a small tag allowlist (for example, safe XSS/exposure checks).
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
