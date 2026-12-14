@@ -54,6 +54,8 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit
                     p.username or p.password or p.query or p.fragment):
                 return None
             _ = p.port  # Reject malformed ports.
+            if _unsafe_url_path(p.path or "/"):
+                return None
         elif kind in {"DOMAIN", "WILDCARD"}:
             host = identifier[2:] if kind == "WILDCARD" and identifier.startswith("*.") else identifier
             if "*" in host or "/" in host or ":" in host:
@@ -102,6 +104,21 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit
     )
 
 
+def _unsafe_url_path(path: str) -> bool:
+    from urllib.parse import unquote
+    decoded = str(path or "/")
+    for _ in range(8):
+        nxt = unquote(decoded)
+        if nxt == decoded:
+            break
+        decoded = nxt
+    else:
+        return True
+    return (chr(92) in decoded or any(part in {".", ".."} for part in decoded.split("/"))
+            or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded)
+            or bool(re.search(r"%(?:2e|2f|5c)", decoded, re.I)))
+
+
 def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
                          scheme: str | None = None, path: str | None = None) -> bool:
     """Check an endpoint against the exact asset; never infer port authorization.
@@ -145,16 +162,8 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
     if asset.asset_type == "URL":
         if actual_host != expected_host or scheme != parsed.scheme or int(port) != expected_port:
             return False
-        from urllib.parse import unquote
         decoded = path if path is not None else (parsed.path or "/")
-        for _ in range(5):
-            nxt = unquote(decoded)
-            if nxt == decoded:
-                break
-            decoded = nxt
-        if (chr(92) in decoded or any(part in {".", ".."} for part in decoded.split("/"))
-                or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded)
-                or re.search(r"%(?:2e|2f|5c)", decoded, re.I)):
+        if _unsafe_url_path(decoded):
             return False
         base_path = parsed.path or "/"
         return decoded == base_path or decoded.startswith(base_path.rstrip("/") + "/")
