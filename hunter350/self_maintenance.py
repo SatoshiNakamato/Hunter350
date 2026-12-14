@@ -23,7 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
-    "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "research_knowledge.py", "hackerone.py", "reporting.py", "alerts.py",
+    "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
     "findings.py", "correlation.py", "research_memory.py", "validators.py",
     "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
     "operations.py", "policy.py", "self_maintenance.py",
@@ -33,6 +33,7 @@ PROTECTED = {
     "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
     "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
     "poc_report.py", "impact_gate.py",
+    "research_knowledge.py",
 }
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
