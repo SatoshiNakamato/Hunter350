@@ -37,6 +37,36 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
 
+    def test_scanner_only_program_and_asset_policy_authorize_scanning(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with (
+            patch("hunter350.hackerone.fetch_program_details",
+                  return_value=dict(self.program, policy="automated scanning only")),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.scope_guard.automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+        ):
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
+
+    def test_scanner_only_program_still_rejects_blocked_asset_instruction(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with (
+            patch("hunter350.hackerone.fetch_program_details",
+                  return_value=dict(self.program, policy="automated scanning only")),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.scope_guard.automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status",
+                  return_value="AUTOMATION_BLOCKED"),
+        ):
+            self.assertFalse(guard(force=True))
+            self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
+
     def test_global_automation_approval_disabled_blocks_refresh(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
