@@ -934,7 +934,7 @@ http:
         calls = {"count": 0}
         def current_assets(_program):
             calls["count"] += 1
-            return [self.asset] if calls["count"] == 1 else []
+            return [self.asset] if calls["count"] <= 2 else []
         def fake_popen(command, **kwargs):
             Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
             return type("Process", (), {
