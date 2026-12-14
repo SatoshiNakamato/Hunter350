@@ -117,6 +117,26 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertTrue(all(row["catalog_origin"] in {"builtin", "custom"} for row in catalog["entries"]))
 
 
+
+    def test_custom_payload_catalog_can_be_reloaded_from_persistent_volume_path(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        from hunter350 import research_resources
+        with tempfile.TemporaryDirectory() as directory:
+            custom = Path(directory) / "custom_payloads.json"
+            custom.write_text(json.dumps({"schema_version": 1, "entries": [
+                {"id": "volume-custom", "class": "server_side_template_injection",
+                 "type": "inert_expression", "marker": "{{8*8}}", "status": "signal_only"}
+            ]}), encoding="utf-8")
+            catalog = research_resources.load_payload_catalog(custom_path=str(custom))
+            self.assertIn("volume-custom", {row["id"] for row in catalog["entries"]})
+            self.assertEqual(
+                next(row for row in research_resources.load_safe_live_payloads()
+                     if row["id"] == "ssti-arithmetic-marker")["catalog_origin"],
+                "builtin",
+            )
+
     def test_live_payload_selection_uses_only_reviewed_inert_markers(self):
         rows = load_safe_live_payloads()
         ids = {row["id"] for row in rows}
