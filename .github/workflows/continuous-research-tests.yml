@@ -1,5 +1,11 @@
 name: Continuous research scheduler tests
 
+# Keep only the newest run for a PR active. Repeated commits otherwise launch
+# several cold Go/Chromium image builds concurrently and contend for the GHA cache.
+concurrency:
+  group: hunter350-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
 on:
   pull_request:
     branches: [main]
