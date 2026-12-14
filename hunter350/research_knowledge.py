@@ -329,6 +329,8 @@ class KnowledgeStore:
                       vulnerability_class.lower(), _clean(program, 160),
                       _clean(program, 160), limit)).fetchall()
             return [dict(row) for row in rows]
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Knowledge search could not be completed.") from exc
         finally:
             connection.close()
 
@@ -348,6 +350,8 @@ class KnowledgeStore:
             """, (_clean(program, 160), vulnerability_class.lower(),
                   vulnerability_class.lower(), max(1, min(int(limit), 500)))).fetchall()
             return [dict(row) for row in rows]
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Prior test history could not be read.") from exc
         finally:
             connection.close()
 
@@ -389,6 +393,8 @@ class KnowledgeStore:
                   vulnerability_class.lower(), vulnerability_class.lower(),
                   max(1, min(int(limit), 500)))).fetchall()
             return [dict(row) for row in rows]
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("False-positive history could not be read.") from exc
         finally:
             connection.close()
 
@@ -431,6 +437,8 @@ class KnowledgeStore:
                   _clean(disposition, 40).upper(), _clean(disposition, 40).upper(),
                   max(1, min(int(limit), 500)))).fetchall()
             return [dict(row) for row in rows]
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Anomaly history could not be read.") from exc
         finally:
             connection.close()
 
@@ -518,5 +526,7 @@ class KnowledgeStore:
             for table in ("knowledge_documents", "test_ledger", "false_positives", "anomalies"):
                 counts[table] = int(connection.execute("SELECT COUNT(*) FROM " + table).fetchone()[0])
             return {"status": "READY", "path": str(self.path), "counts": counts}
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Research knowledge health could not be read.") from exc
         finally:
             connection.close()
