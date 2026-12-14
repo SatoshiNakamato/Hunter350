@@ -118,6 +118,56 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertTrue(url_is_in_scope("http://example.com/login", asset))
         self.assertFalse(url_is_in_scope("http://example.com:8080/login", asset))
 
+    def test_public_ip_address_scope_allows_only_exact_ip_and_default_web_ports(self):
+        from hunter350.scope import observation_targets
+        asset = engine.scope_asset_from_api({
+            "id": "public-ip",
+            "attributes": {
+                "asset_type": "IP_ADDRESS", "asset_identifier": "8.8.8.8",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "instruction": "", "max_severity": "high", "reference": "public-ip-ref",
+            },
+        }, "sample-program")
+        self.assertIsNotNone(asset)
+        self.assertEqual(asset.identifier, "8.8.8.8")
+        self.assertEqual(observation_targets(asset), ["https://8.8.8.8/", "http://8.8.8.8/"])
+        self.assertTrue(url_is_in_scope("https://8.8.8.8/admin", asset))
+        self.assertTrue(url_is_in_scope("http://8.8.8.8/login", asset))
+        self.assertFalse(url_is_in_scope("https://8.8.4.4/", asset))
+        self.assertFalse(url_is_in_scope("https://8.8.8.8:8443/", asset))
+
+    def test_ipv6_address_scope_is_normalized_and_bracketed(self):
+        from hunter350.scope import observation_targets, target_url
+        asset = engine.scope_asset_from_api({
+            "id": "public-ipv6",
+            "attributes": {
+                "asset_type": "IP_ADDRESS", "asset_identifier": "2606:4700:4700:0000:0000:0000:0000:1111",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "instruction": "", "max_severity": "high", "reference": "public-ipv6-ref",
+            },
+        }, "sample-program")
+        self.assertIsNotNone(asset)
+        self.assertEqual(target_url(asset), "https://[2606:4700:4700::1111]/")
+        self.assertEqual(observation_targets(asset), [
+            "https://[2606:4700:4700::1111]/", "http://[2606:4700:4700::1111]/",
+        ])
+        self.assertTrue(url_is_in_scope("https://[2606:4700:4700::1111]/status", asset))
+        self.assertFalse(url_is_in_scope("https://[2606:4700:4700::2222]/", asset))
+
+    def test_private_ip_asset_is_not_sent_to_direct_http_research(self):
+        from hunter350.scope import ScopeError, observation_targets
+        asset = engine.scope_asset_from_api({
+            "id": "private-ip",
+            "attributes": {
+                "asset_type": "IP_ADDRESS", "asset_identifier": "10.0.0.7",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "instruction": "", "max_severity": "high", "reference": "private-ip-ref",
+            },
+        }, "sample-program")
+        self.assertIsNotNone(asset)
+        with self.assertRaises(ScopeError):
+            observation_targets(asset)
+
     def test_http_or_nonstandard_port_domain_scope_is_not_promoted_to_https(self):
         self.assertIsNone(engine.scope_asset_from_api({
             "id": "http-domain",
@@ -422,10 +472,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertNotIn("secret-value", repr(coverage["scope_inventory_gaps"]))
 
 
-    def test_ip_cidr_and_mobile_assets_are_reported_as_offline_not_live_coverage(self):
+    def test_public_ip_http_assets_are_live_scanned_while_cidr_and_mobile_remain_offline(self):
         raw_assets = [
             {"id": "ip-1", "attributes": {"asset_type": "IP_ADDRESS",
-             "asset_identifier": "192.0.2.10", "reference": "ip-ref",
+             "asset_identifier": "8.8.8.8", "reference": "ip-ref",
              "eligible_for_submission": True, "eligible_for_bounty": True}},
             {"id": "cidr-1", "attributes": {"asset_type": "CIDR",
              "asset_identifier": "192.0.2.0/24", "reference": "cidr-ref",
@@ -434,15 +484,26 @@ class ScopePathBoundaryTests(unittest.TestCase):
              "asset_identifier": "com.example.app", "reference": "apk-ref",
              "eligible_for_submission": True, "eligible_for_bounty": True}},
         ]
-        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"):
-            with patch.object(engine, "fetch_structured_scopes", return_value=raw_assets):
-                result = engine.scan_program({"handle": "sample-program",
-                    "policy": "automated testing is permitted", "research_eligible": True})
+        observation = {"status": 200, "headers": {}, "observations": [],
+                       "elapsed_seconds": 0.1, "observed_at": "2026-12-14T00:00:00Z"}
+        surface = {"inventory_digest": "d" * 64, "next_surface_cursor": {},
+                   "surface_complete": True, "surface_cycle_complete": True,
+                   "rate_limited": False, "endpoints": [], "external_references": []}
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "fetch_structured_scopes", return_value=raw_assets), \
+             patch("hunter350.engine.ScopeAuthorizationGuard", return_value=lambda: True), \
+             patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {**observation, "url": url}) as observe, \
+             patch("hunter350.engine.discover_surface", return_value=surface), \
+             patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
+            result = engine.scan_program({"handle": "sample-program",
+                "policy": "automated testing is permitted", "research_eligible": True})
         gaps = result["scope_coverage"]["scope_inventory_gaps"]
-        self.assertEqual(len(gaps), 3)
+        self.assertEqual(len(gaps), 2)
         self.assertTrue(all(row["reason"] == "OFFLINE_WORKFLOW_NOT_ORCHESTRATED" for row in gaps))
         self.assertTrue(all(row["offline_workflow_available"] for row in gaps))
         self.assertEqual(sum(row["active_requests_made"] for row in gaps), 0)
+        self.assertEqual(observe.call_count, 2)
+        self.assertEqual(result["scanned"], ["https://8.8.8.8/", "http://8.8.8.8/"])
         self.assertFalse(result["scope_coverage"]["coverage_complete"])
 
 if __name__ == "__main__":
