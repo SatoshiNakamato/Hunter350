@@ -32,7 +32,7 @@ class ProgramScopedValidatorHandoffTests(unittest.TestCase):
                     "scope_reference": "scope-1"}
         program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
         with patch.dict(os.environ, env, clear=False), patch("hunter350.validation.run_validation_plan_data") as run_plan:
-                result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
+            result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
         self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
         plan = run_plan.call_args.args[0]
         self.assertEqual(plan["account_a_token_env"], names["account_a"])
@@ -146,7 +146,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                f"H350_REG_{SAMPLE_PREFIX}_A_CONFIRMED": "true",
                f"H350_REG_{SAMPLE_PREFIX}_A_FIELDS_JSON": "not-json"}
         with patch.dict(os.environ, env, clear=False), self.assertRaises(RegistrationBlocked):
-                self._call()
+            self._call()
 
     def test_registration_env_prefix_is_collision_resistant(self):
         self.assertNotEqual(_program_env_handle("foo-bar"), _program_env_handle("foo_bar"))
@@ -162,7 +162,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                f"H350_REG_{SAMPLE_PREFIX}_A_EMAIL": "a@example.com",
                f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "b@example.com"}
         with patch.dict(os.environ, env, clear=False), self.assertRaises(RegistrationBlocked):
-                self._call()
+            self._call()
 
     def test_explicit_rest_registration_returns_token_ephemerally(self):
         response = {"access_token": "secret-token-value", "user_id": "account-123"}
@@ -240,7 +240,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "b@example.com",
         }
         with patch.dict(os.environ, env, clear=False), self.assertRaises(RegistrationBlocked):
-                self._call()
+            self._call()
 
     def test_submission_eligible_non_bounty_asset_is_registration_eligible(self):
         from hunter350.registration import _eligible_registration_assets
@@ -257,10 +257,10 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         )
         policy = "automated testing allowed; account registration is permitted; two accounts are permitted"
         with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"scope": "raw"}]), \
-             patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
-             patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.scope.url_is_in_scope", return_value=True):
-            assets = _eligible_registration_assets("sample-program", policy, self.endpoint)
+         patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
+         patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+         patch("hunter350.scope.url_is_in_scope", return_value=True):
+        assets = _eligible_registration_assets("sample-program", policy, self.endpoint)
         self.assertEqual(assets, [asset])
 
     def test_verification_required_is_not_bypassed(self):
