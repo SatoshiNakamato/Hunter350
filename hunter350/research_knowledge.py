@@ -317,6 +317,7 @@ class KnowledgeStore:
         """Read test history only for an explicitly selected program."""
         if not str(program or "").strip():
             return []
+        self.initialize()
         connection = self._connect()
         try:
             rows = connection.execute("""
@@ -354,6 +355,7 @@ class KnowledgeStore:
 
     def false_positives(self, *, program: str = "", vulnerability_class: str = "",
                         limit: int = 100) -> list[dict]:
+        self.initialize()
         connection = self._connect()
         try:
             rows = connection.execute("""
