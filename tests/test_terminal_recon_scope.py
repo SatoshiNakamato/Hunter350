@@ -62,7 +62,7 @@ class TerminalReconScopeTests(unittest.TestCase):
         }}
         asset = scope_asset_from_api(raw, "sample-program")
         with patch("hunter350.terminal._run", return_value=(
-            0, "Protocol version: TLSv1.3\\nCiphersuite: TLS_AES_128_GCM_SHA256\\nVerification: OK"
+            0, "Protocol version: TLSv1.3" + chr(10) + "Ciphersuite: TLS_AES_128_GCM_SHA256" + chr(10) + "Verification: OK"
         )) as run:
             result = run_terminal_recon("https://8.8.8.8/", asset)
         self.assertEqual(run.call_count, 1)
