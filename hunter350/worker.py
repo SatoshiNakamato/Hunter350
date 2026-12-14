@@ -75,7 +75,7 @@ def _write_cycle_progress(phase: str, cycle: int) -> None:
     temporary = path.with_name(path.name + ".tmp")
     try:
         path.parent.mkdir(parents=True, exist_ok=True)
-        temporary.write_text(payload + "\\n", encoding="utf-8")
+        temporary.write_text(payload + "\n", encoding="utf-8")
         os.replace(temporary, path)
     except OSError as exc:
         print("Worker cycle-progress write failed: error_type=" + type(exc).__name__ + ".", flush=True)
