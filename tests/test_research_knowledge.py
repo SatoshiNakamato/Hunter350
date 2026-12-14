@@ -1,0 +1,218 @@
+"""Offline tests for persistent research knowledge and provenance."""
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hunter350.research_knowledge import (
+    KnowledgeStore, prepare_validation_events,
+)
+from hunter350.research_memory import ResearchMemory
+
+
+class ResearchKnowledgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.db = self.root / "knowledge.sqlite3"
+        self.store = KnowledgeStore(self.db)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_validation_history_keeps_outcomes_and_hashes_endpoint(self):
+        rows = [
+            {"class": "xss", "check": "browser_canary", "status": "COMPLETED",
+             "proof_status": "EVIDENCE_CAPTURED", "endpoint": "https://private.example/path?token=secret"},
+            {"class": "idor", "status": "BLOCKED_SCOPE_RECHECK",
+             "proof_status": "NOT_PROVEN", "endpoint": "https://private.example/account/2"},
+            {"class": "cors", "status": "COMPLETED", "proof_status": "NOT_PROVEN",
+             "signals": [], "endpoint": "https://private.example/api"},
+            {"class": "sql_injection", "status": "SKIPPED_POLICY", "endpoint": "https://private.example/login"},
+        ]
+        events = prepare_validation_events("program-a", rows)
+        self.assertEqual([x["outcome"] for x in events],
+                         ["evidence_captured", "blocked", "no_signal", "not_tested"])
+        self.store.record_events(events)
+        prior = self.store.prior_tests("program-a")
+        self.assertEqual(len(prior), 4)
+        self.assertNotIn("private.example", str(prior))
+        self.assertNotIn("secret", str(prior))
+        self.assertEqual(self.store.record_events(events), 0)
+
+    def test_fixture_evidence_stays_in_fixture_channel(self):
+        events = prepare_validation_events("program-a", [{
+            "class": "xxe", "status": "FIXTURE_EVIDENCE_CAPTURED",
+            "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": "approved_fixture_xxe",
+        }])
+        self.assertEqual(events[0]["channel"], "fixture")
+        self.store.record_events(events)
+        self.assertEqual(self.store.prior_tests("program-a")[0]["channel"], "fixture")
+
+    def test_reference_is_unverified_and_searchable_with_provenance(self):
+        result = self.store.add_document(
+            "OAuth redirect validation",
+            "Compare exact redirect URI matching with suffix and encoded-path variants.",
+            vulnerability_class="oauth", source_url="https://example.org/reference",
+            source_revision="abc123", trust_tier="unverified",
+        )
+        self.assertTrue(result["inserted"])
+        found = self.store.search("redirect URI", vulnerability_class="oauth")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["trust_tier"], "unverified")
+        self.assertEqual(found[0]["source_revision"], "abc123")
+        duplicate = self.store.add_document(
+            "OAuth redirect validation",
+            "Compare exact redirect URI matching with suffix and encoded-path variants.",
+            vulnerability_class="oauth", source_url="https://example.org/reference",
+            source_revision="abc123", trust_tier="unverified",
+        )
+        self.assertFalse(duplicate["inserted"])
+
+    def test_false_positive_and_anomaly_records_are_retrievable(self):
+        self.store.record_false_positive(
+            "cors", "wildcard origin without credentials",
+            "No authenticated response exposure was demonstrated.",
+            program="program-a", provenance="controlled negative comparison",
+        )
+        self.assertEqual(len(self.store.false_positives(program="program-a")), 1)
+        anomaly_id = self.store.record_anomaly(
+            "Unexpected response variation", program="program-a",
+            vulnerability_class="authorization",
+            benign_alternatives="Cache or tenant-independent public object",
+            falsifier="Repeat with two owned identities and a synthetic object.",
+        )
+        self.assertGreater(anomaly_id, 0)
+
+    def test_memory_syncs_all_outcomes_and_preserves_pending_on_store_failure(self):
+        state_path = self.root / "research.json"
+        db_path = self.root / "memory.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            result = memory.record_validation_outcomes("program-a", [
+                {"class": "xss", "status": "COMPLETED", "proof_status": "EVIDENCE_CAPTURED"},
+                {"class": "csrf", "status": "SKIPPED_POLICY"},
+            ])
+            self.assertEqual(result["knowledge_sync_status"], "SYNCED")
+            self.assertEqual(result["knowledge_sync_pending"], 0)
+            self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 2)
+
+    def test_builtin_scenario_catalog_is_seeded_idempotently(self):
+        first = self.store.seed_builtin_knowledge()
+        second = self.store.seed_builtin_knowledge()
+        self.assertGreaterEqual(first["classes"], 30)
+        self.assertEqual(first["inserted"], first["classes"])
+        self.assertEqual(second["inserted"], 0)
+        results = self.store.search("two researcher-owned accounts", vulnerability_class="idor")
+        self.assertTrue(results)
+        self.assertEqual(results[0]["trust_tier"], "hypothesis")
+        self.assertEqual(results[0]["source_url"], "")
+        self.assertEqual(results[0]["source_revision"], "hunter350-web-security-scenarios-v1")
+
+    def test_builtin_catalog_covers_every_registered_class(self):
+        import json
+        from hunter350.class_validators import CLASS_SPECS
+        catalog_path = Path(__file__).resolve().parents[1] / "resources" / "knowledge" / "scenario_catalog.json"
+        catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+        self.assertEqual(set(catalog["classes"]), set(CLASS_SPECS))
+
+    def test_anomalies_are_queryable_with_falsifiers(self):
+        self.store.record_anomaly(
+            "Response changed unexpectedly", program="program-a",
+            vulnerability_class="authorization",
+            benign_alternatives="Public cache variation",
+            falsifier="Repeat using two owned identities and a synthetic object.",
+        )
+        rows = self.store.anomalies(program="program-a", disposition="OPEN")
+        self.assertEqual(len(rows), 1)
+        self.assertIn("two owned identities", rows[0]["falsifier"])
+
+    def test_quiet_result_is_not_relabelled_as_a_negative(self):
+        event = prepare_validation_events("program-a", [{
+            "class": "authorization", "status": "COMPLETED",
+            "proof_status": "NOT_PROVEN", "endpoint": "https://private.example/resource",
+        }])[0]
+        self.assertEqual(event["outcome"], "no_signal")
+        self.assertEqual(event["evidence_tier"], "hypothesis")
+
+    def test_failed_knowledge_write_is_queued_and_retried(self):
+        from hunter350.research_knowledge import KnowledgeStoreError
+        state_path = self.root / "research.json"
+        db_path = self.root / "retry.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            with patch("hunter350.research_knowledge.KnowledgeStore.record_events",
+                       side_effect=KnowledgeStoreError("temporary")):
+                first = memory.record_validation_outcomes("program-a", [
+                    {"class": "cors", "status": "COMPLETED", "proof_status": "NOT_PROVEN"}
+                ])
+            self.assertEqual(first["knowledge_sync_status"], "DEFERRED")
+            self.assertEqual(first["knowledge_sync_pending"], 1)
+            second = memory.record_validation_outcomes("program-a", [
+                {"class": "idor", "status": "BLOCKED_SCOPE_RECHECK"}
+            ])
+            self.assertEqual(second["knowledge_sync_status"], "SYNCED")
+            self.assertEqual(second["knowledge_sync_pending"], 0)
+            self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 2)
+
+    def test_private_lessons_require_and_respect_program_context(self):
+        self.store.add_document(
+            "Private lesson", "unique engagement-specific finding pattern",
+            kind="lesson", vulnerability_class="authorization", program="program-a",
+            trust_tier="observed",
+        )
+        self.assertEqual(self.store.search("unique engagement-specific"), [])
+        self.assertEqual(self.store.search("unique engagement-specific", program="program-b"), [])
+        self.assertEqual(len(self.store.search("unique engagement-specific", program="program-a")), 1)
+        with self.assertRaises(ValueError):
+            self.store.add_document("Missing context", "private lesson", kind="lesson")
+
+    def test_private_traps_and_anomalies_are_not_returned_without_program(self):
+        self.store.record_false_positive(
+            "cors", "origin reflection", "No protected data was exposed.",
+            program="program-a",
+        )
+        self.store.record_anomaly("Unexpected auth result", program="program-a")
+        self.assertEqual(self.store.false_positives(), [])
+        self.assertEqual(self.store.anomalies(), [])
+        self.assertEqual(len(self.store.false_positives(program="program-a")), 1)
+        self.assertEqual(len(self.store.anomalies(program="program-a")), 1)
+
+    def test_retrieved_knowledge_context_informs_triage_without_cross_program_leakage(self):
+        from hunter350.autonomous import _knowledge_feedback
+        db_path = self.root / "triage.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            store = KnowledgeStore()
+            store.seed_builtin_knowledge()
+            store.record_events(prepare_validation_events("program-a", [{
+                "class": "idor", "status": "BLOCKED_SCOPE_RECHECK",
+                "proof_status": "NOT_PROVEN", "adapter": "owned_synthetic_authorization",
+            }]))
+            store.record_false_positive(
+                "idor", "public object identifier", "Object was intentionally public.",
+                program="program-a", provenance="owner-side negative control",
+            )
+            inventory = {"observations": [{
+                "surface_manifest": {"endpoints": [{"class_hints": ["idor"]}]}
+            }]}
+            context_a = _knowledge_feedback({"handle": "program-a"}, inventory)
+            context_b = _knowledge_feedback({"handle": "program-b"}, inventory)
+        statuses_a = {row["status"] for row in context_a}
+        statuses_b = {row["status"] for row in context_b}
+        self.assertIn("PRIOR_TEST_BLOCKED", statuses_a)
+        self.assertIn("KNOWN_FALSE_POSITIVE_TRAP", statuses_a)
+        self.assertIn("SCENARIO_BATTERY_REFERENCE", statuses_a)
+        self.assertNotIn("PRIOR_TEST_BLOCKED", statuses_b)
+        self.assertNotIn("KNOWN_FALSE_POSITIVE_TRAP", statuses_b)
+
+    def test_database_file_permissions_are_private(self):
+        self.store.initialize()
+        mode = self.db.stat().st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()
