@@ -12,6 +12,7 @@ import os
 import re
 import sqlite3
 import uuid
+import json
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -253,7 +254,17 @@ class KnowledgeStore:
         clean_title, clean_body = _clean(title, 300), _clean(body)
         if not clean_title or not clean_body:
             raise ValueError("Knowledge title and body are required.")
-        source_url = _clean(source_url, 500)
+        try:
+            parsed_source = urlsplit(str(source_url or ""))
+            if (parsed_source.scheme != "https" or not parsed_source.hostname
+                    or parsed_source.username or parsed_source.password
+                    or parsed_source.port not in (None, 443)
+                    or parsed_source.query or parsed_source.fragment):
+                source_url = ""
+            else:
+                source_url = "https://" + parsed_source.netloc.lower() + parsed_source.path
+        except (TypeError, ValueError):
+            source_url = ""
         source_revision = _clean(source_revision, 120)
         digest = hashlib.sha256((clean_title + "\n" + clean_body).encode()).hexdigest()
         self.initialize()
@@ -391,6 +402,31 @@ class KnowledgeStore:
             raise KnowledgeStoreError("Anomaly could not be stored.") from exc
         finally:
             connection.close()
+
+    def seed_builtin_knowledge(self) -> dict:
+        """Index Hunter350's original scenario catalog as hypothesis-level guidance."""
+        catalog_path = Path(__file__).resolve().parents[1] / "resources" / "knowledge" / "scenario_catalog.json"
+        try:
+            catalog = json.loads(catalog_path.read_text(encoding="utf-8"))
+            classes = catalog["classes"]
+            catalog_id = str(catalog["catalog_id"])
+            if not isinstance(classes, dict) or not classes:
+                raise ValueError("empty scenario catalog")
+        except (OSError, ValueError, KeyError, TypeError, json.JSONDecodeError) as exc:
+            raise KnowledgeStoreError("Built-in scenario catalog is unavailable or invalid.") from exc
+        inserted = 0
+        for vulnerability_class, entry in classes.items():
+            if not isinstance(entry, dict):
+                continue
+            body = json.dumps(entry, ensure_ascii=False, sort_keys=True, indent=2)
+            result = self.add_document(
+                "Scenario battery: " + str(vulnerability_class),
+                body, kind="reference", vulnerability_class=str(vulnerability_class),
+                source_url="https://github.com/juice-shop/juice-shop",
+                source_revision=catalog_id, trust_tier="hypothesis",
+            )
+            inserted += int(result["inserted"])
+        return {"catalog_id": catalog_id, "classes": len(classes), "inserted": inserted}
 
     def stats(self) -> dict:
         self.initialize()
