@@ -1,0 +1,82 @@
+"""Regression tests for continuous worker lifecycle and startup resilience."""
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hunter350 import worker
+
+
+class WorkerLifecycleTests(unittest.TestCase):
+    def test_startup_diagnostic_failure_does_not_skip_later_checks(self):
+        calls = []
+
+        def fail():
+            calls.append("ai")
+            raise RuntimeError("diagnostic failed")
+
+        def record(name):
+            def run():
+                calls.append(name)
+            return run
+
+        with (
+            patch.object(worker, "_startup_ai_healthcheck", side_effect=fail),
+            patch.object(worker, "_startup_vault_healthcheck", side_effect=record("vault")),
+            patch.object(worker, "_startup_browser_healthcheck", side_effect=record("browser")),
+            patch.object(worker, "_startup_notification_healthcheck", side_effect=record("notifications")),
+        ):
+            worker._run_startup_checks()
+
+        self.assertEqual(calls, ["ai", "vault", "browser", "notifications"])
+
+    def test_worker_continues_after_non_quota_cycle_exception(self):
+        calls = []
+
+        def hunt():
+            calls.append("cycle")
+            if len(calls) == 1:
+                raise RuntimeError("temporary internal failure")
+            return 0
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks"),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
+        ):
+            result = worker.run_worker(
+                max_cycles=2,
+                sleep_fn=lambda _seconds: None,
+                hunt_fn=hunt,
+            )
+
+        self.assertEqual(result, 0)
+        self.assertEqual(len(calls), 2)
+
+    def test_explicit_scheduler_interval_cannot_create_long_idle_gap(self):
+        waits = []
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks"),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
+        ):
+            worker.run_worker(
+                interval_seconds=86400,
+                max_cycles=2,
+                sleep_fn=waits.append,
+                hunt_fn=lambda: 0,
+            )
+
+        self.assertEqual(waits, [5])
+
+    def test_default_scheduler_yield_is_one_second(self):
+        self.assertEqual(worker._interval_seconds(), 1)
+
+
+if __name__ == "__main__":
+    unittest.main()
