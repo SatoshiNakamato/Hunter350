@@ -838,6 +838,9 @@ def run_nuclei_batch(
         while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
+                if process.poll() is None:
+                    break
+                stdout, stderr = process.communicate()
                 break
             try:
                 stdout, stderr = process.communicate(timeout=min(15, max(1, remaining)))
