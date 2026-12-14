@@ -26,9 +26,8 @@ class SelfMaintenancePermissionsTests(unittest.TestCase):
             )
 
     def test_delete_action_is_always_rejected(self):
-        with tempfile.TemporaryDirectory() as temp, patch.object(maintenance, "ROOT", Path(temp)):
-            with self.assertRaises(maintenance.MaintenanceError):
-                maintenance.allowed_change("hunter350/new_adapter.py", "delete")
+        with tempfile.TemporaryDirectory() as temp, patch.object(maintenance, "ROOT", Path(temp)), self.assertRaises(maintenance.MaintenanceError):
+            maintenance.allowed_change("hunter350/new_adapter.py", "delete")
 
     def test_existing_file_cannot_be_overwritten_by_create(self):
         with tempfile.TemporaryDirectory() as temp:
@@ -55,9 +54,8 @@ class SelfMaintenancePermissionsTests(unittest.TestCase):
                 maintenance.allowed_change("tests/test_existing.py", "update")
 
     def test_path_traversal_is_rejected(self):
-        with tempfile.TemporaryDirectory() as temp, patch.object(maintenance, "ROOT", Path(temp)):
-            with self.assertRaises(maintenance.MaintenanceError):
-                maintenance.allowed_change("docs/../scope.py", "create")
+        with tempfile.TemporaryDirectory() as temp, patch.object(maintenance, "ROOT", Path(temp)), self.assertRaises(maintenance.MaintenanceError):
+            maintenance.allowed_change("docs/../scope.py", "create")
 
 
 if __name__ == "__main__":
