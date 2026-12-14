@@ -15,6 +15,7 @@ from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
+from collections.abc import Callable
 
 from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
@@ -188,7 +189,8 @@ def _javascript_signals(source: str, script_url: str) -> list[dict]:
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                      max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
-                     program_assets: list[ScopedAsset] | None = None) -> dict:
+                     program_assets: list[ScopedAsset] | None = None,
+                     authorization_check: Callable[[], bool] | None = None) -> dict:
     """Paginated same-origin surface discovery with passive-only external context.
 
     Each call advances one endpoint/OpenAPI/script page. Cursor values contain
@@ -221,6 +223,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         attempts = int(previous.get("attempts", 0) or 0) + 1 if isinstance(previous, dict) else 1
         source_failures[key] = {"kind": kind, "attempts": attempts}
 
+    if authorization_check is not None and not authorization_check():
+        return {"status": "BLOCKED_SCOPE_REVOKED", "seed_url": seed_url, "requests": 0,
+                "scripts": [], "endpoints": [], "inventory_truncated": False,
+                "surface_complete": False, "authorization_rechecked": True}
     status, html, content_type = _fetch_text(seed_url, timeout)
     requests_made = 1
     document_truncated = "hunter350-truncated" in content_type
@@ -353,6 +359,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
 
     fetched_scripts = []
     for script_url in script_page:
+        if authorization_check is not None and not authorization_check():
+            return {"status": "BLOCKED_SCOPE_REVOKED", "seed_url": seed_url,
+                    "requests": requests_made, "scripts": fetched_scripts,
+                    "endpoints": [], "inventory_truncated": True,
+                    "surface_complete": False, "authorization_rechecked": True}
         if requests_made:
             time.sleep(max(0.1, float(delay)))
         js_status, js_text, js_type = _fetch_text(script_url, timeout)
@@ -404,6 +415,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
 
     openapi_documents = []
     if not rate_limited and openapi_offset < len(openapi_urls):
+        if authorization_check is not None and not authorization_check():
+            return {"status": "BLOCKED_SCOPE_REVOKED", "seed_url": seed_url,
+                    "requests": requests_made, "scripts": fetched_scripts,
+                    "endpoints": [], "inventory_truncated": True,
+                    "surface_complete": False, "authorization_rechecked": True}
         spec_url = openapi_urls[openapi_offset]
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
