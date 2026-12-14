@@ -129,7 +129,8 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
                        if asset.asset_type == "CIDR"
                        else ipaddress.ip_network(asset.identifier + ("/32" if candidate.version == 4 else "/128"), strict=True))
             # Address scope never implies a service port. Require an explicit grant.
-            return candidate in network and int(port) in asset.authorized_ports
+            return (candidate in network and bool(asset.port_grant_reference)
+                    and int(port) in asset.authorized_ports)
         except ValueError:
             return False
     if candidate is not None or scheme not in {"http", "https"}:
@@ -151,7 +152,9 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
             if nxt == decoded:
                 break
             decoded = nxt
-        if chr(92) in decoded or any(part in {".", ".."} for part in decoded.split("/")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        if (chr(92) in decoded or any(part in {".", ".."} for part in decoded.split("/"))
+                or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded)
+                or re.search(r"%(?:2e|2f|5c)", decoded, re.I)):
             return False
         base_path = parsed.path or "/"
         return decoded == base_path or decoded.startswith(base_path.rstrip("/") + "/")
@@ -183,6 +186,8 @@ def inspect_mobile_archive(path: str | Path, platform: str,
     but not misrepresented as parsed; IPA Info.plist files are parsed when valid.
     """
     artifact = Path(path)
+    if not isinstance(platform, str):
+        raise AssetWorkflowError("Platform must be android or ios.")
     platform = platform.strip().lower()
     expected = {"android": ".apk", "ios": ".ipa"}
     if platform not in expected or artifact.suffix.lower() != expected[platform]:
@@ -204,7 +209,9 @@ def inspect_mobile_archive(path: str | Path, platform: str,
             for info in infos:
                 name = info.filename.replace("\\", "/")
                 member = PurePosixPath(name)
-                if member.is_absolute() or ".." in member.parts or name.startswith("/") or chr(0) in name:
+                if (len(name) > 1000 or member.is_absolute() or ".." in member.parts
+                        or "." in member.parts or name.startswith("/") or chr(0) in name
+                        or (member.parts and re.match(r"^[A-Za-z]:", member.parts[0]))):
                     raise AssetWorkflowError("Archive contains an unsafe member path.")
                 if name in seen_names:
                     raise AssetWorkflowError("Archive contains duplicate member paths.")
@@ -220,7 +227,7 @@ def inspect_mobile_archive(path: str | Path, platform: str,
                 total += info.file_size
                 if total > max_uncompressed_bytes:
                     raise AssetWorkflowError("Archive exceeds the uncompressed size limit.")
-                inventory.append({"path": name[:300], "size": info.file_size,
+                inventory.append({"path": name, "size": info.file_size,
                                   "compressed_size": info.compress_size})
             names = {item["path"] for item in inventory}
             if platform == "android":
@@ -247,9 +254,9 @@ def inspect_mobile_archive(path: str | Path, platform: str,
                             "bundle_version": str(plist.get("CFBundleVersion", ""))[:100],
                             "minimum_os": str(plist.get("MinimumOSVersion", ""))[:50],
                         })
-                    except (ValueError, plistlib.InvalidFileException, TypeError, AttributeError):
+                    except (ValueError, plistlib.InvalidFileException, TypeError, AttributeError, RuntimeError, OSError):
                         metadata["app_info_plists"].append({"path": name, "parse_status": "INVALID_PLIST"})
-    except zipfile.BadZipFile as exc:
+    except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
         raise AssetWorkflowError("Artifact is not a valid ZIP-based mobile package.") from exc
     return {"platform": platform, "file_name": artifact.name[:255],
             "size": artifact.stat().st_size, "sha256": digest,
@@ -272,7 +279,8 @@ _MANIFEST_NAMES = {
 
 
 def inspect_source_tree(root: str | Path, max_files: int = 100000,
-                        max_file_bytes: int = 2_000_000) -> dict[str, Any]:
+                        max_file_bytes: int = 2_000_000,
+                        max_total_bytes: int = 512_000_000) -> dict[str, Any]:
     """Offline source/dependency inventory and redacted secret-pattern leads."""
     supplied_root = Path(root)
     if supplied_root.is_symlink():
@@ -280,6 +288,9 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
     base = supplied_root.resolve(strict=True)
     if not base.is_dir():
         raise AssetWorkflowError("Source input must be a directory.")
+    if (type(max_files) is not int or max_files < 1 or type(max_file_bytes) is not int
+            or max_file_bytes < 1 or type(max_total_bytes) is not int or max_total_bytes < 1):
+        raise AssetWorkflowError("Source inspection limits must be positive integers.")
     manifests: list[str] = []
     leads: list[dict[str, Any]] = []
     scanned = 0
@@ -298,9 +309,13 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
             if filename in _MANIFEST_NAMES:
                 manifests.append(relative)
             try:
-                if path.stat().st_size > max_file_bytes:
+                file_size = path.stat().st_size
+                if file_size > max_file_bytes:
                     continue
+                if total_bytes + file_size > max_total_bytes:
+                    raise AssetWorkflowError("Source tree exceeds the total read-size limit.")
                 raw = path.read_bytes()
+                total_bytes += len(raw)
                 if b"\x00" in raw:
                     continue
                 content = raw.decode("utf-8", errors="replace")
@@ -321,6 +336,7 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
         if len(leads) >= 5000:
             break
     return {"root_name": base.name[:200], "files_scanned": scanned,
+            "bytes_read": total_bytes,
             "dependency_manifests": sorted(set(manifests)),
             "secret_pattern_leads": leads,
             "secret_values_persisted": False,
