@@ -156,7 +156,9 @@ def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180, authorizati
         return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "hosts": [], "active_requests_made": 0}
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
-    if callable(authorization_check) and not authorization_check():
+    if not callable(authorization_check):
+        return {"status": "BLOCKED_AUTHORIZATION_GUARD_MISSING", "hosts": [], "authorization_revoked": True}
+    if not authorization_check():
         return {"status": "BLOCKED_AUTHORIZATION", "hosts": [], "authorization_revoked": True}
     root = asset.identifier[2:].lower().rstrip(".")
     raw = _run("subfinder", ["-d", root, "-silent", "-json", "-rl", "1"], timeout=timeout,
@@ -176,7 +178,9 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300, authorization_c
         return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "hosts": [], "active_requests_made": 0}
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
-    if callable(authorization_check) and not authorization_check():
+    if not callable(authorization_check):
+        return {"status": "BLOCKED_AUTHORIZATION_GUARD_MISSING", "hosts": [], "authorization_revoked": True}
+    if not authorization_check():
         return {"status": "BLOCKED_AUTHORIZATION", "hosts": [], "authorization_revoked": True}
     root = asset.identifier[2:].lower().rstrip(".")
     with tempfile.TemporaryDirectory(prefix="hunter350-amass-") as temp:
