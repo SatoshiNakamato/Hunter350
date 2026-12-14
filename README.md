@@ -1,8 +1,19 @@
 # Hunter-350
 
-Hunter350 autonomously discovers public HackerOne bounty programs, processes them sequentially, reads current policy and structured scope, performs continuous, resumable reconnaissance, runs supported automatic validation adapters, and emails only evidence-backed PoCs for manual review.
+Hunter350 autonomously discovers public HackerOne bounty programs, processes them through persistent fair scheduling, reads current policy and structured scope, performs continuous, resumable reconnaissance and iterative vulnerability validation, and emails evidence-backed PoCs for manual review.
 
 It never submits reports to HackerOne.
+
+## Research philosophy
+
+> **Stop finding bugs. Start finishing them.**  
+> **Severity isn't found. It's built.**
+
+A lead is the beginning of an investigation, not its conclusion. Hunter350 preserves promising leads, revisits them across research cycles, correlates related observations, studies public write-ups and proof-of-concept methodology, and keeps testing hypotheses until the impact is demonstrated or the lead is disproved. A first-pass signal must not be discarded merely because it does not yet establish severity.
+
+The objective is complete, reproducible, evidence-backed impact: establish the affected boundary, preconditions, attacker capability, realistic consequence, and each link in a proposed chain. Record what was actually demonstrated separately from inferred impact. Never fabricate impact, cross an asset's current authorization boundary, expose unrelated users' data, or cause destructive service impact to make a report sound more severe.
+
+Research remains continuous rather than one-pass. Leads retain provenance, confidence, next investigative questions, and revisit state so later discoveries, new public techniques, and researcher-added payload markers can advance earlier work. Custom payload entries are an extension point; each entry must be reviewed and validated for the intended class before a live adapter can use it.
 
 ## Background worker
 
