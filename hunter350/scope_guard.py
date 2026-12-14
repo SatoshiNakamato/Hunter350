@@ -38,6 +38,14 @@ class ScopeAuthorizationGuard:
     def __call__(self, *, force: bool = False) -> bool:
         now = time.monotonic()
         handle = str(self.program.get("handle") or "").strip()
+        if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+            self._last_check = now
+            self._authorized = False
+            self.reason = "GLOBAL_AUTOMATION_APPROVAL_DISABLED"
+            with _LOCK:
+                if handle:
+                    _CACHE.pop(handle, None)
+            return False
         if not handle:
             self._last_check = now
             self._authorized = False
