@@ -84,14 +84,6 @@ def discover_wildcard_hosts(
     An empty page is the only successful end-of-index signal. The saved after-ID
     is retained so later calls poll only for newly indexed certificate issuances.
     """
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "hosts": [],
-                "page_complete": False, "rate_limited": False,
-                "source": "SSLMATE_CERTSPOTTER_CT"}
-    if callable(authorization_check) and not authorization_check():
-        return {"status": "BLOCKED_AUTHORIZATION", "hosts": [],
-                "page_complete": False, "rate_limited": False,
-                "authorization_revoked": True, "source": "SSLMATE_CERTSPOTTER_CT"}
     root = _root_domain(wildcard_identifier)
     state = cursor if isinstance(cursor, dict) else {}
     after = str(state.get("after") or "").strip()
@@ -112,6 +104,14 @@ def discover_wildcard_hosts(
                 }
         except (TypeError, ValueError, OverflowError):
             pass
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "hosts": [],
+                "after": after, "page_complete": False, "rate_limited": False,
+                "source": "SSLMATE_CERTSPOTTER_CT"}
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "hosts": [], "after": after,
+                "page_complete": False, "rate_limited": False,
+                "authorization_revoked": True, "source": "SSLMATE_CERTSPOTTER_CT"}
     if len(after) > 128 or any(ord(char) < 33 or ord(char) > 126 for char in after):
         after = ""
     params = [
