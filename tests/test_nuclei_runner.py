@@ -79,19 +79,23 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertTrue(result["coverage_complete"])
 
     def test_scanner_only_program_permission_keeps_scanner_assets_eligible(self):
-        with patch("hunter350.nuclei_runner.fetch_structured_scopes", return_value=[{"asset": "fixture"}]), \\
-             patch("hunter350.nuclei_runner.scope_asset_from_api", return_value=self.asset), \\
-             patch("hunter350.nuclei_runner.asset_automation_policy_status",
-                   return_value="AUTOMATED_SCANNING_ALLOWED"):
+        with (
+            patch("hunter350.nuclei_runner.fetch_structured_scopes", return_value=[{"asset": "fixture"}]),
+            patch("hunter350.nuclei_runner.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.nuclei_runner.asset_automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+        ):
             assets = _current_assets({**self.program, "policy": "automated scanning only"})
         self.assertEqual(assets, [self.asset])
 
     def test_scanner_only_policy_reaches_nuclei_preflight(self):
-        with patch("hunter350.nuclei_runner.automation_policy_status",
-                   return_value="AUTOMATED_SCANNING_ALLOWED"), \\
-             patch("hunter350.nuclei_runner._safe_targets",
-                   return_value=(self.targets, [self.asset])), \\
-             patch("hunter350.nuclei_runner.shutil.which", return_value=None):
+        with (
+            patch("hunter350.nuclei_runner.automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.nuclei_runner._safe_targets",
+                  return_value=(self.targets, [self.asset])),
+            patch("hunter350.nuclei_runner.shutil.which", return_value=None),
+        ):
             result = run_nuclei_batch(
                 {**self.program, "policy": "automated scanning only"}, self.targets,
             )
