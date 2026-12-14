@@ -8,6 +8,29 @@ from hunter350 import self_maintenance
 
 
 class SelfMaintenanceSafetyTests(unittest.TestCase):
+    def test_agent_can_propose_new_versioned_knowledge_but_not_edit_curated_or_payload_files(self):
+        import tempfile
+        from pathlib import Path
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            with patch.object(self_maintenance, "ROOT", root):
+                knowledge = self_maintenance.allowed_change(
+                    "resources/knowledge/xss_followup.json", "create"
+                )
+                self.assertEqual(knowledge, root / "resources/knowledge/xss_followup.json")
+                poc = self_maintenance.allowed_change(
+                    "resources/poc_intelligence/new_reference.json", "create"
+                )
+                self.assertEqual(poc, root / "resources/poc_intelligence/new_reference.json")
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change(
+                        "resources/knowledge/xss_followup.json", "update"
+                    )
+                with self.assertRaises(self_maintenance.MaintenanceError):
+                    self_maintenance.allowed_change(
+                        "resources/payloads/reference_xss_payloads.json", "create"
+                    )
+
     def test_sensitive_modules_are_not_model_editable(self):
         protected = {
             "safe_http.py", "research_knowledge.py", "wildcard_discovery.py", "registration.py", "browser.py",
