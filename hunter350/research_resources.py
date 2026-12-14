@@ -124,6 +124,8 @@ def load_reference_payloads() -> list[dict]:
     """Load explicitly manual-only XSS references; never make them live-test eligible."""
     path = _RESOURCE_ROOT / "payloads" / "reference_xss_payloads.json"
     try:
+        if path.is_symlink() or not path.is_file() or path.stat().st_size > 131072:
+            return []
         document = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         return []
