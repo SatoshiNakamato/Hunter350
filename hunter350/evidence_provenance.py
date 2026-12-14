@@ -118,10 +118,12 @@ def record_evidence_event(
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Keep the provenance ledger outside the evidence root.")
     kind = str(event_type or "").strip().upper()
-    if not kind or len(kind) > 48:
-        raise ProvenanceError("A short event type is required.")
+    if not re.fullmatch(r"[A-Z][A-Z0-9_]{0,47}", kind):
+        raise ProvenanceError("Event type must be a short uppercase identifier.")
     if not isinstance(details or {}, dict):
         raise ProvenanceError("Event details must be an object.")
+    if isinstance(files, (str, bytes, bytearray)):
+        raise ProvenanceError("Evidence files must be an iterable of paths, not a string.")
     artifacts = []
     for value in files:
         path, relative = _safe_artifact(root, value)
@@ -136,9 +138,11 @@ def record_evidence_event(
         raise ProvenanceError("Duplicate evidence paths are not accepted.")
     safe_details = {}
     for key, value in (details or {}).items():
-        key_text = str(key)[:80]
-        if _SENSITIVE_KEY.search(key_text):
-            raise ProvenanceError("Sensitive credential-like chronology fields are not accepted.")
+        key_text = str(key)
+        if not key_text or len(key_text) > 80 or _SENSITIVE_KEY.search(key_text):
+            raise ProvenanceError("Chronology keys must be short and must not identify credentials.")
+        if key_text in safe_details:
+            raise ProvenanceError("Chronology keys must be unique after string conversion.")
         if not isinstance(value, (str, int, float, bool)) and value is not None:
             raise ProvenanceError("Chronology details must contain scalar values only.")
         if isinstance(value, float) and not math.isfinite(value):
