@@ -233,7 +233,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                            else "Unsupported or malformed scope asset")
             continue
         if not asset.eligible_for_submission:
-            skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
+            skipped.append(f"{asset.identifier}: not eligible for submission")
             continue
         context_assets.append(asset)
         if asset.asset_type == "WILDCARD":
