@@ -65,6 +65,7 @@ def _asset_authorized_now(asset, program_policy: str) -> bool:
         if (current.scope_reference == asset.scope_reference
                 and (exact_match or wildcard_child_match)
                 and current.eligible_for_submission is True
+                and current.eligible_for_bounty is True
                 and not _automation_prohibited(current.instruction, program_policy)):
             return True
     return False
@@ -529,7 +530,11 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         else:
             from .terminal import run_terminal_recon
             try:
-                result["terminal_recon"] = run_terminal_recon(url, asset)
+                result["terminal_recon"] = run_terminal_recon(
+                    url, asset, authorization_check=lambda: _asset_authorized_now(
+                        asset, str(program.get("policy") or "")
+                    )
+                )
             except Exception as exc:
                 result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
                                             "commands": []}
