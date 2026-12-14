@@ -34,8 +34,8 @@ class AuthorizedAsset:
     authorized_ports: tuple[int, ...] = ()
 
 
-def parse_authorized_asset(row: dict[str, Any], program_handle: str) -> AuthorizedAsset | None:
-    """Parse exact H1 scope rows without guessing or expanding identifiers."""
+def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit_port_grant=None, port_grant_reference: str | None = None) -> AuthorizedAsset | None:
+    """Parse scope rows. Port grants must come from a separate auditable authorization record."""
     if not isinstance(row, dict) or not isinstance(row.get("attributes"), dict):
         return None
     attrs = row["attributes"]
@@ -76,11 +76,19 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str) -> Authoriz
                 return None
     except (ValueError, UnicodeError):
         return None
-    raw_ports = attrs.get("authorized_ports", [])
-    if not isinstance(raw_ports, list) or any(type(p) is not int or not 1 <= p <= 65535 for p in raw_ports):
-        return None
-    if len(set(raw_ports)) != len(raw_ports):
-        return None
+    # Never trust a port list embedded in ordinary scope metadata. A caller must
+    # supply a separately verified authorization record and its reference.
+    raw_ports = ()
+    if explicit_port_grant is not None:
+        if not port_grant_reference or not str(port_grant_reference).strip():
+            return None
+        try:
+            raw_ports = tuple(explicit_port_grant)
+        except TypeError:
+            return None
+        if any(type(p) is not int or not 1 <= p <= 65535 for p in raw_ports) or len(set(raw_ports)) != len(raw_ports):
+            return None
+        raw_ports = tuple(sorted(raw_ports))
     return AuthorizedAsset(
         asset_type=kind, identifier=identifier, scope_reference=reference,
         program_handle=str(program_handle),
@@ -88,12 +96,12 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str) -> Authoriz
         eligible_for_submission=attrs.get("eligible_for_submission") is True,
         instruction=str(attrs.get("instruction") or ""),
         max_severity=str(attrs.get("max_severity") or "unknown"),
-        authorized_ports=tuple(sorted(raw_ports)),
+        authorized_ports=tuple(raw_ports),
     )
 
 
 def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
-                         scheme: str | None = None) -> bool:
+                         scheme: str | None = None, path: str = "/") -> bool:
     """Check an endpoint against the exact asset; never infer port authorization.
 
     URL scope authorizes only its explicit/default port. Domain and wildcard
@@ -128,8 +136,19 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
     except (ValueError, UnicodeError):
         return False
     if asset.asset_type == "URL":
-        return (actual_host == expected_host and scheme == parsed.scheme and
-                int(port) == expected_port)
+        if actual_host != expected_host or scheme != parsed.scheme or int(port) != expected_port:
+            return False
+        from urllib.parse import unquote
+        decoded = path or "/"
+        for _ in range(5):
+            nxt = unquote(decoded)
+            if nxt == decoded:
+                break
+            decoded = nxt
+        if "\\\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+            return False
+        base_path = parsed.path or "/"
+        return decoded == base_path or decoded.startswith(base_path.rstrip("/") + "/")
     if int(port) != (443 if scheme == "https" else 80):
         return False
     if asset.asset_type == "DOMAIN":
@@ -149,7 +168,9 @@ def _sha256_file(path: Path) -> str:
 
 def inspect_mobile_archive(path: str | Path, platform: str,
                            max_entries: int = 20000,
-                           max_uncompressed_bytes: int = 2_000_000_000) -> dict[str, Any]:
+                           max_uncompressed_bytes: int = 512_000_000,
+                           max_member_bytes: int = 128_000_000,
+                           max_compression_ratio: int = 200) -> dict[str, Any]:
     """Safely inventory an APK/IPA ZIP and extract non-executable metadata.
 
     No archive members are extracted or executed. APK binary XML is identified
@@ -165,6 +186,7 @@ def inspect_mobile_archive(path: str | Path, platform: str,
     digest = _sha256_file(artifact)
     inventory: list[dict[str, Any]] = []
     total = 0
+    seen_names: set[str] = set()
     metadata: dict[str, Any] = {}
     try:
         with zipfile.ZipFile(artifact) as archive:
@@ -174,8 +196,19 @@ def inspect_mobile_archive(path: str | Path, platform: str,
             for info in infos:
                 name = info.filename.replace("\\", "/")
                 member = PurePosixPath(name)
-                if member.is_absolute() or ".." in member.parts:
+                if member.is_absolute() or ".." in member.parts or name.startswith("/") or "\\x00" in name:
                     raise AssetWorkflowError("Archive contains an unsafe member path.")
+                if name in seen_names:
+                    raise AssetWorkflowError("Archive contains duplicate member paths.")
+                seen_names.add(name)
+                import stat
+                mode = (info.external_attr >> 16) & 0xFFFF
+                if stat.S_ISLNK(mode):
+                    raise AssetWorkflowError("Archive contains a symbolic-link member.")
+                if info.file_size < 0 or info.compress_size < 0 or info.file_size > max_member_bytes:
+                    raise AssetWorkflowError("Archive member exceeds the size limit.")
+                if info.file_size and (info.compress_size == 0 or info.file_size / info.compress_size > max_compression_ratio):
+                    raise AssetWorkflowError("Archive contains an excessive compression ratio.")
                 total += info.file_size
                 if total > max_uncompressed_bytes:
                     raise AssetWorkflowError("Archive exceeds the uncompressed size limit.")
@@ -234,8 +267,10 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
     manifests: list[str] = []
     leads: list[dict[str, Any]] = []
     scanned = 0
+    total_bytes = 0
     for current, dirs, files in os.walk(base, followlinks=False):
-        dirs[:] = sorted(d for d in dirs if d not in {".git", ".venv", "node_modules", "__pycache__", "vendor"})
+        current_path = Path(current)
+        dirs[:] = sorted(d for d in dirs if d not in {".git", ".venv", "node_modules", "__pycache__", "vendor"} and not (current_path / d).is_symlink())
         for filename in sorted(files):
             path = Path(current) / filename
             if path.is_symlink() or not path.is_file():
