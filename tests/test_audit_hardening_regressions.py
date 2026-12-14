@@ -23,6 +23,18 @@ class TerminalScopeBindingTests(unittest.TestCase):
             program_handle="sample",
         )
 
+    def test_revocation_before_terminal_recon_blocks_dns_and_cli(self):
+        asset = self._asset("https://example.com/app")
+        with patch("hunter350.terminal._resolve_public") as resolve, \
+             patch("hunter350.terminal._run") as run:
+            result = run_terminal_recon(
+                "https://example.com/app/", asset,
+                authorization_check=lambda: False,
+            )
+        self.assertEqual(result["status"], "BLOCKED_SCOPE")
+        resolve.assert_not_called()
+        run.assert_not_called()
+
     def test_http_url_scope_never_launches_tls_probe(self):
         asset = self._asset("http://example.com/app")
         with patch("hunter350.terminal._resolve_public", return_value=(["93.184.216.34"], True)), \
@@ -63,6 +75,14 @@ class MidCycleAuthorizationTests(unittest.TestCase):
         )
         self.assertEqual(result["status"], "BLOCKED_SCOPE_REVOKED")
         self.assertEqual(result["requests"], 0)
+
+    def test_scope_recheck_rejects_records_not_bounty_eligible(self):
+        asset = TerminalScopeBindingTests()._asset("https://example.com/app")
+        row = self._scope_row("URL", "https://example.com/app")
+        row["attributes"]["eligible_for_bounty"] = False
+        with patch("hunter350.engine.fetch_structured_scopes", return_value=[row]), \
+             patch("hunter350.engine._automation_prohibited", return_value=False):
+            self.assertFalse(_asset_authorized_now(asset, "allowed"))
 
     def test_engine_scope_recheck_requires_current_exact_scope_record(self):
         asset = TerminalScopeBindingTests()._asset("https://example.com/app")
