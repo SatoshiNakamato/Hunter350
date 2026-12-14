@@ -1,6 +1,7 @@
 """Regression tests for continuous worker lifecycle and startup resilience."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -52,11 +53,12 @@ class WorkerLifecycleTests(unittest.TestCase):
                 sleep_fn=lambda _seconds: None,
                 hunt_fn=hunt,
             )
+            progress = Path(directory) / "worker-cycle.json"
+            progress_phase = json.loads(progress.read_text())["phase"]
 
         self.assertEqual(result, 0)
         self.assertEqual(len(calls), 2)
-        progress = Path(directory) / "worker-cycle.json"
-        self.assertEqual(__import__("json").loads(progress.read_text())["phase"], "IDLE")
+        self.assertEqual(progress_phase, "IDLE")
 
     def test_explicit_scheduler_interval_cannot_create_long_idle_gap(self):
         waits = []
