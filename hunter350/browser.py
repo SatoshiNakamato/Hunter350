@@ -711,7 +711,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             bool((observation.get("surface_manifest") or {}).get("browser_endpoint_inventory_truncated"))
             for observation in observations if isinstance(observation, dict)
         ),
-        "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
+        "blocked_requests": request_counters["blocked"], "allowed_requests": request_counters["allowed"],
         "pages": page_results,
         "proof_adapters": ["isolated_browser_dom_canary"],
         "xss_proof_packages": sum(
