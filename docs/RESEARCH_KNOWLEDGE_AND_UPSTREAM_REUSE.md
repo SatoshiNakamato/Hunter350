@@ -52,6 +52,9 @@ The SQLite database is local to the configured research-state volume:
   vulnerability evidence.
 - False-positive traps and anomalies preserve the explanation, benign
   alternatives, and falsifier so later research can avoid repeating mistakes.
+  Prior tests, lessons, traps, and anomalies require an explicit program
+  context; engagement-specific lessons are never returned by an unscoped
+  global search. Only general reference documents are globally searchable.
 - If the secondary SQLite store is temporarily unavailable, prepared events
   are retained in the existing research-state JSON queue and retried on the
   next validation write. Research is not silently reclassified as clean.
