@@ -431,7 +431,7 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
 def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
     try:
         return bool(_eligible_registration_assets(program_handle, policy, endpoint))
-    except Exception:
+    except Exception:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         return False
 
 
@@ -480,7 +480,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
     try:
         eligible_assets = _eligible_registration_assets(handle, policy, endpoint)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
@@ -513,7 +513,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
                 ),
                 idempotency_key=idempotency_key,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
                     "accounts": outcomes, "error_type": type(exc).__name__}
