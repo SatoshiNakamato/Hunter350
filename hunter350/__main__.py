@@ -14,6 +14,7 @@ from .worker import run_worker
 from .runtime_health import main as run_healthcheck
 from .status_dashboard import print_status
 from .ai_analysis import test_lebrel_connection
+from .asset_workflows import inspect_mobile_archive, inspect_source_tree, AssetWorkflowError
 
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
@@ -46,6 +47,9 @@ def main() -> None:
     mode.add_argument("--evidence-package", metavar="JSON_PATH",
                       help="Validate evidence packages, deduplicate, chain proven issues, and email validated PoCs")
     mode.add_argument("--health", action="store_true", help="Check worker heartbeat and persistent-volume readiness")
+    mode.add_argument("--inspect-mobile", metavar="APK_OR_IPA", help="Offline static inventory of an authorized Android APK or iOS IPA")
+    mode.add_argument("--inspect-source", metavar="SOURCE_DIRECTORY", help="Offline multi-language source security analysis of an authorized source tree")
+    parser.add_argument("--asset-platform", choices=("android", "ios"), help="Platform required with --inspect-mobile")
     mode.add_argument("--status", action="store_true",
                       help="Print a read-only dashboard of persistent research state")
     mode.add_argument("--ops-alert", action="store_true",
@@ -56,6 +60,21 @@ def main() -> None:
     args = parser.parse_args()
     if args.health:
         raise SystemExit(run_healthcheck())
+    elif args.inspect_mobile:
+        if not args.asset_platform:
+            parser.error("--asset-platform android|ios is required with --inspect-mobile")
+        try:
+            print(json.dumps(inspect_mobile_archive(args.inspect_mobile, args.asset_platform), indent=2, sort_keys=True))
+        except (AssetWorkflowError, OSError) as exc:
+            raise SystemExit(f"Mobile inspection blocked: {type(exc).__name__}: {exc}")
+    elif args.inspect_source:
+        try:
+            result = inspect_source_tree(args.inspect_source)
+            print(json.dumps(result, indent=2, sort_keys=True))
+            if not result.get("inventory_complete") or not result.get("sast_coverage_complete"):
+                raise SystemExit(2)
+        except (AssetWorkflowError, OSError) as exc:
+            raise SystemExit(f"Source inspection blocked: {type(exc).__name__}: {exc}")
     elif args.status:
         raise SystemExit(print_status())
     elif args.test_email:
