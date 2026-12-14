@@ -10,7 +10,9 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import time
 import tempfile
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -43,23 +45,66 @@ def tool_status() -> dict:
 
 
 def _run(name: str, args: list[str], *, input_text: str = "",
-         timeout: int = DEFAULT_TIMEOUT) -> str:
+         timeout: int = DEFAULT_TIMEOUT, authorization_check=None) -> str:
     binary = shutil.which(name)
     if not binary:
         raise UpstreamToolError(f"{name} is not installed")
     if not isinstance(args, list) or any(not isinstance(x, str) or "\x00" in x for x in args):
         raise UpstreamToolError("Invalid upstream tool arguments")
-    try:
-        result = subprocess.run(
-            [binary, *args], input=input_text, text=True, capture_output=True,
-            timeout=max(5, min(int(timeout), 900)), check=False,
-            env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
-        )
-    except subprocess.TimeoutExpired:
-        raise UpstreamToolError(f"{name} timed out") from None
-    if result.returncode:
-        raise UpstreamToolError(f"{name} exited with status {result.returncode}")
-    output = result.stdout or ""
+    timeout = max(5, min(int(timeout), 900))
+    command = [binary, *args]
+    if authorization_check is None:
+        try:
+            result = subprocess.run(
+                command, input=input_text, text=True, capture_output=True,
+                timeout=timeout, check=False,
+                env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
+            )
+        except subprocess.TimeoutExpired:
+            raise UpstreamToolError(f"{name} timed out") from None
+        returncode, output = result.returncode, result.stdout or ""
+    else:
+        # Active upstream crawlers/probers must stop when current scope is
+        # revoked. Poll the authorization source while the child is running.
+        if not authorization_check():
+            raise UpstreamToolError("scope authorization revoked before tool launch")
+        try:
+            process = subprocess.Popen(
+                command, stdin=subprocess.PIPE if input_text else subprocess.DEVNULL,
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env={**os.environ, "NO_COLOR": "1", "TERM": "dumb"},
+            )
+        except OSError as exc:
+            raise UpstreamToolError(f"{name} could not start ({type(exc).__name__})") from None
+        deadline = time.monotonic() + timeout
+        first = True
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                process.kill()
+                process.communicate()
+                raise UpstreamToolError(f"{name} timed out")
+            try:
+                result_stdout, _ = process.communicate(
+                    input=input_text if first else None,
+                    timeout=min(5, max(1, remaining)),
+                )
+                returncode, output = process.returncode, result_stdout or ""
+                break
+            except subprocess.TimeoutExpired:
+                first = False
+                if not authorization_check():
+                    process.send_signal(signal.SIGINT)
+                    try:
+                        process.communicate(timeout=5)
+                    except subprocess.TimeoutExpired:
+                        process.kill()
+                        process.communicate()
+                    raise UpstreamToolError("scope authorization revoked during tool execution")
+        if not authorization_check():
+            raise UpstreamToolError("scope authorization revoked as tool completed")
+    if returncode:
+        raise UpstreamToolError(f"{name} exited with status {returncode}")
     if len(output.encode("utf-8", "replace")) > MAX_OUTPUT_BYTES:
         raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
     return output
@@ -141,7 +186,7 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
 
 
 def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
-                        timeout: int = 180) -> dict:
+                        timeout: int = 180, authorization_check=None) -> dict:
     """Probe only explicitly supplied exact-scope URLs; redirects are disabled."""
     targets = sorted({u for u in urls if isinstance(u, str) and url_is_in_scope(u, asset)})
     if not targets:
@@ -152,7 +197,8 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
         raw = _run("httpx", ["-l", str(source), "-json", "-silent", "-no-color",
             "-no-redirect", "-status-code", "-title", "-tech-detect",
             "-rate-limit", str(max(1, min(int(rate), 10))), "-threads", "1",
-            "-timeout", "8", "-retries", "0"], timeout=timeout)
+            "-timeout", "8", "-retries", "0"], timeout=timeout,
+            authorization_check=authorization_check)
     results = []
     for row in _json_lines(raw):
         url = _tool_endpoint(row)
@@ -170,7 +216,7 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
 
 
 def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
-                       timeout: int = 180) -> dict:
+                       timeout: int = 180, authorization_check=None) -> dict:
     """Collect TLS metadata only for exact in-scope HTTPS endpoints."""
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
@@ -188,7 +234,8 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
         source.write_text("\n".join(sorted(hosts)) + "\n", encoding="utf-8")
         raw = _run("tlsx", ["-l", str(source), "-j", "-silent", "-nc",
                             "-san", "-cn", "-tv", "-cipher", "-c", "1",
-                            "-timeout", "8", "-retry", "0", "-delay", "1s"], timeout=timeout)
+                            "-timeout", "8", "-retry", "0", "-delay", "1s"], timeout=timeout,
+            authorization_check=authorization_check)
     results = []
     for row in _json_lines(raw):
         host = str(row.get("host") or row.get("input") or "").lower().rstrip(".")
@@ -227,7 +274,7 @@ def _katana_scope_regex(asset: ScopedAsset) -> str:
 
 def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
                      rate: int = 1, delay_seconds: float = 2.0,
-                     timeout: int = 180) -> dict:
+                     timeout: int = 180, authorization_check=None) -> dict:
     """Scope-filtered, non-submitting crawl; only URL inventory is retained."""
     if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
@@ -239,7 +286,8 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
     raw = _run("katana", ["-u", start_url, "-d", "2", "-jc", "-jsonl",
         "-silent", "-fs", "fqdn", "-cs", scope_regex,
          "-c", "1", "-p", "1", "-rl", str(max(1, min(int(rate), 10))),
-        "-delay", str(max(1, int(delay_seconds))), "-timeout", "8", "-retry", "0"], timeout=timeout)
+        "-delay", str(max(1, int(delay_seconds))), "-timeout", "8", "-retry", "0"], timeout=timeout,
+        authorization_check=authorization_check)
     endpoints = set()
     for row in _json_lines(raw):
         url = _tool_endpoint(row)
@@ -251,7 +299,7 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
 
 
 def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
-                        *, delay_seconds: float = 2.0) -> dict:
+                        *, delay_seconds: float = 2.0, authorization_check=None) -> dict:
     """Run installed upstream tools and return only scope-verified inventory metadata."""
     if not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_SUBMISSION_ELIGIBLE", "tools": {}}
@@ -271,17 +319,24 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
                "katana": {"status": "NOT_RUN", "endpoints": []}}
     if shutil.which("httpx"):
         try:
-            results["httpx"] = run_httpx_inventory(asset, urls, rate=rate)
+            results["httpx"] = run_httpx_inventory(
+                asset, urls, rate=rate, authorization_check=authorization_check
+            )
         except UpstreamToolError as exc:
             results["httpx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
     if shutil.which("tlsx"):
         try:
-            results["tlsx"] = run_tlsx_inventory(asset, urls)
+            results["tlsx"] = run_tlsx_inventory(
+                asset, urls, authorization_check=authorization_check
+            )
         except UpstreamToolError as exc:
             results["tlsx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
     if shutil.which("katana") and base:
         try:
-            results["katana"] = run_katana_crawl(asset, base, rate=rate, delay_seconds=delay_seconds)
+            results["katana"] = run_katana_crawl(
+                asset, base, rate=rate, delay_seconds=delay_seconds,
+                authorization_check=authorization_check
+            )
         except UpstreamToolError as exc:
             results["katana"] = {"status": "ERROR", "error": str(exc)[:160], "endpoints": []}
     return {"status": "COMPLETED", "tools": results,
