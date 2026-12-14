@@ -456,7 +456,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                             "class_hints": [], "declared_methods": ["GET"],
                             "scope_reference": asset.scope_reference,
                         })
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
                 result["upstream_inventory"] = {
                     "status": "ERROR", "error_type": type(exc).__name__,
                     "signal_only": True,
@@ -469,7 +469,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             from .terminal import run_terminal_recon
             try:
                 result["terminal_recon"] = run_terminal_recon(url, asset)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
                 result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
                                             "commands": []}
         result.update({"program": handle, "program_url": program.get("url"),
@@ -590,7 +590,7 @@ def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
     try:
         correlation = record_observations(result)
         digest += "\n\n" + format_correlation_summary(correlation)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         digest += ("\n\nCROSS-RUN CORRELATION UNAVAILABLE: "
                    f"{type(exc).__name__}. Existing state was not intentionally reset.")
     send_scan_digest(digest)
