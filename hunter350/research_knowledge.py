@@ -1,0 +1,402 @@
+"""Persistent, searchable research knowledge and append-only test history.
+
+This module is an original Hunter350 implementation of a local research
+knowledge store. It records test metadata, false-positive traps, anomalies,
+and provenance-labelled reference notes. It never sends network requests,
+executes imported content, or treats a reference as authorization or proof.
+"""
+from __future__ import annotations
+
+import hashlib
+import os
+import re
+import sqlite3
+import uuid
+from pathlib import Path
+from urllib.parse import urlsplit
+
+TRUST_TIERS = {"observed", "reported", "hypothesis", "unverified"}
+OUTCOMES = {"evidence_captured", "signal", "no_signal", "blocked", "not_tested", "hypothesis"}
+CHANNELS = {"live", "fixture", "reference"}
+_MAX_TEXT = 12000
+
+
+class KnowledgeStoreError(RuntimeError):
+    """Raised when the local knowledge store cannot safely be read or written."""
+
+
+def _now() -> str:
+    from datetime import datetime, timezone
+    return datetime.now(timezone.utc).isoformat()
+
+
+def _clean(value: object, limit: int = _MAX_TEXT) -> str:
+    """Remove common secrets and volatile URL data before persistence."""
+    text = str(value or "")
+    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
+    text = re.sub(
+        r"(?i)(authorization|cookie|set-cookie|password|token|secret|api[_-]?key)"
+        r"(\s*[:=]\s*)[^\s,;]+",
+        r"\1\2[REDACTED]", text,
+    )
+    text = re.sub(r"(?i)https?://[^\s\"'<>]+", "[URL REDACTED]", text)
+    text = re.sub(r"\b[A-Za-z0-9_-]{40,}\b", "[OPAQUE VALUE REDACTED]", text)
+    return text[:limit]
+
+
+def _endpoint_fingerprint(value: object) -> str:
+    """Hash endpoint identity; never retain host, path, query, or fragment."""
+    try:
+        parsed = urlsplit(str(value or ""))
+        identity = "|".join((
+            parsed.scheme.lower(), (parsed.hostname or "").lower(),
+            str(parsed.port or ""), parsed.path or "/",
+        ))
+    except (TypeError, ValueError):
+        identity = ""
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest() if identity else ""
+
+
+def default_database_path() -> Path:
+    configured = os.getenv("HUNTER350_KNOWLEDGE_DB", "").strip()
+    if configured:
+        return Path(configured)
+    state_path = Path(os.getenv("HUNTER350_RESEARCH_STATE", ".hunter350-state/research.json"))
+    return state_path.parent / "research-knowledge.sqlite3"
+
+
+def prepare_validation_events(program: str, results: list[dict] | None) -> list[dict]:
+    """Convert validator rows to privacy-minimal, retryable append-only events."""
+    events = []
+    for row in results or []:
+        if not isinstance(row, dict):
+            continue
+        status = str(row.get("status") or "UNKNOWN").upper()[:100]
+        proof = str(row.get("proof_status") or "NOT_PROVEN").upper()[:80]
+        adapter = str(row.get("proof_adapter") or row.get("adapter") or row.get("check") or "unknown")
+        is_fixture = "fixture" in adapter.lower() or status.startswith("FIXTURE_")
+        signal = bool(row.get("signals")) or any(row.get(key) is True for key in (
+            "marker_reflected", "database_error_signal", "arithmetic_result_observed",
+            "external_location", "typename_returned", "callback_observed",
+        ))
+        if status.startswith("SKIPPED"):
+            outcome = "not_tested"
+        elif status.startswith("BLOCKED") or "ERROR" in status or status.endswith("_FAILED"):
+            outcome = "blocked"
+        elif proof == "EVIDENCE_CAPTURED":
+            outcome = "evidence_captured"
+        elif signal:
+            outcome = "signal"
+        elif status.startswith(("PENDING", "HYPOTHESIS", "LEAD")):
+            outcome = "hypothesis"
+        else:
+            # A quiet response is not automatically a refutation.
+            outcome = "no_signal"
+        events.append({
+            "event_id": uuid.uuid4().hex,
+            "program": _clean(program, 160),
+            "vulnerability_class": _clean(row.get("class") or row.get("check") or "unknown", 100).lower(),
+            "technique": _clean(adapter, 160),
+            "outcome": outcome,
+            "status": status,
+            "proof_status": proof,
+            "evidence_tier": "observed" if signal or proof == "EVIDENCE_CAPTURED" else "hypothesis",
+            "channel": "fixture" if is_fixture else "live",
+            "endpoint_fingerprint": _endpoint_fingerprint(row.get("endpoint") or row.get("target_url") or row.get("url")),
+            "occurred_at": _now(),
+        })
+    return events
+
+
+class KnowledgeStore:
+    """SQLite/FTS5 local store for reusable knowledge and append-only test events."""
+
+    def __init__(self, path: str | os.PathLike[str] | None = None):
+        self.path = Path(path) if path is not None else default_database_path()
+
+    def _connect(self):
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            connection = sqlite3.connect(str(self.path), timeout=30)
+            connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA busy_timeout=30000")
+            connection.execute("PRAGMA foreign_keys=ON")
+            try:
+                os.chmod(self.path, 0o600)
+            except OSError:
+                pass
+            return connection
+        except (OSError, sqlite3.Error) as exc:
+            raise KnowledgeStoreError("Research knowledge database is unavailable.") from exc
+
+    def initialize(self) -> None:
+        connection = self._connect()
+        try:
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS knowledge_documents (
+                    id INTEGER PRIMARY KEY,
+                    kind TEXT NOT NULL CHECK(kind IN ('reference','lesson')),
+                    title TEXT NOT NULL,
+                    body TEXT NOT NULL,
+                    vulnerability_class TEXT NOT NULL DEFAULT '',
+                    source_url TEXT NOT NULL DEFAULT '',
+                    source_revision TEXT NOT NULL DEFAULT '',
+                    content_sha256 TEXT NOT NULL,
+                    trust_tier TEXT NOT NULL CHECK(trust_tier IN ('observed','reported','hypothesis','unverified')),
+                    created_at TEXT NOT NULL,
+                    UNIQUE(kind, source_url, source_revision, content_sha256)
+                );
+                CREATE TABLE IF NOT EXISTS test_ledger (
+                    event_id TEXT PRIMARY KEY,
+                    program TEXT NOT NULL,
+                    vulnerability_class TEXT NOT NULL,
+                    technique TEXT NOT NULL,
+                    outcome TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    proof_status TEXT NOT NULL,
+                    evidence_tier TEXT NOT NULL,
+                    channel TEXT NOT NULL CHECK(channel IN ('live','fixture','reference')),
+                    endpoint_fingerprint TEXT NOT NULL DEFAULT '',
+                    occurred_at TEXT NOT NULL
+                );
+                CREATE INDEX IF NOT EXISTS idx_test_program_class
+                    ON test_ledger(program, vulnerability_class, occurred_at);
+                CREATE TABLE IF NOT EXISTS false_positives (
+                    id INTEGER PRIMARY KEY,
+                    program TEXT NOT NULL DEFAULT '',
+                    vulnerability_class TEXT NOT NULL,
+                    pattern TEXT NOT NULL,
+                    explanation TEXT NOT NULL,
+                    provenance TEXT NOT NULL DEFAULT '',
+                    created_at TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS anomalies (
+                    id INTEGER PRIMARY KEY,
+                    program TEXT NOT NULL DEFAULT '',
+                    vulnerability_class TEXT NOT NULL DEFAULT '',
+                    summary TEXT NOT NULL,
+                    benign_alternatives TEXT NOT NULL DEFAULT '',
+                    falsifier TEXT NOT NULL DEFAULT '',
+                    disposition TEXT NOT NULL DEFAULT 'OPEN',
+                    created_at TEXT NOT NULL
+                );
+            """)
+            try:
+                connection.execute("""
+                    CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts
+                    USING fts5(title, body, vulnerability_class, content='knowledge_documents', content_rowid='id')
+                """)
+                connection.executescript("""
+                    CREATE TRIGGER IF NOT EXISTS knowledge_ai AFTER INSERT ON knowledge_documents BEGIN
+                      INSERT INTO knowledge_fts(rowid,title,body,vulnerability_class)
+                      VALUES(new.id,new.title,new.body,new.vulnerability_class);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS knowledge_ad AFTER DELETE ON knowledge_documents BEGIN
+                      INSERT INTO knowledge_fts(knowledge_fts,rowid,title,body,vulnerability_class)
+                      VALUES('delete',old.id,old.title,old.body,old.vulnerability_class);
+                    END;
+                    CREATE TRIGGER IF NOT EXISTS knowledge_au AFTER UPDATE ON knowledge_documents BEGIN
+                      INSERT INTO knowledge_fts(knowledge_fts,rowid,title,body,vulnerability_class)
+                      VALUES('delete',old.id,old.title,old.body,old.vulnerability_class);
+                      INSERT INTO knowledge_fts(rowid,title,body,vulnerability_class)
+                      VALUES(new.id,new.title,new.body,new.vulnerability_class);
+                    END;
+                """)
+            except sqlite3.OperationalError:
+                # LIKE search remains available on SQLite builds without FTS5.
+                pass
+            connection.commit()
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Research knowledge schema could not be initialized.") from exc
+        finally:
+            connection.close()
+
+    def record_events(self, events: list[dict]) -> int:
+        if not events:
+            return 0
+        self.initialize()
+        connection = self._connect()
+        inserted = 0
+        try:
+            with connection:
+                for event in events:
+                    if not isinstance(event, dict) or not event.get("event_id"):
+                        continue
+                    cursor = connection.execute("""
+                        INSERT OR IGNORE INTO test_ledger
+                        (event_id,program,vulnerability_class,technique,outcome,status,
+                         proof_status,evidence_tier,channel,endpoint_fingerprint,occurred_at)
+                        VALUES(?,?,?,?,?,?,?,?,?,?,?)
+                    """, (
+                        str(event["event_id"]), _clean(event.get("program"), 160),
+                        _clean(event.get("vulnerability_class"), 100).lower(),
+                        _clean(event.get("technique"), 160),
+                        event.get("outcome") if event.get("outcome") in OUTCOMES else "hypothesis",
+                        _clean(event.get("status"), 100), _clean(event.get("proof_status"), 80),
+                        event.get("evidence_tier") if event.get("evidence_tier") in TRUST_TIERS else "unverified",
+                        event.get("channel") if event.get("channel") in CHANNELS else "live",
+                        str(event.get("endpoint_fingerprint") or "")[:64],
+                        _clean(event.get("occurred_at") or _now(), 50),
+                    ))
+                    inserted += cursor.rowcount
+            return inserted
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Research test history could not be persisted.") from exc
+        finally:
+            connection.close()
+
+    def add_document(self, title: str, body: str, *, kind: str = "reference",
+                     vulnerability_class: str = "", source_url: str = "",
+                     source_revision: str = "", trust_tier: str = "unverified") -> dict:
+        if kind not in {"reference", "lesson"} or trust_tier not in TRUST_TIERS:
+            raise ValueError("Invalid knowledge document kind or trust tier.")
+        clean_title, clean_body = _clean(title, 300), _clean(body)
+        if not clean_title or not clean_body:
+            raise ValueError("Knowledge title and body are required.")
+        source_url = _clean(source_url, 500)
+        source_revision = _clean(source_revision, 120)
+        digest = hashlib.sha256((clean_title + "\n" + clean_body).encode()).hexdigest()
+        self.initialize()
+        connection = self._connect()
+        try:
+            with connection:
+                cursor = connection.execute("""
+                    INSERT OR IGNORE INTO knowledge_documents
+                    (kind,title,body,vulnerability_class,source_url,source_revision,
+                     content_sha256,trust_tier,created_at)
+                    VALUES(?,?,?,?,?,?,?,?,?)
+                """, (kind, clean_title, clean_body,
+                      _clean(vulnerability_class, 100).lower(), source_url,
+                      source_revision, digest, trust_tier, _now()))
+                row = connection.execute("""
+                    SELECT id,trust_tier,content_sha256 FROM knowledge_documents
+                    WHERE kind=? AND source_url=? AND source_revision=? AND content_sha256=?
+                """, (kind, source_url, source_revision, digest)).fetchone()
+            return {"id": row["id"], "inserted": cursor.rowcount == 1,
+                    "trust_tier": row["trust_tier"], "sha256": row["content_sha256"]}
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Knowledge document could not be stored.") from exc
+        finally:
+            connection.close()
+
+    def search(self, query: str, *, vulnerability_class: str = "",
+               limit: int = 8) -> list[dict]:
+        query = _clean(query, 300).strip()
+        if not query:
+            return []
+        self.initialize()
+        connection = self._connect()
+        limit = max(1, min(int(limit), 50))
+        try:
+            rows = []
+            try:
+                rows = connection.execute("""
+                    SELECT d.id,d.kind,d.title,d.body,d.vulnerability_class,
+                           d.source_url,d.source_revision,d.trust_tier,d.created_at
+                    FROM knowledge_fts f JOIN knowledge_documents d ON d.id=f.rowid
+                    WHERE knowledge_fts MATCH ? AND (?='' OR d.vulnerability_class=?)
+                    ORDER BY rank LIMIT ?
+                """, (query, vulnerability_class.lower(), vulnerability_class.lower(), limit)).fetchall()
+            except sqlite3.OperationalError:
+                pattern = "%" + query.replace("%", "\\%").replace("_", "\\_") + "%"
+                rows = connection.execute("""
+                    SELECT id,kind,title,body,vulnerability_class,source_url,
+                           source_revision,trust_tier,created_at
+                    FROM knowledge_documents
+                    WHERE (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')
+                      AND (?='' OR vulnerability_class=?)
+                    ORDER BY id DESC LIMIT ?
+                """, (pattern, pattern, vulnerability_class.lower(),
+                      vulnerability_class.lower(), limit)).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            connection.close()
+
+    def prior_tests(self, program: str, *, vulnerability_class: str = "",
+                    limit: int = 100) -> list[dict]:
+        """Read test history only for an explicitly selected program."""
+        if not str(program or "").strip():
+            return []
+        connection = self._connect()
+        try:
+            rows = connection.execute("""
+                SELECT vulnerability_class,technique,outcome,status,proof_status,
+                       evidence_tier,channel,endpoint_fingerprint,occurred_at
+                FROM test_ledger WHERE program=? AND (?='' OR vulnerability_class=?)
+                ORDER BY occurred_at DESC LIMIT ?
+            """, (_clean(program, 160), vulnerability_class.lower(),
+                  vulnerability_class.lower(), max(1, min(int(limit), 500)))).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            connection.close()
+
+    def record_false_positive(self, vulnerability_class: str, pattern: str,
+                              explanation: str, *, program: str = "",
+                              provenance: str = "") -> int:
+        if not vulnerability_class or not pattern or not explanation:
+            raise ValueError("Class, pattern, and explanation are required.")
+        self.initialize()
+        connection = self._connect()
+        try:
+            with connection:
+                cursor = connection.execute("""
+                    INSERT INTO false_positives
+                    (program,vulnerability_class,pattern,explanation,provenance,created_at)
+                    VALUES(?,?,?,?,?,?)
+                """, (_clean(program, 160), _clean(vulnerability_class, 100).lower(),
+                      _clean(pattern, 1000), _clean(explanation, 3000),
+                      _clean(provenance, 500), _now()))
+            return int(cursor.lastrowid)
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("False-positive record could not be stored.") from exc
+        finally:
+            connection.close()
+
+    def false_positives(self, *, program: str = "", vulnerability_class: str = "",
+                        limit: int = 100) -> list[dict]:
+        connection = self._connect()
+        try:
+            rows = connection.execute("""
+                SELECT program,vulnerability_class,pattern,explanation,provenance,created_at
+                FROM false_positives
+                WHERE (?='' OR program=?) AND (?='' OR vulnerability_class=?)
+                ORDER BY id DESC LIMIT ?
+            """, (_clean(program, 160), _clean(program, 160),
+                  vulnerability_class.lower(), vulnerability_class.lower(),
+                  max(1, min(int(limit), 500)))).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            connection.close()
+
+    def record_anomaly(self, summary: str, *, program: str = "",
+                       vulnerability_class: str = "", benign_alternatives: str = "",
+                       falsifier: str = "", disposition: str = "OPEN") -> int:
+        if not str(summary or "").strip():
+            raise ValueError("Anomaly summary is required.")
+        self.initialize()
+        connection = self._connect()
+        try:
+            with connection:
+                cursor = connection.execute("""
+                    INSERT INTO anomalies
+                    (program,vulnerability_class,summary,benign_alternatives,falsifier,disposition,created_at)
+                    VALUES(?,?,?,?,?,?,?)
+                """, (_clean(program, 160), _clean(vulnerability_class, 100).lower(),
+                      _clean(summary, 2000), _clean(benign_alternatives, 2000),
+                      _clean(falsifier, 1000), _clean(disposition, 40).upper(), _now()))
+            return int(cursor.lastrowid)
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Anomaly could not be stored.") from exc
+        finally:
+            connection.close()
+
+    def stats(self) -> dict:
+        self.initialize()
+        connection = self._connect()
+        try:
+            counts = {}
+            for table in ("knowledge_documents", "test_ledger", "false_positives", "anomalies"):
+                counts[table] = int(connection.execute("SELECT COUNT(*) FROM " + table).fetchone()[0])
+            return {"status": "READY", "path": str(self.path), "counts": counts}
+        finally:
+            connection.close()
