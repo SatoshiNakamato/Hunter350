@@ -596,7 +596,7 @@ class ResearchMemory:
         supplied_deadline = str(raw.get("retry_after_until") or "").strip()
         if supplied_deadline:
             try:
-                parsed_deadline = datetime.fromisoformat(supplied_deadline.replace("Z", "+00:00"))
+                parsed_deadline = datetime.fromisoformat(supplied_deadline)
                 if parsed_deadline.tzinfo is None:
                     parsed_deadline = parsed_deadline.replace(tzinfo=UTC)
                 remaining = (parsed_deadline - now).total_seconds()
@@ -1192,7 +1192,7 @@ class ResearchMemory:
                     or not scope_ref or not kind):
                 continue
             safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
-            material = "\\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
+            material = f"{handle.lower()}\\n{scope_ref}\\n{safe_endpoint}\\n{kind}"
             fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
             previous = ledger.get(fingerprint, {})
             severity = str(item.get("severity") or "unrated").lower()
