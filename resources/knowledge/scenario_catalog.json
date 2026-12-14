@@ -1,0 +1,452 @@
+{
+  "schema_version": 1,
+  "catalog_id": "hunter350-web-security-scenarios-v1",
+  "trust_tier": "hypothesis",
+  "notice": "Original Hunter350 scenario prompts. They are planning references, not executable payloads, authorization, vulnerability proof, or a claim of coverage.",
+  "classes": {
+    "authorization": {
+      "scenarios": [
+        "Compare the same synthetic object under two researcher-owned roles and an anonymous context.",
+        "Check object ownership and tenant boundaries across read, list, export, and metadata views."
+      ],
+      "control": "Use a known public object and a researcher-created object with distinct owners; keep writes disabled unless an approved fixture provides resettable synthetic state.",
+      "falsifier": "All contexts enforce the same owner/tenant predicate and no protected synthetic field crosses the boundary.",
+      "evidence": [
+        "Identity and role mapping",
+        "Exact object ownership",
+        "Response or owner-side state comparison",
+        "Current scope and policy binding"
+      ]
+    },
+    "authentication": {
+      "scenarios": [
+        "Compare session creation and invalidation across login, logout, password change, and MFA state changes.",
+        "Compare alternate authentication channels for equivalent identity and assurance enforcement."
+      ],
+      "control": "Use only researcher-owned accounts and sessions; retain a known unauthenticated baseline.",
+      "falsifier": "All paths enforce the expected authentication state and stale sessions are invalidated.",
+      "evidence": [
+        "Owned account attribution",
+        "Before/after session state",
+        "Independent unauthenticated control"
+      ]
+    },
+    "api_exposure": {
+      "scenarios": [
+        "Compare documented and discovered API routes for authorization and data minimization.",
+        "Check whether alternate API representations expose fields absent from the primary view."
+      ],
+      "control": "Use researcher-owned synthetic records and read-only routes.",
+      "falsifier": "No unauthorized object or sensitive synthetic field is returned.",
+      "evidence": [
+        "Exact route and scope reference",
+        "Owned data marker",
+        "Role-bound response comparison"
+      ]
+    },
+    "ssrf": {
+      "scenarios": [
+        "Verify whether a URL-consuming feature makes a server-side request to a unique researcher-owned callback.",
+        "Check redirect handling only through an owned callback and token-bound observation."
+      ],
+      "control": "Use one unique token at a researcher-controlled callback endpoint; never use private, loopback, metadata, or third-party destinations.",
+      "falsifier": "No callback attributable to the test token is observed, or the request is shown to originate from the client.",
+      "evidence": [
+        "Unique callback token",
+        "Callback-side timestamp and request metadata",
+        "Exact feature input and scope binding"
+      ]
+    },
+    "open_redirect": {
+      "scenarios": [
+        "Compare absolute, scheme-relative, encoded, and allowlisted redirect destinations.",
+        "Check whether redirect decisions are bound to an exact approved destination."
+      ],
+      "control": "Use a reserved .invalid destination and inspect Location without following it.",
+      "falsifier": "Untrusted destinations are rejected or normalized to an approved origin.",
+      "evidence": [
+        "Exact request shape",
+        "Location response",
+        "No-follow confirmation"
+      ]
+    },
+    "cors": {
+      "scenarios": [
+        "Compare preflight and response headers for trusted, untrusted, and absent Origin values.",
+        "Check credentialed cross-origin access only with researcher-owned synthetic data in a controlled browser."
+      ],
+      "control": "Use a reserved .invalid origin and a non-sensitive owned resource.",
+      "falsifier": "Untrusted origins cannot read credentialed protected data.",
+      "evidence": [
+        "Origin and preflight response",
+        "Credential mode",
+        "Browser-enforced read result using synthetic data"
+      ]
+    },
+    "graphql": {
+      "scenarios": [
+        "Compare authorization for the same owned object through equivalent REST and GraphQL reads.",
+        "Check whether field-level authorization differs from object-level authorization."
+      ],
+      "control": "Use read-only queries and researcher-owned synthetic objects.",
+      "falsifier": "All returned fields and objects follow the same role and tenant policy.",
+      "evidence": [
+        "Query shape",
+        "Owned identity and object",
+        "Field-level response comparison"
+      ]
+    },
+    "injection": {
+      "scenarios": [
+        "Classify input handling using inert syntax and controlled error behavior.",
+        "Compare a baseline input with a single-variable harmless canary in an approved fixture."
+      ],
+      "control": "Use synthetic fixture records; do not extract data, mutate production state, or execute commands.",
+      "falsifier": "Input remains data and no interpreter behavior or unauthorized state change is demonstrated.",
+      "evidence": [
+        "Exact input and baseline",
+        "Controlled fixture output",
+        "Independent negative control"
+      ]
+    },
+    "sql_injection": {
+      "scenarios": [
+        "Compare parameterized baseline behavior with a harmless syntax canary in an isolated database fixture.",
+        "Check whether error differences are application validation rather than database interpretation."
+      ],
+      "control": "Use synthetic fixture data and read-only queries only.",
+      "falsifier": "No database evaluation difference is observed and errors originate from ordinary validation.",
+      "evidence": [
+        "Fixture database logs or owner-side trace",
+        "Baseline comparison",
+        "No data extraction"
+      ]
+    },
+    "nosql_injection": {
+      "scenarios": [
+        "Compare scalar and structured input handling in an isolated document-store fixture.",
+        "Check whether client-controlled operators alter the intended predicate."
+      ],
+      "control": "Use synthetic fixture documents and read-only operations.",
+      "falsifier": "Input types are normalized and cannot change query structure.",
+      "evidence": [
+        "Fixture query trace",
+        "Expected versus actual result set",
+        "Negative control"
+      ]
+    },
+    "command_injection": {
+      "scenarios": [
+        "Inspect whether input reaches a command interpreter in an isolated fixture using a fixed inert marker.",
+        "Review argument separation and process invocation paths in source or fixture telemetry."
+      ],
+      "control": "Never execute arbitrary commands on a live target; use an isolated fixture with a fixed harmless marker.",
+      "falsifier": "Input is passed as data or as a safely separated argument and no interpreter expansion occurs.",
+      "evidence": [
+        "Fixture process trace",
+        "Exact marker",
+        "Code or runtime proof of argument handling"
+      ]
+    },
+    "template_injection": {
+      "scenarios": [
+        "Compare literal rendering with one inert arithmetic expression in a controlled fixture.",
+        "Identify template context and whether user input is compiled or rendered as data."
+      ],
+      "control": "Use one non-sensitive arithmetic canary; no file, environment, object, or command access.",
+      "falsifier": "The expression remains literal text or is safely escaped.",
+      "evidence": [
+        "Template engine context",
+        "Rendered output",
+        "Literal baseline"
+      ]
+    },
+    "xss": {
+      "scenarios": [
+        "Distinguish reflected text from browser execution in a researcher-owned controlled browser context.",
+        "Compare HTML, attribute, URL, and script contexts for context-appropriate encoding."
+      ],
+      "control": "Use an inert canary in an isolated browser; do not access cookies, storage, or user data.",
+      "falsifier": "No script execution occurs and output is contextually encoded.",
+      "evidence": [
+        "Browser execution signal",
+        "Exact input/output context",
+        "Negative control"
+      ]
+    },
+    "dom_xss": {
+      "scenarios": [
+        "Trace attacker-influenced source values to DOM sinks in a controlled page.",
+        "Compare safe text sinks with HTML or script-capable sinks."
+      ],
+      "control": "Use a researcher-owned fixture and inert DOM marker only.",
+      "falsifier": "Untrusted values cannot reach an executable sink or are safely encoded.",
+      "evidence": [
+        "Source-to-sink trace",
+        "Browser-side inert marker result",
+        "Control using text-only sink"
+      ]
+    },
+    "xxe": {
+      "scenarios": [
+        "Check XML parser configuration with a synthetic document and a researcher-controlled callback in an isolated fixture.",
+        "Compare external entity resolution enabled/disabled behavior."
+      ],
+      "control": "Never read local files or probe internal networks; use an owned callback and synthetic XML fixture.",
+      "falsifier": "External entities are disabled and no callback is attributable to the test.",
+      "evidence": [
+        "Parser configuration or trace",
+        "Unique callback observation",
+        "Fixture-only result"
+      ]
+    },
+    "path_traversal": {
+      "scenarios": [
+        "Compare canonicalized path handling for literal and encoded separators in a synthetic file fixture.",
+        "Check whether the resolved path remains under the intended test directory."
+      ],
+      "control": "Use only researcher-created synthetic files with a harmless boundary marker.",
+      "falsifier": "Canonical resolution remains inside the allowed directory for every representation.",
+      "evidence": [
+        "Input representation",
+        "Resolved fixture path",
+        "Boundary marker result"
+      ]
+    },
+    "file_handling": {
+      "scenarios": [
+        "Check upload/download ownership, type validation, and lifecycle using a researcher-created harmless file.",
+        "Compare metadata and access checks across owner and non-owner test accounts."
+      ],
+      "control": "Use small synthetic files and owned accounts; avoid malware, archive bombs, and real-user files.",
+      "falsifier": "File operations enforce ownership and safe type/path handling.",
+      "evidence": [
+        "File hash and owner mapping",
+        "Lifecycle state",
+        "Authorization comparison"
+      ]
+    },
+    "business_logic": {
+      "scenarios": [
+        "Compare allowed state transitions with invalid order, replay, and duplicate submission in a resettable fixture.",
+        "Check whether server-side invariants are enforced independently of UI state."
+      ],
+      "control": "Use synthetic value and researcher-owned fixture accounts; never move real funds or trigger irreversible actions.",
+      "falsifier": "The server rejects invalid transitions and duplicate/replayed operations without state corruption.",
+      "evidence": [
+        "Before/after fixture state",
+        "Expected transition model",
+        "Idempotency or replay control"
+      ]
+    },
+    "race_condition": {
+      "scenarios": [
+        "Compare serial and concurrent execution against a resettable synthetic fixture invariant.",
+        "Check whether two requests can consume the same one-time resource."
+      ],
+      "control": "Use controlled fixtures with bounded concurrency and resettable synthetic state only.",
+      "falsifier": "The invariant holds under concurrency and no duplicate side effect is observed.",
+      "evidence": [
+        "Serialized baseline",
+        "Concurrent run trace",
+        "Final fixture state"
+      ]
+    },
+    "cache_poisoning": {
+      "scenarios": [
+        "Compare cache key dimensions for benign header and query variations in an isolated cache fixture.",
+        "Check whether a response variant is served to a different synthetic user context."
+      ],
+      "control": "Use isolated cache namespace and unique synthetic keys; never poison a shared production cache.",
+      "falsifier": "Cache keys vary on all security-relevant inputs and private responses are not shared.",
+      "evidence": [
+        "Cache key or hit/miss telemetry",
+        "Two controlled contexts",
+        "Response variant comparison"
+      ]
+    },
+    "cache_deception": {
+      "scenarios": [
+        "Compare route normalization and cache behavior for synthetic private resources and static-looking suffixes.",
+        "Check whether authorization is enforced before cache lookup and storage."
+      ],
+      "control": "Use a private synthetic resource in an isolated cache fixture.",
+      "falsifier": "Private content is not cached or replayed across contexts.",
+      "evidence": [
+        "Cache telemetry",
+        "Synthetic private marker",
+        "Cross-context negative control"
+      ]
+    },
+    "request_smuggling": {
+      "scenarios": [
+        "Compare HTTP parser agreement using an isolated protocol fixture and known framing test cases.",
+        "Check whether front-end and back-end disagree on message boundaries."
+      ],
+      "control": "Never send ambiguous framing to live services; use an isolated protocol fixture only.",
+      "falsifier": "Both parsers agree on message boundaries and the connection is safely rejected or normalized.",
+      "evidence": [
+        "Paired parser traces",
+        "Exact fixture protocol input",
+        "Connection handling"
+      ]
+    },
+    "jwt": {
+      "scenarios": [
+        "Check issuer, audience, expiry, algorithm, key selection, and claim binding in an owned verifier fixture.",
+        "Compare altered synthetic claims with the expected authorization decision."
+      ],
+      "control": "Use researcher-owned tokens and an isolated verifier; never forge tokens against live accounts.",
+      "falsifier": "Invalid signatures, claims, or token context are rejected.",
+      "evidence": [
+        "Verifier configuration",
+        "Synthetic token claims",
+        "Accept/reject decision trace"
+      ]
+    },
+    "oauth": {
+      "scenarios": [
+        "Check exact redirect URI, state, nonce, code reuse, and client binding in an owned OAuth fixture.",
+        "Compare account linking with and without verified identity binding."
+      ],
+      "control": "Use researcher-owned OAuth clients and accounts in an approved fixture.",
+      "falsifier": "Redirect and identity binding are enforced and codes are single-use and client-bound.",
+      "evidence": [
+        "Client and redirect configuration",
+        "Owned account mapping",
+        "Authorization server event trace"
+      ]
+    },
+    "http_host_header": {
+      "scenarios": [
+        "Check whether Host and forwarded-host inputs influence generated links or security-sensitive redirects in a fixture.",
+        "Compare trusted proxy configuration with direct client-supplied host values."
+      ],
+      "control": "Use an isolated URL-generation fixture and synthetic recipients only.",
+      "falsifier": "Untrusted host values cannot alter trusted absolute URLs.",
+      "evidence": [
+        "Trusted proxy configuration",
+        "Generated URL comparison",
+        "Synthetic-only delivery trace"
+      ]
+    },
+    "websocket": {
+      "scenarios": [
+        "Check handshake authentication and per-message authorization across two researcher-owned sessions.",
+        "Compare origin enforcement and connection invalidation after logout."
+      ],
+      "control": "Use an isolated fixture and owned accounts; send only synthetic messages.",
+      "falsifier": "Each connection and message is authorized for the current identity and tenant.",
+      "evidence": [
+        "Handshake identity",
+        "Message authorization result",
+        "Logout/reconnect comparison"
+      ]
+    },
+    "idor": {
+      "scenarios": [
+        "Compare object access in both directions between two researcher-owned accounts and anonymous context.",
+        "Check alternate object references in path, body, query, and export endpoints."
+      ],
+      "control": "Use synthetic objects with known owners and distinct markers.",
+      "falsifier": "Every route enforces object ownership regardless of identifier representation.",
+      "evidence": [
+        "Two owned identities",
+        "Object ownership mapping",
+        "Both-direction response comparison"
+      ]
+    },
+    "privilege_escalation": {
+      "scenarios": [
+        "Compare permitted actions across researcher-owned low- and high-privilege roles.",
+        "Check whether role changes are enforced server-side across API and background-job paths."
+      ],
+      "control": "Use two researcher-owned roles and synthetic resources only.",
+      "falsifier": "Low-privilege identity cannot perform high-privilege operations or read protected synthetic state.",
+      "evidence": [
+        "Role mapping",
+        "Action authorization decision",
+        "Owner-side state"
+      ]
+    },
+    "information_disclosure": {
+      "scenarios": [
+        "Check whether error, metadata, debug, and export paths expose synthetic secrets across trust boundaries.",
+        "Compare anonymous and authenticated responses for unnecessary internal detail."
+      ],
+      "control": "Use synthetic canary values; do not collect real secrets or personal data.",
+      "falsifier": "No protected synthetic value crosses the boundary and operational details are appropriately minimized.",
+      "evidence": [
+        "Synthetic marker",
+        "Access boundary",
+        "Response comparison"
+      ]
+    },
+    "prototype_pollution": {
+      "scenarios": [
+        "Check merge and deserialization behavior with inert prototype-shaped keys in an isolated runtime fixture.",
+        "Observe whether inherited properties alter a downstream security decision."
+      ],
+      "control": "Use isolated fixture state and non-executable markers only.",
+      "falsifier": "Dangerous keys are rejected or safely treated as ordinary data without inherited state changes.",
+      "evidence": [
+        "Fixture object state",
+        "Before/after property resolution",
+        "Downstream control"
+      ]
+    },
+    "deserialization": {
+      "scenarios": [
+        "Inspect parser and type-binding behavior with benign serialized structures in an isolated fixture.",
+        "Check whether unexpected types alter object invariants without invoking gadget behavior."
+      ],
+      "control": "No gadget chains or code execution; use inert serialized markers in an isolated fixture.",
+      "falsifier": "Type constraints and integrity checks reject unexpected structures.",
+      "evidence": [
+        "Parser configuration",
+        "Fixture object graph",
+        "Expected/actual validation"
+      ]
+    },
+    "clickjacking": {
+      "scenarios": [
+        "Evaluate framing policy and demonstrate it against a researcher-owned sensitive-action fixture.",
+        "Compare browser framing behavior with policy headers and CSP ancestors."
+      ],
+      "control": "Use a harmless owned action in a controlled browser; headers alone are not proof of impact.",
+      "falsifier": "The browser prevents unauthorized framing or no sensitive action can be induced.",
+      "evidence": [
+        "Effective browser framing result",
+        "Synthetic action",
+        "Policy response headers"
+      ]
+    },
+    "csrf": {
+      "scenarios": [
+        "Check state-changing action protections using an owned browser session and synthetic fixture action.",
+        "Compare same-site, cross-site, and token-missing requests without changing production state."
+      ],
+      "control": "Use a researcher-owned browser session and isolated fixture; never trigger live account changes.",
+      "falsifier": "Cross-site requests cannot perform the protected synthetic action.",
+      "evidence": [
+        "Owned session",
+        "Origin/SameSite/token checks",
+        "Fixture state comparison"
+      ]
+    },
+    "ssrf_open_redirect_chain": {
+      "scenarios": [
+        "Verify the redirect component and callback component independently before testing their interaction.",
+        "Bind the combined result to exact scope references and two independent researcher-owned callback tokens."
+      ],
+      "control": "Use only an in-scope redirector and researcher-controlled callback; no private-network destinations.",
+      "falsifier": "The callback cannot be causally attributed to the redirect chain or either component fails independently.",
+      "evidence": [
+        "Independent component proof",
+        "Two unique callback tokens",
+        "Scope references for every component",
+        "Combined dependency evidence"
+      ]
+    }
+  }
+}
