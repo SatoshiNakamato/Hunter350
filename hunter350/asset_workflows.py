@@ -32,6 +32,7 @@ class AuthorizedAsset:
     instruction: str = ""
     max_severity: str = "unknown"
     authorized_ports: tuple[int, ...] = ()
+    port_grant_reference: str = ""
 
 
 def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit_port_grant=None, port_grant_reference: str | None = None) -> AuthorizedAsset | None:
