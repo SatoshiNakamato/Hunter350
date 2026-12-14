@@ -8,6 +8,8 @@ import time
 from .policy import automation_policy_status, asset_automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
+_AUTOMATION_ALLOWED = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+
 _CACHE: dict[str, dict] = {}
 _LOCK = threading.RLock()
 
@@ -61,7 +63,7 @@ class ScopeAuthorizationGuard:
             and item.eligible_for_submission
             and asset_automation_policy_status(
                 item.instruction, str(cached["program"].get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
+            ) in _AUTOMATION_ALLOWED
             and url_is_in_scope(self.url, item)
         ), None)
         self._authorized = current is not None
@@ -81,7 +83,7 @@ class ScopeAuthorizationGuard:
             if (current_program.get("handle") != handle
                     or current_program.get("research_eligible") is not True
                     or automation_policy_status(str(current_program.get("policy") or ""))
-                       != "AUTOMATION_ALLOWED"):
+                       not in _AUTOMATION_ALLOWED):
                 return {"checked_at": checked_at, "authorized": False,
                         "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
                         "assets": []}
