@@ -23,6 +23,7 @@ from .upstream_tools import enrich_scoped_asset, run_passive_subfinder, run_pass
 from .policy import automation_policy_status, asset_automation_policy_status
 from .surface import discover_surface
 from .scope_guard import ScopeAuthorizationGuard
+from .asset_workflows import parse_authorized_asset
 from .research_resources import safe_payload_marker
 
 
@@ -216,13 +217,20 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         if asset is None:
             attrs = raw.get("attributes") if isinstance(raw, dict) else {}
             attrs = attrs if isinstance(attrs, dict) else {}
+            offline_asset = parse_authorized_asset(raw, handle)
+            offline_only = offline_asset is not None and offline_asset.asset_type in {
+                "IP_ADDRESS", "CIDR", "ANDROID_APP", "IOS_APP", "SOURCE_CODE"
+            }
             scope_inventory_gaps.append({
                 "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
                 "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
-                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
+                "reason": ("OFFLINE_WORKFLOW_NOT_ORCHESTRATED" if offline_only
+                           else "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET"),
+                "offline_workflow_available": bool(offline_only),
                 "active_requests_made": 0,
             })
-            skipped.append("Unsupported or malformed scope asset")
+            skipped.append("Recognized offline-only asset; live worker orchestration unavailable" if offline_only
+                           else "Unsupported or malformed scope asset")
             continue
         if not asset.eligible_for_submission:
             skipped.append(f"{asset.identifier}: not eligible for both submission and bounty")
