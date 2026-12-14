@@ -32,10 +32,13 @@ def _runtime_build_identity() -> dict:
     digest = hashlib.sha256()
     for filename in (
         "worker.py", "autonomous.py", "policy.py", "scope.py", "scope_guard.py",
-        "engine.py", "asset_workflows.py", "capability_audit.py", "evidence_provenance.py",
-        "runtime_health.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
+        "engine.py", "wildcard_discovery.py", "upstream_tools.py", "safe_http.py",
+        "surface.py", "hackerone.py", "asset_workflows.py", "capability_audit.py",
+        "evidence_provenance.py", "runtime_health.py", "nuclei_runner.py",
+        "validation.py", "autonomous_validation.py", "ssrf_validation.py",
+        "live_proof_registry.py", "class_validators.py", "chain_fixture_adapter.py",
         "research_memory.py", "research_knowledge.py", "ai_analysis.py",
-        "alerts.py", "terminal.py",
+        "approved_fixture_validators.py", "browser.py", "alerts.py", "terminal.py",
     ):
         path = Path(__file__).with_name(filename)
         digest.update(filename.encode("utf-8"))
