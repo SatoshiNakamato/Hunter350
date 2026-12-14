@@ -132,7 +132,7 @@ def _safe_response_headers(headers) -> dict:
     return safe
 
 
-def observe_url(url: str, timeout: int = 10) -> dict:
+def observe_url(url: str, timeout: int = 10, *, authorization_check=None) -> dict:
     """One unauthenticated HTTPS GET, no redirect following, no response body collection."""
     request = Request(url, method="GET", headers={
         "User-Agent": "Hunter-350/1.1 (low-impact authorized-scope posture check; contact: researcher)",
@@ -162,6 +162,12 @@ def observe_url(url: str, timeout: int = 10) -> dict:
                 "observations": [], "response_body_collected": False,
                 "redirects_followed": False, "rate_limited": True,
                 "retry_after_seconds": retry_after,
+                "elapsed_seconds": round(time.monotonic() - started, 3),
+                "observed_at": datetime.now(timezone.utc).isoformat()}
+    if authorization_check is not None and not authorization_check():
+        return {"url": url, "status": status, "headers": _safe_response_headers(headers),
+                "observations": observations, "response_body_collected": False,
+                "redirects_followed": False, "scope_revoked": True,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
                 "observed_at": datetime.now(timezone.utc).isoformat()}
     cors = probe_cors(url)
@@ -433,7 +439,11 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "active_requests_made": 0,
             })
             continue
-        result = observe_url(url)
+        result = observe_url(
+            url, authorization_check=lambda: _asset_authorized_now(
+                asset, str(program.get("policy") or "")
+            )
+        )
         if result.get("rate_limited") is True:
             result["surface_manifest"] = {
                 "inventory_truncated": True, "surface_complete": False,
