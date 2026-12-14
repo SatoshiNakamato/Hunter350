@@ -27,7 +27,7 @@ def health_status() -> dict:
         try:
             from .account_vault import AccountVault
             result["account_vault_status"] = AccountVault().health_status().get("status", "UNKNOWN")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
             result["account_vault_status"] = "ERROR_" + type(exc).__name__
     else:
         result["account_vault_status"] = "NOT_CONFIGURED"
@@ -36,7 +36,7 @@ def health_status() -> dict:
         storage = ResearchMemory().storage_status()
         result["persistent_storage_ready"] = storage.get("ready") is True
         result["storage_mount_active"] = storage.get("data_mount_active")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         result["storage_error"] = type(exc).__name__
     if result["heartbeat_fresh"] and result["persistent_storage_ready"]:
         result["status"] = "HEALTHY"
