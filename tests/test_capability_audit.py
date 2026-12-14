@@ -51,6 +51,16 @@ class CapabilityAuditTests(unittest.TestCase):
         self.assertEqual(snapshot["nuclei"]["bulk_size_default"], 10)
         self.assertEqual(snapshot["nuclei"]["rescan_interval_seconds"], 86400)
 
+    def test_public_ip_http_scope_is_reported_separately_from_offline_cidr(self):
+        snapshot = build_capability_snapshot()
+        protocol = snapshot["scope_protocol_coverage"]
+        self.assertIn("IP_ADDRESS", protocol["supported_scope_asset_types"])
+        self.assertNotIn("IP_ADDRESS", protocol["unsupported_scope_asset_types"])
+        self.assertEqual(protocol["public_ip_address_assets"], "HTTP_AND_HTTPS_DEFAULT_PORTS")
+        workflows = snapshot["offline_asset_workflows"]
+        self.assertTrue(workflows["ip_address_http_research"])
+        self.assertFalse(workflows["cidr_active_research"])
+
     def test_readiness_does_not_claim_a_vulnerability_or_submission(self):
         snapshot = build_capability_snapshot()
         self.assertFalse(snapshot["report_submission_enabled"])
