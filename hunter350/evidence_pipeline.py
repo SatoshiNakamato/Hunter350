@@ -180,7 +180,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 asset for raw in fetch_structured_scopes(handle)
                 if (asset := scope_asset_from_api(raw, handle)) is not None
             ]
-        except Exception:
+        except Exception:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
             current_scope_assets = []
     # Researcher-owned approved fixtures are deliberately not report sources.
     # Only adapters that can capture production-target evidence are trusted here.
@@ -295,7 +295,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         try:
             send_detailed_report("\n".join(lines), subject=subject)
             email_sent = True
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
             error_type = type(exc).__name__
     return {"validated": len(validated), "pending": pending,
             "email_sent": email_sent, "error_type": error_type,
