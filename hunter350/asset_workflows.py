@@ -75,7 +75,8 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit
                 return None
         elif kind == "SOURCE_CODE":
             p = urlsplit(identifier)
-            if p.scheme not in {"https", "ssh"} or not p.hostname or p.username or p.password:
+            if (p.scheme not in {"https", "ssh"} or not p.hostname or p.username or p.password
+                    or p.query or p.fragment):
                 return None
     except (ValueError, UnicodeError):
         return None
@@ -128,11 +129,15 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
     but this function intentionally authorizes no port absent a port-bearing
     scope row. Callers must obtain a separate explicit port grant.
     """
+    if isinstance(port, bool) or not (type(port) is int or (isinstance(port, str) and port.isascii() and port.isdigit())):
+        return False
     try:
         port = int(port)
     except (TypeError, ValueError, OverflowError):
         return False
     if not 1 <= port <= 65535:
+        return False
+    if not isinstance(host, str) or not host or any(ord(ch) < 33 for ch in host):
         return False
     try:
         candidate = ipaddress.ip_address(host)
@@ -241,7 +246,7 @@ def inspect_mobile_archive(path: str | Path, platform: str,
             names = {item["path"] for item in inventory}
             if platform == "android":
                 metadata["manifest_present"] = "AndroidManifest.xml" in names
-                metadata["dex_files"] = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9][0-9]*)?\.dex", n))
+                metadata["dex_files"] = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex", n))
                 metadata["native_libraries"] = sorted(n for n in names if n.startswith("lib/") and n.endswith(".so"))[:500]
                 metadata["manifest_format"] = "BINARY_XML_REQUIRES_DEDICATED_PARSER"
             else:
@@ -304,12 +309,17 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
     leads: list[dict[str, Any]] = []
     scanned = 0
     total_bytes = 0
-    for current, dirs, files in os.walk(base, followlinks=False):
+    skipped_files: list[dict[str, str]] = []
+    truncated_leads = False
+    def _walk_error(exc: OSError) -> None:
+        raise AssetWorkflowError("Source tree traversal failed; inventory is incomplete.") from exc
+    for current, dirs, files in os.walk(base, followlinks=False, onerror=_walk_error):
         current_path = Path(current)
         dirs[:] = sorted(d for d in dirs if d not in {".git", ".venv", "node_modules", "__pycache__", "vendor"} and not (current_path / d).is_symlink())
         for filename in sorted(files):
             path = Path(current) / filename
             if path.is_symlink() or not path.is_file():
+                skipped_files.append({"path": relative[:500], "reason": "SYMLINK_OR_NONREGULAR_FILE"})
                 continue
             relative = path.relative_to(base).as_posix()
             scanned += 1
@@ -320,6 +330,7 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
             try:
                 file_size = path.stat().st_size
                 if file_size > max_file_bytes:
+                    skipped_files.append({"path": relative[:500], "reason": "FILE_SIZE_LIMIT"})
                     continue
                 if total_bytes + file_size > max_total_bytes:
                     raise AssetWorkflowError("Source tree exceeds the total read-size limit.")
@@ -328,7 +339,8 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
                 if b"\x00" in raw:
                     continue
                 content = raw.decode("utf-8", errors="replace")
-            except OSError:
+            except OSError as exc:
+                skipped_files.append({"path": relative[:500], "reason": "READ_ERROR_" + type(exc).__name__})
                 continue
             for kind, pattern in _SECRET_PATTERNS:
                 for match in pattern.finditer(content):
@@ -341,13 +353,18 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
                 if len(leads) >= 5000:
                     break
             if len(leads) >= 5000:
+                truncated_leads = True
                 break
         if len(leads) >= 5000:
+            truncated_leads = True
             break
     return {"root_name": base.name[:200], "files_scanned": scanned,
             "bytes_read": total_bytes,
             "dependency_manifests": sorted(set(manifests)),
             "secret_pattern_leads": leads,
+            "secret_leads_truncated": truncated_leads,
+            "skipped_files": skipped_files,
+            "inventory_complete": not skipped_files and not truncated_leads,
             "secret_values_persisted": False,
             "network_activity_performed": False,
             "findings_confirmed": False}
