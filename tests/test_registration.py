@@ -260,8 +260,8 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
          patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
          patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
          patch("hunter350.scope.url_is_in_scope", return_value=True):
-        assets = _eligible_registration_assets("sample-program", policy, self.endpoint)
-        self.assertEqual(assets, [asset])
+            assets = _eligible_registration_assets("sample-program", policy, self.endpoint)
+            self.assertEqual(assets, [asset])
 
     def test_verification_required_is_not_bypassed(self):
         # Exercise response handling without making a network request.
