@@ -59,7 +59,8 @@ class WorkerLifecycleTests(unittest.TestCase):
     def test_explicit_scheduler_interval_cannot_create_long_idle_gap(self):
         waits = []
 
-        with tempfile.TemporaryDirectory() as directory, (
+        with (
+            tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
             patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
             patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
