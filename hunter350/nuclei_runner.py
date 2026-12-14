@@ -866,6 +866,17 @@ def run_nuclei_batch(
             command.extend(["-interactsh-token", interactsh_token])
     else:
         command.append("-no-interactsh")
+    # Template refresh, staging and local validation can take time. Re-fetch
+    # the live program and exact scope immediately before starting any target
+    # traffic; the earlier snapshot is not sufficient after those operations.
+    if not _scope_snapshot_matches(program, page, scope_digest):
+        shutil.rmtree(state_root, ignore_errors=True)
+        return {"status": "NUCLEI_SCOPE_CHANGED_BEFORE_LAUNCH", "results": [],
+                "checks_run": 0, "candidate_endpoints": total,
+                "processed_endpoints": 0, "next_offset": offset,
+                "inventory_digest": digest, "cycle_complete": False,
+                "coverage_complete": False, "scan_terminated": True,
+                "template_update": update}
     try:
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
