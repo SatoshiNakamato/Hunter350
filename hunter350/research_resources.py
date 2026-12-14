@@ -120,6 +120,42 @@ def load_payload_catalog(*, custom_path: str | Path | None = None) -> dict:
     return {"schema_version": 1, "entries": entries, "entry_count": len(entries)}
 
 
+def load_reference_payloads() -> list[dict]:
+    """Load explicitly manual-only XSS references; never make them live-test eligible."""
+    path = _RESOURCE_ROOT / "payloads" / "reference_xss_payloads.json"
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    if (not isinstance(document, dict) or document.get("schema_version") != 1
+            or not isinstance(document.get("entries"), list)):
+        return []
+    accepted = []
+    seen = set()
+    for row in document["entries"]:
+        if not isinstance(row, dict):
+            continue
+        identifier = str(row.get("id") or "").strip()
+        payload = row.get("payload")
+        source = row.get("source")
+        if (not re.fullmatch(r"[a-z0-9][a-z0-9._-]{2,119}", identifier)
+                or identifier in seen
+                or row.get("vulnerability_class") != "cross_site_scripting"
+                or row.get("status") != "UNVERIFIED_MANUAL_ONLY"
+                or row.get("automatic_replay") is not False
+                or row.get("live_payload_eligible") is not False
+                or row.get("execution_status") != "NOT_EXECUTED"
+                or not isinstance(payload, str) or not payload or len(payload) > 8192
+                or "\\x00" in payload
+                or any(ord(char) < 32 and char not in "\\r\\n\\t" for char in payload)
+                or not isinstance(source, dict)
+                or source.get("type") not in {"user_supplied", "public_reference"}):
+            continue
+        seen.add(identifier)
+        accepted.append({**row, "reference_only": True})
+    return accepted
+
+
 SAFE_LIVE_PAYLOAD_TYPES = {
     "inert_expression", "controlled_origin_validation",
     "controlled_cache_behavior_check", "inert_reflection_marker",
