@@ -579,7 +579,7 @@ def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_d
     try:
         result = subprocess.run(
             [binary, "-validate", "-t", str(template_dir), "-include-templates", str(template_dir), "-silent"],
-            capture_output=True, text=True, timeout=300,
+            capture_output=True, text=True, timeout=300, check=False,
             env={**os.environ, "HOME": home},
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -848,7 +848,7 @@ def run_nuclei_batch(
                 stdout, stderr = process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 process.kill()
-                stdout, stderr = process.communicate()
+                _, stderr = process.communicate()
             _append_sanitized_nuclei_output(raw_output_file, output_file)
             if resume_file.exists():
                 return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
