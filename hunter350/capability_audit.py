@@ -134,7 +134,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "artifact_execution_performed_by_helpers": False,
             "live_worker_integration": False,
             "ip_address_http_research": True,
-            "ip_cidr_active_research": False,
+            "cidr_active_research": False,
             "mobile_static_dynamic_analysis": False,
             "source_code_sast_and_advisory_correlation": False,
             "port_grants_require_separate_caller_verified_authorization": True,
