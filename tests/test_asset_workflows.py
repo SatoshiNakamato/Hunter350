@@ -33,6 +33,8 @@ class AssetWorkflowTests(unittest.TestCase):
         self.assertTrue(network_asset_allows(granted, "192.0.2.12", 8443))
         self.assertEqual(granted.port_grant_reference, "signed-grant-1")
         self.assertFalse(network_asset_allows(granted, "192.0.2.12", 22))
+        from dataclasses import replace
+        self.assertFalse(network_asset_allows(replace(granted, port_grant_reference=""), "192.0.2.12", 8443))
         self.assertFalse(network_asset_allows(granted, "192.0.3.12", 8443))
         self.assertIsNone(parse_authorized_asset(explicit, "p", explicit_port_grant=[8443]))
         self.assertIsNone(parse_authorized_asset(explicit, "p", explicit_port_grant=[0], port_grant_reference="grant"))
@@ -47,6 +49,8 @@ class AssetWorkflowTests(unittest.TestCase):
         self.assertTrue(network_asset_allows(asset, "example.com", 8443, "https", "/app/profile"))
         self.assertFalse(network_asset_allows(asset, "example.com", 8443, "https", "/application"))
         self.assertFalse(network_asset_allows(asset, "example.com", 8443, "https", "/app/../admin"))
+        self.assertFalse(network_asset_allows(asset, "example.com", 8443, "https", "/app/%252e%252e/admin"))
+        self.assertIsNone(parse_authorized_asset(scope("URL", "https://example.com/app/%252e%252e/admin"), "p"))
 
     def test_domain_scope_does_not_authorize_nondefault_ports(self):
         asset = parse_authorized_asset(scope("DOMAIN", "example.com"), "p")
@@ -59,8 +63,10 @@ class AssetWorkflowTests(unittest.TestCase):
             with zipfile.ZipFile(apk, "w") as z:
                 z.writestr("AndroidManifest.xml", b"binary")
                 z.writestr("classes.dex", b"dex")
+                z.writestr("classes10.dex", b"dex10")
             result = inspect_mobile_archive(apk, "android")
             self.assertTrue(result["metadata"]["manifest_present"])
+            self.assertIn("classes10.dex", result["metadata"]["dex_files"])
             self.assertEqual(len(result["sha256"]), 64)
             self.assertFalse(result["execution_performed"])
 
@@ -102,6 +108,21 @@ class AssetWorkflowTests(unittest.TestCase):
             link.symlink_to(real, target_is_directory=True)
             with self.assertRaises(AssetWorkflowError):
                 inspect_source_tree(link)
+
+    def test_source_tree_enforces_total_read_size_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_bytes(b"a" * 20)
+            (root / "b.py").write_bytes(b"b" * 20)
+            with self.assertRaises(AssetWorkflowError):
+                inspect_source_tree(root, max_total_bytes=30)
+
+    def test_source_tree_reports_bytes_read(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "a.py").write_bytes(b"abc")
+            result = inspect_source_tree(root)
+            self.assertEqual(result["bytes_read"], 3)
 
     def test_source_tree_inventory_redacts_secret_values(self):
         with tempfile.TemporaryDirectory() as tmp:
