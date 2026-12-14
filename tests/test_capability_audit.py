@@ -53,7 +53,7 @@ class CapabilityAuditTests(unittest.TestCase):
 
     def test_public_ip_http_scope_is_reported_separately_from_offline_cidr(self):
         snapshot = build_capability_snapshot()
-        protocol = snapshot["scope_protocol_coverage"]
+        protocol = snapshot["chain_capabilities"]["scope_protocol_coverage"]
         self.assertIn("IP_ADDRESS", protocol["supported_scope_asset_types"])
         self.assertNotIn("IP_ADDRESS", protocol["unsupported_scope_asset_types"])
         self.assertEqual(protocol["public_ip_address_assets"], "HTTP_AND_HTTPS_DEFAULT_PORTS")
