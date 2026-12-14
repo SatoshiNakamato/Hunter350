@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from hunter350.scope import ScopedAsset
+from hunter350.scope import ScopedAsset, scope_asset_from_api
 from hunter350.terminal import run_terminal_recon
 
 
@@ -53,6 +53,40 @@ class TerminalReconScopeTests(unittest.TestCase):
         self.assertEqual(run.call_count, 3)
         self.assertIn("openssl", run.call_args.args[0][0])
         self.assertEqual(result["tls"]["protocol"], "TLSv1.3")
+
+    def test_public_ip_tls_uses_ip_san_verification_without_dns_or_sni(self):
+        raw = {"id": "ip-scope", "attributes": {
+            "asset_type": "IP_ADDRESS", "asset_identifier": "8.8.8.8",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "max_severity": "high", "reference": "ip-scope-ref",
+        }}
+        asset = scope_asset_from_api(raw, "sample-program")
+        with patch("hunter350.terminal._run", return_value=(
+            0, "Protocol version: TLSv1.3\\nCiphersuite: TLS_AES_128_GCM_SHA256\\nVerification: OK"
+        )) as run:
+            result = run_terminal_recon("https://8.8.8.8/", asset)
+        self.assertEqual(run.call_count, 1)
+        command = run.call_args.args[0]
+        self.assertIn("-verify_ip", command)
+        self.assertIn("8.8.8.8", command)
+        self.assertNotIn("-servername", command)
+        self.assertNotIn("-verify_hostname", command)
+        self.assertEqual(result["commands"], ["openssl s_client"])
+        self.assertEqual(result["tls"]["protocol"], "TLSv1.3")
+        self.assertEqual(result["dns_answer_count"], 0)
+
+    def test_public_ip_http_does_not_run_dns_or_tls_commands(self):
+        raw = {"id": "ip-scope", "attributes": {
+            "asset_type": "IP_ADDRESS", "asset_identifier": "8.8.8.8",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "max_severity": "high", "reference": "ip-scope-ref",
+        }}
+        asset = scope_asset_from_api(raw, "sample-program")
+        with patch("hunter350.terminal._run") as run:
+            result = run_terminal_recon("http://8.8.8.8/", asset)
+        run.assert_not_called()
+        self.assertEqual(result["commands"], [])
+        self.assertEqual(result["tls_status"], "NOT_AUTHORIZED_FOR_HTTPS")
 
     def test_out_of_scope_url_runs_no_dns_or_cli_command(self):
         asset = self._asset("http://example.com/app")
