@@ -37,13 +37,23 @@ def _runtime_build_identity() -> dict:
         "evidence_provenance.py", "runtime_health.py", "nuclei_runner.py",
         "validation.py", "autonomous_validation.py", "ssrf_validation.py",
         "live_proof_registry.py", "class_validators.py", "chain_fixture_adapter.py",
-        "research_memory.py", "research_knowledge.py", "ai_analysis.py",
+        "research_memory.py", "research_knowledge.py", "research_resources.py", "ai_analysis.py",
         "approved_fixture_validators.py", "browser.py", "alerts.py", "terminal.py",
     ):
         path = Path(__file__).with_name(filename)
         digest.update(filename.encode("utf-8"))
         try:
             digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"UNREADABLE")
+    repository_root = Path(__file__).resolve().parents[1]
+    for relative in (
+        "resources/knowledge/xss_research_notes.json",
+        "resources/payloads/reference_xss_payloads.json",
+    ):
+        digest.update(relative.encode("utf-8"))
+        try:
+            digest.update((repository_root / relative).read_bytes())
         except OSError:
             digest.update(b"UNREADABLE")
     return {
