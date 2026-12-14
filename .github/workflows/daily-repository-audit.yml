@@ -79,6 +79,8 @@ jobs:
             exit 1
           fi
           python -m py_compile "${python_files[@]}"
+      - name: Check tracked patch whitespace and conflict markers
+        run: git diff --check
       - name: Run complete test suite
         run: python -m unittest discover -s tests -v
       - name: Run Ruff across the repository
