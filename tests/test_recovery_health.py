@@ -127,6 +127,8 @@ class RecoveryAndHealthTests(unittest.TestCase):
         from hunter350 import runtime_health
         heartbeat = Path(self.temp.name) / "worker.heartbeat"
         heartbeat.touch()
+        progress = heartbeat.with_name("worker-cycle.json")
+        progress.write_text(json.dumps({"phase": "IDLE", "cycle": 1, "updated_at": time.time()}))
         with patch.object(runtime_health, "HEARTBEAT", heartbeat), \
              patch("hunter350.research_memory.ResearchMemory.storage_status",
                    return_value={"ready": True, "data_mount_active": True}), \
