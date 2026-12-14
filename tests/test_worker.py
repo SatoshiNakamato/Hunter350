@@ -74,6 +74,23 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(waits, [5])
 
+    def test_runtime_identity_covers_security_critical_modules(self):
+        seen = []
+        original = Path.read_bytes
+
+        def tracked_read(path):
+            seen.append(path.name)
+            return original(path)
+
+        with patch.object(Path, "read_bytes", tracked_read):
+            identity = worker._runtime_build_identity()
+
+        self.assertEqual(len(identity["source_sha256"]), 64)
+        self.assertTrue({
+            "scope.py", "scope_guard.py", "nuclei_runner.py",
+            "autonomous_validation.py", "research_knowledge.py",
+        }.issubset(set(seen)))
+
     def test_default_scheduler_yield_is_one_second(self):
         self.assertEqual(worker._interval_seconds(), 1)
 
