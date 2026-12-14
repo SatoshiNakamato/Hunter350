@@ -821,7 +821,7 @@ class ResearchMemory:
             safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
             if not safe_endpoint:
                 continue
-            material = "\n".join((program.lower(), scope_ref, safe_endpoint, kind))
+            material = f"{program.lower()}\n{scope_ref}\n{safe_endpoint}\n{kind}"
             key = hashlib.sha256(material.encode("utf-8")).hexdigest()
             raw_methods = task.get("declared_methods")
             methods = sorted({
@@ -928,7 +928,7 @@ class ResearchMemory:
                 else hashlib.sha256(artifact.encode("utf-8")).hexdigest()
             )
             key = hashlib.sha256(
-                "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
+                f"{program.lower()}\n{scope_ref}\n{safe_target}\n{kind}".encode("utf-8")
             ).hexdigest()
             root[key] = {
                 "program": program, "target_url": safe_target,
@@ -965,7 +965,7 @@ class ResearchMemory:
                 parsed = urlsplit(target)
                 safe_target = parsed._replace(query="", fragment="").geturl() if parsed.scheme == "https" else ""
                 key = hashlib.sha256(
-                    "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
+                    f"{program.lower()}\n{scope_ref}\n{safe_target}\n{kind}".encode("utf-8")
                 ).hexdigest()
                 stored = False
                 for proof_row in result.get("results", []):
@@ -1053,7 +1053,7 @@ class ResearchMemory:
                 continue
             source = str(node.get("source") or "reference")[:40]
             key = hashlib.sha256(
-                "\n".join((program.lower(), scope_ref, parsed.hostname.lower(), source)).encode("utf-8")
+                f"{program.lower()}\n{scope_ref}\n{parsed.hostname.lower()}\n{source}".encode("utf-8")
             ).hexdigest()
             root[key] = {
                 "program": program, "host": parsed.hostname.lower(),
