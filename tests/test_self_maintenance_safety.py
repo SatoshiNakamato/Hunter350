@@ -10,7 +10,7 @@ from hunter350 import self_maintenance
 class SelfMaintenanceSafetyTests(unittest.TestCase):
     def test_sensitive_modules_are_not_model_editable(self):
         protected = {
-            "safe_http.py", "wildcard_discovery.py", "registration.py", "browser.py",
+            "safe_http.py", "research_knowledge.py", "wildcard_discovery.py", "registration.py", "browser.py",
             "account_vault.py", "account_access.py", "approved_fixture_validators.py",
             "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
             "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
