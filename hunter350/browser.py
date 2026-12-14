@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import socket
+import tempfile
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -29,9 +30,10 @@ def _browser_process_env() -> dict[str, str]:
     }
     result = {key: os.environ[key] for key in allowed if os.environ.get(key)}
     # Keep browser caches and temporary files away from the worker home/state.
-    result["HOME"] = "/tmp"
-    result["TMPDIR"] = "/tmp"
-    result["XDG_CACHE_HOME"] = "/tmp/.cache"
+    temporary_root = tempfile.gettempdir()
+    result["HOME"] = temporary_root
+    result["TMPDIR"] = temporary_root
+    result["XDG_CACHE_HOME"] = os.path.join(temporary_root, ".cache")
     return result
 
 
