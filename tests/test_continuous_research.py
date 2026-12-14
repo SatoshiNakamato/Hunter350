@@ -261,12 +261,14 @@ class ContinuousResearchTests(unittest.TestCase):
         def targets(asset):
             return [asset.url]
 
-        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+        with patch.dict("os.environ", {"HUNTER350_AUTOMATION_APPROVED": "true"}), \
+             patch.object(engine, "ScopeAuthorizationGuard", return_value=lambda: True), \
+             patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=raw), \
              patch.object(engine, "scope_asset_from_api", side_effect=make_asset), \
              patch.object(engine, "_automation_prohibited", return_value=False), \
              patch.object(engine, "observation_targets", side_effect=targets), \
-             patch.object(engine, "observe_url", side_effect=lambda url: {"url": url, "status": 200}), \
+             patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {"url": url, "status": 200}), \
              patch.object(engine, "discover_surface", return_value={"requests": 0, "endpoints": []}), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"commands": []}), \
              patch.object(engine.time, "sleep"):
