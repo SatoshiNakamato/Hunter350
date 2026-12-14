@@ -82,8 +82,9 @@ def load_ssrf_plan(path: str) -> dict:
         raise ValidationError("Plan must attest researcher ownership of callback service.")
     if "{{callback_url}}" not in plan["target_url"] or "{{token}}" not in plan["callback_url_template"] or "{{token}}" not in plan["verifier_url_template"]:
         raise ValidationError("Target/callback/verifier placeholders are invalid.")
-    if plan.get("redirector_url_template"):
-        if "{{callback_url}}" not in plan["redirector_url_template"] or not str(plan.get("redirector_scope_reference") or "").strip():
+    if (plan.get("redirector_url_template")
+            and ("{{callback_url}}" not in plan["redirector_url_template"]
+                 or not str(plan.get("redirector_scope_reference") or "").strip())):
             raise ValidationError("Redirector chain requires an in-scope redirector template and scope reference.")
     return plan
 
