@@ -6,7 +6,7 @@ from hunter350.runtime_health import _health_max_age_seconds
 from hunter350.scope import ScopedAsset
 from hunter350.terminal import run_terminal_recon
 from hunter350.surface import discover_surface
-from hunter350.engine import _asset_authorized_now
+from hunter350.engine import _asset_authorized_now, observe_url, probe_cors
 from hunter350.self_maintenance import PROTECTED
 
 
@@ -57,6 +57,28 @@ class TerminalScopeBindingTests(unittest.TestCase):
         self.assertEqual(run.call_count, 3)
         self.assertIn("93.184.216.34:443", run.call_args_list[-1].args[0])
 
+
+
+class HTTPAuthorizationBoundaryTests(unittest.TestCase):
+    def test_observe_url_checks_scope_before_first_get(self):
+        with patch("hunter350.engine.safe_https_opener") as opener:
+            result = observe_url(
+                "https://example.com/",
+                authorization_check=lambda: False,
+            )
+        self.assertTrue(result["scope_revoked"])
+        self.assertEqual(result["active_requests_made"], 0)
+        opener.assert_not_called()
+
+    def test_cors_probe_checks_scope_before_options(self):
+        with patch("hunter350.engine.safe_https_opener") as opener:
+            result = probe_cors(
+                "https://example.com/",
+                authorization_check=lambda: False,
+            )
+        self.assertTrue(result["scope_revoked"])
+        self.assertEqual(result["active_requests_made"], 0)
+        opener.assert_not_called()
 
 
 class MidCycleAuthorizationTests(unittest.TestCase):
