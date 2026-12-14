@@ -1,7 +1,7 @@
 """Restricted command-line reconnaissance tools for the isolated worker.
 
 No AI-generated shell commands are accepted. Only fixed DNS and TLS commands run,
-without a shell, against a currently authorized in-scope hostname.
+without a shell, against an authorized in-scope hostname and its authorized port.
 """
 from __future__ import annotations
 
@@ -31,11 +31,11 @@ def _run(argv: list[str], timeout: int = COMMAND_TIMEOUT) -> tuple[int | None, s
         return None, type(exc).__name__
 
 
-def _resolve_public(host: str) -> tuple[list[str], bool]:
-    if not _HOST_RE.fullmatch(host):
+def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
+    if not _HOST_RE.fullmatch(host) or port not in (80, 443):
         return [], False
     try:
-        rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        rows = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except OSError:
         return [], False
     addresses = sorted({row[4][0].split("%", 1)[0] for row in rows})
@@ -49,12 +49,13 @@ def _resolve_public(host: str) -> tuple[list[str], bool]:
 
 
 def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
-    """Use the worker's own CLI for bounded DNS and TLS metadata only."""
+    """Use fixed CLI commands for DNS and, only when authorized, TLS metadata."""
     if not url_is_in_scope(url, asset):
         return {"status": "BLOCKED_SCOPE", "commands": []}
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
-    addresses, public = _resolve_public(host)
+    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    addresses, public = _resolve_public(host, port)
     if not public:
         return {
             "status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
@@ -65,9 +66,24 @@ def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
 
     dns_a_code, dns_a = _run(["/usr/bin/dig", "+short", "A", host], timeout=5)
     dns_aaaa_code, dns_aaaa = _run(["/usr/bin/dig", "+short", "AAAA", host], timeout=5)
-    # Only public addresses already resolved by the process resolver are retained.
+
+    # An HTTP URL asset authorizes port 80 only. Never infer TLS permission
+    # from the hostname or silently promote an HTTP scope to HTTPS/443.
+    if parsed.scheme != "https" or port != 443:
+        return {
+            "status": "DNS_ONLY_HTTP_SCOPE",
+            "commands": ["dig"],
+            "resolved_addresses": addresses[:16],
+            "dns_a_command_exit": dns_a_code,
+            "dns_aaaa_command_exit": dns_aaaa_code,
+            "dns_answer_count": len([x for x in (dns_a + "\n" + dns_aaaa).splitlines() if x.strip()]),
+            "tls": None,
+            "shell_used": False,
+            "arbitrary_commands_allowed": False,
+        }
+
     pinned_ip = addresses[0]
-    connect_target = f"[{pinned_ip}]:443" if ":" in pinned_ip else f"{pinned_ip}:443"
+    connect_target = f"[{pinned_ip}]:{port}" if ":" in pinned_ip else f"{pinned_ip}:{port}"
     tls_code, tls_output = _run([
         "/usr/bin/openssl", "s_client", "-connect", connect_target,
         "-servername", host, "-verify_hostname", host, "-brief", "-verify_return_error",
