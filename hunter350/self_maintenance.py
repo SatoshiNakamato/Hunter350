@@ -159,7 +159,7 @@ Repository context follows:
                 raise MaintenanceError("AI provider returned an invalid JSON proposal.")
             _clear_provider_failure(name)
             return parsed
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
             _record_provider_failure(name, type(exc).__name__, exc)
             errors.append(name + ":" + type(exc).__name__)
     if not attempted:
