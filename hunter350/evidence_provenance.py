@@ -1,0 +1,166 @@
+"""Tamper-evident evidence-file hashing and research chronology.
+
+The JSONL ledger detects accidental changes and edits to earlier ledger records.
+It is not an immutable timestamp authority: retain an independent copy (and the
+GitHub/HackerOne timestamps) outside the worker volume for stronger provenance.
+"""
+from __future__ import annotations
+
+import fcntl
+import hashlib
+import json
+import os
+import stat
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Iterable
+
+class ProvenanceError(ValueError):
+    """Invalid or unstable evidence/manifest input."""
+
+def _canonical(value: dict) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+
+def _digest_file(path: Path) -> tuple[str, int, os.stat_result]:
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError as exc:
+        raise ProvenanceError("Evidence file could not be opened safely.") from exc
+    digest = hashlib.sha256()
+    size = 0
+    try:
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode):
+            raise ProvenanceError("Evidence path must be a regular file.")
+        with os.fdopen(fd, "rb", closefd=False) as stream:
+            while chunk := stream.read(1024 * 1024):
+                digest.update(chunk)
+                size += len(chunk)
+        after = os.fstat(fd)
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns
+        ) or size != after.st_size:
+            raise ProvenanceError("Evidence file changed while it was being hashed.")
+        return digest.hexdigest(), size, after
+    finally:
+        os.close(fd)
+
+def _safe_artifact(root: Path, value: str | Path) -> tuple[Path, str]:
+    raw = Path(value)
+    candidate = raw if raw.is_absolute() else root / raw
+    if candidate.is_symlink():
+        raise ProvenanceError("Symbolic-link evidence paths are not accepted.")
+    resolved = candidate.resolve(strict=True)
+    try:
+        relative = resolved.relative_to(root)
+    except ValueError as exc:
+        raise ProvenanceError("Evidence file must be inside the evidence root.") from exc
+    if resolved == root:
+        raise ProvenanceError("Evidence path must identify a file.")
+    return resolved, relative.as_posix()
+
+def record_evidence_event(
+    evidence_root: str | Path,
+    files: Iterable[str | Path],
+    manifest_path: str | Path,
+    *,
+    event_type: str,
+    details: dict | None = None,
+) -> dict:
+    """Append one hash-linked event with hashes for every supplied original file."""
+    root = Path(evidence_root).resolve(strict=True)
+    manifest = Path(manifest_path).resolve()
+    if manifest == root or root in manifest.parents:
+        raise ProvenanceError("Keep the provenance ledger outside the evidence root.")
+    kind = str(event_type or "").strip().upper()
+    if not kind or len(kind) > 48:
+        raise ProvenanceError("A short event type is required.")
+    if not isinstance(details or {}, dict):
+        raise ProvenanceError("Event details must be an object.")
+    artifacts = []
+    for value in files:
+        path, relative = _safe_artifact(root, value)
+        digest, size, metadata = _digest_file(path)
+        artifacts.append({
+            "path": relative,
+            "sha256": digest,
+            "size_bytes": size,
+            "source_mtime_ns": metadata.st_mtime_ns,
+        })
+    if len({item["path"] for item in artifacts}) != len(artifacts):
+        raise ProvenanceError("Duplicate evidence paths are not accepted.")
+    safe_details = {}
+    for key, value in (details or {}).items():
+        if not isinstance(value, (str, int, float, bool)) and value is not None:
+            raise ProvenanceError("Chronology details must contain scalar values only.")
+        safe_details[str(key)[:80]] = value if not isinstance(value, str) else value[:500]
+    manifest.parent.mkdir(parents=True, exist_ok=True)
+    fd = os.open(manifest, os.O_CREAT | os.O_APPEND | os.O_WRONLY, 0o600)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_EX)
+        with os.fdopen(os.dup(fd), "rb") as reader:
+            existing = reader.read().splitlines()
+        previous = ""
+        if existing:
+            try:
+                previous = str(json.loads(existing[-1])["event_hash"])
+            except (ValueError, KeyError, TypeError) as exc:
+                raise ProvenanceError("Existing provenance ledger is malformed.") from exc
+        event = {
+            "sequence": len(existing) + 1,
+            "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+            "event_type": kind,
+            "details": safe_details,
+            "artifacts": artifacts,
+            "previous_event_hash": previous,
+        }
+        event["event_hash"] = hashlib.sha256(_canonical(event)).hexdigest()
+        payload = _canonical(event) + b"\n"
+        os.write(fd, payload)
+        os.fsync(fd)
+        return event
+    finally:
+        os.close(fd)
+
+def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> dict:
+    """Verify ledger hash chain and each referenced file's current SHA-256."""
+    root = Path(evidence_root).resolve(strict=True)
+    manifest = Path(manifest_path)
+    try:
+        lines = manifest.read_text(encoding="utf-8").splitlines()
+    except OSError as exc:
+        raise ProvenanceError("Provenance ledger could not be read.") from exc
+    previous = ""
+    issues = []
+    verified_events = 0
+    verified_artifacts = 0
+    for number, line in enumerate(lines, 1):
+        try:
+            event = json.loads(line)
+            claimed = event.pop("event_hash")
+            expected = hashlib.sha256(_canonical(event)).hexdigest()
+            if claimed != expected or event.get("sequence") != number:
+                issues.append({"line": number, "status": "LEDGER_HASH_MISMATCH"})
+            if event.get("previous_event_hash", "") != previous:
+                issues.append({"line": number, "status": "LEDGER_CHAIN_MISMATCH"})
+            previous = claimed
+            verified_events += 1
+            for artifact in event.get("artifacts", []):
+                try:
+                    path, relative = _safe_artifact(root, artifact["path"])
+                    digest, size, _ = _digest_file(path)
+                    if relative != artifact["path"] or digest != artifact["sha256"] or size != artifact["size_bytes"]:
+                        issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_MISMATCH"})
+                    else:
+                        verified_artifacts += 1
+                except (OSError, KeyError, TypeError, ProvenanceError):
+                    issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_UNAVAILABLE_OR_UNSAFE"})
+        except (ValueError, KeyError, TypeError, AttributeError):
+            issues.append({"line": number, "status": "MALFORMED_EVENT"})
+    return {
+        "status": "VERIFIED" if not issues else "INTEGRITY_FAILURE",
+        "events_checked": verified_events,
+        "artifacts_verified": verified_artifacts,
+        "issues": issues,
+    }
