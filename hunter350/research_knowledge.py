@@ -461,7 +461,7 @@ class KnowledgeStore:
             result = self.add_document(
                 "Scenario battery: " + str(vulnerability_class),
                 body, kind="reference", vulnerability_class=str(vulnerability_class),
-                source_url="https://github.com/juice-shop/juice-shop",
+                source_url="",
                 source_revision=catalog_id, trust_tier="hypothesis",
             )
             inserted += int(result["inserted"])
