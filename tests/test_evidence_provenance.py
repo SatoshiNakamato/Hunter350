@@ -55,6 +55,29 @@ class EvidenceProvenanceTests(unittest.TestCase):
             self.assertEqual(result["status"], "INTEGRITY_FAILURE")
             self.assertIn("LEDGER_HASH_MISMATCH", [item["status"] for item in result["issues"]])
 
+
+    def test_corrupt_existing_ledger_cannot_be_extended(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "proof.txt").write_text("proof", encoding="utf-8")
+            ledger = Path(tmp) / "provenance.jsonl"
+            record_evidence_event(root, ["proof.txt"], ledger, event_type="DISCOVERY")
+            row = json.loads(ledger.read_text().strip())
+            row["event_type"] = "ALTERED"
+            ledger.write_text(json.dumps(row) + "\n", encoding="utf-8")
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(root, ["proof.txt"], ledger, event_type="VALIDATION")
+
+    def test_sensitive_chronology_fields_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "proof.txt").write_text("proof", encoding="utf-8")
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(root, ["proof.txt"], Path(tmp) / "ledger.jsonl",
+                    event_type="DISCOVERY", details={"api_token": "do-not-store"})
+
     def test_paths_outside_evidence_root_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "evidence"
