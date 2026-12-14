@@ -201,6 +201,25 @@ def _startup_notification_healthcheck() -> None:
               "; message_sent=false.", flush=True)
 
 
+def _run_startup_checks() -> None:
+    """Run each diagnostic independently; a broken optional probe must not stop research."""
+    checks = (
+        ("AI/capability", _startup_ai_healthcheck),
+        ("account vault", _startup_vault_healthcheck),
+        ("browser", _startup_browser_healthcheck),
+        ("notifications", _startup_notification_healthcheck),
+    )
+    for name, check in checks:
+        try:
+            check()
+        except Exception as exc:
+            print(
+                f"Startup diagnostic unavailable: component={name}; "
+                f"error_type={type(exc).__name__}; worker_startup=CONTINUES.",
+                flush=True,
+            )
+
+
 def run_worker(
     interval_seconds: int | None = None,
     *,
@@ -209,7 +228,7 @@ def run_worker(
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
 ) -> int:
     """Run continuously; quota exhaustion pauses work and retries, not exits."""
-    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 86400))
+    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 5))
     stop = threading.Event()
     quota_delay = 0
 
@@ -238,10 +257,7 @@ def run_worker(
             flush=True,
         )
         print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
-        _startup_ai_healthcheck()
-        _startup_vault_healthcheck()
-        _startup_browser_healthcheck()
-        _startup_notification_healthcheck()
+        _run_startup_checks()
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
