@@ -7,7 +7,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, _policy_rate_limit, _safe_targets, _template_is_scope_safe, _validate_scope_safe_templates, owned_interactsh_url, run_nuclei_batch,
+    _current_assets, _prepare_scope_safe_templates, _policy_rate_limit, _safe_targets, _template_is_scope_safe, _validate_scope_safe_templates, owned_interactsh_url, run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -77,6 +77,25 @@ class NucleiRunnerTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "NO_ELIGIBLE_TARGETS")
         self.assertTrue(result["coverage_complete"])
+
+    def test_scanner_only_program_permission_keeps_scanner_assets_eligible(self):
+        with patch("hunter350.nuclei_runner.fetch_structured_scopes", return_value=[{"asset": "fixture"}]), \\
+             patch("hunter350.nuclei_runner.scope_asset_from_api", return_value=self.asset), \\
+             patch("hunter350.nuclei_runner.asset_automation_policy_status",
+                   return_value="AUTOMATED_SCANNING_ALLOWED"):
+            assets = _current_assets({**self.program, "policy": "automated scanning only"})
+        self.assertEqual(assets, [self.asset])
+
+    def test_scanner_only_policy_reaches_nuclei_preflight(self):
+        with patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATED_SCANNING_ALLOWED"), \\
+             patch("hunter350.nuclei_runner._safe_targets",
+                   return_value=(self.targets, [self.asset])), \\
+             patch("hunter350.nuclei_runner.shutil.which", return_value=None):
+            result = run_nuclei_batch(
+                {**self.program, "policy": "automated scanning only"}, self.targets,
+            )
+        self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
 
     def test_policy_rate_limit_honors_per_n_seconds_and_per_minute(self):
         from hunter350.nuclei_runner import _policy_rate_limit
