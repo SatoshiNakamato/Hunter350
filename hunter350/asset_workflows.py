@@ -14,6 +14,7 @@ from pathlib import Path, PurePosixPath
 import plistlib
 import re
 import zipfile
+import xml.etree.ElementTree as ET
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -254,7 +255,69 @@ def inspect_mobile_archive(path: str | Path, platform: str,
                 metadata["manifest_present"] = "AndroidManifest.xml" in names
                 metadata["dex_files"] = sorted(n for n in names if re.fullmatch(r"classes(?:[2-9]|[1-9][0-9]+)?\.dex", n))
                 metadata["native_libraries"] = sorted(n for n in names if n.startswith("lib/") and n.endswith(".so"))[:500]
-                metadata["manifest_format"] = "BINARY_XML_REQUIRES_DEDICATED_PARSER"
+                metadata["manifest_format"] = "MISSING"
+                metadata["manifest_analysis_leads"] = []
+                metadata["exported_components"] = []
+                if metadata["manifest_present"]:
+                    manifest_info = archive.getinfo("AndroidManifest.xml")
+                    if manifest_info.file_size <= 2_000_000:
+                        raw_manifest = archive.read("AndroidManifest.xml")
+                        try:
+                            root = ET.fromstring(raw_manifest)
+                            metadata["manifest_format"] = "TEXT_XML_PARSED"
+                            android_ns = "{http://schemas.android.com/apk/res/android}"
+                            metadata["package"] = str(root.attrib.get("package", ""))[:200]
+                            for tag in ("uses-permission", "uses-permission-sdk-23"):
+                                for node in root.findall(tag):
+                                    permission = str(node.attrib.get(android_ns + "name", ""))[:240]
+                                    if permission:
+                                        metadata.setdefault("permissions", []).append(permission)
+                            app = root.find("application")
+                            if app is not None:
+                                for flag in ("debuggable", "allowBackup", "usesCleartextTraffic"):
+                                    if app.attrib.get(android_ns + flag, "").lower() == "true":
+                                        metadata.setdefault("manifest_analysis_leads", []).append({
+                                            "rule_id": "ANDROID_" + flag.upper(),
+                                            "severity": "medium" if flag != "allowBackup" else "low",
+                                            "detail": "Application manifest explicitly enables " + flag + ".",
+                                            "status": "UNVALIDATED_STATIC_ANALYSIS_LEAD",
+                                        })
+                                metadata["network_security_config"] = str(app.attrib.get(android_ns + "networkSecurityConfig", ""))[:240]
+                                for component_type in ("activity", "activity-alias", "service", "receiver", "provider"):
+                                    for component in app.findall(component_type):
+                                        exported = component.attrib.get(android_ns + "exported")
+                                        permission = str(component.attrib.get(android_ns + "permission", ""))[:240]
+                                        item = {
+                                            "type": component_type,
+                                            "name": str(component.attrib.get(android_ns + "name", ""))[:240],
+                                            "exported": exported.lower() == "true" if exported else None,
+                                            "permission": permission,
+                                            "intent_filters": [],
+                                        }
+                                        for intent_filter in component.findall("intent-filter"):
+                                            details = {"actions": [], "categories": [], "data": []}
+                                            for action in intent_filter.findall("action"):
+                                                value = action.attrib.get(android_ns + "name")
+                                                if value: details["actions"].append(str(value)[:200])
+                                            for category in intent_filter.findall("category"):
+                                                value = category.attrib.get(android_ns + "name")
+                                                if value: details["categories"].append(str(value)[:200])
+                                            for data in intent_filter.findall("data"):
+                                                details["data"].append({key: str(value)[:200] for key, value in data.attrib.items() if key.startswith(android_ns)})
+                                            item["intent_filters"].append(details)
+                                        metadata["exported_components"].append(item)
+                                        if item["exported"] is True and not permission:
+                                            metadata["manifest_analysis_leads"].append({
+                                                "rule_id": "ANDROID_EXPORTED_COMPONENT_NO_PERMISSION",
+                                                "severity": "medium",
+                                                "component": item["name"],
+                                                "detail": "Exported component has no component-level permission; assess reachable operations and caller controls.",
+                                                "status": "UNVALIDATED_STATIC_ANALYSIS_LEAD",
+                                            })
+                        except (ET.ParseError, ValueError, TypeError):
+                            metadata["manifest_format"] = "UNPARSEABLE_XML_OR_BINARY_AXML"
+                    else:
+                        metadata["manifest_format"] = "MANIFEST_TOO_LARGE"
             else:
                 plist_names = [n for n in names if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
                 metadata["app_info_plists"] = []
@@ -267,13 +330,35 @@ def inspect_mobile_archive(path: str | Path, platform: str,
                         plist = plistlib.loads(raw)
                         if not isinstance(plist, dict):
                             raise ValueError("Info.plist root must be a dictionary")
-                        metadata["app_info_plists"].append({
+                        ats = plist.get("NSAppTransportSecurity") if isinstance(plist.get("NSAppTransportSecurity"), dict) else {}
+                        url_schemes = []
+                        for url_type in plist.get("CFBundleURLTypes", []) if isinstance(plist.get("CFBundleURLTypes", []), list) else []:
+                            if isinstance(url_type, dict):
+                                url_schemes.extend(str(value)[:120] for value in url_type.get("CFBundleURLSchemes", []) if isinstance(value, str))
+                        usage_keys = sorted(str(key) for key in plist if str(key).endswith("UsageDescription"))
+                        plist_result = {
                             "path": name,
                             "bundle_identifier": str(plist.get("CFBundleIdentifier", ""))[:200],
                             "bundle_name": str(plist.get("CFBundleName", ""))[:200],
                             "bundle_version": str(plist.get("CFBundleVersion", ""))[:100],
                             "minimum_os": str(plist.get("MinimumOSVersion", ""))[:50],
-                        })
+                            "url_schemes": sorted(set(url_schemes))[:100],
+                            "privacy_usage_description_keys": usage_keys[:100],
+                            "ats": {
+                                "allows_arbitrary_loads": ats.get("NSAllowsArbitraryLoads") is True,
+                                "allows_arbitrary_loads_in_web_content": ats.get("NSAllowsArbitraryLoadsInWebContent") is True,
+                                "allows_local_networking": ats.get("NSAllowsLocalNetworking") is True,
+                                "exception_domains": sorted(ats.get("NSExceptionDomains", {}).keys())[:100] if isinstance(ats.get("NSExceptionDomains"), dict) else [],
+                            },
+                            "static_analysis_leads": [],
+                        }
+                        if plist_result["ats"]["allows_arbitrary_loads"] or plist_result["ats"]["allows_arbitrary_loads_in_web_content"]:
+                            plist_result["static_analysis_leads"].append({
+                                "rule_id": "IOS_ATS_ARBITRARY_LOADS", "severity": "medium",
+                                "detail": "App Transport Security permits arbitrary or web-content insecure loads; inspect exceptions and runtime use.",
+                                "status": "UNVALIDATED_STATIC_ANALYSIS_LEAD",
+                            })
+                        metadata["app_info_plists"].append(plist_result)
                     except (ValueError, plistlib.InvalidFileException, TypeError, AttributeError, RuntimeError, OSError):
                         metadata["app_info_plists"].append({"path": name, "parse_status": "INVALID_PLIST"})
     except (zipfile.BadZipFile, OSError, RuntimeError, EOFError) as exc:
