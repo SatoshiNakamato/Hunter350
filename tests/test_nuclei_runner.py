@@ -390,6 +390,26 @@ http:
             self.assertFalse(_template_is_scope_safe(path, owned_oast=False))
             self.assertTrue(_template_is_scope_safe(path, owned_oast=True))
 
+    def test_template_path_rejects_deeply_encoded_traversal_and_separators(self):
+        from urllib.parse import quote
+        scoped_url = ScopedAsset(
+            identifier="https://example.com/api", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="high", scope_reference="url-path-scope",
+            program_handle="sample-program",
+        )
+        traversal = "../admin"
+        for _ in range(10):
+            traversal = quote(traversal, safe="")
+        with tempfile.TemporaryDirectory() as directory:
+            for index, suffix in enumerate((traversal, "%252f%252fevil.example/path", "%255c..%255cadmin")):
+                path = Path(directory, f"encoded-{index}.yaml")
+                path.write_text(
+                    "id: encoded\\ninfo:\\n  name: encoded\\n  author: hunter350\\n  severity: info\\nhttp:\\n  - method: GET\\n    path:\\n      - \"{{BaseURL}}/" + suffix + "\"\\n",
+                    encoding="utf-8",
+                )
+                self.assertFalse(_template_is_scope_safe(path, owned_oast=False, asset=scoped_url))
+
     def test_url_path_scope_filters_template_requests_without_blocking_domain_scopes(self):
         scoped_url = ScopedAsset(
             identifier="https://example.com/app",
