@@ -465,6 +465,34 @@ class KnowledgeStore:
                 source_revision=catalog_id, trust_tier="hypothesis",
             )
             inserted += int(result["inserted"])
+
+        # Versioned, provenance-labelled public research notes are general
+        # reference material. They are never promoted to observed evidence.
+        notes_path = Path(__file__).resolve().parents[1] / "resources" / "knowledge" / "xss_research_notes.json"
+        try:
+            notes_document = json.loads(notes_path.read_text(encoding="utf-8"))
+            notes = notes_document.get("notes", [])
+            notes_revision = str(notes_document.get("catalog_id") or "unknown")
+            if not isinstance(notes, list):
+                raise ValueError("notes must be a list")
+        except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
+            raise KnowledgeStoreError("XSS research reference catalog is unavailable or invalid.") from exc
+        for note in notes:
+            if not isinstance(note, dict):
+                continue
+            title = str(note.get("title") or "").strip()
+            body = str(note.get("body") or "").strip()
+            vulnerability_class = str(note.get("vulnerability_class") or "").strip().lower()
+            if not title or not body or vulnerability_class != "cross_site_scripting":
+                continue
+            result = self.add_document(
+                title, body, kind="reference",
+                vulnerability_class=vulnerability_class,
+                source_url=str(note.get("source_url") or ""),
+                source_revision=str(note.get("source_revision") or notes_revision),
+                trust_tier="unverified",
+            )
+            inserted += int(result["inserted"])
         return {"catalog_id": catalog_id, "classes": len(classes), "inserted": inserted}
 
     def prompt_context(self, program: str, vulnerability_classes: list[str],
@@ -515,6 +543,22 @@ class KnowledgeStore:
                     "safe_control": scenario.get("control", ""),
                     "falsifier": scenario.get("falsifier", ""),
                     "evidence_needed": scenario.get("evidence", [])[:8],
+                })
+        # Bring general XSS research references into the selected program's
+        # triage context, while preserving their unverified status and provenance.
+        if any(str(item).lower() in {"xss", "cross_site_scripting"} for item in (vulnerability_classes or [])):
+            for row in self.search("XSS", vulnerability_class="cross_site_scripting",
+                                   program=program, limit=4):
+                context.append({
+                    "class": "cross_site_scripting",
+                    "status": "PUBLIC_RESEARCH_REFERENCE",
+                    "proof_status": "NOT_PROOF",
+                    "evidence_tier": row["trust_tier"],
+                    "source": "versioned_hunter350_research_notes",
+                    "title": row["title"],
+                    "source_url": row["source_url"],
+                    "note": row["body"][:1800],
+                    "instruction": "Reference only; revalidate in an isolated fixture. Never auto-replay imported payloads.",
                 })
         return context[:60]
 
