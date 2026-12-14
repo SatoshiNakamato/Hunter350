@@ -61,7 +61,7 @@ These pillars make the system autonomous within program authorization and techni
 - AI recommendations are hypotheses, never proof or authorization.
 - Every native HTTP(S) request and HTTPX/TLSX CLI probe is pinned to a globally routable DNS answer; Chromium uses pinned host-resolver rules for browser sessions. Mixed/private DNS answers are rejected. Katana is configured to exclude private-IP destinations and disable redirects. Target-tool subprocesses do not inherit environment proxy settings. TLS SNI and certificate verification retain the original hostname.
 - URL-scoped path checks reject literal and encoded traversal before any request.
-- No brute force, destructive requests, real-user data access, private-network/metadata probing, persistence, or exfiltration.
+- No brute force, destructive requests, real-user data access, metadata probing, persistence, or exfiltration. A literal private IP is reachable only when the exact URL asset is explicitly in structured scope, one target at a time; loopback, link-local, reserved, and unlisted private destinations remain blocked.
 - Only reproducible findings with class-specific proof and demonstrated impact can be emailed.
 - Email is pinned to Ineed2pnaga@gmail.com. Nothing is submitted to HackerOne.
 
