@@ -155,6 +155,11 @@ def discover_wildcard_hosts(
             "error_type": type(exc).__name__, "source": "SSLMATE_CERTSPOTTER_CT",
         }
 
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "hosts": [], "after": after,
+                "page_complete": False, "rate_limited": False,
+                "authorization_revoked": True, "source": "SSLMATE_CERTSPOTTER_CT"}
+
     if status != 200:
         return {
             "status": "HTTP_ERROR", "hosts": [], "after": after,
