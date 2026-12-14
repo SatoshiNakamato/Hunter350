@@ -55,6 +55,8 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(result, 0)
         self.assertEqual(len(calls), 2)
+        progress = Path(directory) / "worker-cycle.json"
+        self.assertEqual(__import__("json").loads(progress.read_text())["phase"], "IDLE")
 
     def test_explicit_scheduler_interval_cannot_create_long_idle_gap(self):
         waits = []
