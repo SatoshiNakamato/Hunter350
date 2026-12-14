@@ -26,7 +26,7 @@ PROTECTED = {
     "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
     "findings.py", "correlation.py", "research_memory.py", "validators.py",
     "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
-    "operations.py", "policy.py", "self_maintenance.py",
+    "operations.py", "policy.py", "self_maintenance.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py",
     "safe_http.py", "wildcard_discovery.py", "registration.py", "browser.py",
     "account_vault.py", "account_access.py", "approved_fixture_validators.py",
     "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
