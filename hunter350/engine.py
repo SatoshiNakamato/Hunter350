@@ -65,7 +65,6 @@ def _asset_authorized_now(asset, program_policy: str) -> bool:
         if (current.scope_reference == asset.scope_reference
                 and (exact_match or wildcard_child_match)
                 and current.eligible_for_submission is True
-                and current.eligible_for_bounty is True
                 and not _automation_prohibited(current.instruction, program_policy)):
             return True
     return False
@@ -501,7 +500,12 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         if (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
                 and any(shutil.which(name) for name in ("katana", "httpx", "tlsx"))):
             try:
-                upstream = enrich_scoped_asset(asset, result["surface_manifest"], delay_seconds=delay)
+                upstream = enrich_scoped_asset(
+                    asset, result["surface_manifest"], delay_seconds=delay,
+                    authorization_check=lambda: _asset_authorized_now(
+                        asset, str(program.get("policy") or "")
+                    ),
+                )
                 result["upstream_inventory"] = upstream
                 katana_rows = (upstream.get("tools", {}).get("katana", {}) or {}).get("endpoints", [])
                 existing = {str(row.get("url") or "") for row in result["surface_manifest"].get("endpoints", [])
