@@ -14,10 +14,10 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
          patch("hunter350.ai_analysis._call_provider_with_retry",
                return_value=(json.dumps(payload), 1, {})) as call, \
          patch("hunter350.ai_analysis._clear_provider_failure") as clear:
-        result = maintenance._ask_configured_ai("repository context")
-        self.assertEqual(result, payload)
-        call.assert_called_once()
-        clear.assert_called_once_with("groq")
+            result = maintenance._ask_configured_ai("repository context")
+            self.assertEqual(result, payload)
+            call.assert_called_once()
+            clear.assert_called_once_with("groq")
 
     def test_fails_over_to_next_configured_provider(self):
         payload = {"summary": "Safe fallback", "changes": []}
@@ -31,10 +31,10 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
                side_effect=[RuntimeError("temporary"), (json.dumps(payload), 1, {})]), \
          patch("hunter350.ai_analysis._record_provider_failure") as record, \
          patch("hunter350.ai_analysis._clear_provider_failure") as clear:
-        result = maintenance._ask_configured_ai("repository context")
-        self.assertEqual(result, payload)
-        record.assert_called_once()
-        clear.assert_called_once_with("groq")
+            result = maintenance._ask_configured_ai("repository context")
+            self.assertEqual(result, payload)
+            record.assert_called_once()
+            clear.assert_called_once_with("groq")
 
     def test_no_configured_provider_fails_without_modifying_files(self):
         with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "auto")), self.assertRaises(maintenance.MaintenanceError):
