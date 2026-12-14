@@ -477,6 +477,7 @@ class KnowledgeStore:
                 raise ValueError("notes must be a list")
         except (OSError, ValueError, TypeError, json.JSONDecodeError) as exc:
             raise KnowledgeStoreError("XSS research reference catalog is unavailable or invalid.") from exc
+        notes_inserted = 0
         for note in notes:
             if not isinstance(note, dict):
                 continue
@@ -492,8 +493,9 @@ class KnowledgeStore:
                 source_revision=str(note.get("source_revision") or notes_revision),
                 trust_tier="unverified",
             )
-            inserted += int(result["inserted"])
-        return {"catalog_id": catalog_id, "classes": len(classes), "inserted": inserted}
+            notes_inserted += int(result["inserted"])
+        return {"catalog_id": catalog_id, "classes": len(classes),
+                "inserted": inserted, "xss_notes_inserted": notes_inserted}
 
     def prompt_context(self, program: str, vulnerability_classes: list[str],
                        *, prior_limit: int = 25, trap_limit: int = 15) -> list[dict]:
