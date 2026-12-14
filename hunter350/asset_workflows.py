@@ -98,6 +98,7 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit
         instruction=str(attrs.get("instruction") or ""),
         max_severity=str(attrs.get("max_severity") or "unknown"),
         authorized_ports=tuple(raw_ports),
+        port_grant_reference=str(port_grant_reference or "").strip(),
     )
 
 
@@ -203,7 +204,7 @@ def inspect_mobile_archive(path: str | Path, platform: str,
             for info in infos:
                 name = info.filename.replace("\\", "/")
                 member = PurePosixPath(name)
-                if member.is_absolute() or ".." in member.parts or name.startswith("/") or "\\x00" in name:
+                if member.is_absolute() or ".." in member.parts or name.startswith("/") or chr(0) in name:
                     raise AssetWorkflowError("Archive contains an unsafe member path.")
                 if name in seen_names:
                     raise AssetWorkflowError("Archive contains duplicate member paths.")
@@ -237,6 +238,8 @@ def inspect_mobile_archive(path: str | Path, platform: str,
                     raw = archive.read(name)
                     try:
                         plist = plistlib.loads(raw)
+                        if not isinstance(plist, dict):
+                            raise ValueError("Info.plist root must be a dictionary")
                         metadata["app_info_plists"].append({
                             "path": name,
                             "bundle_identifier": str(plist.get("CFBundleIdentifier", ""))[:200],
@@ -244,7 +247,7 @@ def inspect_mobile_archive(path: str | Path, platform: str,
                             "bundle_version": str(plist.get("CFBundleVersion", ""))[:100],
                             "minimum_os": str(plist.get("MinimumOSVersion", ""))[:50],
                         })
-                    except (ValueError, plistlib.InvalidFileException):
+                    except (ValueError, plistlib.InvalidFileException, TypeError, AttributeError):
                         metadata["app_info_plists"].append({"path": name, "parse_status": "INVALID_PLIST"})
     except zipfile.BadZipFile as exc:
         raise AssetWorkflowError("Artifact is not a valid ZIP-based mobile package.") from exc
