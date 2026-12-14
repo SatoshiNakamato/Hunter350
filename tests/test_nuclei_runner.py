@@ -487,7 +487,7 @@ http:
 """, encoding="utf-8")
             self.assertTrue(_template_is_scope_safe(path, owned_oast=False))
 
-    def test_private_ip_literal_is_rejected_even_when_explicitly_scoped(self):
+    def test_private_ip_literal_is_allowed_only_when_exact_url_is_scoped(self):
         private_asset = ScopedAsset(
             identifier="http://10.20.30.40/",
             asset_type="URL", eligible_for_submission=True,
@@ -498,9 +498,11 @@ http:
             rows, _ = _safe_targets(self.program, [{
                 "url": "http://10.20.30.40/admin", "scope_reference": "private-scope",
             }])
-        self.assertEqual(rows, [])
+        self.assertEqual(rows, [{
+            "url": "http://10.20.30.40/admin", "scope_reference": "private-scope",
+        }])
 
-    def test_private_ip_in_mixed_page_never_disables_local_network_restriction(self):
+    def test_private_ip_is_scanned_alone_without_broadening_other_targets(self):
         private_asset = ScopedAsset(
             identifier="http://10.20.30.40/",
             asset_type="URL", eligible_for_submission=True,
@@ -508,11 +510,15 @@ http:
             scope_reference="private-scope", program_handle="sample-program",
         )
         assets = [private_asset, self.asset]
-        captured = {}
+        runs = []
+
         def fake_popen(command, **kwargs):
             target_file = Path(command[command.index("-l") + 1])
-            captured["targets"] = target_file.read_text(encoding="utf-8").splitlines()
-            captured["command"] = command
+            run = {
+                "targets": target_file.read_text(encoding="utf-8").splitlines(),
+                "command": command,
+            }
+            runs.append(run)
             Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
             return type("Process", (), {
                 "returncode": 0,
@@ -527,13 +533,13 @@ http:
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
             }
-            with patch.dict(os.environ, env, clear=False), \
+            with patch.dict(os.environ, env, clear=False), \\
                  patch("hunter350.nuclei_runner.automation_policy_status",
-                       return_value="AUTOMATION_ALLOWED"), \
-                 patch("hunter350.nuclei_runner._current_assets", return_value=assets), \
-                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
-                 patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}), \
-                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                       return_value="AUTOMATION_ALLOWED"), \\
+                 patch("hunter350.nuclei_runner._current_assets", return_value=assets), \\
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
+                 patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}), \\
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
                  patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen):
                 outcome = run_nuclei_batch(
                     self.program,
@@ -543,10 +549,37 @@ http:
                     ],
                     max_targets=2,
                 )
-        self.assertIn("-restrict-local-network-access", captured["command"])
-        self.assertEqual(len(captured["targets"]), 1)
-        self.assertIn("https://example.com/api/users", captured["targets"][0])
-        self.assertTrue(outcome["coverage_complete"])
+                self.assertFalse(outcome["coverage_complete"])
+                self.assertEqual(outcome["next_offset"], 1)
+                next_outcome = run_nuclei_batch(
+                    self.program,
+                    [
+                        {"url": "http://10.20.30.40/admin", "scope_reference": "private-scope"},
+                        {"url": "https://example.com/api/users", "scope_reference": "scope-a"},
+                    ],
+                    start_offset=outcome["next_offset"],
+                    cursor_digest=outcome["inventory_digest"],
+                    max_targets=2,
+                )
+
+        self.assertIn("-restrict-local-network-access", runs[0]["command"])
+        self.assertEqual(runs[0]["targets"], ["https://example.com/api/users"])
+        self.assertNotIn("-restrict-local-network-access", runs[1]["command"])
+        self.assertEqual(runs[1]["targets"], ["http://10.20.30.40/admin"])
+        self.assertTrue(next_outcome["coverage_complete"])
+
+    def test_loopback_and_link_local_targets_remain_blocked(self):
+        for url in ("http://127.0.0.1/admin", "http://169.254.169.254/latest/meta-data"):
+            asset = ScopedAsset(
+                identifier=url, asset_type="URL", eligible_for_submission=True,
+                eligible_for_bounty=False, instruction="", max_severity="critical",
+                scope_reference="private-scope", program_handle="sample-program",
+            )
+            with patch("hunter350.nuclei_runner._current_assets", return_value=[asset]):
+                rows, _ = _safe_targets(self.program, [{
+                    "url": url, "scope_reference": "private-scope",
+                }])
+            self.assertEqual(rows, [])
 
     def test_malformed_yaml_template_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
