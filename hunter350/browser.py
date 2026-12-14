@@ -8,6 +8,7 @@ import re
 import secrets
 import socket
 import tempfile
+from functools import partial
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -35,6 +36,84 @@ def _browser_process_env() -> dict[str, str]:
     result["TMPDIR"] = temporary_root
     result["XDG_CACHE_HOME"] = os.path.join(temporary_root, ".cache")
     return result
+
+
+
+def _make_browser_route_handler(scoped_assets, discovered_requests, pinned_hosts, counters):
+    """Bind page-local routing state without retaining variables from the page loop."""
+    def route_request(route):
+        request = route.request
+        method = request.method.upper()
+        parsed = urlsplit(request.url)
+        safe = (
+            method in {"GET", "HEAD", "OPTIONS"}
+            and parsed.scheme in {"https", "http"}
+            and parsed.hostname
+            and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
+            and not parsed.username
+            and not parsed.password
+            and parsed.hostname.lower().rstrip(".") in pinned_hosts
+            and any(
+                url_is_in_scope(request.url.split("#", 1)[0], allowed)
+                for allowed in scoped_assets
+            )
+        )
+        if not safe:
+            counters["blocked"] += 1
+            route.abort()
+            return
+        counters["allowed"] += 1
+        if request.resource_type in {"xhr", "fetch"}:
+            item = _candidate(
+                request.url, "browser_" + request.resource_type, method, scoped_assets
+            )
+            if item:
+                discovered_requests.append(item)
+        route.continue_()
+    return route_request
+
+
+def _append_console_event(message, *, errors):
+    if message.type == "error" and len(errors) < 20:
+        errors.append(hashlib.sha256(message.text.encode("utf-8", "replace")).hexdigest())
+
+
+def _append_page_error(error, *, errors):
+    if len(errors) < 20:
+        errors.append(hashlib.sha256(str(error).encode("utf-8", "replace")).hexdigest())
+
+
+def _make_xss_route_handler(active_page, expected_origin, current_assets, pinned_hosts, request_counts):
+    """Allow only the one scoped top-level GET used by the inert XSS canary."""
+    def xss_route(route):
+        request = route.request
+        request_url = urlsplit(request.url)
+        request_origin = (
+            request_url.scheme,
+            (request_url.hostname or "").lower().rstrip("."),
+            request_url.port or (443 if request_url.scheme == "https" else 80),
+        )
+        safe_document = (
+            request.is_navigation_request()
+            and request.frame == active_page.main_frame
+            and request.method.upper() == "GET"
+            and request_origin == expected_origin
+            and request_url.username is None
+            and request_url.password is None
+            and request_url.hostname in pinned_hosts
+            and any(
+                url_is_in_scope(request.url.split("#", 1)[0], current)
+                for current in current_assets
+            )
+            and request_counts["document"] == 0
+        )
+        if safe_document:
+            request_counts["document"] += 1
+            route.continue_()
+        else:
+            request_counts["blocked"] += 1
+            route.abort()
+    return xss_route
 
 
 def browser_runtime_healthcheck() -> dict:
@@ -187,8 +266,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
 
     rendered = 0
     discovered = 0
-    blocked_requests = 0
-    allowed_requests = 0
+    request_counters = {"blocked": 0, "allowed": 0}
     page_results = []
     processed_pages = 0
     _HOST_CACHE.clear()
@@ -253,35 +331,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route, scoped_assets=assets, discovered_requests=requests):
-                    nonlocal blocked_requests, allowed_requests
-                    request = route.request
-                    method = request.method.upper()
-                    parsed = urlsplit(request.url)
-                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
-                            and parsed.hostname and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
-                            and not parsed.username and not parsed.password
-                            and parsed.hostname.lower().rstrip(".") in pinned_hosts
-                            and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
-                                    for allowed in scoped_assets))
-                    if not safe:
-                        blocked_requests += 1
-                        route.abort()
-                        return
-                    allowed_requests += 1
-                    if request.resource_type in {"xhr", "fetch"}:
-                        item = _candidate(request.url, "browser_" + request.resource_type, method, scoped_assets)
-                        if item:
-                            discovered_requests.append(item)
-                    route.continue_()
-
-                page.route("**/*", route_request)
-                page.on("console", lambda msg, errors=console_errors: errors.append(
-                    hashlib.sha256(msg.text.encode("utf-8", "replace")).hexdigest()
-                ) if msg.type == "error" and len(errors) < 20 else None)
-                page.on("pageerror", lambda exc, errors=console_errors: errors.append(
-                    hashlib.sha256(str(exc).encode("utf-8", "replace")).hexdigest()
-                ) if len(errors) < 20 else None)
+                page.route(
+                    "**/*",
+                    _make_browser_route_handler(tuple(assets), requests, pinned_hosts, request_counters),
+                )
+                page.on("console", partial(_append_console_event, errors=console_errors))
+                page.on("pageerror", partial(_append_page_error, errors=console_errors))
                 try:
                     response = page.goto(seed, wait_until="domcontentloaded",
                                          timeout=NAVIGATION_TIMEOUT_MS)
@@ -430,33 +485,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route, active_page=xss_page, expected_origin=expected_origin_tuple, current_assets=latest_assets, request_counts=xss_requests):
-                                        request = route.request
-                                        request_url = urlsplit(request.url)
-                                        request_origin = (
-                                            request_url.scheme, (request_url.hostname or "").lower().rstrip("."),
-                                            request_url.port or (443 if request_url.scheme == "https" else 80),
-                                        )
-                                        safe_document = (
-                                            request.is_navigation_request()
-                                            and request.frame == active_page.main_frame
-                                            and request.method.upper() == "GET"
-                                            and request_origin == expected_origin
-                                            and request_url.username is None
-                                            and request_url.password is None
-                                            and request_url.hostname in pinned_hosts
-                                            and any(url_is_in_scope(request.url.split("#", 1)[0], current)
-                                                    for current in current_assets)
-                                            and request_counts["document"] == 0
-                                        )
-                                        if safe_document:
-                                            request_counts["document"] += 1
-                                            route.continue_()
-                                        else:
-                                            request_counts["blocked"] += 1
-                                            route.abort()
-
-                                    xss_page.route("**/*", xss_route)
+                                    xss_page.route(
+                                        "**/*",
+                                        _make_xss_route_handler(
+                                            xss_page, expected_origin_tuple, tuple(latest_assets),
+                                            pinned_hosts, xss_requests,
+                                        ),
+                                    )
                                     try:
                                         response = xss_page.goto(
                                             test_url, wait_until="domcontentloaded",
@@ -627,7 +662,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         "url": seed, "status": status_code, "endpoints_added": count,
                         "xss_canary": page_xss_result,
                         "registration_candidates": registration_candidates,
-                        "network_requests_allowed": allowed_requests,
+                        "network_requests_allowed": request_counters["allowed"],
                         "xhr_fetch_requests": len(requests),
                         "console_error_count": len(console_errors),
                         "console_error_hashes": console_errors[:20],
@@ -653,7 +688,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
-                "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
+                "blocked_requests": request_counters["blocked"], "allowed_requests": request_counters["allowed"],
                 "pages": page_results, "coverage_complete": False,
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
