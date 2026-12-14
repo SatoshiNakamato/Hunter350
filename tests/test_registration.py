@@ -225,8 +225,10 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             f"H350_REG_{SAMPLE_PREFIX}_A_EMAIL": "researcher+a@example.com",
             f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "researcher+b@example.com",
         }
-        with patch.dict(os.environ, env, clear=False), \\
-             patch("hunter350.registration.safe_https_opener") as opener:
+        with (
+            patch.dict(os.environ, env, clear=False),
+            patch("hunter350.registration.safe_https_opener") as opener,
+        ):
             with self.assertRaises(RegistrationBlocked):
                 self._call(scope_check=scope_check)
         self.assertEqual(calls, 2)
