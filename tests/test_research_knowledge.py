@@ -100,6 +100,45 @@ class ResearchKnowledgeTests(unittest.TestCase):
             self.assertEqual(result["knowledge_sync_pending"], 0)
             self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 2)
 
+    def test_builtin_scenario_catalog_is_seeded_idempotently(self):
+        first = self.store.seed_builtin_knowledge()
+        second = self.store.seed_builtin_knowledge()
+        self.assertGreaterEqual(first["classes"], 30)
+        self.assertEqual(first["inserted"], first["classes"])
+        self.assertEqual(second["inserted"], 0)
+        results = self.store.search("two researcher-owned accounts", vulnerability_class="idor")
+        self.assertTrue(results)
+        self.assertEqual(results[0]["trust_tier"], "hypothesis")
+        self.assertEqual(results[0]["source_url"], "https://github.com/juice-shop/juice-shop")
+
+    def test_quiet_result_is_not_relabelled_as_a_negative(self):
+        event = prepare_validation_events("program-a", [{
+            "class": "authorization", "status": "COMPLETED",
+            "proof_status": "NOT_PROVEN", "endpoint": "https://private.example/resource",
+        }])[0]
+        self.assertEqual(event["outcome"], "no_signal")
+        self.assertEqual(event["evidence_tier"], "hypothesis")
+
+    def test_failed_knowledge_write_is_queued_and_retried(self):
+        from hunter350.research_knowledge import KnowledgeStoreError
+        state_path = self.root / "research.json"
+        db_path = self.root / "retry.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            with patch("hunter350.research_knowledge.KnowledgeStore.record_events",
+                       side_effect=KnowledgeStoreError("temporary")):
+                first = memory.record_validation_outcomes("program-a", [
+                    {"class": "cors", "status": "COMPLETED", "proof_status": "NOT_PROVEN"}
+                ])
+            self.assertEqual(first["knowledge_sync_status"], "DEFERRED")
+            self.assertEqual(first["knowledge_sync_pending"], 1)
+            second = memory.record_validation_outcomes("program-a", [
+                {"class": "idor", "status": "BLOCKED_SCOPE_RECHECK"}
+            ])
+            self.assertEqual(second["knowledge_sync_status"], "SYNCED")
+            self.assertEqual(second["knowledge_sync_pending"], 0)
+            self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 2)
+
     def test_database_file_permissions_are_private(self):
         self.store.initialize()
         mode = self.db.stat().st_mode & 0o777
