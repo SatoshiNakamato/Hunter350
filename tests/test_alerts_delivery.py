@@ -77,7 +77,7 @@ class SMTPDeliveryTests(unittest.TestCase):
             def send_message(self, message):
                 raise smtplib.SMTPServerDisconnected("delivery outcome ambiguous")
 
-        with patch("hunter350.alerts.smtplib.SMTP", return_value=FailingSend()) as connect, \\
+        with patch("hunter350.alerts.smtplib.SMTP", return_value=FailingSend()) as connect, \
              patch("hunter350.alerts.time.sleep") as sleep:
             with self.assertRaises(smtplib.SMTPServerDisconnected):
                 _send(self._message())
