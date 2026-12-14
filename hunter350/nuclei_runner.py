@@ -833,9 +833,49 @@ def run_nuclei_batch(
             command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "HOME": home},
         )
-        try:
-            stdout, stderr = process.communicate(timeout=process_timeout)
-        except subprocess.TimeoutExpired:
+        deadline = time.monotonic() + process_timeout
+        scope_changed = False
+        while True:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                break
+            try:
+                stdout, stderr = process.communicate(timeout=min(15, max(1, remaining)))
+                break
+            except subprocess.TimeoutExpired:
+                # Authorization can be revoked while a scanner subprocess is
+                # active. Re-fetch structured scope during execution, not only
+                # after it finishes, and stop immediately on any mismatch.
+                fresh_rows, fresh_assets = _safe_targets(program, page)
+                fresh_material = "\\n".join(sorted(
+                    "|".join((str(asset.scope_reference), str(asset.asset_type),
+                              str(asset.identifier), str(asset.instruction),
+                              str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
+                    for asset in fresh_assets
+                ))
+                fresh_digest = hashlib.sha256(fresh_material.encode("utf-8")).hexdigest()
+                if (automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"
+                        or fresh_digest != scope_digest
+                        or {(row["url"], row["scope_reference"]) for row in fresh_rows}
+                           != {(row["url"], row["scope_reference"]) for row in page}):
+                    scope_changed = True
+                    break
+        if scope_changed:
+            process.send_signal(signal.SIGINT)
+            try:
+                process.communicate(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.communicate()
+            shutil.rmtree(state_root, ignore_errors=True)
+            raw_output_file.unlink(missing_ok=True)
+            return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "authorization_rechecked_during_scan": True,
+                    "template_update": update}
+        if time.monotonic() >= deadline and process.poll() is None:
             process.send_signal(signal.SIGINT)
             try:
                 stdout, stderr = process.communicate(timeout=30)
