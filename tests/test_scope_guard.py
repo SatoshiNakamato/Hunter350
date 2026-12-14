@@ -102,6 +102,17 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
 
+    def test_global_approval_revocation_is_checked_even_with_cached_scope(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        patches = self._patch_allowed()
+        with patches[0] as details, patches[1], patches[2], patches[3], patches[4]:
+            self.assertTrue(guard(force=True))
+            details.assert_called_once()
+            with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}):
+                self.assertFalse(guard())
+            self.assertEqual(guard.reason, "GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+            details.assert_called_once()
+
     def test_global_automation_approval_disabled_blocks_refresh(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
