@@ -88,7 +88,7 @@ def discover_wildcard_hosts(
     retry_until = str(state.get("retry_after_until") or "").strip()
     if retry_until:
         try:
-            retry_at = datetime.fromisoformat(retry_until.replace("Z", "+00:00"))
+            retry_at = datetime.fromisoformat(retry_until)
             if retry_at.tzinfo is None:
                 retry_at = retry_at.replace(tzinfo=UTC)
             remaining = int((retry_at - datetime.now(UTC)).total_seconds())
