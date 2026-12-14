@@ -17,7 +17,7 @@ from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
 from .safe_http import safe_https_opener
-from .scope import observation_targets, scope_asset_from_api, url_is_in_scope
+from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api, url_is_in_scope
 from .wildcard_discovery import discover_wildcard_hosts
 from .upstream_tools import enrich_scoped_asset, run_passive_subfinder, run_passive_amass, UpstreamToolError
 from .policy import automation_policy_status, asset_automation_policy_status
@@ -218,7 +218,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             attrs = attrs if isinstance(attrs, dict) else {}
             scope_inventory_gaps.append({
                 "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
-                "asset_identifier": str(attrs.get("asset_identifier") or "unknown")[:200],
+                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
                 "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
                 "active_requests_made": 0,
             })
