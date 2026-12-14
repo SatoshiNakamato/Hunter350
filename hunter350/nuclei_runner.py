@@ -170,6 +170,26 @@ def _is_target_bound_host(value: object) -> bool:
 
 
 
+def _safe_relative_template_path(path: str) -> bool:
+    """Reject traversal after repeated decoding, including over-encoded separators."""
+    if "\\\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path):
+        return False
+    decoded = path
+    for _ in range(8):
+        next_value = unquote(decoded)
+        if next_value == decoded:
+            break
+        decoded = next_value
+    else:
+        if unquote(decoded) != decoded:
+            return False
+    if ("\\\\" in decoded or decoded.startswith("//")
+            or re.search(r"%(?:2e|2f|5c)", decoded, re.I)
+            or any(part in {".", ".."} for part in decoded.split("/"))):
+        return False
+    return True
+
+
 def _path_stays_within_url_scope(value: str, asset) -> bool:
     if not asset or asset.asset_type != "URL":
         return True
@@ -181,13 +201,7 @@ def _path_stays_within_url_scope(value: str, asset) -> bool:
     if text.startswith("{{BaseURL}}"):
         suffix = text[len("{{BaseURL}}"):]
         path = re.split(r"[?#]", suffix, maxsplit=1)[0]
-        decoded = path
-        for _ in range(4):
-            next_value = unquote(decoded)
-            if next_value == decoded:
-                break
-            decoded = next_value
-        return not any(part in {".", ".."} for part in decoded.split("/"))
+        return _safe_relative_template_path(path)
     if text.startswith("{{RootURL}}"):
         suffix = text[len("{{RootURL}}"):]
         path = re.split(r"[?#]", suffix, maxsplit=1)[0] or "/"
@@ -206,13 +220,7 @@ def _path_stays_within_url_scope(value: str, asset) -> bool:
         return False
     path = re.split(r"[?#]", text, maxsplit=1)[0] or "/"
     if not path.startswith("/"):
-        decoded = path
-        for _ in range(4):
-            next_value = unquote(decoded)
-            if next_value == decoded:
-                break
-            decoded = next_value
-        return not any(part in {".", ".."} for part in decoded.split("/"))
+        return _safe_relative_template_path(path)
     candidate = urlunsplit((base.scheme, base.netloc, path, "", ""))
     return url_is_in_scope(candidate, asset)
 
