@@ -43,6 +43,25 @@ def _automation_prohibited(policy: str, program_policy: str = "") -> bool:
     return status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
 
 
+def _asset_authorized_now(asset, program_policy: str) -> bool:
+    """Fail closed unless the exact current structured-scope record still authorizes work."""
+    try:
+        current_rows = fetch_structured_scopes(asset.program_handle)
+    except Exception:
+        return False
+    for raw in current_rows or []:
+        current = scope_asset_from_api(raw, asset.program_handle)
+        if not current:
+            continue
+        if (current.scope_reference == asset.scope_reference
+                and current.asset_type == asset.asset_type
+                and current.identifier == asset.identifier
+                and current.eligible_for_submission is True
+                and not _automation_prohibited(current.instruction, program_policy)):
+            return True
+    return False
+
+
 def _cookie_observations(headers) -> list[str]:
     results = []
     for raw in headers.get_all("Set-Cookie", []) or []:
@@ -384,6 +403,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     program_assets = list({item.scope_reference: item for item in context_assets}.values())
     surface_cursors = surface_cursors if isinstance(surface_cursors, dict) else {}
     for index, (asset, url) in enumerate(page):
+        if not _asset_authorized_now(asset, str(program.get("policy") or "")):
+            results.append({
+                "url": url, "status": "BLOCKED_SCOPE_CHANGED_BEFORE_REQUEST",
+                "scope_reference": asset.scope_reference,
+                "active_requests_made": 0,
+                "terminal_recon": {"status": "BLOCKED_SCOPE", "commands": []},
+            })
+            continue
         if callable(rate_limit_checker) and rate_limit_checker(url, asset.scope_reference):
             results.append({
                 "url": url, "status": "DEFERRED_ASSET_RATE_LIMIT",
@@ -421,6 +448,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             url, asset, max_scripts=_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 20),
             max_endpoints=_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 250), delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
+            authorization_check=lambda: _asset_authorized_now(
+                asset, str(program.get("policy") or "")
+            ),
         )
         result["surface_cursor_key"] = asset_key
         result["surface_cursor_start"] = (
@@ -433,6 +463,15 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             result["surface_manifest"].get("surface_complete") is True
             and result["surface_manifest"].get("wordlist_complete") is True
         )
+        if (result["surface_manifest"].get("status") == "BLOCKED_SCOPE_REVOKED"
+                or not _asset_authorized_now(asset, str(program.get("policy") or ""))):
+            result["terminal_recon"] = {"status": "BLOCKED_SCOPE_CHANGED_DURING_RESEARCH", "commands": []}
+            result.update({"program": handle, "program_url": program.get("url"),
+                "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "max_severity": asset.max_severity, "scope_instruction": asset.instruction[:1000]})
+            results.append(result)
+            continue
         if (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
                 and any(shutil.which(name) for name in ("katana", "httpx", "tlsx"))):
             try:
@@ -460,6 +499,8 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             result["terminal_recon"] = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
             }
+        elif not _asset_authorized_now(asset, str(program.get("policy") or "")):
+            result["terminal_recon"] = {"status": "BLOCKED_SCOPE_CHANGED_BEFORE_TERMINAL", "commands": []}
         else:
             from .terminal import run_terminal_recon
             try:
