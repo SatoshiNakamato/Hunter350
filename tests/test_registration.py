@@ -204,6 +204,34 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         self.assertGreaterEqual(len(sent_payload["password"]), 32)
         self.assertNotIn("test-password", sent_payload["password"])
 
+    def test_scope_revocation_immediately_before_post_prevents_account_creation(self):
+        calls = 0
+        def scope_check(url):
+            nonlocal calls
+            calls += 1
+            return calls == 1
+        env = {
+            f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_A_CONFIRMED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_B_CONFIRMED": "true",
+            f"H350_REG_{SAMPLE_PREFIX}_A_FIELDS_JSON": json.dumps({
+                "email": f"$ENV:H350_REG_{SAMPLE_PREFIX}_A_EMAIL",
+                "password": "$GENERATE:PASSWORD",
+            }),
+            f"H350_REG_{SAMPLE_PREFIX}_B_FIELDS_JSON": json.dumps({
+                "email": f"$ENV:H350_REG_{SAMPLE_PREFIX}_B_EMAIL",
+                "password": "$GENERATE:PASSWORD",
+            }),
+            f"H350_REG_{SAMPLE_PREFIX}_A_EMAIL": "researcher+a@example.com",
+            f"H350_REG_{SAMPLE_PREFIX}_B_EMAIL": "researcher+b@example.com",
+        }
+        with patch.dict(os.environ, env, clear=False), \\
+             patch("hunter350.registration.safe_https_opener") as opener:
+            with self.assertRaises(RegistrationBlocked):
+                self._call(scope_check=scope_check)
+        self.assertEqual(calls, 2)
+        opener.assert_not_called()
+
     def test_unique_usernames_and_passwords_can_be_generated_without_email(self):
         env = {
             f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true",
