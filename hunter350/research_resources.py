@@ -144,13 +144,13 @@ UNSAFE_PAYLOAD_MARKER = re.compile(
 )
 
 
-def load_safe_live_payloads() -> list[dict]:
+def load_safe_live_payloads(*, custom_path: str | Path | None = None) -> list[dict]:
     """Return only inert, explicitly reviewed markers safe for live signal checks.
 
     Third-party repositories are reference sources, not executable trust roots.
     Custom entries must pass the same narrow type/status/marker checks as built-ins.
     """
-    catalog = load_payload_catalog()
+    catalog = load_payload_catalog(custom_path=custom_path)
     safe = []
     for row in catalog["entries"]:
         marker = row.get("marker")
