@@ -17,6 +17,7 @@ from .account_vault import AccountVault, AccountVaultError
 from .browser import browser_runtime_healthcheck
 from .alerts import smtp_healthcheck
 from .upstream_tools import tool_status
+from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 
 
 def _heartbeat_loop(stop_event: threading.Event) -> None:
@@ -90,6 +91,26 @@ def _startup_ai_healthcheck() -> None:
         f"auto_configured={chain.get('auto_configured') is True}.",
         flush=True,
     )
+    try:
+        knowledge = KnowledgeStore()
+        seeded = knowledge.seed_builtin_knowledge()
+        knowledge_status = knowledge.stats()
+        print(
+            "Research knowledge store: "
+            f"status=READY; catalog_classes={seeded['classes']}; "
+            f"new_catalog_entries={seeded['inserted']}; "
+            f"test_events={knowledge_status['counts']['test_ledger']}; "
+            f"false_positive_traps={knowledge_status['counts']['false_positives']}; "
+            f"anomalies={knowledge_status['counts']['anomalies']}. "
+            "References remain untrusted planning context, never proof or authorization.",
+            flush=True,
+        )
+    except KnowledgeStoreError:
+        print(
+            "Research knowledge store: DEGRADED; research may continue, "
+            "and queued test history will retry on the next validation write.",
+            flush=True,
+        )
     upstream = tool_status()
     print("Upstream reconnaissance tools: " + ", ".join(
         f"{name}={'READY' if row.get('available') else 'MISSING'}@{row.get('expected_version')}"
