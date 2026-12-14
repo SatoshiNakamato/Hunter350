@@ -213,7 +213,7 @@ class ResearchKnowledgeTests(unittest.TestCase):
             store = KnowledgeStore()
             seeded = store.seed_builtin_knowledge()
             context = store.prompt_context("program-a", ["cross_site_scripting"])
-        self.assertGreaterEqual(seeded["inserted"], 4)
+        self.assertGreaterEqual(seeded["xss_notes_inserted"], 4)
         references = [row for row in context if row["status"] == "PUBLIC_RESEARCH_REFERENCE"]
         self.assertGreaterEqual(len(references), 3)
         self.assertTrue(all(row["evidence_tier"] == "unverified" for row in references))
