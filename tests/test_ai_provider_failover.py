@@ -90,8 +90,7 @@ class AIProviderFailoverTests(unittest.TestCase):
 
     def test_lebrel_request_is_not_replayed_after_uncertain_failure(self):
         from urllib.error import URLError
-        with patch.object(ai_analysis, "_call_lebrel", side_effect=URLError("connection dropped")) as call:
-            with self.assertRaises(URLError):
+        with patch.object(ai_analysis, "_call_lebrel", side_effect=URLError("connection dropped")) as call, self.assertRaises(URLError):
                 ai_analysis._call_provider_with_retry("lebrel", "prompt", "test-lebrel", ai_analysis.LEBREL_MODEL)
         call.assert_called_once()
 
@@ -119,8 +118,7 @@ class AIProviderFailoverTests(unittest.TestCase):
             self.assertEqual(ai_analysis._lebrel_daily_text_limit(), 20)
 
     def test_lebrel_fails_closed_when_quota_state_cannot_be_persisted(self):
-        with patch.object(ai_analysis, "_provider_state_path", return_value=""):
-            with self.assertRaises(ai_analysis.LebrelQuotaStateUnavailable):
+        with patch.object(ai_analysis, "_provider_state_path", return_value=""), self.assertRaises(ai_analysis.LebrelQuotaStateUnavailable):
                 ai_analysis._reserve_lebrel_text_request()
 
 
