@@ -1,5 +1,6 @@
 """Regression tests for passive, paginated wildcard scope discovery."""
 import json
+import os
 import unittest
 from email.message import Message
 from urllib.error import HTTPError
@@ -32,6 +33,11 @@ def _issuance(identifier, names):
 
 
 class WildcardDiscoveryTests(unittest.TestCase):
+    def setUp(self):
+        approval = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        approval.start()
+        self.addCleanup(approval.stop)
+
     def test_extracts_only_concrete_descendants_and_paginates(self):
         payload = [
             _issuance("101", [
