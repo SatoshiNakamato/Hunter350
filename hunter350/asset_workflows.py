@@ -31,6 +31,7 @@ class AuthorizedAsset:
     eligible_for_submission: bool
     instruction: str = ""
     max_severity: str = "unknown"
+    authorized_ports: tuple[int, ...] = ()
 
 
 def parse_authorized_asset(row: dict[str, Any], program_handle: str) -> AuthorizedAsset | None:
@@ -75,6 +76,11 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str) -> Authoriz
                 return None
     except (ValueError, UnicodeError):
         return None
+    raw_ports = attrs.get("authorized_ports", [])
+    if not isinstance(raw_ports, list) or any(type(p) is not int or not 1 <= p <= 65535 for p in raw_ports):
+        return None
+    if len(set(raw_ports)) != len(raw_ports):
+        return None
     return AuthorizedAsset(
         asset_type=kind, identifier=identifier, scope_reference=reference,
         program_handle=str(program_handle),
@@ -82,6 +88,7 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str) -> Authoriz
         eligible_for_submission=attrs.get("eligible_for_submission") is True,
         instruction=str(attrs.get("instruction") or ""),
         max_severity=str(attrs.get("max_severity") or "unknown"),
+        authorized_ports=tuple(sorted(raw_ports)),
     )
 
 
@@ -107,7 +114,8 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
             network = (ipaddress.ip_network(asset.identifier, strict=True)
                        if asset.asset_type == "CIDR"
                        else ipaddress.ip_network(asset.identifier + ("/32" if candidate.version == 4 else "/128"), strict=True))
-            return candidate in network and False  # Address scope alone does not grant a service port.
+            # Address scope never implies a service port. Require an explicit grant.
+            return candidate in network and int(port) in asset.authorized_ports
         except ValueError:
             return False
     if candidate is not None or scheme not in {"http", "https"}:
