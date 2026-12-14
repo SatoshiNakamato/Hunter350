@@ -173,7 +173,7 @@ def _startup_notification_healthcheck() -> None:
         result = smtp_healthcheck()
         print("Email transport: status=" + str(result.get("status")) +
               "; message_sent=false; delivery_receipt=NOT_VERIFIED.", flush=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
               "; message_sent=false.", flush=True)
 
@@ -219,7 +219,7 @@ def run_worker(
             try:
                 result = hunt_fn()
                 print(f"Research cycle {cycles} finished with status {result}.", flush=True)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
                 quota_limited = _is_quota_limited(exc)
                 print(f"Research cycle {cycles} failed: {type(exc).__name__}.", flush=True)
             if max_cycles is not None and cycles >= max_cycles:
