@@ -92,6 +92,7 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
         elif status.startswith(("PENDING", "HYPOTHESIS", "LEAD")):
             outcome = "hypothesis"
         else:
+            # A quiet response is not automatically a refutation.
             outcome = "no_signal"
         events.append({
             "event_id": uuid.uuid4().hex,
@@ -205,6 +206,7 @@ class KnowledgeStore:
                     END;
                 """)
             except sqlite3.OperationalError:
+                # LIKE search remains available on SQLite builds without FTS5.
                 pass
             connection.commit()
         except sqlite3.Error as exc:
@@ -334,6 +336,7 @@ class KnowledgeStore:
 
     def prior_tests(self, program: str, *, vulnerability_class: str = "",
                     limit: int = 100) -> list[dict]:
+        """Read test history only for an explicitly selected program."""
         if not str(program or "").strip():
             return []
         self.initialize()
