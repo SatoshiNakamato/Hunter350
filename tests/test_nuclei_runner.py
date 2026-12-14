@@ -864,7 +864,7 @@ http:
 
         class Running:
             returncode = 0
-            def __init__(self, command):
+            def __init__(self, command, **kwargs):
                 self.signalled = False
                 Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
             def poll(self):
