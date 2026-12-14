@@ -172,7 +172,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     service_url = str(fixture_config.get("service_url") or "").strip()
     try:
         scopes = fetch_structured_scopes(handle)
-    except Exception:
+    except Exception:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
                 "results": [], "readiness": readiness, "coverage_complete": False}
 
