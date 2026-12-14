@@ -157,6 +157,29 @@ class ResearchKnowledgeTests(unittest.TestCase):
             self.assertEqual(second["knowledge_sync_pending"], 0)
             self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 2)
 
+    def test_private_lessons_require_and_respect_program_context(self):
+        self.store.add_document(
+            "Private lesson", "unique engagement-specific finding pattern",
+            kind="lesson", vulnerability_class="authorization", program="program-a",
+            trust_tier="observed",
+        )
+        self.assertEqual(self.store.search("unique engagement-specific"), [])
+        self.assertEqual(self.store.search("unique engagement-specific", program="program-b"), [])
+        self.assertEqual(len(self.store.search("unique engagement-specific", program="program-a")), 1)
+        with self.assertRaises(ValueError):
+            self.store.add_document("Missing context", "private lesson", kind="lesson")
+
+    def test_private_traps_and_anomalies_are_not_returned_without_program(self):
+        self.store.record_false_positive(
+            "cors", "origin reflection", "No protected data was exposed.",
+            program="program-a",
+        )
+        self.store.record_anomaly("Unexpected auth result", program="program-a")
+        self.assertEqual(self.store.false_positives(), [])
+        self.assertEqual(self.store.anomalies(), [])
+        self.assertEqual(len(self.store.false_positives(program="program-a")), 1)
+        self.assertEqual(len(self.store.anomalies(program="program-a")), 1)
+
     def test_database_file_permissions_are_private(self):
         self.store.initialize()
         mode = self.db.stat().st_mode & 0o777
