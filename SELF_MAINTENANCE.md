@@ -34,4 +34,4 @@ Every proposed change requires human review and merge. The workflow has write pe
 
 ## Schedule
 
-A weekly run is scheduled for Monday at 14:23 UTC. GitHub may delay scheduled workflows. You can also run it manually from the Actions tab.
+A weekly run is scheduled for Monday at 04:17 UTC. GitHub may delay scheduled workflows. You can also run it manually from the Actions tab.
