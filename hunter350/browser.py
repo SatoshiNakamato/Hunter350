@@ -8,8 +8,8 @@ import re
 import secrets
 import socket
 import tempfile
-from functools import partial
 from datetime import UTC, datetime
+from functools import partial
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
