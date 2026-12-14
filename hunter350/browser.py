@@ -446,7 +446,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             and request_url.password is None
                                             and request_url.hostname in pinned_hosts
                                             and any(url_is_in_scope(request.url.split("#", 1)[0], current)
-                                                    for current in latest_assets)
+                                                    for current in current_assets)
                                             and request_counts["document"] == 0
                                         )
                                         if safe_document:
