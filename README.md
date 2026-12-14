@@ -15,6 +15,26 @@ The objective is complete, reproducible, evidence-backed impact: establish the a
 
 Research remains continuous rather than one-pass. Leads retain provenance, confidence, next investigative questions, and revisit state so later discoveries, new public techniques, and researcher-added payload markers can advance earlier work. Custom payload entries are an extension point; each entry must be reviewed and validated for the intended class before a live adapter can use it.
 
+
+## Offline source and mobile analysis
+
+For an explicitly authorized source-code asset, mount or copy the supplied source tree into the worker's persistent volume and run:
+
+```sh
+python -m hunter350 --inspect-source /data/authorized-source
+```
+
+The offline analyzer inventories dependency manifests, redacts secret-pattern leads, and runs Python AST plus multi-language source-pattern checks. Results are unvalidated leads, not findings; inspect `sast_coverage_complete`, skipped paths, excluded directories, and unsupported file types before relying on coverage. It does not upload source code or query an advisory service.
+
+For an authorized Android or iOS package:
+
+```sh
+python -m hunter350 --inspect-mobile /data/authorized-app.apk --asset-platform android
+python -m hunter350 --inspect-mobile /data/authorized-app.ipa --asset-platform ios
+```
+
+Mobile inspection never executes the artifact or contacts the target. Android text XML manifests and iOS Info.plist metadata receive static checks; binary Android XML, native code analysis, entitlement extraction from signed binaries, and dynamic mobile testing are not represented as completed capabilities.
+
 ## Background worker
 
 The Northflank background worker runs continuously:
