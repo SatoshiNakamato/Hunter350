@@ -46,8 +46,8 @@ class AIProviderFailoverTests(unittest.TestCase):
             return VALID_RESPONSE, 1, {}
 
         with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
-             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
-            result = ai_analysis.analyze_surface(SCAN)
+         patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+        result = ai_analysis.analyze_surface(SCAN)
 
         self.assertEqual(calls[:2], ["gemini", "groq"])
         self.assertEqual(result["status"], "ANALYZED")
@@ -62,8 +62,8 @@ class AIProviderFailoverTests(unittest.TestCase):
             raise HTTPError("https://provider.test", 503, "unavailable", {}, None)
 
         with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
-             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
-            result = ai_analysis.analyze_surface(SCAN)
+         patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+        result = ai_analysis.analyze_surface(SCAN)
 
         self.assertEqual(calls, ["gemini", "groq", "lebrel"])
         self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
@@ -82,8 +82,8 @@ class AIProviderFailoverTests(unittest.TestCase):
 
     def test_missing_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "auto"}, clear=True), \
-             patch.object(ai_analysis, "_call_provider_with_retry") as call:
-            result = ai_analysis.analyze_surface(SCAN)
+         patch.object(ai_analysis, "_call_provider_with_retry") as call:
+        result = ai_analysis.analyze_surface(SCAN)
         self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
         call.assert_not_called()
 
@@ -91,7 +91,7 @@ class AIProviderFailoverTests(unittest.TestCase):
     def test_lebrel_request_is_not_replayed_after_uncertain_failure(self):
         from urllib.error import URLError
         with patch.object(ai_analysis, "_call_lebrel", side_effect=URLError("connection dropped")) as call, self.assertRaises(URLError):
-                ai_analysis._call_provider_with_retry("lebrel", "prompt", "test-lebrel", ai_analysis.LEBREL_MODEL)
+            ai_analysis._call_provider_with_retry("lebrel", "prompt", "test-lebrel", ai_analysis.LEBREL_MODEL)
         call.assert_called_once()
 
     def test_lebrel_configuration_uses_exact_model_and_key(self):
@@ -119,7 +119,7 @@ class AIProviderFailoverTests(unittest.TestCase):
 
     def test_lebrel_fails_closed_when_quota_state_cannot_be_persisted(self):
         with patch.object(ai_analysis, "_provider_state_path", return_value=""), self.assertRaises(ai_analysis.LebrelQuotaStateUnavailable):
-                ai_analysis._reserve_lebrel_text_request()
+            ai_analysis._reserve_lebrel_text_request()
 
 
     def test_provider_http_calls_use_pinned_no_redirect_transport(self):
