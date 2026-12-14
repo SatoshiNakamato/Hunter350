@@ -46,7 +46,7 @@ def _current_assets(program: dict) -> list:
             continue
         if asset_automation_policy_status(
             asset.instruction, str(program.get("policy") or "")
-        ) != "AUTOMATION_ALLOWED":
+        ) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
             continue
         assets.append(asset)
     return assets
@@ -582,7 +582,7 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
         if (fresh_program.get("handle") != handle
                 or fresh_program.get("research_eligible") is not True
                 or automation_policy_status(str(fresh_program.get("policy") or ""))
-                   != "AUTOMATION_ALLOWED"):
+                   not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
             return False
         fresh_rows, fresh_assets = _safe_targets(fresh_program, page)
         material = "\n".join(sorted(
@@ -699,7 +699,7 @@ def run_nuclei_batch(
                 "checks_run": 0, "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
     if (program.get("research_eligible") is not True
-            or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"):
+            or automation_policy_status(str(program.get("policy") or "")) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
         return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
