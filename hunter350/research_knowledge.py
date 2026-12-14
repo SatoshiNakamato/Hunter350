@@ -62,7 +62,8 @@ def default_database_path() -> Path:
     configured = os.getenv("HUNTER350_KNOWLEDGE_DB", "").strip()
     if configured:
         return Path(configured)
-    state_path = Path(os.getenv("HUNTER350_RESEARCH_STATE", ".hunter350-state/research.json"))
+    configured_state = os.getenv("HUNTER350_RESEARCH_STATE", "").strip()
+    state_path = Path(configured_state or ".hunter350-state/research.json")
     return state_path.parent / "research-knowledge.sqlite3"
 
 
