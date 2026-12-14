@@ -95,6 +95,9 @@ class ResearchMemory:
         state.setdefault("account_requests", {})
         if not isinstance(state["account_requests"], dict):
             raise MemoryError("Account request ledger is invalid; refusing to overwrite it.")
+        state.setdefault("knowledge_sync_pending", [])
+        if not isinstance(state["knowledge_sync_pending"], list):
+            raise MemoryError("Research knowledge sync queue is invalid; refusing to overwrite it.")
         return state
 
     def storage_status(self) -> dict:
@@ -469,11 +472,32 @@ class ResearchMemory:
             row[channel + "_reward_sum"] = round(float(row.get(channel + "_reward_sum", 0.0) or 0.0) + reward, 4)
             row["updated_at"] = _now()
             recorded += 1
-        if recorded:
+        # Preserve every returned outcome (including blocked/skipped/no-signal rows)
+        # in a separate append-only ledger. A quiet result is not treated as a refutation.
+        from .research_knowledge import (
+            KnowledgeStore, KnowledgeStoreError, prepare_validation_events,
+        )
+        pending = self.state.setdefault("knowledge_sync_pending", [])
+        pending.extend(prepare_validation_events(handle, results))
+        if recorded or pending:
             self.save()
+        knowledge_sync_status = "NOT_NEEDED"
+        if pending:
+            try:
+                KnowledgeStore().record_events(pending)
+                pending.clear()
+                self.save()
+                knowledge_sync_status = "SYNCED"
+            except KnowledgeStoreError:
+                # Do not lose test history or stop the research cycle because the
+                # secondary index is temporarily unavailable. Retry on next write.
+                self.save()
+                knowledge_sync_status = "DEFERRED"
         stats = self.class_research_stats(handle)
         return {"recorded_attempts": recorded, "total_attempts": stats["_total_attempts"],
-                "classes_observed": len([key for key in stats if not key.startswith("_")])}
+                "classes_observed": len([key for key in stats if not key.startswith("_")]),
+                "knowledge_sync_status": knowledge_sync_status,
+                "knowledge_sync_pending": len(pending)}
 
     def record_contextual_outcomes(self, handle: str, results: list[dict]) -> dict:
         """Persist contextual Bayesian outcomes; fixture rewards remain separate from live."""
