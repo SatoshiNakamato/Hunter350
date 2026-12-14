@@ -35,8 +35,17 @@ jobs:
 
   docker-image-build:
     runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Build production image including Nuclei and Chromium
-        run: docker build --pull --tag hunter350:ci .
+      - name: Initialize Buildx
+        run: docker buildx create --use --name hunter350-builder
+      - name: Build production image including Nuclei and Chromium with reusable cache
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: false
+        run: >-
+          docker buildx build --pull --load --tag hunter350:ci
+          --cache-from type=gha,scope=hunter350-production
+          --cache-to type=gha,scope=hunter350-production,mode=max
+          .
