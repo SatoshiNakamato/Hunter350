@@ -1,0 +1,26 @@
+# Production image only needs the runtime package, resources and install metadata.
+.git
+.github
+.gitignore
+.env
+.env.*
+!.env.example
+__pycache__/
+*.py[cod]
+*.sqlite3
+*.db
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+data/
+.hunter350-state/
+reports/
+docs/
+tests/
+fixture_service/
+README*
+*.md
+*.txt
+!requirements.txt
