@@ -108,6 +108,46 @@ class AssetWorkflowTests(unittest.TestCase):
             self.assertEqual(result["metadata"]["app_info_plists"][0]["bundle_identifier"],
                              "com.example.app")
 
+    def test_android_text_manifest_extracts_exported_components_and_security_flags(self):
+        manifest = b'''<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.example.app">
+          <uses-permission android:name="android.permission.INTERNET" />
+          <application android:debuggable="true" android:usesCleartextTraffic="true">
+            <activity android:name=".PublicActivity" android:exported="true">
+              <intent-filter><action android:name="android.intent.action.VIEW" /><category android:name="android.intent.category.BROWSABLE" /><data android:scheme="example" android:host="open" /></intent-filter>
+            </activity>
+          </application>
+        </manifest>'''
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "manifest.apk"
+            with zipfile.ZipFile(apk, "w") as z:
+                z.writestr("AndroidManifest.xml", manifest)
+            result = inspect_mobile_archive(apk, "android")
+        metadata = result["metadata"]
+        self.assertEqual(metadata["manifest_format"], "TEXT_XML_PARSED")
+        self.assertIn("android.permission.INTERNET", metadata["permissions"])
+        self.assertTrue(any(x["rule_id"] == "ANDROID_EXPORTED_COMPONENT_NO_PERMISSION"
+                            for x in metadata["manifest_analysis_leads"]))
+        self.assertTrue(any(x["rule_id"] == "ANDROID_DEBUGGABLE"
+                            for x in metadata["manifest_analysis_leads"]))
+        self.assertEqual(metadata["exported_components"][0]["intent_filters"][0]["data"][0]["{http://schemas.android.com/apk/res/android}scheme"], "example")
+
+    def test_ios_info_plist_reports_ats_and_url_scheme_leads(self):
+        import plistlib
+        data = plistlib.dumps({
+            "CFBundleIdentifier": "com.example.app",
+            "NSAppTransportSecurity": {"NSAllowsArbitraryLoads": True},
+            "CFBundleURLTypes": [{"CFBundleURLSchemes": ["exampleapp"]}],
+        })
+        with tempfile.TemporaryDirectory() as tmp:
+            ipa = Path(tmp) / "sample.ipa"
+            with zipfile.ZipFile(ipa, "w") as z:
+                z.writestr("Payload/Example.app/Info.plist", data)
+            result = inspect_mobile_archive(ipa, "ios")
+        plist = result["metadata"]["app_info_plists"][0]
+        self.assertIn("exampleapp", plist["url_schemes"])
+        self.assertTrue(plist["ats"]["allows_arbitrary_loads"])
+        self.assertEqual(plist["static_analysis_leads"][0]["rule_id"], "IOS_ATS_ARBITRARY_LOADS")
+
     def test_source_tree_rejects_symlink_root(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
