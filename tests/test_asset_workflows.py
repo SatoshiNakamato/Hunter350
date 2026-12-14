@@ -26,7 +26,10 @@ class AssetWorkflowTests(unittest.TestCase):
         self.assertFalse(network_asset_allows(cidr, "192.0.2.12", 443, "https"))
         explicit = scope("CIDR", "192.0.2.0/24")
         explicit["attributes"]["authorized_ports"] = [443, 8443]
-        granted = parse_authorized_asset(explicit, "p")
+        # Untrusted scope-row fields cannot grant network ports.
+        untrusted = parse_authorized_asset(explicit, "p")
+        self.assertFalse(network_asset_allows(untrusted, "192.0.2.12", 8443))
+        granted = parse_authorized_asset(explicit, "p", explicit_port_grant=[443, 8443], port_grant_reference="signed-grant-1")
         self.assertTrue(network_asset_allows(granted, "192.0.2.12", 8443))
         self.assertFalse(network_asset_allows(granted, "192.0.2.12", 22))
         self.assertFalse(network_asset_allows(granted, "192.0.3.12", 8443))
@@ -37,6 +40,9 @@ class AssetWorkflowTests(unittest.TestCase):
         self.assertTrue(network_asset_allows(asset, "example.com", 8443, "https"))
         self.assertFalse(network_asset_allows(asset, "example.com", 443, "https"))
         self.assertFalse(network_asset_allows(asset, "example.com", 8443, "http"))
+        self.assertTrue(network_asset_allows(asset, "example.com", 8443, "https", "/app/profile"))
+        self.assertFalse(network_asset_allows(asset, "example.com", 8443, "https", "/application"))
+        self.assertFalse(network_asset_allows(asset, "example.com", 8443, "https", "/app/../admin"))
 
     def test_domain_scope_does_not_authorize_nondefault_ports(self):
         asset = parse_authorized_asset(scope("DOMAIN", "example.com"), "p")
@@ -53,6 +59,15 @@ class AssetWorkflowTests(unittest.TestCase):
             self.assertTrue(result["metadata"]["manifest_present"])
             self.assertEqual(len(result["sha256"]), 64)
             self.assertFalse(result["execution_performed"])
+
+    def test_mobile_archive_rejects_duplicate_paths(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "duplicate.apk"
+            with zipfile.ZipFile(apk, "w") as z:
+                z.writestr("classes.dex", b"one")
+                z.writestr("classes.dex", b"two")
+            with self.assertRaises(AssetWorkflowError):
+                inspect_mobile_archive(apk, "android")
 
     def test_mobile_archive_rejects_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
