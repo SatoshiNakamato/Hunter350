@@ -31,7 +31,8 @@ def _runtime_build_identity() -> dict:
     digest = hashlib.sha256()
     for filename in (
         "worker.py", "autonomous.py", "policy.py", "scope.py", "scope_guard.py",
-        "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
+        "engine.py", "asset_workflows.py", "capability_audit.py", "evidence_provenance.py",
+        "runtime_health.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
         "research_memory.py", "research_knowledge.py", "ai_analysis.py",
         "alerts.py", "terminal.py",
     ):
