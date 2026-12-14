@@ -8,7 +8,6 @@ import time
 from pathlib import Path
 
 HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
-CYCLE_PROGRESS = Path(os.getenv("HUNTER350_WORKER_CYCLE_PROGRESS", "/data/worker-cycle.json"))
 
 
 def _health_max_age_seconds(value: str | None = None) -> int:
@@ -26,7 +25,8 @@ MAX_AGE_SECONDS = _health_max_age_seconds()
 
 def _cycle_progress_status(path: Path | None = None, now: float | None = None) -> dict:
     """Detect a stuck active research cycle without treating intentional quota waits as stalls."""
-    progress_path = CYCLE_PROGRESS if path is None else Path(path)
+    progress_path = (Path(os.getenv("HUNTER350_WORKER_CYCLE_PROGRESS", str(HEARTBEAT.with_name("worker-cycle.json"))))
+                     if path is None else Path(path))
     current = time.time() if now is None else float(now)
     try:
         if progress_path.is_symlink():
