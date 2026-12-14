@@ -37,8 +37,7 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
         clear.assert_called_once_with("groq")
 
     def test_no_configured_provider_fails_without_modifying_files(self):
-        with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "auto")):
-            with self.assertRaises(maintenance.MaintenanceError):
+        with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "auto")), self.assertRaises(maintenance.MaintenanceError):
                 maintenance._ask_configured_ai("repository context")
 
 
