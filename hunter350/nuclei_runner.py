@@ -830,6 +830,24 @@ def run_nuclei_batch(
             command.extend(["-interactsh-token", interactsh_token])
     else:
         command.append("-no-interactsh")
+    fresh_rows, fresh_assets = _safe_targets(program, page)
+    fresh_scope_material = "\n".join(sorted(
+        "|".join((str(asset.scope_reference), str(asset.asset_type),
+                  str(asset.identifier), str(asset.instruction),
+                  str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
+        for asset in fresh_assets
+    ))
+    fresh_scope_digest = hashlib.sha256(fresh_scope_material.encode("utf-8")).hexdigest()
+    if (automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"
+            or fresh_scope_digest != scope_digest
+            or {(row["url"], row["scope_reference"]) for row in fresh_rows}
+               != {(row["url"], row["scope_reference"]) for row in page}):
+        shutil.rmtree(state_root, ignore_errors=True)
+        return {"status": "NUCLEI_SCOPE_CHANGED_BEFORE_SCAN", "results": [],
+                "checks_run": 0, "candidate_endpoints": total,
+                "processed_endpoints": 0, "next_offset": offset,
+                "inventory_digest": digest, "cycle_complete": False,
+                "coverage_complete": False, "template_update": update}
     try:
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
