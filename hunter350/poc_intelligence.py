@@ -178,7 +178,7 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
     parser = _TextExtractor()
     try:
         parser.feed(decoded)
-    except Exception:
+    except Exception:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
         return {"status": "SOURCE_PARSE_FAILED", "source_url": url}
     title = parser.meta.get("og:title") or parser.meta.get("twitter:title") or " ".join(parser.title_parts)
     description = parser.meta.get("og:description") or parser.meta.get("description") or parser.meta.get("twitter:description") or ""
