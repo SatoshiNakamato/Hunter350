@@ -59,6 +59,7 @@ jobs:
               --entrypoint /usr/local/bin/hunter350-entrypoint \
               hunter350:ci sh -ec 'test "$(id -u)" = "10001"; test -r /data/custom_payloads.json; test -r /app/hunter350/__main__.py'
           done
+          rm -f "$state_dir/custom_payloads.json"
           ln -s /etc/passwd "$state_dir/custom_payloads.json"
           if docker run --rm --volume "$state_dir:/data" \\
             --entrypoint /usr/local/bin/hunter350-entrypoint hunter350:ci sh -c 'exit 0'; then
