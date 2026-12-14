@@ -13,6 +13,7 @@ import re
 import shutil
 import subprocess
 import time
+import tempfile
 from pathlib import Path
 
 import yaml
@@ -597,6 +598,10 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
         raw_lines = raw_path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
         raw_lines = []
+    finally:
+        # Raw scanner output can contain sensitive response material; remove it
+        # immediately after the sanitization read, including on read failures.
+        raw_path.unlink(missing_ok=True)
     for line in raw_lines:
         try:
             match = json.loads(line)
@@ -759,7 +764,9 @@ def run_nuclei_batch(
     state_root.mkdir(parents=True, exist_ok=True)
     target_file = state_root / "targets.txt"
     output_file = state_root / "matches.jsonl"
-    raw_output_file = Path("/tmp") / f"hunter350-nuclei-{state_key}.raw.jsonl"
+    raw_fd, raw_output_name = tempfile.mkstemp(prefix="hunter350-nuclei-", suffix=".raw.jsonl")
+    os.close(raw_fd)
+    raw_output_file = Path(raw_output_name)
     resume_file = state_root / "resume.cfg"
     safe_template_dir = state_root / "scope-safe-templates"
     target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
