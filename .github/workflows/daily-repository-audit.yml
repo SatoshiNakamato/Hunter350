@@ -20,7 +20,7 @@ concurrency:
 jobs:
   safe-ruff-autofix:
     name: Apply Ruff safe automatic fixes
-    if: github.event_name == 'push' && github.ref == 'refs/heads/automation/daily-repository-audit'
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/automation/daily-repository-audit') || (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'automation/daily-repository-audit')
     runs-on: ubuntu-latest
     permissions:
       contents: write
