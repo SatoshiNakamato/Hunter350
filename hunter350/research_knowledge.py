@@ -459,6 +459,57 @@ class KnowledgeStore:
             inserted += int(result["inserted"])
         return {"catalog_id": catalog_id, "classes": len(classes), "inserted": inserted}
 
+    def prompt_context(self, program: str, vulnerability_classes: list[str],
+                       *, prior_limit: int = 25, trap_limit: int = 15) -> list[dict]:
+        """Build bounded, program-specific, non-authoritative context for AI triage."""
+        if not str(program or "").strip():
+            return []
+        context = []
+        for row in self.prior_tests(program, limit=prior_limit):
+            context.append({
+                "class": row["vulnerability_class"],
+                "status": "PRIOR_TEST_" + str(row["outcome"]).upper(),
+                "technique": row["technique"],
+                "proof_status": row["proof_status"],
+                "evidence_tier": row["evidence_tier"],
+                "channel": row["channel"],
+                "source": "persistent_test_ledger",
+                "note": "Historical test metadata only; recheck current behavior and scope.",
+            })
+        for row in self.false_positives(program=program, limit=trap_limit):
+            context.append({
+                "class": row["vulnerability_class"],
+                "status": "KNOWN_FALSE_POSITIVE_TRAP",
+                "technique": row["pattern"],
+                "proof_status": "NOT_PROOF",
+                "source": "program_specific_false_positive_ledger",
+                "note": row["explanation"],
+                "provenance": row["provenance"],
+            })
+        seen = set()
+        for raw_class in vulnerability_classes or []:
+            kind = _clean(raw_class, 100).lower()
+            if not kind or kind in seen:
+                continue
+            seen.add(kind)
+            for row in self.search("Scenario battery", vulnerability_class=kind, limit=1):
+                try:
+                    scenario = json.loads(row["body"])
+                except (TypeError, ValueError, json.JSONDecodeError):
+                    continue
+                context.append({
+                    "class": kind,
+                    "status": "SCENARIO_BATTERY_REFERENCE",
+                    "proof_status": "NOT_PROOF",
+                    "evidence_tier": row["trust_tier"],
+                    "source": "hunter350_original_scenario_catalog",
+                    "scenarios": scenario.get("scenarios", [])[:8],
+                    "safe_control": scenario.get("control", ""),
+                    "falsifier": scenario.get("falsifier", ""),
+                    "evidence_needed": scenario.get("evidence", [])[:8],
+                })
+        return context[:60]
+
     def stats(self) -> dict:
         self.initialize()
         connection = self._connect()
