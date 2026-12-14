@@ -84,6 +84,7 @@ jobs:
       - name: Run complete test suite
         run: python -m unittest discover -s tests -v
       - name: Run Ruff across the repository
+        if: always()
         run: ruff check . --output-format json > ruff-report.json
       - name: Run Bandit security analysis across the repository
         if: always()
