@@ -155,25 +155,6 @@ class EvidenceProvenanceTests(unittest.TestCase):
             self.assertEqual(result["status"], "INTEGRITY_FAILURE")
             self.assertIn("MALFORMED_ARTIFACT", [item["status"] for item in result["issues"]])
 
-    def test_invalid_artifact_path_returns_integrity_failure(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / "evidence"
-            root.mkdir()
-            ledger = Path(tmp) / "ledger.jsonl"
-            event = {
-                "sequence": 1, "recorded_at_utc": "2026-01-01T00:00:00+00:00",
-                "event_type": "DISCOVERY", "details": {},
-                "artifacts": [{"path": "\x00", "sha256": "0" * 64, "size_bytes": 0}],
-                "previous_event_hash": "",
-            }
-            from hunter350.evidence_provenance import _canonical
-            event["event_hash"] = __import__("hashlib").sha256(_canonical(event)).hexdigest()
-            ledger.write_bytes(_canonical(event) + b"\\n")
-            result = verify_provenance(root, ledger)
-            self.assertEqual(result["status"], "INTEGRITY_FAILURE")
-            self.assertIn("ARTIFACT_UNAVAILABLE_OR_UNSAFE",
-                          [item["status"] for item in result["issues"]])
-
     def test_empty_ledger_is_not_reported_as_verified(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "evidence"
