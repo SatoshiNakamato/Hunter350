@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import os
 import signal
+import hashlib
+import sys
 import threading
 import time
 from pathlib import Path
@@ -17,6 +19,28 @@ from .account_vault import AccountVault, AccountVaultError
 from .browser import browser_runtime_healthcheck
 from .alerts import smtp_healthcheck
 from .upstream_tools import tool_status
+from .research_knowledge import KnowledgeStore, KnowledgeStoreError
+
+
+def _runtime_build_identity() -> dict:
+    """Fingerprint the code actually loaded by this container for deployment diagnosis."""
+    revision = next((os.getenv(name, "").strip() for name in (
+        "HUNTER350_BUILD_REVISION", "NORTHFLANK_GIT_COMMIT_SHA",
+        "SOURCE_COMMIT", "GIT_COMMIT", "GITHUB_SHA", "VCS_REF",
+    ) if os.getenv(name, "").strip()), "")
+    digest = hashlib.sha256()
+    for filename in ("worker.py", "autonomous.py", "policy.py", "research_memory.py"):
+        path = Path(__file__).with_name(filename)
+        digest.update(filename.encode("utf-8"))
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"UNREADABLE")
+    return {
+        "revision": revision[:80] if revision else "not-provided-by-platform",
+        "source_sha256": digest.hexdigest(),
+        "python": sys.version.split()[0],
+    }
 
 
 def _heartbeat_loop(stop_event: threading.Event) -> None:
@@ -90,6 +114,26 @@ def _startup_ai_healthcheck() -> None:
         f"auto_configured={chain.get('auto_configured') is True}.",
         flush=True,
     )
+    try:
+        knowledge = KnowledgeStore()
+        seeded = knowledge.seed_builtin_knowledge()
+        knowledge_status = knowledge.stats()
+        print(
+            "Research knowledge store: "
+            f"status=READY; catalog_classes={seeded['classes']}; "
+            f"new_catalog_entries={seeded['inserted']}; "
+            f"test_events={knowledge_status['counts']['test_ledger']}; "
+            f"false_positive_traps={knowledge_status['counts']['false_positives']}; "
+            f"anomalies={knowledge_status['counts']['anomalies']}. "
+            "References remain untrusted planning context, never proof or authorization.",
+            flush=True,
+        )
+    except KnowledgeStoreError:
+        print(
+            "Research knowledge store: DEGRADED; research may continue, "
+            "and queued test history will retry on the next validation write.",
+            flush=True,
+        )
     upstream = tool_status()
     print("Upstream reconnaissance tools: " + ", ".join(
         f"{name}={'READY' if row.get('available') else 'MISSING'}@{row.get('expected_version')}"
@@ -178,6 +222,25 @@ def _startup_notification_healthcheck() -> None:
               "; message_sent=false.", flush=True)
 
 
+def _run_startup_checks() -> None:
+    """Run each diagnostic independently; a broken optional probe must not stop research."""
+    checks = (
+        ("AI/capability", _startup_ai_healthcheck),
+        ("account vault", _startup_vault_healthcheck),
+        ("browser", _startup_browser_healthcheck),
+        ("notifications", _startup_notification_healthcheck),
+    )
+    for name, check in checks:
+        try:
+            check()
+        except Exception as exc:
+            print(
+                f"Startup diagnostic unavailable: component={name}; "
+                f"error_type={type(exc).__name__}; worker_startup=CONTINUES.",
+                flush=True,
+            )
+
+
 def run_worker(
     interval_seconds: int | None = None,
     *,
@@ -186,7 +249,7 @@ def run_worker(
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
 ) -> int:
     """Run continuously; quota exhaustion pauses work and retries, not exits."""
-    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 86400))
+    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 5))
     stop = threading.Event()
     quota_delay = 0
 
@@ -207,11 +270,15 @@ def run_worker(
     heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
         heartbeat_thread.start()
+        identity = _runtime_build_identity()
+        print(
+            "Hunter350 runtime identity: "
+            f"revision={identity['revision']}; source_sha256={identity['source_sha256']}; "
+            f"python={identity['python']}.",
+            flush=True,
+        )
         print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
-        _startup_ai_healthcheck()
-        _startup_vault_healthcheck()
-        _startup_browser_healthcheck()
-        _startup_notification_healthcheck()
+        _run_startup_checks()
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
