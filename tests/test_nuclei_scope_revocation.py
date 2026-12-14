@@ -60,5 +60,36 @@ class NucleiScopeRevocationTests(unittest.TestCase):
             self.assertFalse(_scope_snapshot_matches(self.program, self.page, self.digest))
 
 
+    def test_revocation_after_template_preflight_blocks_nuclei_launch(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import Mock
+        from hunter350.nuclei_runner import run_nuclei_batch
+
+        with tempfile.TemporaryDirectory() as home:
+            template_root = Path(home) / "templates"
+            template_root.mkdir()
+            with patch.dict(os.environ, {
+                "HOME": home,
+                "HUNTER350_AUTOMATION_APPROVED": "true",
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": str(template_root),
+            }):
+                with patch("hunter350.nuclei_runner._safe_targets",
+                           return_value=(self.page, [self.asset])), \\
+                     patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
+                           return_value={"status": "READY", "digest": "template-digest",
+                                         "template_update": {"status": "CURRENT"}}), \\
+                     patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
+                     patch("hunter350.nuclei_runner._prepare_scope_safe_templates", return_value=1), \\
+                     patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
+                     patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=False), \\
+                     patch("hunter350.nuclei_runner.subprocess.Popen") as popen:
+                    result = run_nuclei_batch(self.program, self.page)
+
+        self.assertEqual(result["status"], "NUCLEI_SCOPE_CHANGED_BEFORE_LAUNCH")
+        self.assertFalse(result["coverage_complete"])
+        popen.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()
