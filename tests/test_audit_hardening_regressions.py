@@ -1,0 +1,67 @@
+"""Regression tests for terminal scope binding and runtime hardening."""
+import unittest
+from unittest.mock import patch
+
+from hunter350.runtime_health import _health_max_age_seconds
+from hunter350.scope import ScopedAsset
+from hunter350.terminal import run_terminal_recon
+from hunter350.self_maintenance import PROTECTED
+
+
+class TerminalScopeBindingTests(unittest.TestCase):
+    def _asset(self, identifier, kind="URL"):
+        return ScopedAsset(
+            identifier=identifier,
+            asset_type=kind,
+            eligible_for_submission=True,
+            eligible_for_bounty=True,
+            instruction="",
+            max_severity="high",
+            scope_reference="scope-1",
+            program_handle="sample",
+        )
+
+    def test_http_url_scope_never_launches_tls_probe(self):
+        asset = self._asset("http://example.com/app")
+        with patch("hunter350.terminal._resolve_public", return_value=(["93.184.216.34"], True)), \
+             patch("hunter350.terminal._run", side_effect=[(0, "93.184.216.34"), (0, "")]) as run:
+            result = run_terminal_recon("http://example.com/app/status", asset)
+        self.assertEqual(result["status"], "DNS_ONLY_HTTP_SCOPE")
+        self.assertIsNone(result["tls"])
+        self.assertEqual(result["commands"], ["dig"])
+        self.assertEqual(run.call_count, 2)
+        self.assertTrue(all("openssl" not in call.args[0] for call in run.call_args_list))
+
+    def test_https_url_scope_performs_tls_on_authorized_443(self):
+        asset = self._asset("https://example.com/app")
+        with patch("hunter350.terminal._resolve_public", return_value=(["93.184.216.34"], True)), \
+             patch("hunter350.terminal._run", side_effect=[
+                 (0, "93.184.216.34"), (0, ""), (0, "Protocol version: TLSv1.3\\nCiphersuite: TEST")
+             ]) as run:
+            result = run_terminal_recon("https://example.com/app/status", asset)
+        self.assertIn("openssl s_client", result["commands"])
+        self.assertEqual(run.call_count, 3)
+        self.assertIn("93.184.216.34:443", run.call_args_list[-1].args[0])
+
+
+class RuntimeHealthConfigurationTests(unittest.TestCase):
+    def test_invalid_health_age_uses_default(self):
+        self.assertEqual(_health_max_age_seconds("not-an-int"), 180)
+        self.assertEqual(_health_max_age_seconds(None), 180)
+
+    def test_health_age_is_clamped(self):
+        self.assertEqual(_health_max_age_seconds("-100"), 120)
+        self.assertEqual(_health_max_age_seconds("999999"), 3600)
+        self.assertEqual(_health_max_age_seconds("240"), 240)
+
+
+class SelfMaintenanceProtectionTests(unittest.TestCase):
+    def test_worker_and_health_orchestration_are_protected(self):
+        self.assertIn("worker.py", PROTECTED)
+        self.assertIn("runtime_health.py", PROTECTED)
+        self.assertIn("status_dashboard.py", PROTECTED)
+        self.assertIn("capability_audit.py", PROTECTED)
+
+
+if __name__ == "__main__":
+    unittest.main()
