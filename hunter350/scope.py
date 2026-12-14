@@ -157,11 +157,11 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
             None, 443 if parsed.scheme == "https" else 80
         ):
             return False
-        base = urlparse(target_url(asset))
         if asset.asset_type == "IP_ADDRESS":
+            base = urlparse(target_url(asset))
             try:
                 candidate_ip = ipaddress.ip_address(parsed.hostname)
-                base_ip = ipaddress.ip_address(urlparse(target_url(asset)).hostname or "")
+                base_ip = ipaddress.ip_address(base.hostname or "")
             except ValueError:
                 return False
             if candidate_ip != base_ip:
