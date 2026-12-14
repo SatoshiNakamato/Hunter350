@@ -14,7 +14,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: hunter350-daily-repository-audit
+  group: hunter350-daily-repository-audit-${{ github.event_name }}-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
