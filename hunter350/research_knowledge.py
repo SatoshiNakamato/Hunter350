@@ -403,6 +403,24 @@ class KnowledgeStore:
         finally:
             connection.close()
 
+    def anomalies(self, *, program: str = "", disposition: str = "",
+                  limit: int = 100) -> list[dict]:
+        self.initialize()
+        connection = self._connect()
+        try:
+            rows = connection.execute("""
+                SELECT program,vulnerability_class,summary,benign_alternatives,
+                       falsifier,disposition,created_at
+                FROM anomalies
+                WHERE (?='' OR program=?) AND (?='' OR disposition=?)
+                ORDER BY id DESC LIMIT ?
+            """, (_clean(program, 160), _clean(program, 160),
+                  _clean(disposition, 40).upper(), _clean(disposition, 40).upper(),
+                  max(1, min(int(limit), 500)))).fetchall()
+            return [dict(row) for row in rows]
+        finally:
+            connection.close()
+
     def seed_builtin_knowledge(self) -> dict:
         """Index Hunter350's original scenario catalog as hypothesis-level guidance."""
         catalog_path = Path(__file__).resolve().parents[1] / "resources" / "knowledge" / "scenario_catalog.json"
