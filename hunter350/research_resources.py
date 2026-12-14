@@ -146,8 +146,8 @@ def load_reference_payloads() -> list[dict]:
                 or row.get("live_payload_eligible") is not False
                 or row.get("execution_status") != "NOT_EXECUTED"
                 or not isinstance(payload, str) or not payload or len(payload) > 8192
-                or "\\x00" in payload
-                or any(ord(char) < 32 and char not in "\\r\\n\\t" for char in payload)
+                or "\x00" in payload
+                or any(ord(char) < 32 and char not in "\r\n\t" for char in payload)
                 or not isinstance(source, dict)
                 or source.get("type") not in {"user_supplied", "public_reference"}):
             continue
