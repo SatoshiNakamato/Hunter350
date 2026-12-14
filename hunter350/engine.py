@@ -198,13 +198,13 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
+    if program.get("research_eligible") is not True:
+        return {"program": program, "status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "scanned": [], "skipped": [], "observations": []}
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
         return {"program": program, "status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
                 "scanned": [], "skipped": [], "observations": [],
                 "active_requests_made": 0, "coverage_complete": False}
-    if program.get("research_eligible") is not True:
-        return {"program": program, "status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE",
-                "scanned": [], "skipped": [], "observations": []}
     policy_status = automation_policy_status(policy)
     if policy_status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
