@@ -150,12 +150,17 @@ def _tool_endpoint(row: dict) -> str:
     return ""
 
 
-def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180) -> dict:
-    """Passive-only subdomain discovery for a wildcard scope asset."""
+def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180, authorization_check=None) -> dict:
+    """Passive-only subdomain discovery, with current authorization rechecked while running."""
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "hosts": [], "active_requests_made": 0}
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "hosts": [], "authorization_revoked": True}
     root = asset.identifier[2:].lower().rstrip(".")
-    raw = _run("subfinder", ["-d", root, "-silent", "-json", "-rl", "1"], timeout=timeout)
+    raw = _run("subfinder", ["-d", root, "-silent", "-json", "-rl", "1"], timeout=timeout,
+               authorization_check=authorization_check)
     hosts = set()
     for row in _json_lines(raw):
         host = str(row.get("host") or row.get("input") or "").lower().rstrip(".")
@@ -165,14 +170,19 @@ def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180) -> dict:
             "scope_reference": asset.scope_reference, "signal_only": True}
 
 
-def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
-    """Optional passive-only Amass enumeration; no active brute force or probing."""
+def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300, authorization_check=None) -> dict:
+    """Optional passive-only Amass enumeration with live authorization checks."""
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "hosts": [], "active_requests_made": 0}
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "hosts": [], "authorization_revoked": True}
     root = asset.identifier[2:].lower().rstrip(".")
     with tempfile.TemporaryDirectory(prefix="hunter350-amass-") as temp:
         output = str(Path(temp) / "amass.json")
-        _run("amass", ["enum", "-passive", "-d", root, "-json", output], timeout=timeout)
+        _run("amass", ["enum", "-passive", "-d", root, "-json", output], timeout=timeout,
+             authorization_check=authorization_check)
         try:
             lines = Path(output).read_text(encoding="utf-8", errors="replace").splitlines()
         except OSError:
