@@ -103,7 +103,7 @@ RUN chmod 0755 /usr/local/bin/hunter350-entrypoint
 
 # The entrypoint fixes persistent-volume ownership, then drops all worker/browser
 # processes to an unprivileged UID before starting the autonomous worker.
-HEALTHCHECK --interval=60s --timeout=10s --start-period=120s --retries=3 CMD ["python", "-m", "hunter350", "--health"]
+HEALTHCHECK --interval=60s --timeout=10s --start-period=120s --retries=3 CMD ["gosu", "10001:10001", "python", "-m", "hunter350", "--health"]
 
 ENTRYPOINT ["/usr/local/bin/hunter350-entrypoint"]
 CMD ["python", "-m", "hunter350", "--worker"]
