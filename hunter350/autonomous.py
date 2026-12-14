@@ -89,13 +89,50 @@ def _bounded_float(name: str, default: float, low: float, high: float) -> float:
     return max(low, min(value, high))
 
 
+def _knowledge_feedback(program: dict, inventory: dict) -> list[dict]:
+    """Retrieve only this program's prior test history, traps, and relevant scenario cards."""
+    from .research_knowledge import KnowledgeStore, KnowledgeStoreError
+    handle = str(program.get("handle") or "").strip()
+    if not handle or not isinstance(inventory, dict):
+        return []
+    store = KnowledgeStore()
+    # The worker seeds the store at startup. Avoid creating an empty DB in test
+    # runs or treating a missing knowledge volume as an empty research history.
+    if not store.path.exists():
+        return []
+    classes = []
+    for observation in inventory.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        manifest = observation.get("surface_manifest") or {}
+        for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict):
+                continue
+            hints = endpoint.get("class_hints", [])
+            if isinstance(hints, list):
+                classes.extend(str(item)[:100] for item in hints if item)
+    try:
+        return store.prompt_context(handle, classes)
+    except KnowledgeStoreError:
+        return []
+
+
+
+
 def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
                                 inventory: dict, *, phase: str = "ai_triage") -> dict:
     """Triage every discovered endpoint in resumable provider-sized pages."""
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, phase)
+    analysis_inventory = dict(inventory)
+    existing_feedback = analysis_inventory.get("validation_feedback", [])
+    if not isinstance(existing_feedback, list):
+        existing_feedback = []
+    analysis_inventory["validation_feedback"] = (
+        existing_feedback + _knowledge_feedback(program, inventory)
+    )[:60]
     outcome = analyze_surface(
-        inventory,
+        analysis_inventory,
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
@@ -410,7 +447,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
     handle = str(selected.get("handle") or "")
-    status = automation_policy_status(str(selected.get("policy") or ""))
+    status = _program_policy_status(selected)
     if status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         memory.record_run("PROGRAM_SKIPPED_POLICY", {
             "discovered_programs": discovered_count, "sequence_number": sequence_number,
@@ -1607,11 +1644,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )}
 
 
+def _program_policy_status(program: dict) -> str:
+    """Use one canonical policy interpretation at queue and execution boundaries."""
+    return automation_policy_status(str(program.get("policy") or ""))
+
+
 def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[str, int]]:
     """Keep policy-unclear/prohibited programs out of the active queue.
 
-    Policy is reevaluated from fresh HackerOne discovery every cycle, so a
-    published policy change immediately makes a program eligible again.
+    The execution gate uses the same interpreter, preventing queue/gate drift.
     """
     allowed = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
     eligible = []
@@ -1619,12 +1660,39 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
     for program in programs or []:
         if not isinstance(program, dict) or program.get("research_eligible") is not True:
             continue
-        status = automation_policy_status(str(program.get("policy") or ""))
+        status = _program_policy_status(program)
         if status in allowed:
             eligible.append(program)
         else:
             blocked[status] = blocked.get(status, 0) + 1
     return eligible, blocked
+
+def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+    """Select the full due queue, or resume one incomplete scope page without starvation."""
+    ranked = memory.rank_programs(programs)
+    rotated = rotate_due_programs(ranked, memory.program_queue_cursor())
+    rate_limited = [
+        str(row.get("handle") or "") for row in rotated
+        if memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+    due = [
+        row for row in rotated
+        if not memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+
+    def scope_page_incomplete(row: dict) -> bool:
+        cursor = memory.scope_cursor_for(str(row.get("handle") or ""))
+        return bool(cursor.get("scope_digest") and cursor.get("cycle_complete") is False)
+
+    # Finish an in-progress structured-scope page before starting untouched programs.
+    due.sort(key=lambda row: 0 if scope_page_incomplete(row) else 1)
+    if not due:
+        return [], due, rate_limited
+    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
+    selected = due[:1] if (
+        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
+    ) else due
+    return selected, due, rate_limited
 
 
 def run_autonomous_hunt() -> int:
@@ -1671,22 +1739,9 @@ def run_autonomous_hunt() -> int:
             + "; no target requests sent to excluded programs.",
             flush=True,
         )
-    due = memory.rank_programs(researchable_programs)
-    due = rotate_due_programs(due, memory.program_queue_cursor())
-    rate_limited_handles = [
-        str(row.get("handle") or "") for row in due
-        if memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
-    due = [
-        row for row in due
-        if not memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
-    # A program whose structured-scope cursor has not completed a full cycle
-    # stays ahead of untouched programs. Do not move on after a partial asset page.
-    due.sort(key=lambda row: (
-        0 if memory.scope_cursor_for(str(row.get("handle") or "")).get("cycle_complete") is False
-        and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1
-    ))
+    selected_batch, due, rate_limited_handles = _select_due_programs(
+        memory, researchable_programs,
+    )
     if not due:
         waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
         memory.record_run(waiting_status, {
@@ -1709,13 +1764,18 @@ def run_autonomous_hunt() -> int:
     # Process every currently due program in this cycle. Per-program asset,
     # endpoint, browser, Nuclei and chain cursors remain resumable; no program-count
     # ceiling silently defers the rest of the eligible queue.
-    batch_size = len(due)
-    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
-    # Finish the current program's in-progress structured-scope page before moving
-    # to other programs, then process the rest of the due queue.
-    selected_batch = due[:1] if (
-        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
-    ) else due
+    selected_handles = [str(row.get("handle") or "") for row in selected_batch]
+    print(
+        "Program queue state: "
+        f"discovered={len(programs)}; researchable={len(researchable_programs)}; "
+        f"policy_excluded={sum(policy_blocked.values())}; "
+        f"rate_limited={len(rate_limited_handles)}; due={len(due)}; "
+        f"selected={len(selected_batch)}; remaining_after_selection={max(0, len(due) - len(selected_batch))}; "
+        f"cursor={memory.program_queue_cursor() or 'START'}; "
+        f"selected_handles={selected_handles[:10]}"
+        + ("..." if len(selected_handles) > 10 else ""),
+        flush=True,
+    )
     outcomes = []
     for selected in selected_batch:
         # Persist before processing: even a policy skip or interrupted attempt advances
