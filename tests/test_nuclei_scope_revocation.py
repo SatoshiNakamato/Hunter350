@@ -76,14 +76,14 @@ class NucleiScopeRevocationTests(unittest.TestCase):
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": str(template_root),
             }):
                 with patch("hunter350.nuclei_runner._safe_targets",
-                           return_value=(self.page, [self.asset])), \\
+                           return_value=(self.page, [self.asset])), \
                      patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
                            return_value={"status": "READY", "digest": "template-digest",
-                                         "template_update": {"status": "CURRENT"}}), \\
-                     patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
-                     patch("hunter350.nuclei_runner._prepare_scope_safe_templates", return_value=1), \\
-                     patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
-                     patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=False), \\
+                                         "template_update": {"status": "CURRENT"}}), \
+                     patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                     patch("hunter350.nuclei_runner._prepare_scope_safe_templates", return_value=1), \
+                     patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                     patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=False), \
                      patch("hunter350.nuclei_runner.subprocess.Popen") as popen:
                     result = run_nuclei_batch(self.program, self.page)
 
