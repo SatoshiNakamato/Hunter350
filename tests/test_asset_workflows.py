@@ -1,0 +1,83 @@
+"""Tests for offline asset-specific workflows and authorization boundaries."""
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+from hunter350.asset_workflows import (
+    inspect_mobile_archive, inspect_source_tree, network_asset_allows,
+    parse_authorized_asset, AssetWorkflowError,
+)
+
+
+def scope(kind, identifier, ref="r1"):
+    return {"id": ref, "attributes": {"asset_type": kind,
+        "asset_identifier": identifier, "reference": ref,
+        "eligible_for_bounty": True, "eligible_for_submission": True}}
+
+
+class AssetWorkflowTests(unittest.TestCase):
+    def test_ip_and_cidr_assets_parse_but_do_not_grant_unspecified_ports(self):
+        ip = parse_authorized_asset(scope("IP_ADDRESS", "192.0.2.10"), "p")
+        cidr = parse_authorized_asset(scope("CIDR", "192.0.2.0/24"), "p")
+        self.assertIsNotNone(ip)
+        self.assertIsNotNone(cidr)
+        self.assertFalse(network_asset_allows(ip, "192.0.2.10", 443, "https"))
+        self.assertFalse(network_asset_allows(cidr, "192.0.2.12", 443, "https"))
+        self.assertIsNone(parse_authorized_asset(scope("CIDR", "192.0.2.1/24"), "p"))
+
+    def test_url_scope_binds_explicit_nondefault_port(self):
+        asset = parse_authorized_asset(scope("URL", "https://example.com:8443/app"), "p")
+        self.assertTrue(network_asset_allows(asset, "example.com", 8443, "https"))
+        self.assertFalse(network_asset_allows(asset, "example.com", 443, "https"))
+        self.assertFalse(network_asset_allows(asset, "example.com", 8443, "http"))
+
+    def test_domain_scope_does_not_authorize_nondefault_ports(self):
+        asset = parse_authorized_asset(scope("DOMAIN", "example.com"), "p")
+        self.assertTrue(network_asset_allows(asset, "example.com", 443, "https"))
+        self.assertFalse(network_asset_allows(asset, "example.com", 8443, "https"))
+
+    def test_mobile_archive_inventory_and_hash(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "sample.apk"
+            with zipfile.ZipFile(apk, "w") as z:
+                z.writestr("AndroidManifest.xml", b"binary")
+                z.writestr("classes.dex", b"dex")
+            result = inspect_mobile_archive(apk, "android")
+            self.assertTrue(result["metadata"]["manifest_present"])
+            self.assertEqual(len(result["sha256"]), 64)
+            self.assertFalse(result["execution_performed"])
+
+    def test_mobile_archive_rejects_traversal(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            apk = Path(tmp) / "bad.apk"
+            with zipfile.ZipFile(apk, "w") as z:
+                z.writestr("../escape", b"x")
+            with self.assertRaises(AssetWorkflowError):
+                inspect_mobile_archive(apk, "android")
+
+    def test_ios_info_plist_metadata(self):
+        import plistlib
+        with tempfile.TemporaryDirectory() as tmp:
+            ipa = Path(tmp) / "sample.ipa"
+            data = plistlib.dumps({"CFBundleIdentifier": "com.example.app",
+                                   "CFBundleName": "Example", "CFBundleVersion": "1"})
+            with zipfile.ZipFile(ipa, "w") as z:
+                z.writestr("Payload/Example.app/Info.plist", data)
+            result = inspect_mobile_archive(ipa, "ios")
+            self.assertEqual(result["metadata"]["app_info_plists"][0]["bundle_identifier"],
+                             "com.example.app")
+
+    def test_source_tree_inventory_redacts_secret_values(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "package.json").write_text('{"name":"sample"}', encoding="utf-8")
+            (root / "config.py").write_text('API_KEY = "abcdefghijklmnop1234"\n', encoding="utf-8")
+            result = inspect_source_tree(root)
+            self.assertIn("package.json", result["dependency_manifests"])
+            self.assertEqual(result["secret_pattern_leads"][0]["value"], "[REDACTED]")
+            self.assertNotIn("abcdefghijklmnop1234", str(result))
+
+
+if __name__ == "__main__":
+    unittest.main()
