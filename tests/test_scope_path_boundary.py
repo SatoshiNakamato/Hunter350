@@ -401,7 +401,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
             "id": "unsupported-1",
             "attributes": {
                 "asset_type": "IP",
-                "asset_identifier": "https://192.0.2.10/admin?access_token=secret-value#session",
+                "asset_identifier": "https://user:pass@192.0.2.10/admin?access_token=secret-value#session",
                 "eligible_for_submission": True,
                 "eligible_for_bounty": True,
             },
