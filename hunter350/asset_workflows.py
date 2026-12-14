@@ -109,7 +109,11 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
     but this function intentionally authorizes no port absent a port-bearing
     scope row. Callers must obtain a separate explicit port grant.
     """
-    if not 1 <= int(port) <= 65535:
+    try:
+        port = int(port)
+    except (TypeError, ValueError, OverflowError):
+        return False
+    if not 1 <= port <= 65535:
         return False
     try:
         candidate = ipaddress.ip_address(host)
@@ -181,8 +185,10 @@ def inspect_mobile_archive(path: str | Path, platform: str,
     expected = {"android": ".apk", "ios": ".ipa"}
     if platform not in expected or artifact.suffix.lower() != expected[platform]:
         raise AssetWorkflowError("Artifact extension does not match the selected platform.")
-    if not artifact.is_file() or artifact.is_symlink():
+    if artifact.is_symlink() or not artifact.is_file():
         raise AssetWorkflowError("Artifact must be a regular, non-symlink file.")
+    if artifact.stat().st_size > max_uncompressed_bytes:
+        raise AssetWorkflowError("Artifact exceeds the input file size limit.")
     digest = _sha256_file(artifact)
     inventory: list[dict[str, Any]] = []
     total = 0
@@ -224,6 +230,9 @@ def inspect_mobile_archive(path: str | Path, platform: str,
                 plist_names = [n for n in names if re.fullmatch(r"Payload/[^/]+\.app/Info\.plist", n)]
                 metadata["app_info_plists"] = []
                 for name in plist_names[:20]:
+                    if archive.getinfo(name).file_size > 2_000_000:
+                        metadata["app_info_plists"].append({"path": name, "parse_status": "PLIST_TOO_LARGE"})
+                        continue
                     raw = archive.read(name)
                     try:
                         plist = plistlib.loads(raw)
@@ -261,7 +270,10 @@ _MANIFEST_NAMES = {
 def inspect_source_tree(root: str | Path, max_files: int = 100000,
                         max_file_bytes: int = 2_000_000) -> dict[str, Any]:
     """Offline source/dependency inventory and redacted secret-pattern leads."""
-    base = Path(root).resolve(strict=True)
+    supplied_root = Path(root)
+    if supplied_root.is_symlink():
+        raise AssetWorkflowError("Source input must not be a symbolic link.")
+    base = supplied_root.resolve(strict=True)
     if not base.is_dir():
         raise AssetWorkflowError("Source input must be a directory.")
     manifests: list[str] = []
