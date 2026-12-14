@@ -144,6 +144,28 @@ class AssetWorkflowTests(unittest.TestCase):
             result = inspect_source_tree(root)
             self.assertEqual(result["bytes_read"], 3)
 
+    def test_source_tree_runs_multilanguage_static_analysis_as_unvalidated_leads(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "unsafe.py").write_text(
+                "import subprocess\nsubprocess.run(user_input, shell=True)\neval(user_input)\n",
+                encoding="utf-8",
+            )
+            (root / "unsafe.js").write_text(
+                "const { exec } = require('child_process');\nexec(userInput);\nelement.innerHTML = value;\n",
+                encoding="utf-8",
+            )
+            result = inspect_source_tree(root)
+        rules = {item["rule_id"] for item in result["static_analysis_leads"]}
+        self.assertIn("PY_SUBPROCESS_SHELL_TRUE", rules)
+        self.assertIn("PY_DYNAMIC_CODE_EXECUTION", rules)
+        self.assertIn("JS_CHILD_PROCESS_EXEC", rules)
+        self.assertIn("JS_DANGEROUS_HTML_SINK", rules)
+        self.assertEqual({item["status"] for item in result["static_analysis_leads"]},
+                         {"UNVALIDATED_STATIC_ANALYSIS_LEAD"})
+        self.assertIn("python", result["languages_analyzed"])
+        self.assertIn("javascript", result["languages_analyzed"])
+
     def test_source_tree_inventory_redacts_secret_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
