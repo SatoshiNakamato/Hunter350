@@ -180,6 +180,33 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertEqual(len(self.store.false_positives(program="program-a")), 1)
         self.assertEqual(len(self.store.anomalies(program="program-a")), 1)
 
+    def test_retrieved_knowledge_context_informs_triage_without_cross_program_leakage(self):
+        from hunter350.autonomous import _knowledge_feedback
+        db_path = self.root / "triage.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            store = KnowledgeStore()
+            store.seed_builtin_knowledge()
+            store.record_events(prepare_validation_events("program-a", [{
+                "class": "idor", "status": "BLOCKED_SCOPE_RECHECK",
+                "proof_status": "NOT_PROVEN", "adapter": "owned_synthetic_authorization",
+            }]))
+            store.record_false_positive(
+                "idor", "public object identifier", "Object was intentionally public.",
+                program="program-a", provenance="owner-side negative control",
+            )
+            inventory = {"observations": [{
+                "surface_manifest": {"endpoints": [{"class_hints": ["idor"]}]}
+            }]}
+            context_a = _knowledge_feedback({"handle": "program-a"}, inventory)
+            context_b = _knowledge_feedback({"handle": "program-b"}, inventory)
+        statuses_a = {row["status"] for row in context_a}
+        statuses_b = {row["status"] for row in context_b}
+        self.assertIn("PRIOR_TEST_BLOCKED", statuses_a)
+        self.assertIn("KNOWN_FALSE_POSITIVE_TRAP", statuses_a)
+        self.assertIn("SCENARIO_BATTERY_REFERENCE", statuses_a)
+        self.assertNotIn("PRIOR_TEST_BLOCKED", statuses_b)
+        self.assertNotIn("KNOWN_FALSE_POSITIVE_TRAP", statuses_b)
+
     def test_database_file_permissions_are_private(self):
         self.store.initialize()
         mode = self.db.stat().st_mode & 0o777
