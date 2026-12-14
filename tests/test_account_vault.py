@@ -92,8 +92,7 @@ class AccountVaultTests(unittest.TestCase):
             }
             endpoint = {"url": "https://app.example/api/items/{id}", "scope_reference": "scope-1"}
             program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
-            with patch.dict(os.environ, env, clear=False):
-                with patch("hunter350.validation.run_validation_plan_data") as run_plan:
+            with patch.dict(os.environ, env, clear=False), patch("hunter350.validation.run_validation_plan_data") as run_plan:
                     result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
             self.assertEqual(result["status"], "CROSS_ACCOUNT_FIXTURE_PROCESSED")
             self.assertEqual(run_plan.call_args.kwargs["token_a_override"], "vault-token-a")
@@ -170,8 +169,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
 
     def test_ineligible_program_is_blocked_before_scope_fetch(self):
         env = {f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true"}
-        with patch.dict(os.environ, env, clear=False):
-            with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
+        with patch.dict(os.environ, env, clear=False), patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
                 result = provision_configured_program_accounts({"handle": "sample-program",
                                                                  "research_eligible": False})
         self.assertEqual(result["status"], "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE")
@@ -193,12 +191,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
             asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
-            with patch.dict(os.environ, env, clear=False):
-                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
-                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
-                        with patch("hunter350.scope.url_is_in_scope", return_value=True):
-                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"):
-                                with patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+            with patch.dict(os.environ, env, clear=False), patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
+                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset), patch("hunter350.scope.url_is_in_scope", return_value=True):
+                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"), patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
                                     with patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
                                         result = provision_configured_program_accounts(program)
             self.assertEqual(result["status"], "MANUAL_RECONCILIATION_REQUIRED")
@@ -209,8 +204,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
         env = {f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true"}
         program = {"handle": "sample-program", "research_eligible": True,
                    "policy": "Automated testing is allowed."}
-        with patch.dict(os.environ, env, clear=False):
-            with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
+        with patch.dict(os.environ, env, clear=False), patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
                 result = provision_configured_program_accounts(program)
         self.assertEqual(result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED")
         scopes.assert_not_called()
@@ -227,12 +221,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
             asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
-            with patch.dict(os.environ, env, clear=False):
-                with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
-                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
-                        with patch("hunter350.scope.url_is_in_scope", return_value=False):
-                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"):
-                                with patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
+            with patch.dict(os.environ, env, clear=False), patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{}]):
+                    with patch("hunter350.scope.scope_asset_from_api", return_value=asset), patch("hunter350.scope.url_is_in_scope", return_value=False):
+                            with patch("hunter350.policy.automation_policy_status", return_value="AUTOMATION_ALLOWED"), patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"):
                                     with patch("hunter350.registration.ExplicitRestJsonAdapter.provision") as provision:
                                         result = provision_configured_program_accounts(program)
             self.assertEqual(result["status"], "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE")
