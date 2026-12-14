@@ -318,10 +318,10 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
         dirs[:] = sorted(d for d in dirs if d not in {".git", ".venv", "node_modules", "__pycache__", "vendor"} and not (current_path / d).is_symlink())
         for filename in sorted(files):
             path = Path(current) / filename
+            relative = path.relative_to(base).as_posix()
             if path.is_symlink() or not path.is_file():
                 skipped_files.append({"path": relative[:500], "reason": "SYMLINK_OR_NONREGULAR_FILE"})
                 continue
-            relative = path.relative_to(base).as_posix()
             scanned += 1
             if scanned > max_files:
                 raise AssetWorkflowError("Source tree exceeds the file-count limit.")
