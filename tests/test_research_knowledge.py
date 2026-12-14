@@ -208,6 +208,18 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertNotIn("PRIOR_TEST_BLOCKED", statuses_b)
         self.assertNotIn("KNOWN_FALSE_POSITIVE_TRAP", statuses_b)
 
+    def test_versioned_xss_research_notes_seed_into_program_ai_context_as_unverified(self):
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(self.root / "xss.sqlite3")}):
+            store = KnowledgeStore()
+            seeded = store.seed_builtin_knowledge()
+            context = store.prompt_context("program-a", ["cross_site_scripting"])
+        self.assertGreaterEqual(seeded["inserted"], 4)
+        references = [row for row in context if row["status"] == "PUBLIC_RESEARCH_REFERENCE"]
+        self.assertGreaterEqual(len(references), 3)
+        self.assertTrue(all(row["evidence_tier"] == "unverified" for row in references))
+        self.assertTrue(all(row["proof_status"] == "NOT_PROOF" for row in references))
+        self.assertTrue(all("never auto-replay" in row["instruction"].lower() for row in references))
+
     def test_database_file_permissions_are_private(self):
         self.store.initialize()
         mode = self.db.stat().st_mode & 0o777
