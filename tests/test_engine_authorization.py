@@ -13,8 +13,10 @@ class EngineAuthorizationTests(unittest.TestCase):
             "policy": "automated security testing is allowed",
             "research_eligible": True,
         }
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \\
-             patch("hunter350.engine.fetch_structured_scopes") as scopes:
+        with (
+            patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}),
+            patch("hunter350.engine.fetch_structured_scopes") as scopes,
+        ):
             result = scan_program(program)
         self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
         self.assertEqual(result["active_requests_made"], 0)
