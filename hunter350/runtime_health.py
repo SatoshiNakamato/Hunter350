@@ -6,8 +6,19 @@ import sys
 import time
 from pathlib import Path
 
+
+def _health_max_age_seconds(raw: str | None) -> int:
+    """Parse the health threshold defensively; bad deployment config must not break import."""
+    try:
+        value = int(str(raw if raw is not None else "180").strip())
+    except (TypeError, ValueError):
+        value = 180
+    return max(120, min(value, 3600))
+
+
 HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
-MAX_AGE_SECONDS = max(120, min(int(os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180")), 3600))
+MAX_AGE_SECONDS = _health_max_age_seconds(os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS"))
+
 
 def health_status() -> dict:
     automation_approved = os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() == "true"
@@ -16,7 +27,8 @@ def health_status() -> dict:
               "autonomous_research_enabled": automation_approved,
               "autonomous_research_state": "ENABLED" if automation_approved else "PAUSED_APPROVAL_REQUIRED",
               "worker_mode": "CONTINUOUS", "cycle_yield_seconds": 1,
-              "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH"}
+              "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH",
+              "health_max_age_seconds": MAX_AGE_SECONDS}
     try:
         age = max(0.0, time.time() - HEARTBEAT.stat().st_mtime)
         result["heartbeat_age_seconds"] = round(age, 1)
@@ -42,10 +54,12 @@ def health_status() -> dict:
         result["status"] = "HEALTHY"
     return result
 
+
 def main() -> int:
     status = health_status()
     print(json.dumps(status, sort_keys=True), flush=True)
     return 0 if status["status"] == "HEALTHY" else 1
+
 
 if __name__ == "__main__":
     raise SystemExit(main())
