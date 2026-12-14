@@ -38,7 +38,7 @@ jobs:
       - name: Compile every tracked Python file
         shell: bash
         run: |
-          mapfile -t python_files < <(git ls-files -z '*.py' | xargs -0 -r -n1 printf '%s\n')
+          mapfile -d '' -t python_files < <(git ls-files -z -- '*.py')
           if [ "${#python_files[@]}" -eq 0 ]; then
             echo "No tracked Python files found."
             exit 1
@@ -54,7 +54,7 @@ jobs:
         run: pip-audit -r requirements.txt
       - name: Upload Bandit findings
         if: always()
-        uses: actions/upload-artifact@ea8e5e4e0a7e6b6f0f8f3b4d3f0a2c7d3f6b7c8d # v4.6.2
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: bandit-security-report
           path: bandit-report.json
