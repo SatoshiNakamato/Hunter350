@@ -33,6 +33,11 @@ def _run(argv: list[str], timeout: int = COMMAND_TIMEOUT) -> tuple[int | None, s
 
 
 def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
+    try:
+        address = ipaddress.ip_address(host)
+        return [address.compressed], address.is_global
+    except ValueError:
+        pass
     if not _HOST_RE.fullmatch(host):
         return [], False
     try:
@@ -62,6 +67,7 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
     host = (parsed.hostname or "").lower().rstrip(".")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     tls_allowed = parsed.scheme == "https" and port == 443
+    is_ip_asset = asset.asset_type == "IP_ADDRESS"
     addresses, public = _resolve_public(host, port)
     if callable(authorization_check) and not authorization_check():
         return {"status": "BLOCKED_AUTHORIZATION", "commands": [],
@@ -69,23 +75,30 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
     if not public:
         return {
             "status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
-            "commands": ["dig"],
+            "commands": [] if is_ip_asset else ["dig"],
             "resolved_addresses": addresses,
             "tls": None,
         }
 
-    dns_a_code, dns_a = _run(["/usr/bin/dig", "+short", "A", host], timeout=5)
-    if callable(authorization_check) and not authorization_check():
-        return {"status": "BLOCKED_AUTHORIZATION", "commands": ["dig"],
-                "authorization_revoked": True, "resolved_addresses": addresses[:16]}
-    dns_aaaa_code, dns_aaaa = _run(["/usr/bin/dig", "+short", "AAAA", host], timeout=5)
+    if is_ip_asset:
+        dns_a_code = dns_aaaa_code = 0
+        dns_answer_count = 0
+        commands = []
+    else:
+        dns_a_code, dns_a = _run(["/usr/bin/dig", "+short", "A", host], timeout=5)
+        if callable(authorization_check) and not authorization_check():
+            return {"status": "BLOCKED_AUTHORIZATION", "commands": ["dig"],
+                    "authorization_revoked": True, "resolved_addresses": addresses[:16]}
+        dns_aaaa_code, dns_aaaa = _run(["/usr/bin/dig", "+short", "AAAA", host], timeout=5)
+        dns_answer_count = len([x for x in (dns_a + "\n" + dns_aaaa).splitlines() if x.strip()])
+        commands = ["dig"]
     result = {
         "status": "COMPLETED",
-        "commands": ["dig"],
+        "commands": commands,
         "resolved_addresses": addresses[:16],
         "dns_a_command_exit": dns_a_code,
         "dns_aaaa_command_exit": dns_aaaa_code,
-        "dns_answer_count": len([x for x in (dns_a + "\n" + dns_aaaa).splitlines() if x.strip()]),
+        "dns_answer_count": dns_answer_count,
         "tls": None,
         "shell_used": False,
         "arbitrary_commands_allowed": False,
@@ -101,10 +114,17 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
 
     pinned_ip = addresses[0]
     connect_target = f"[{pinned_ip}]:443" if ":" in pinned_ip else f"{pinned_ip}:443"
-    tls_code, tls_output = _run([
-        "/usr/bin/openssl", "s_client", "-connect", connect_target,
-        "-servername", host, "-verify_hostname", host, "-brief", "-verify_return_error",
-    ])
+    if is_ip_asset:
+        tls_command = [
+            "/usr/bin/openssl", "s_client", "-connect", connect_target,
+            "-verify_ip", host, "-brief", "-verify_return_error",
+        ]
+    else:
+        tls_command = [
+            "/usr/bin/openssl", "s_client", "-connect", connect_target,
+            "-servername", host, "-verify_hostname", host, "-brief", "-verify_return_error",
+        ]
+    tls_code, tls_output = _run(tls_command)
     protocol = next((line.split(":", 1)[1].strip() for line in tls_output.splitlines()
                      if line.strip().startswith("Protocol version:")), None)
     cipher = next((line.split(":", 1)[1].strip() for line in tls_output.splitlines()
@@ -113,7 +133,7 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
                          if line.strip().startswith("Verification:")), None)
     result.update({
         "status": "COMPLETED" if tls_code == 0 or protocol else "PARTIAL",
-        "commands": ["dig", "openssl s_client"],
+        "commands": (["openssl s_client"] if is_ip_asset else ["dig", "openssl s_client"]),
         "tls": {"protocol": protocol, "cipher": cipher, "verification": verification,
                 "command_exit": tls_code},
     })
