@@ -116,7 +116,7 @@ def target_url(asset: ScopedAsset) -> str:
 def _safe_scope_path(path: str) -> str | None:
     """Decode path separators before scope comparison and reject traversal forms."""
     decoded = str(path or "/")
-    for _ in range(4):
+    for _ in range(8):
         next_value = unquote(decoded)
         if next_value == decoded:
             break
