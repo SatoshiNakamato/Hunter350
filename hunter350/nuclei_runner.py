@@ -814,7 +814,7 @@ def run_nuclei_batch(
         "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", str(retries), "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service,intrusive" + (",oast" if interactsh else ""),
+        "-include-tags", "fuzz,local,txt-service" + (",oast" if interactsh else ""),
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
