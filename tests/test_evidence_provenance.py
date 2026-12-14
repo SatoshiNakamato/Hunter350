@@ -69,6 +69,18 @@ class EvidenceProvenanceTests(unittest.TestCase):
             with self.assertRaises(ProvenanceError):
                 record_evidence_event(root, ["proof.txt"], ledger, event_type="VALIDATION")
 
+    def test_string_file_argument_and_oversized_chronology_key_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "proof.txt").write_text("proof", encoding="utf-8")
+            ledger = Path(tmp) / "ledger.jsonl"
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(root, "proof.txt", ledger, event_type="DISCOVERY")
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(root, ["proof.txt"], ledger, event_type="DISCOVERY",
+                    details={"x" * 81: "value"})
+
     def test_sensitive_chronology_fields_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "evidence"
