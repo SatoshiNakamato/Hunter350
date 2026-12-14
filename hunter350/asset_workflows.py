@@ -101,7 +101,7 @@ def parse_authorized_asset(row: dict[str, Any], program_handle: str, *, explicit
 
 
 def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
-                         scheme: str | None = None, path: str = "/") -> bool:
+                         scheme: str | None = None, path: str | None = None) -> bool:
     """Check an endpoint against the exact asset; never infer port authorization.
 
     URL scope authorizes only its explicit/default port. Domain and wildcard
@@ -143,13 +143,13 @@ def network_asset_allows(asset: AuthorizedAsset, host: str, port: int,
         if actual_host != expected_host or scheme != parsed.scheme or int(port) != expected_port:
             return False
         from urllib.parse import unquote
-        decoded = path or "/"
+        decoded = path if path is not None else (parsed.path or "/")
         for _ in range(5):
             nxt = unquote(decoded)
             if nxt == decoded:
                 break
             decoded = nxt
-        if "\\\\" in decoded or any(part in {".", ".."} for part in decoded.split("/")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
+        if chr(92) in decoded or any(part in {".", ".."} for part in decoded.split("/")) or any(ord(ch) < 32 or ord(ch) == 127 for ch in decoded):
             return False
         base_path = parsed.path or "/"
         return decoded == base_path or decoded.startswith(base_path.rstrip("/") + "/")
