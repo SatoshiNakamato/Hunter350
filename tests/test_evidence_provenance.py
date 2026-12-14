@@ -163,7 +163,7 @@ class EvidenceProvenanceTests(unittest.TestCase):
             event = {
                 "sequence": 1, "recorded_at_utc": "2026-01-01T00:00:00+00:00",
                 "event_type": "DISCOVERY", "details": {},
-                "artifacts": [{"path": "\\u0000", "sha256": "0" * 64, "size_bytes": 0}],
+                "artifacts": [{"path": "\x00", "sha256": "0" * 64, "size_bytes": 0}],
                 "previous_event_hash": "",
             }
             from hunter350.evidence_provenance import _canonical
