@@ -9,6 +9,7 @@ import ipaddress
 import re
 import socket
 import subprocess
+import tempfile
 from urllib.parse import urlsplit
 
 from .scope import ScopedAsset, url_is_in_scope
@@ -24,7 +25,7 @@ def _run(argv: list[str], timeout: int = COMMAND_TIMEOUT) -> tuple[int | None, s
         result = subprocess.run(
             argv, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=timeout, check=False, close_fds=True,
-            cwd="/tmp", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+            cwd=tempfile.gettempdir(), env={"PATH": "/usr/bin:/bin", "LANG": "C"},
         )
         return result.returncode, result.stdout[:OUTPUT_LIMIT].decode("utf-8", "replace")
     except (OSError, subprocess.TimeoutExpired) as exc:
