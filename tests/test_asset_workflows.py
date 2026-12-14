@@ -79,6 +79,15 @@ class AssetWorkflowTests(unittest.TestCase):
             with self.assertRaises(AssetWorkflowError):
                 inspect_mobile_archive(apk, "android")
 
+    def test_mobile_archive_rejects_dot_segment_and_windows_paths(self):
+        for member in ("folder/./file", "C:/Windows/file", "folder//file"):
+            with self.subTest(member=member), tempfile.TemporaryDirectory() as tmp:
+                apk = Path(tmp) / "bad.apk"
+                with zipfile.ZipFile(apk, "w") as z:
+                    z.writestr(member, b"x")
+                with self.assertRaises(AssetWorkflowError):
+                    inspect_mobile_archive(apk, "android")
+
     def test_mobile_archive_rejects_traversal(self):
         with tempfile.TemporaryDirectory() as tmp:
             apk = Path(tmp) / "bad.apk"
@@ -108,6 +117,17 @@ class AssetWorkflowTests(unittest.TestCase):
             link.symlink_to(real, target_is_directory=True)
             with self.assertRaises(AssetWorkflowError):
                 inspect_source_tree(link)
+
+    def test_source_tree_marks_symlink_files_as_incomplete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            target = root / "target.py"
+            target.write_text("print(1)", encoding="utf-8")
+            link = root / "link.py"
+            link.symlink_to(target)
+            result = inspect_source_tree(root)
+            self.assertFalse(result["inventory_complete"])
+            self.assertTrue(any(item["path"] == "link.py" for item in result["skipped_files"]))
 
     def test_source_tree_enforces_total_read_size_budget(self):
         with tempfile.TemporaryDirectory() as tmp:
