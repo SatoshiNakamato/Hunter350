@@ -49,3 +49,13 @@ jobs:
           --cache-from type=gha,scope=hunter350-production
           --cache-to type=gha,scope=hunter350-production,mode=max
           .
+
+      - name: Smoke-test container entrypoint and persistent-volume restart
+        run: |
+          state_dir="$(mktemp -d)"
+          trap 'rm -rf "$state_dir"' EXIT
+          for attempt in 1 2; do
+            docker run --rm --volume "$state_dir:/data" \
+              --entrypoint /usr/local/bin/hunter350-entrypoint \
+              hunter350:ci sh -ec 'test "$(id -u)" = "10001"; test -r /data/custom_payloads.json; test -r /app/hunter350/__main__.py'
+          done
