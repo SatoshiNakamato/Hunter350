@@ -162,7 +162,7 @@ def record_evidence_event(
         os.close(fd)
 
 def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> dict:
-    """Verify ledger hash chain and each referenced file's current SHA-256."""
+    """Verify ledger structure, hash chain, and each referenced file's SHA-256."""
     supplied_root = Path(evidence_root)
     if supplied_root.is_symlink():
         raise ProvenanceError("Evidence root must not be a symbolic link.")
@@ -184,31 +184,59 @@ def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> d
             os.close(fd)
     except OSError as exc:
         raise ProvenanceError("Provenance ledger could not be read safely.") from exc
-    previous = ""
+
     issues = []
+    if not lines:
+        issues.append({"line": 0, "status": "EMPTY_LEDGER"})
+    previous = ""
     verified_events = 0
     verified_artifacts = 0
     for number, line in enumerate(lines, 1):
         try:
             event = json.loads(line)
-            claimed = event.pop("event_hash")
+            if not isinstance(event, dict):
+                raise ValueError("event must be an object")
+            claimed = event.pop("event_hash", None)
+            if not isinstance(claimed, str) or not re.fullmatch(r"[0-9a-f]{64}", claimed):
+                raise ValueError("event hash is malformed")
             expected = hashlib.sha256(_canonical(event)).hexdigest()
-            if claimed != expected or event.get("sequence") != number:
+            if claimed != expected:
                 issues.append({"line": number, "status": "LEDGER_HASH_MISMATCH"})
+            sequence = event.get("sequence")
+            if type(sequence) is not int or sequence != number:
+                issues.append({"line": number, "status": "LEDGER_SEQUENCE_MISMATCH"})
             if event.get("previous_event_hash", "") != previous:
                 issues.append({"line": number, "status": "LEDGER_CHAIN_MISMATCH"})
+            artifacts = event.get("artifacts")
+            if not isinstance(artifacts, list):
+                raise ValueError("artifacts must be a list")
             previous = claimed
             verified_events += 1
-            for artifact in event.get("artifacts", []):
+            for artifact in artifacts:
+                if not isinstance(artifact, dict):
+                    issues.append({"line": number, "status": "MALFORMED_ARTIFACT"})
+                    continue
+                artifact_path = artifact.get("path")
+                artifact_hash = artifact.get("sha256")
+                artifact_size = artifact.get("size_bytes")
+                if (not isinstance(artifact_path, str) or not artifact_path
+                        or not isinstance(artifact_hash, str)
+                        or not re.fullmatch(r"[0-9a-f]{64}", artifact_hash)
+                        or type(artifact_size) is not int or artifact_size < 0):
+                    issues.append({"line": number, "path": str(artifact_path)[:500],
+                                   "status": "MALFORMED_ARTIFACT"})
+                    continue
                 try:
-                    path, relative = _safe_artifact(root, artifact["path"])
+                    path, relative = _safe_artifact(root, artifact_path)
                     digest, size, _ = _digest_file(path)
-                    if relative != artifact["path"] or digest != artifact["sha256"] or size != artifact["size_bytes"]:
-                        issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_MISMATCH"})
+                    if relative != artifact_path or digest != artifact_hash or size != artifact_size:
+                        issues.append({"line": number, "path": artifact_path,
+                                       "status": "ARTIFACT_MISMATCH"})
                     else:
                         verified_artifacts += 1
                 except (OSError, KeyError, TypeError, ProvenanceError):
-                    issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_UNAVAILABLE_OR_UNSAFE"})
+                    issues.append({"line": number, "path": artifact_path,
+                                   "status": "ARTIFACT_UNAVAILABLE_OR_UNSAFE"})
         except (ValueError, KeyError, TypeError, AttributeError):
             issues.append({"line": number, "status": "MALFORMED_EVENT"})
     return {
