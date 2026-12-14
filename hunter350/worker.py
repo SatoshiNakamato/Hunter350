@@ -4,6 +4,7 @@ from __future__ import annotations
 import os
 import signal
 import hashlib
+import json
 import sys
 import threading
 import time
@@ -59,6 +60,29 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
         except OSError as exc:
             print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
         stop_event.wait(30)
+
+
+def _write_cycle_progress(phase: str, cycle: int) -> None:
+    """Persist whether the worker is actively processing a cycle or intentionally idle."""
+    path = Path(os.getenv("HUNTER350_WORKER_CYCLE_PROGRESS", "/data/worker-cycle.json"))
+    if phase not in {"RUNNING", "IDLE"}:
+        raise ValueError("Invalid worker cycle phase.")
+    payload = json.dumps({
+        "phase": phase,
+        "cycle": max(0, int(cycle)),
+        "updated_at": time.time(),
+    }, sort_keys=True)
+    temporary = path.with_name(path.name + ".tmp")
+    try:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        temporary.write_text(payload + "\\n", encoding="utf-8")
+        os.replace(temporary, path)
+    except OSError as exc:
+        print("Worker cycle-progress write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+        try:
+            temporary.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 def _interval_seconds() -> int:
@@ -289,12 +313,16 @@ def run_worker(
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
+            _write_cycle_progress("RUNNING", cycles)
             try:
-                result = hunt_fn()
-                print(f"Research cycle {cycles} finished with status {result}.", flush=True)
-            except Exception as exc:
-                quota_limited = _is_quota_limited(exc)
-                print(f"Research cycle {cycles} failed: {type(exc).__name__}.", flush=True)
+                try:
+                    result = hunt_fn()
+                    print(f"Research cycle {cycles} finished with status {result}.", flush=True)
+                except Exception as exc:
+                    quota_limited = _is_quota_limited(exc)
+                    print(f"Research cycle {cycles} failed: {type(exc).__name__}.", flush=True)
+            finally:
+                _write_cycle_progress("IDLE", cycles)
             if max_cycles is not None and cycles >= max_cycles:
                 break
             if quota_limited:
