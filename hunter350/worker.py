@@ -64,7 +64,8 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
 
 def _write_cycle_progress(phase: str, cycle: int) -> None:
     """Persist whether the worker is actively processing a cycle or intentionally idle."""
-    path = Path(os.getenv("HUNTER350_WORKER_CYCLE_PROGRESS", "/data/worker-cycle.json"))
+    heartbeat_path = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    path = Path(os.getenv("HUNTER350_WORKER_CYCLE_PROGRESS", str(heartbeat_path.with_name("worker-cycle.json"))))
     if phase not in {"RUNNING", "IDLE"}:
         raise ValueError("Invalid worker cycle phase.")
     payload = json.dumps({
