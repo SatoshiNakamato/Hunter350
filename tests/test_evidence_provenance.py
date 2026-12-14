@@ -103,6 +103,18 @@ class EvidenceProvenanceTests(unittest.TestCase):
             with self.assertRaises(ProvenanceError):
                 verify_provenance(root, link)
 
+    def test_intermediate_symlink_directory_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            outside = Path(tmp) / "outside"
+            outside.mkdir()
+            (outside / "proof.txt").write_text("proof", encoding="utf-8")
+            (root / "linked").symlink_to(outside, target_is_directory=True)
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(root, ["linked/proof.txt"],
+                    Path(tmp) / "ledger.jsonl", event_type="DISCOVERY")
+
     def test_non_finite_chronology_values_are_rejected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "evidence"
