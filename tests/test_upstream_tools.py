@@ -113,6 +113,20 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
         run.assert_not_called()
 
+    def test_passive_subfinder_requires_a_live_scope_guard(self):
+        from hunter350.upstream_tools import run_passive_subfinder
+        with patch("hunter350.upstream_tools._run") as run:
+            result = run_passive_subfinder(self.wild)
+        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION_GUARD_MISSING")
+        run.assert_not_called()
+
+    def test_passive_amass_requires_a_live_scope_guard(self):
+        from hunter350.upstream_tools import run_passive_amass
+        with patch("hunter350.upstream_tools._run") as run:
+            result = run_passive_amass(self.wild)
+        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION_GUARD_MISSING")
+        run.assert_not_called()
+
     def test_passive_subfinder_stops_before_launch_when_scope_guard_denies(self):
         from hunter350.upstream_tools import run_passive_subfinder
         with patch("hunter350.upstream_tools._run") as run:
