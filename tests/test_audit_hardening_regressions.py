@@ -8,6 +8,7 @@ from hunter350.terminal import run_terminal_recon
 from hunter350.surface import discover_surface
 from hunter350.engine import _asset_authorized_now, observe_url, probe_cors
 from hunter350.self_maintenance import PROTECTED
+from hunter350.upstream_tools import _run, UpstreamToolError
 
 
 class TerminalScopeBindingTests(unittest.TestCase):
@@ -126,6 +127,33 @@ class MidCycleAuthorizationTests(unittest.TestCase):
                    return_value=[self._scope_row("WILDCARD", "*.example.com")]), \
              patch("hunter350.engine._automation_prohibited", return_value=False):
             self.assertFalse(_asset_authorized_now(outside, "allowed"))
+
+
+class UpstreamToolRevocationTests(unittest.TestCase):
+    def test_running_upstream_process_is_terminated_when_scope_is_revoked(self):
+        class RunningProcess:
+            def __init__(self):
+                self.signals = []
+                self.communicate_calls = 0
+            def communicate(self, input=None, timeout=None):
+                self.communicate_calls += 1
+                if self.communicate_calls == 1:
+                    raise __import__("subprocess").TimeoutExpired("katana", timeout)
+                return ("partial output", "cancelled")
+            def send_signal(self, value):
+                self.signals.append(value)
+            def kill(self):
+                raise AssertionError("process should stop on SIGINT")
+
+        process = RunningProcess()
+        with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/katana"), \
+             patch("hunter350.upstream_tools.subprocess.Popen", return_value=process), \
+             patch("hunter350.upstream_tools.time.monotonic", side_effect=[0, 1]), \
+             self.assertRaises(UpstreamToolError):
+            _run("katana", ["-u", "https://example.com/"], timeout=30,
+                 authorization_check=lambda: True if process.communicate_calls == 0 else False)
+        self.assertEqual(len(process.signals), 1)
+        self.assertEqual(process.communicate_calls, 2)
 
 
 class RuntimeHealthConfigurationTests(unittest.TestCase):
