@@ -172,7 +172,7 @@ def _is_target_bound_host(value: object) -> bool:
 
 def _safe_relative_template_path(path: str) -> bool:
     """Reject traversal after repeated decoding, including over-encoded separators."""
-    if "\\\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path):
+    if "\\" in path or any(ord(char) < 32 or ord(char) == 127 for char in path):
         return False
     decoded = path
     for _ in range(8):
@@ -183,7 +183,7 @@ def _safe_relative_template_path(path: str) -> bool:
     else:
         if unquote(decoded) != decoded:
             return False
-    if ("\\\\" in decoded or decoded.startswith("//")
+    if ("\\" in decoded or decoded.startswith("//")
             or re.search(r"%(?:2e|2f|5c)", decoded, re.I)
             or any(part in {".", ".."} for part in decoded.split("/"))):
         return False
