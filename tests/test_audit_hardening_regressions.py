@@ -130,6 +130,23 @@ class MidCycleAuthorizationTests(unittest.TestCase):
 
 
 class UpstreamToolRevocationTests(unittest.TestCase):
+    def test_authorized_upstream_process_uses_devnull_when_no_input_is_needed(self):
+        class CompletedProcess:
+            returncode = 0
+            def __init__(self):
+                self.received_input = "unset"
+            def communicate(self, input=None, timeout=None):
+                self.received_input = input
+                return ("safe output", "")
+
+        process = CompletedProcess()
+        with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"), \
+             patch("hunter350.upstream_tools.subprocess.Popen", return_value=process), \
+             patch("hunter350.upstream_tools.time.monotonic", side_effect=[0, 1]):
+            output = _run("httpx", ["-version"], authorization_check=lambda: True)
+        self.assertEqual(output, "safe output")
+        self.assertIsNone(process.received_input)
+
     def test_running_upstream_process_is_terminated_when_scope_is_revoked(self):
         class RunningProcess:
             def __init__(self):
