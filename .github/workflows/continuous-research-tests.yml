@@ -53,7 +53,7 @@ jobs:
       - name: Smoke-test container entrypoint and persistent-volume restart
         run: |
           state_dir="$(mktemp -d)"
-          trap 'rm -rf "$state_dir"' EXIT
+          trap 'sudo rm -rf "$state_dir"' EXIT
           for attempt in 1 2; do
             docker run --rm --volume "$state_dir:/data" \
               --entrypoint /usr/local/bin/hunter350-entrypoint \
