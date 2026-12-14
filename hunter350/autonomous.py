@@ -89,13 +89,48 @@ def _bounded_float(name: str, default: float, low: float, high: float) -> float:
     return max(low, min(value, high))
 
 
+def _knowledge_feedback(program: dict, inventory: dict) -> list[dict]:
+    """Retrieve only this program's prior test history, traps, and relevant scenario cards."""
+    from .research_knowledge import KnowledgeStore, KnowledgeStoreError
+    handle = str(program.get("handle") or "").strip()
+    if not handle or not isinstance(inventory, dict):
+        return []
+    store = KnowledgeStore()
+    # The worker seeds the store at startup. Avoid creating an empty DB in test
+    # runs or treating a missing knowledge volume as an empty research history.
+    if not store.path.exists():
+        return []
+    classes = []
+    for observation in inventory.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        manifest = observation.get("surface_manifest") or {}
+        for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict):
+                continue
+            hints = endpoint.get("class_hints", [])
+            if isinstance(hints, list):
+                classes.extend(str(item)[:100] for item in hints if item)
+    try:
+        return store.prompt_context(handle, classes)
+    except KnowledgeStoreError:
+        return []
+
+
 def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
                                 inventory: dict, *, phase: str = "ai_triage") -> dict:
     """Triage every discovered endpoint in resumable provider-sized pages."""
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, phase)
+    analysis_inventory = dict(inventory)
+    existing_feedback = analysis_inventory.get("validation_feedback", [])
+    if not isinstance(existing_feedback, list):
+        existing_feedback = []
+    analysis_inventory["validation_feedback"] = (
+        existing_feedback + _knowledge_feedback(program, inventory)
+    )[:60]
     outcome = analyze_surface(
-        inventory,
+        analysis_inventory,
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
