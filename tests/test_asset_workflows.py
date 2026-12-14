@@ -24,6 +24,12 @@ class AssetWorkflowTests(unittest.TestCase):
         self.assertIsNotNone(cidr)
         self.assertFalse(network_asset_allows(ip, "192.0.2.10", 443, "https"))
         self.assertFalse(network_asset_allows(cidr, "192.0.2.12", 443, "https"))
+        explicit = scope("CIDR", "192.0.2.0/24")
+        explicit["attributes"]["authorized_ports"] = [443, 8443]
+        granted = parse_authorized_asset(explicit, "p")
+        self.assertTrue(network_asset_allows(granted, "192.0.2.12", 8443))
+        self.assertFalse(network_asset_allows(granted, "192.0.2.12", 22))
+        self.assertFalse(network_asset_allows(granted, "192.0.3.12", 8443))
         self.assertIsNone(parse_authorized_asset(scope("CIDR", "192.0.2.1/24"), "p"))
 
     def test_url_scope_binds_explicit_nondefault_port(self):
