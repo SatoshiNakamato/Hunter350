@@ -131,11 +131,11 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         ), None)
         if not asset:
             continue
-        if host_ip is not None and not host_ip.is_global:
-            if (asset.asset_type != "URL" or not host_ip.is_private
-                    or host_ip.is_loopback or host_ip.is_link_local
-                    or host_ip.is_multicast or host_ip.is_unspecified
-                    or host_ip.is_reserved):
+        if (host_ip is not None and not host_ip.is_global
+                and (asset.asset_type != "URL" or not host_ip.is_private
+                     or host_ip.is_loopback or host_ip.is_link_local
+                     or host_ip.is_multicast or host_ip.is_unspecified
+                     or host_ip.is_reserved)):
                 continue
         key = (url, scope_ref)
         if key in seen:
@@ -414,8 +414,8 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 document.get("payloads") is not None or request.get("fuzzing") is not None
             ):
                 return False
-            if document.get("payloads") is not None or request.get("fuzzing") is not None:
-                if not _validate_template_fuzzing(document, request, method, path):
+            if ((document.get("payloads") is not None or request.get("fuzzing") is not None)
+                    and not _validate_template_fuzzing(document, request, method, path)):
                     return False
             host_value = request.get("host")
             if host_value is not None:
@@ -845,7 +845,7 @@ def run_nuclei_batch(
         except subprocess.TimeoutExpired:
             process.send_signal(signal.SIGINT)
             try:
-                stdout, stderr = process.communicate(timeout=30)
+                _, stderr = process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 process.kill()
                 _, stderr = process.communicate()
