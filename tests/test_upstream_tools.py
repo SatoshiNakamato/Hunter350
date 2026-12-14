@@ -103,6 +103,28 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertEqual(result["status"], "SKIPPED_PATH_SCOPED_URL_ASSET")
         self.assertEqual(result["results"], [])
 
+    def test_passive_subfinder_is_blocked_when_global_approval_is_disabled(self):
+        from hunter350.upstream_tools import run_passive_subfinder
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \\
+             patch("hunter350.upstream_tools._run") as run:
+            result = run_passive_subfinder(self.wild, authorization_check=lambda: True)
+        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        run.assert_not_called()
+
+    def test_passive_subfinder_stops_before_launch_when_scope_guard_denies(self):
+        from hunter350.upstream_tools import run_passive_subfinder
+        with patch("hunter350.upstream_tools._run") as run:
+            result = run_passive_subfinder(self.wild, authorization_check=lambda: False)
+        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION")
+        run.assert_not_called()
+
+    def test_passive_amass_stops_before_launch_when_scope_guard_denies(self):
+        from hunter350.upstream_tools import run_passive_amass
+        with patch("hunter350.upstream_tools._run") as run:
+            result = run_passive_amass(self.wild, authorization_check=lambda: False)
+        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION")
+        run.assert_not_called()
+
     def test_tool_status_is_inventory_only(self):
         self.assertTrue(all(row["role"] == "SIGNAL_ONLY" for row in tool_status().values()))
 
