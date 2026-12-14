@@ -112,5 +112,34 @@ class EvidenceProvenanceTests(unittest.TestCase):
                 record_evidence_event(root, ["proof.txt"], Path(tmp) / "ledger.jsonl",
                     event_type="DISCOVERY", details={"measurement": float("nan")})
 
+
+    def test_malformed_artifact_entry_returns_integrity_failure_not_exception(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "proof.txt").write_text("proof", encoding="utf-8")
+            ledger = Path(tmp) / "ledger.jsonl"
+            event = {
+                "sequence": 1, "recorded_at_utc": "2026-01-01T00:00:00+00:00",
+                "event_type": "DISCOVERY", "details": {}, "artifacts": ["not-an-object"],
+                "previous_event_hash": "",
+            }
+            from hunter350.evidence_provenance import _canonical
+            event["event_hash"] = __import__("hashlib").sha256(_canonical(event)).hexdigest()
+            ledger.write_bytes(_canonical(event) + b"\\n")
+            result = verify_provenance(root, ledger)
+            self.assertEqual(result["status"], "INTEGRITY_FAILURE")
+            self.assertIn("MALFORMED_ARTIFACT", [item["status"] for item in result["issues"]])
+
+    def test_empty_ledger_is_not_reported_as_verified(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            ledger = Path(tmp) / "ledger.jsonl"
+            ledger.write_text("", encoding="utf-8")
+            result = verify_provenance(root, ledger)
+            self.assertEqual(result["status"], "INTEGRITY_FAILURE")
+            self.assertEqual(result["issues"][0]["status"], "EMPTY_LEDGER")
+
 if __name__ == "__main__":
     unittest.main()
