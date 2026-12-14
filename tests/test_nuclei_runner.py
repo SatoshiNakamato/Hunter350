@@ -405,7 +405,7 @@ http:
             for index, suffix in enumerate((traversal, "%252f%252fevil.example/path", "%255c..%255cadmin")):
                 path = Path(directory, f"encoded-{index}.yaml")
                 path.write_text(
-                    "id: encoded\\ninfo:\\n  name: encoded\\n  author: hunter350\\n  severity: info\\nhttp:\\n  - method: GET\\n    path:\\n      - \"{{BaseURL}}/" + suffix + "\"\\n",
+                    "id: encoded\ninfo:\n  name: encoded\n  author: hunter350\n  severity: info\nhttp:\n  - method: GET\n    path:\n      - \"{{BaseURL}}/" + suffix + "\"\n",
                     encoding="utf-8",
                 )
                 self.assertFalse(_template_is_scope_safe(path, owned_oast=False, asset=scoped_url))
