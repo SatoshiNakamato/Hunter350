@@ -1004,10 +1004,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
-        if (_has_auth_fixture_hint(endpoint)
-                or any(h in {"authorization", "authentication", "api_exposure", "idor"}
-                       for h in endpoint["class_hints"])):
-            if permitted(endpoint):
+        if ((_has_auth_fixture_hint(endpoint)
+                 or any(h in {"authorization", "authentication", "api_exposure", "idor"}
+                        for h in endpoint["class_hints"]))
+                and permitted(endpoint)):
                 if requests + 4 <= request_limit:
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                 else:
