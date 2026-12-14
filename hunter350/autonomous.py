@@ -54,7 +54,7 @@ def _discover_program_inventory() -> list[dict]:
     # A failed refresh raises and pauses target work rather than risking stale scope.
     programs = discover_programs(page_size=100)
     if not isinstance(programs, list):
-        raise RuntimeError("HackerOne program discovery returned an invalid inventory.")
+        raise TypeError("HackerOne program discovery returned an invalid inventory.")
     _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
     _PROGRAM_DISCOVERY_CACHE_AT = now
     return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
@@ -263,7 +263,7 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     cursor_complete = cursor.get("cycle_complete") is True
     updated_at = str(cursor.get("updated_at") or "")
     try:
-        completed_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
+        completed_at = datetime.fromisoformat(updated_at)
         if completed_at.tzinfo is None:
             completed_at = completed_at.replace(tzinfo=UTC)
         age_seconds = max(0.0, (datetime.now(UTC) - completed_at).total_seconds())
@@ -602,7 +602,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 if not isinstance(endpoint, dict):
                     continue
                 key = (str(endpoint.get("url") or ""), scope_ref)
-                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints = {str(value).lower() for value in endpoint.get("class_hints", [])}
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
         # Ask for program-scoped credentials when authorization research needs them.
@@ -789,7 +789,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 if not isinstance(endpoint, dict):
                     continue
                 key = (str(endpoint.get("url") or ""), scope_ref)
-                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints = {str(value).lower() for value in endpoint.get("class_hints", [])}
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
         initial_browser_evidence_count = len(browser_evidence_rows)
