@@ -43,8 +43,15 @@ def _send(msg: EmailMessage) -> None:
                 send_started = True
                 server.send_message(msg)
             return
+        except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
+                smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError):
+            raise
         except (OSError, TimeoutError, smtplib.SMTPServerDisconnected,
                 smtplib.SMTPConnectError) as exc:
+            # SMTP authentication/recipient exceptions also inherit OSError;
+            # the permanent cases above must never enter the retry branch.
+            if isinstance(exc, smtplib.SMTPConnectError) and int(exc.smtp_code) >= 500:
+                raise
             last_error = exc
             if send_started or attempt + 1 >= attempts:
                 raise
