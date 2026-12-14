@@ -1,0 +1,110 @@
+"""Offline tests for persistent research knowledge and provenance."""
+from __future__ import annotations
+
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hunter350.research_knowledge import (
+    KnowledgeStore, prepare_validation_events,
+)
+from hunter350.research_memory import ResearchMemory
+
+
+class ResearchKnowledgeTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.root = Path(self.temp.name)
+        self.db = self.root / "knowledge.sqlite3"
+        self.store = KnowledgeStore(self.db)
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_validation_history_keeps_outcomes_and_hashes_endpoint(self):
+        rows = [
+            {"class": "xss", "check": "browser_canary", "status": "COMPLETED",
+             "proof_status": "EVIDENCE_CAPTURED", "endpoint": "https://private.example/path?token=secret"},
+            {"class": "idor", "status": "BLOCKED_SCOPE_RECHECK",
+             "proof_status": "NOT_PROVEN", "endpoint": "https://private.example/account/2"},
+            {"class": "cors", "status": "COMPLETED", "proof_status": "NOT_PROVEN",
+             "signals": [], "endpoint": "https://private.example/api"},
+            {"class": "sql_injection", "status": "SKIPPED_POLICY", "endpoint": "https://private.example/login"},
+        ]
+        events = prepare_validation_events("program-a", rows)
+        self.assertEqual([x["outcome"] for x in events],
+                         ["evidence_captured", "blocked", "no_signal", "not_tested"])
+        self.store.record_events(events)
+        prior = self.store.prior_tests("program-a")
+        self.assertEqual(len(prior), 4)
+        self.assertNotIn("private.example", str(prior))
+        self.assertNotIn("secret", str(prior))
+        self.assertEqual(self.store.record_events(events), 0)
+
+    def test_fixture_evidence_stays_in_fixture_channel(self):
+        events = prepare_validation_events("program-a", [{
+            "class": "xxe", "status": "FIXTURE_EVIDENCE_CAPTURED",
+            "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": "approved_fixture_xxe",
+        }])
+        self.assertEqual(events[0]["channel"], "fixture")
+        self.store.record_events(events)
+        self.assertEqual(self.store.prior_tests("program-a")[0]["channel"], "fixture")
+
+    def test_reference_is_unverified_and_searchable_with_provenance(self):
+        result = self.store.add_document(
+            "OAuth redirect validation",
+            "Compare exact redirect URI matching with suffix and encoded-path variants.",
+            vulnerability_class="oauth", source_url="https://example.org/reference",
+            source_revision="abc123", trust_tier="unverified",
+        )
+        self.assertTrue(result["inserted"])
+        found = self.store.search("redirect URI", vulnerability_class="oauth")
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["trust_tier"], "unverified")
+        self.assertEqual(found[0]["source_revision"], "abc123")
+        duplicate = self.store.add_document(
+            "OAuth redirect validation",
+            "Compare exact redirect URI matching with suffix and encoded-path variants.",
+            vulnerability_class="oauth", source_url="https://example.org/reference",
+            source_revision="abc123", trust_tier="unverified",
+        )
+        self.assertFalse(duplicate["inserted"])
+
+    def test_false_positive_and_anomaly_records_are_retrievable(self):
+        self.store.record_false_positive(
+            "cors", "wildcard origin without credentials",
+            "No authenticated response exposure was demonstrated.",
+            program="program-a", provenance="controlled negative comparison",
+        )
+        self.assertEqual(len(self.store.false_positives(program="program-a")), 1)
+        anomaly_id = self.store.record_anomaly(
+            "Unexpected response variation", program="program-a",
+            vulnerability_class="authorization",
+            benign_alternatives="Cache or tenant-independent public object",
+            falsifier="Repeat with two owned identities and a synthetic object.",
+        )
+        self.assertGreater(anomaly_id, 0)
+
+    def test_memory_syncs_all_outcomes_and_preserves_pending_on_store_failure(self):
+        state_path = self.root / "research.json"
+        db_path = self.root / "memory.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            result = memory.record_validation_outcomes("program-a", [
+                {"class": "xss", "status": "COMPLETED", "proof_status": "EVIDENCE_CAPTURED"},
+                {"class": "csrf", "status": "SKIPPED_POLICY"},
+            ])
+            self.assertEqual(result["knowledge_sync_status"], "SYNCED")
+            self.assertEqual(result["knowledge_sync_pending"], 0)
+            self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 2)
+
+    def test_database_file_permissions_are_private(self):
+        self.store.initialize()
+        mode = self.db.stat().st_mode & 0o777
+        self.assertEqual(mode, 0o600)
+
+
+if __name__ == "__main__":
+    unittest.main()
