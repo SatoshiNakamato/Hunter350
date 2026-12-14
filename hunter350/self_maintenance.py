@@ -82,6 +82,10 @@ def allowed_change(path_text: str, action: str) -> Path:
     elif parts[0] == "docs":
         if candidate.suffix != ".md" or action != "create":
             raise MaintenanceError("The agent may create new Markdown documentation only.")
+    elif parts[0] == "resources":
+        # The exact resource subdirectory, JSON extension, and create-only
+        # policy were validated above.
+        pass
     else:
         raise MaintenanceError("Only approved source, test, documentation and learning-data paths are writable.")
     unresolved = ROOT / candidate
