@@ -253,7 +253,7 @@ def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> d
                                        "status": "ARTIFACT_MISMATCH"})
                     else:
                         verified_artifacts += 1
-                except (OSError, KeyError, TypeError, ProvenanceError):
+                except (OSError, ValueError, KeyError, TypeError, ProvenanceError):
                     issues.append({"line": number, "path": artifact_path,
                                    "status": "ARTIFACT_UNAVAILABLE_OR_UNSAFE"})
         except (ValueError, KeyError, TypeError, AttributeError):
