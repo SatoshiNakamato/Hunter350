@@ -93,6 +93,16 @@ class AssetWorkflowTests(unittest.TestCase):
             self.assertEqual(result["metadata"]["app_info_plists"][0]["bundle_identifier"],
                              "com.example.app")
 
+    def test_source_tree_rejects_symlink_root(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            real = root / "real"
+            real.mkdir()
+            link = root / "link"
+            link.symlink_to(real, target_is_directory=True)
+            with self.assertRaises(AssetWorkflowError):
+                inspect_source_tree(link)
+
     def test_source_tree_inventory_redacts_secret_values(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
