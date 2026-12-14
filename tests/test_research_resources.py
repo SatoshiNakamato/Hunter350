@@ -131,11 +131,8 @@ class ResearchResourceTests(unittest.TestCase):
             ]}), encoding="utf-8")
             catalog = research_resources.load_payload_catalog(custom_path=str(custom))
             self.assertIn("volume-custom", {row["id"] for row in catalog["entries"]})
-            self.assertEqual(
-                next(row for row in research_resources.load_safe_live_payloads()
-                     if row["id"] == "ssti-arithmetic-marker")["catalog_origin"],
-                "builtin",
-            )
+            safe = research_resources.load_safe_live_payloads(custom_path=str(custom))
+            self.assertIn("volume-custom", {row["id"] for row in safe})
 
     def test_live_payload_selection_uses_only_reviewed_inert_markers(self):
         rows = load_safe_live_payloads()
