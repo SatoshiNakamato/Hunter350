@@ -62,8 +62,11 @@ def allowed_change(path_text: str, action: str) -> Path:
     if not parts:
         raise MaintenanceError("An approved repository path is required.")
     if parts[0] == "resources":
-        if len(parts) != 3 or parts[1] != "poc_intelligence":
-            raise MaintenanceError("Only resources/poc_intelligence/*.json may be created.")
+        if (len(parts) != 3 or parts[1] not in {"poc_intelligence", "knowledge"}
+                or candidate.suffix != ".json" or action != "create"):
+            raise MaintenanceError(
+                "Only new resources/poc_intelligence/*.json and resources/knowledge/*.json files may be created."
+            )
     elif len(parts) != 2:
         raise MaintenanceError("Only approved top-level repository directories are writable.")
     if parts[0] == "hunter350":
@@ -79,10 +82,6 @@ def allowed_change(path_text: str, action: str) -> Path:
     elif parts[0] == "docs":
         if candidate.suffix != ".md" or action != "create":
             raise MaintenanceError("The agent may create new Markdown documentation only.")
-    elif parts[0] == "resources":
-        if (candidate.suffix != ".json" or action != "create"
-                or not candidate.as_posix().startswith("resources/poc_intelligence/")):
-            raise MaintenanceError("The agent may create new public learning JSON files only.")
     else:
         raise MaintenanceError("Only approved source, test, documentation and learning-data paths are writable.")
     unresolved = ROOT / candidate
@@ -136,7 +135,7 @@ Rules:
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, or existing tests.
 - You may update only existing non-protected top-level hunter350/*.py modules.
-- You may create new hunter350/*.py modules, tests/test_*.py files, docs/*.md files, and resources/poc_intelligence/*.json files.
+- You may create new hunter350/*.py modules, tests/test_*.py files, docs/*.md files, resources/poc_intelligence/*.json files, and versioned resources/knowledge/*.json files.
 - Deletion, rename, move, and file-type changes are forbidden.
 - Do not include secrets, tokens, private URLs, or user data.
 - Prefer small, testable changes. If no useful improvement is justified, return an empty changes array.
