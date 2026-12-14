@@ -98,10 +98,10 @@ class MidCycleAuthorizationTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED_SCOPE_REVOKED")
         self.assertEqual(result["requests"], 0)
 
-    def test_scope_recheck_rejects_records_not_bounty_eligible(self):
+    def test_engine_scope_recheck_rejects_non_submission_eligible_record(self):
         asset = TerminalScopeBindingTests()._asset("https://example.com/app")
         row = self._scope_row("URL", "https://example.com/app")
-        row["attributes"]["eligible_for_bounty"] = False
+        row["attributes"]["eligible_for_submission"] = False
         with patch("hunter350.engine.fetch_structured_scopes", return_value=[row]), \
              patch("hunter350.engine._automation_prohibited", return_value=False):
             self.assertFalse(_asset_authorized_now(asset, "allowed"))
