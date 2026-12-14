@@ -17,28 +17,70 @@ concurrency:
 
 jobs:
   code-and-security-audit:
-    name: Compile, test, and dependency audit
+    name: Whole-repository Python quality and dependency audit
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
           cache: "pip"
           cache-dependency-path: requirements.txt
-      - name: Install project dependencies and audit tool
+      - name: Install project dependencies and audit tools
         run: |
           python -m pip install --upgrade pip
-          python -m pip install -r requirements.txt pip-audit
-      - name: Compile all Python modules
-        run: python -m compileall -q hunter350 tests
+          python -m pip install -r requirements.txt pip-audit bandit ruff
+      - name: Compile every tracked Python file
+        shell: bash
+        run: |
+          mapfile -t python_files < <(git ls-files -z '*.py' | xargs -0 -r -n1 printf '%s\n')
+          if [ "${#python_files[@]}" -eq 0 ]; then
+            echo "No tracked Python files found."
+            exit 1
+          fi
+          python -m py_compile "${python_files[@]}"
       - name: Run complete test suite
         run: python -m unittest discover -s tests -v
+      - name: Run Ruff across the repository
+        run: ruff check .
+      - name: Run Bandit security analysis across the repository
+        run: bandit -r . -x ./.git,./.venv,./venv -ll -ii -f json -o bandit-report.json
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
+      - name: Upload Bandit findings
+        if: always()
+        uses: actions/upload-artifact@ea8e5e4e0a7e6b6f0f8f3b4d3f0a2c7d3f6b7c8d # v4.6.2
+        with:
+          name: bandit-security-report
+          path: bandit-report.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  codeql-analysis:
+    name: GitHub CodeQL whole-repository analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          queries: security-extended
+      - name: Analyze repository with CodeQL
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:python"
 
   docker-build:
     name: Build production Docker image
