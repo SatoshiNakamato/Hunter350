@@ -2,6 +2,7 @@
 from __future__ import annotations
 import os
 import smtplib
+import time
 from datetime import datetime, timezone
 from email.message import EmailMessage
 
@@ -13,13 +14,39 @@ def _smtp_settings():
     return host, port, user, password
 
 def _send(msg: EmailMessage) -> None:
+    """Deliver mail with bounded retries for transient connection failures only.
+
+    Authentication, recipient, and message errors are permanent and are surfaced
+    immediately. A retry is never treated as proof of delivery; callers must retain
+    their own pending state when this function raises.
+    """
     host, port, user, password = _smtp_settings()
+    if not 1 <= port <= 65535:
+        raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
     msg["From"] = user
     msg["To"] = os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com")
-    with smtplib.SMTP(host, port, timeout=15) as server:
-        server.starttls()
-        server.login(user, password)
-        server.send_message(msg)
+    try:
+        attempts = max(1, min(int(os.getenv("HUNTER350_SMTP_ATTEMPTS", "3")), 5))
+    except (TypeError, ValueError):
+        attempts = 3
+    last_error = None
+    for attempt in range(attempts):
+        try:
+            with smtplib.SMTP(host, port, timeout=15) as server:
+                server.ehlo()
+                server.starttls()
+                server.ehlo()
+                server.login(user, password)
+                server.send_message(msg)
+            return
+        except (OSError, TimeoutError, smtplib.SMTPServerDisconnected,
+                smtplib.SMTPConnectError) as exc:
+            last_error = exc
+            if attempt + 1 >= attempts:
+                raise
+            time.sleep(min(2 ** attempt, 8))
+    if last_error is not None:
+        raise last_error
 
 def smtp_healthcheck() -> dict:
     """Verify SMTP transport and authentication without sending an email."""
