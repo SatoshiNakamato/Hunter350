@@ -31,6 +31,7 @@ class AssetWorkflowTests(unittest.TestCase):
         self.assertFalse(network_asset_allows(untrusted, "192.0.2.12", 8443))
         granted = parse_authorized_asset(explicit, "p", explicit_port_grant=[443, 8443], port_grant_reference="signed-grant-1")
         self.assertTrue(network_asset_allows(granted, "192.0.2.12", 8443))
+        self.assertEqual(granted.port_grant_reference, "signed-grant-1")
         self.assertFalse(network_asset_allows(granted, "192.0.2.12", 22))
         self.assertFalse(network_asset_allows(granted, "192.0.3.12", 8443))
         self.assertIsNone(parse_authorized_asset(explicit, "p", explicit_port_grant=[8443]))
