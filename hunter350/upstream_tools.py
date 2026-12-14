@@ -86,7 +86,7 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                 raise UpstreamToolError(f"{name} timed out")
             try:
                 result_stdout, _ = process.communicate(
-                    input=input_text if first else None,
+                    input=input_text if first and input_text else None,
                     timeout=min(5, max(1, remaining)),
                 )
                 returncode, output = process.returncode, result_stdout or ""
