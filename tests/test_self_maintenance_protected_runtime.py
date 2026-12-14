@@ -11,6 +11,7 @@ class SelfMaintenanceProtectedRuntimeTests(unittest.TestCase):
     def test_worker_and_runtime_health_are_protected(self):
         for path in ("hunter350/worker.py", "hunter350/runtime_health.py", "hunter350/scope_guard.py",
          "hunter350/nuclei_runner.py", "hunter350/live_proof_registry.py",
+         "hunter350/status_dashboard.py", "hunter350/capability_audit.py",
          "hunter350/research_resources.py"):
             with self.subTest(path=path):
                 with self.assertRaises(MaintenanceError):
