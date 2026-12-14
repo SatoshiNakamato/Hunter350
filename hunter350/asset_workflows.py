@@ -223,8 +223,10 @@ def inspect_mobile_archive(path: str | Path, platform: str,
             for info in infos:
                 name = info.filename.replace("\\", "/")
                 member = PurePosixPath(name)
-                if (len(name) > 1000 or member.is_absolute() or ".." in member.parts
-                        or "." in member.parts or name.startswith("/") or chr(0) in name
+                raw_parts = name.split("/")
+                if (len(name) > 1000 or member.is_absolute() or ".." in raw_parts
+                        or "." in raw_parts or any(part == "" for part in raw_parts[:-1])
+                        or name.startswith("/") or chr(0) in name
                         or (member.parts and re.match(r"^[A-Za-z]:", member.parts[0]))):
                     raise AssetWorkflowError("Archive contains an unsafe member path.")
                 if name in seen_names:
@@ -310,11 +312,18 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
     scanned = 0
     total_bytes = 0
     skipped_files: list[dict[str, str]] = []
+    excluded_directories: list[str] = []
     truncated_leads = False
     def _walk_error(exc: OSError) -> None:
         raise AssetWorkflowError("Source tree traversal failed; inventory is incomplete.") from exc
     for current, dirs, files in os.walk(base, followlinks=False, onerror=_walk_error):
         current_path = Path(current)
+        for directory in dirs:
+            directory_path = current_path / directory
+            if directory_path.is_symlink():
+                skipped_files.append({"path": directory_path.relative_to(base).as_posix()[:500], "reason": "SYMLINK_DIRECTORY"})
+            elif directory in {".git", ".venv", "node_modules", "__pycache__", "vendor"}:
+                excluded_directories.append(directory_path.relative_to(base).as_posix()[:500])
         dirs[:] = sorted(d for d in dirs if d not in {".git", ".venv", "node_modules", "__pycache__", "vendor"} and not (current_path / d).is_symlink())
         for filename in sorted(files):
             path = Path(current) / filename
@@ -335,6 +344,8 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
                 if total_bytes + file_size > max_total_bytes:
                     raise AssetWorkflowError("Source tree exceeds the total read-size limit.")
                 raw = path.read_bytes()
+                if total_bytes + len(raw) > max_total_bytes:
+                    raise AssetWorkflowError("Source tree exceeds the total read-size limit.")
                 total_bytes += len(raw)
                 if b"\x00" in raw:
                     continue
@@ -364,6 +375,7 @@ def inspect_source_tree(root: str | Path, max_files: int = 100000,
             "secret_pattern_leads": leads,
             "secret_leads_truncated": truncated_leads,
             "skipped_files": skipped_files,
+            "excluded_directories": sorted(set(excluded_directories)),
             "inventory_complete": not skipped_files and not truncated_leads,
             "secret_values_persisted": False,
             "network_activity_performed": False,
