@@ -53,9 +53,17 @@ def _asset_authorized_now(asset, program_policy: str) -> bool:
         current = scope_asset_from_api(raw, asset.program_handle)
         if not current:
             continue
+        exact_match = (
+            current.asset_type == asset.asset_type
+            and current.identifier == asset.identifier
+        )
+        wildcard_child_match = (
+            current.asset_type == "WILDCARD"
+            and asset.asset_type == "DOMAIN"
+            and url_is_in_scope("https://" + asset.identifier + "/", current)
+        )
         if (current.scope_reference == asset.scope_reference
-                and current.asset_type == asset.asset_type
-                and current.identifier == asset.identifier
+                and (exact_match or wildcard_child_match)
                 and current.eligible_for_submission is True
                 and not _automation_prohibited(current.instruction, program_policy)):
             return True
