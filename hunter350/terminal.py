@@ -48,13 +48,17 @@ def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
     return addresses, public
 
 
-def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
-    """Use fixed CLI commands for DNS and, only when authorized, TLS metadata."""
+def run_terminal_recon(url: str, asset: ScopedAsset, *, authorization_check=None) -> dict:
+    """Use fixed CLI commands for DNS and TLS, rechecking authorization before each operation."""
+    if authorization_check is not None and not authorization_check():
+        return {"status": "BLOCKED_SCOPE", "commands": [], "active_requests_made": 0}
     if not url_is_in_scope(url, asset):
         return {"status": "BLOCKED_SCOPE", "commands": []}
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    if authorization_check is not None and not authorization_check():
+        return {"status": "BLOCKED_SCOPE", "commands": [], "active_requests_made": 0}
     addresses, public = _resolve_public(host, port)
     if not public:
         return {
@@ -64,7 +68,11 @@ def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
             "tls": None,
         }
 
+    if authorization_check is not None and not authorization_check():
+        return {"status": "BLOCKED_SCOPE", "commands": [], "active_requests_made": 0}
     dns_a_code, dns_a = _run(["/usr/bin/dig", "+short", "A", host], timeout=5)
+    if authorization_check is not None and not authorization_check():
+        return {"status": "BLOCKED_SCOPE", "commands": ["dig"], "active_requests_made": 1}
     dns_aaaa_code, dns_aaaa = _run(["/usr/bin/dig", "+short", "AAAA", host], timeout=5)
 
     # An HTTP URL asset authorizes port 80 only. Never infer TLS permission
@@ -82,6 +90,8 @@ def run_terminal_recon(url: str, asset: ScopedAsset) -> dict:
             "arbitrary_commands_allowed": False,
         }
 
+    if authorization_check is not None and not authorization_check():
+        return {"status": "BLOCKED_SCOPE", "commands": ["dig"], "active_requests_made": 2}
     pinned_ip = addresses[0]
     connect_target = f"[{pinned_ip}]:{port}" if ":" in pinned_ip else f"{pinned_ip}:{port}"
     tls_code, tls_output = _run([
