@@ -180,7 +180,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 if retryable_incomplete:
                     break
                 processed += 1
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - isolate this phase and return a fail-closed status.
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "REVALIDATION_ERROR"})
             results.append({
