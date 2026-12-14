@@ -156,6 +156,7 @@ def _startup_ai_healthcheck() -> None:
             "Research knowledge store: "
             f"status=READY; catalog_classes={seeded['classes']}; "
             f"new_catalog_entries={seeded['inserted']}; "
+            f"xss_research_notes_added={seeded.get('xss_notes_inserted', 0)}; "
             f"test_events={knowledge_status['counts']['test_ledger']}; "
             f"false_positive_traps={knowledge_status['counts']['false_positives']}; "
             f"anomalies={knowledge_status['counts']['anomalies']}. "
