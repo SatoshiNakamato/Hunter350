@@ -9,6 +9,7 @@ from __future__ import annotations
 import fcntl
 import hashlib
 import json
+import math
 import os
 import re
 import stat
@@ -91,8 +92,14 @@ def record_evidence_event(
     details: dict | None = None,
 ) -> dict:
     """Append one hash-linked event with hashes for every supplied original file."""
-    root = Path(evidence_root).resolve(strict=True)
-    manifest = Path(manifest_path).resolve()
+    supplied_root = Path(evidence_root)
+    if supplied_root.is_symlink():
+        raise ProvenanceError("Evidence root must not be a symbolic link.")
+    root = supplied_root.resolve(strict=True)
+    supplied_manifest = Path(manifest_path)
+    if supplied_manifest.is_symlink():
+        raise ProvenanceError("Provenance ledger must not be a symbolic link.")
+    manifest = supplied_manifest.resolve()
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Keep the provenance ledger outside the evidence root.")
     kind = str(event_type or "").strip().upper()
@@ -119,12 +126,16 @@ def record_evidence_event(
             raise ProvenanceError("Sensitive credential-like chronology fields are not accepted.")
         if not isinstance(value, (str, int, float, bool)) and value is not None:
             raise ProvenanceError("Chronology details must contain scalar values only.")
+        if isinstance(value, float) and not math.isfinite(value):
+            raise ProvenanceError("Chronology numeric values must be finite.")
         if isinstance(value, str) and _SENSITIVE_VALUE.search(value):
             raise ProvenanceError("Credential-bearing or query-string chronology values are not accepted.")
         safe_details[key_text] = value if not isinstance(value, str) else value[:500]
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(manifest, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
+    fd = os.open(manifest, os.O_CREAT | os.O_APPEND | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600)
     try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise ProvenanceError("Provenance ledger must be a regular file.")
         fcntl.flock(fd, fcntl.LOCK_EX)
         with os.fdopen(os.dup(fd), "rb") as reader:
             existing = reader.read().splitlines()
@@ -152,12 +163,27 @@ def record_evidence_event(
 
 def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> dict:
     """Verify ledger hash chain and each referenced file's current SHA-256."""
-    root = Path(evidence_root).resolve(strict=True)
-    manifest = Path(manifest_path)
+    supplied_root = Path(evidence_root)
+    if supplied_root.is_symlink():
+        raise ProvenanceError("Evidence root must not be a symbolic link.")
+    root = supplied_root.resolve(strict=True)
+    supplied_manifest = Path(manifest_path)
+    if supplied_manifest.is_symlink():
+        raise ProvenanceError("Provenance ledger must not be a symbolic link.")
+    manifest = supplied_manifest.resolve()
+    if manifest == root or root in manifest.parents:
+        raise ProvenanceError("Keep the provenance ledger outside the evidence root.")
     try:
-        lines = manifest.read_text(encoding="utf-8").splitlines()
+        fd = os.open(manifest, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        try:
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ProvenanceError("Provenance ledger must be a regular file.")
+            with os.fdopen(fd, "r", encoding="utf-8", closefd=False) as stream:
+                lines = stream.read().splitlines()
+        finally:
+            os.close(fd)
     except OSError as exc:
-        raise ProvenanceError("Provenance ledger could not be read.") from exc
+        raise ProvenanceError("Provenance ledger could not be read safely.") from exc
     previous = ""
     issues = []
     verified_events = 0
