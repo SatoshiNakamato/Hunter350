@@ -141,12 +141,13 @@ class KnowledgeStore:
                     title TEXT NOT NULL,
                     body TEXT NOT NULL,
                     vulnerability_class TEXT NOT NULL DEFAULT '',
+                    program TEXT NOT NULL DEFAULT '',
                     source_url TEXT NOT NULL DEFAULT '',
                     source_revision TEXT NOT NULL DEFAULT '',
                     content_sha256 TEXT NOT NULL,
                     trust_tier TEXT NOT NULL CHECK(trust_tier IN ('observed','reported','hypothesis','unverified')),
                     created_at TEXT NOT NULL,
-                    UNIQUE(kind, source_url, source_revision, content_sha256)
+                    UNIQUE(kind, program, source_url, source_revision, content_sha256)
                 );
                 CREATE TABLE IF NOT EXISTS test_ledger (
                     event_id TEXT PRIMARY KEY,
@@ -248,10 +249,13 @@ class KnowledgeStore:
             connection.close()
 
     def add_document(self, title: str, body: str, *, kind: str = "reference",
-                     vulnerability_class: str = "", source_url: str = "",
-                     source_revision: str = "", trust_tier: str = "unverified") -> dict:
+                     vulnerability_class: str = "", program: str = "",
+                     source_url: str = "", source_revision: str = "",
+                     trust_tier: str = "unverified") -> dict:
         if kind not in {"reference", "lesson"} or trust_tier not in TRUST_TIERS:
             raise ValueError("Invalid knowledge document kind or trust tier.")
+        if kind == "lesson" and not str(program or "").strip():
+            raise ValueError("Engagement-specific lessons require an explicit program.")
         clean_title, clean_body = _clean(title, 300), _clean(body)
         if not clean_title or not clean_body:
             raise ValueError("Knowledge title and body are required.")
@@ -274,16 +278,16 @@ class KnowledgeStore:
             with connection:
                 cursor = connection.execute("""
                     INSERT OR IGNORE INTO knowledge_documents
-                    (kind,title,body,vulnerability_class,source_url,source_revision,
+                    (kind,title,body,vulnerability_class,program,source_url,source_revision,
                      content_sha256,trust_tier,created_at)
-                    VALUES(?,?,?,?,?,?,?,?,?)
+                    VALUES(?,?,?,?,?,?,?,?,?,?)
                 """, (kind, clean_title, clean_body,
-                      _clean(vulnerability_class, 100).lower(), source_url,
-                      source_revision, digest, trust_tier, _now()))
+                      _clean(vulnerability_class, 100).lower(), _clean(program, 160),
+                      source_url, source_revision, digest, trust_tier, _now()))
                 row = connection.execute("""
                     SELECT id,trust_tier,content_sha256 FROM knowledge_documents
-                    WHERE kind=? AND source_url=? AND source_revision=? AND content_sha256=?
-                """, (kind, source_url, source_revision, digest)).fetchone()
+                    WHERE kind=? AND program=? AND source_url=? AND source_revision=? AND content_sha256=?
+                """, (kind, _clean(program, 160), source_url, source_revision, digest)).fetchone()
             return {"id": row["id"], "inserted": cursor.rowcount == 1,
                     "trust_tier": row["trust_tier"], "sha256": row["content_sha256"]}
         except sqlite3.Error as exc:
@@ -292,7 +296,7 @@ class KnowledgeStore:
             connection.close()
 
     def search(self, query: str, *, vulnerability_class: str = "",
-               limit: int = 8) -> list[dict]:
+               program: str = "", limit: int = 8) -> list[dict]:
         query = _clean(query, 300).strip()
         if not query:
             return []
@@ -304,22 +308,26 @@ class KnowledgeStore:
             try:
                 rows = connection.execute("""
                     SELECT d.id,d.kind,d.title,d.body,d.vulnerability_class,
-                           d.source_url,d.source_revision,d.trust_tier,d.created_at
+                           d.program,d.source_url,d.source_revision,d.trust_tier,d.created_at
                     FROM knowledge_fts JOIN knowledge_documents d ON d.id=knowledge_fts.rowid
                     WHERE knowledge_fts MATCH ? AND (?='' OR d.vulnerability_class=?)
+                      AND (d.kind='reference' OR (?<>'' AND d.program=?))
                     ORDER BY rank LIMIT ?
-                """, (query, vulnerability_class.lower(), vulnerability_class.lower(), limit)).fetchall()
+                """, (query, vulnerability_class.lower(), vulnerability_class.lower(),
+                      _clean(program, 160), _clean(program, 160), limit)).fetchall()
             except sqlite3.OperationalError:
                 pattern = "%" + query.replace("%", "\\%").replace("_", "\\_") + "%"
                 rows = connection.execute("""
-                    SELECT id,kind,title,body,vulnerability_class,source_url,
+                    SELECT id,kind,title,body,vulnerability_class,program,source_url,
                            source_revision,trust_tier,created_at
                     FROM knowledge_documents
                     WHERE (title LIKE ? ESCAPE '\\' OR body LIKE ? ESCAPE '\\')
                       AND (?='' OR vulnerability_class=?)
+                      AND (kind='reference' OR (?<>'' AND program=?))
                     ORDER BY id DESC LIMIT ?
                 """, (pattern, pattern, vulnerability_class.lower(),
-                      vulnerability_class.lower(), limit)).fetchall()
+                      vulnerability_class.lower(), _clean(program, 160),
+                      _clean(program, 160), limit)).fetchall()
             return [dict(row) for row in rows]
         finally:
             connection.close()
@@ -346,8 +354,8 @@ class KnowledgeStore:
     def record_false_positive(self, vulnerability_class: str, pattern: str,
                               explanation: str, *, program: str = "",
                               provenance: str = "") -> int:
-        if not vulnerability_class or not pattern or not explanation:
-            raise ValueError("Class, pattern, and explanation are required.")
+        if not program or not vulnerability_class or not pattern or not explanation:
+            raise ValueError("Program, class, pattern, and explanation are required.")
         self.initialize()
         connection = self._connect()
         try:
@@ -367,6 +375,8 @@ class KnowledgeStore:
 
     def false_positives(self, *, program: str = "", vulnerability_class: str = "",
                         limit: int = 100) -> list[dict]:
+        if not str(program or "").strip():
+            return []
         self.initialize()
         connection = self._connect()
         try:
@@ -385,8 +395,8 @@ class KnowledgeStore:
     def record_anomaly(self, summary: str, *, program: str = "",
                        vulnerability_class: str = "", benign_alternatives: str = "",
                        falsifier: str = "", disposition: str = "OPEN") -> int:
-        if not str(summary or "").strip():
-            raise ValueError("Anomaly summary is required.")
+        if not str(program or "").strip() or not str(summary or "").strip():
+            raise ValueError("Program and anomaly summary are required.")
         self.initialize()
         connection = self._connect()
         try:
@@ -406,6 +416,8 @@ class KnowledgeStore:
 
     def anomalies(self, *, program: str = "", disposition: str = "",
                   limit: int = 100) -> list[dict]:
+        if not str(program or "").strip():
+            return []
         self.initialize()
         connection = self._connect()
         try:
