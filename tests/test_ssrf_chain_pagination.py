@@ -135,6 +135,32 @@ class SSRFChainPaginationTests(unittest.TestCase):
         self.assertEqual(runner.call_args.args[2], None)
         self.assertTrue(result["coverage_complete"])
 
+    def test_revoked_fetcher_scope_never_counts_as_complete_coverage(self):
+        fetchers = [{
+            "url": "https://example.com/api/fetch",
+            "scope_reference": "scope-a",
+            "query_parameter_names": ["url"],
+            "asset": self.asset,
+        }]
+        with (
+            patch("hunter350.autonomous_validation.automation_policy_status",
+                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets", return_value=[]),
+            patch("hunter350.autonomous_validation._safe_endpoints", return_value=fetchers),
+            patch.dict("os.environ", {
+                "H350_SSRF_CALLBACK_URL_TEMPLATE": "https://callback.example/{{token}}",
+                "H350_SSRF_VERIFIER_URL_TEMPLATE": "https://callback.example/verify/{{token}}",
+            }),
+        ):
+            result = run_autonomous_ssrf_chain_checks(
+                self.program, self.scan, max_checks=1, delay=0,
+            )
+
+        self.assertEqual(result["results"][0]["status"], "BLOCKED_SCOPE_RECHECK")
+        self.assertTrue(result["cycle_complete"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["checks_run"], 0)
+
     def test_reserved_invalid_redirector_signal_is_never_reused_in_chain(self):
         fetchers = [{
             "url": "https://example.com/api/fetch",
