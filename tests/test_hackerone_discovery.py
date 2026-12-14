@@ -64,9 +64,8 @@ class HackerOneDiscoveryTests(unittest.TestCase):
     def test_repeated_page_fails_instead_of_claiming_complete_inventory(self):
         payload = {"data": [api_program("same")], "links": {"next": "next-page"}}
         with patch.object(hackerone, "_get_json", return_value=payload), \
-             patch.object(hackerone.time, "sleep"):
-            with self.assertRaises(hackerone.HackerOneError):
-                hackerone.discover_programs(page_size=1)
+             patch.object(hackerone.time, "sleep"), self.assertRaises(hackerone.HackerOneError):
+            hackerone.discover_programs(page_size=1)
 
 
 if __name__ == "__main__":
