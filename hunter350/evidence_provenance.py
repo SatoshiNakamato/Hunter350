@@ -10,6 +10,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import stat
 from datetime import datetime, timezone
 from pathlib import Path
@@ -17,6 +18,27 @@ from typing import Iterable
 
 class ProvenanceError(ValueError):
     """Invalid or unstable evidence/manifest input."""
+
+_SENSITIVE_KEY = re.compile(r"(?i)(authorization|cookie|password|passwd|token|secret|credential|api.?key)")
+_SENSITIVE_VALUE = re.compile(r"(?i)(bearer\s+\S+|https?://[^\s?#]+[^\s]*[?#]|(?:authorization|cookie|set-cookie)\s*[:=])")
+
+def _ledger_tip(lines: list[bytes]) -> str:
+    """Validate every existing event before extending the append-only chain."""
+    previous = ""
+    for number, raw in enumerate(lines, 1):
+        try:
+            event = json.loads(raw)
+            claimed = event.pop("event_hash")
+            expected = hashlib.sha256(_canonical(event)).hexdigest()
+            if (claimed != expected or event.get("sequence") != number
+                    or event.get("previous_event_hash", "") != previous):
+                raise ProvenanceError("Existing provenance ledger failed integrity checks.")
+            previous = claimed
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            if isinstance(exc, ProvenanceError):
+                raise
+            raise ProvenanceError("Existing provenance ledger is malformed.") from exc
+    return previous
 
 def _canonical(value: dict) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
@@ -92,21 +114,21 @@ def record_evidence_event(
         raise ProvenanceError("Duplicate evidence paths are not accepted.")
     safe_details = {}
     for key, value in (details or {}).items():
+        key_text = str(key)[:80]
+        if _SENSITIVE_KEY.search(key_text):
+            raise ProvenanceError("Sensitive credential-like chronology fields are not accepted.")
         if not isinstance(value, (str, int, float, bool)) and value is not None:
             raise ProvenanceError("Chronology details must contain scalar values only.")
-        safe_details[str(key)[:80]] = value if not isinstance(value, str) else value[:500]
+        if isinstance(value, str) and _SENSITIVE_VALUE.search(value):
+            raise ProvenanceError("Credential-bearing or query-string chronology values are not accepted.")
+        safe_details[key_text] = value if not isinstance(value, str) else value[:500]
     manifest.parent.mkdir(parents=True, exist_ok=True)
     fd = os.open(manifest, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         with os.fdopen(os.dup(fd), "rb") as reader:
             existing = reader.read().splitlines()
-        previous = ""
-        if existing:
-            try:
-                previous = str(json.loads(existing[-1])["event_hash"])
-            except (ValueError, KeyError, TypeError) as exc:
-                raise ProvenanceError("Existing provenance ledger is malformed.") from exc
+        previous = _ledger_tip(existing)
         event = {
             "sequence": len(existing) + 1,
             "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -117,7 +139,12 @@ def record_evidence_event(
         }
         event["event_hash"] = hashlib.sha256(_canonical(event)).hexdigest()
         payload = _canonical(event) + b"\n"
-        os.write(fd, payload)
+        remaining = memoryview(payload)
+        while remaining:
+            written = os.write(fd, remaining)
+            if written <= 0:
+                raise ProvenanceError("Could not append the complete provenance event.")
+            remaining = remaining[written:]
         os.fsync(fd)
         return event
     finally:
