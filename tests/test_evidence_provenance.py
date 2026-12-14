@@ -88,5 +88,29 @@ class EvidenceProvenanceTests(unittest.TestCase):
                 record_evidence_event(root, [outside], Path(tmp) / "ledger.jsonl",
                     event_type="DISCOVERY")
 
+
+    def test_symlink_ledger_is_rejected_for_write_and_verify(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "proof.txt").write_text("proof", encoding="utf-8")
+            real = Path(tmp) / "real-ledger.jsonl"
+            real.write_text("", encoding="utf-8")
+            link = Path(tmp) / "ledger.jsonl"
+            link.symlink_to(real)
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(root, ["proof.txt"], link, event_type="DISCOVERY")
+            with self.assertRaises(ProvenanceError):
+                verify_provenance(root, link)
+
+    def test_non_finite_chronology_values_are_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "proof.txt").write_text("proof", encoding="utf-8")
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(root, ["proof.txt"], Path(tmp) / "ledger.jsonl",
+                    event_type="DISCOVERY", details={"measurement": float("nan")})
+
 if __name__ == "__main__":
     unittest.main()
