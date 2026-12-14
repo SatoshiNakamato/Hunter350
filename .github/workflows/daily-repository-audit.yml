@@ -47,17 +47,21 @@ jobs:
       - name: Run complete test suite
         run: python -m unittest discover -s tests -v
       - name: Run Ruff across the repository
-        run: ruff check .
+        run: ruff check . --output-format json > ruff-report.json
       - name: Run Bandit security analysis across the repository
+        if: always()
         run: bandit -r . -x ./.git,./.venv,./venv -ll -ii -f json -o bandit-report.json
       - name: Audit Python dependencies
+        if: always()
         run: pip-audit -r requirements.txt
-      - name: Upload Bandit findings
+      - name: Upload audit reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: bandit-security-report
-          path: bandit-report.json
+          name: repository-audit-reports
+          path: |
+            ruff-report.json
+            bandit-report.json
           if-no-files-found: ignore
           retention-days: 30
 
