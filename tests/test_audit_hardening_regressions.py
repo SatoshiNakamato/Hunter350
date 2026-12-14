@@ -5,6 +5,8 @@ from unittest.mock import patch
 from hunter350.runtime_health import _health_max_age_seconds
 from hunter350.scope import ScopedAsset
 from hunter350.terminal import run_terminal_recon
+from hunter350.surface import discover_surface
+from hunter350.engine import _asset_authorized_now
 from hunter350.self_maintenance import PROTECTED
 
 
@@ -42,6 +44,46 @@ class TerminalScopeBindingTests(unittest.TestCase):
         self.assertIn("openssl s_client", result["commands"])
         self.assertEqual(run.call_count, 3)
         self.assertIn("93.184.216.34:443", run.call_args_list[-1].args[0])
+
+
+
+class MidCycleAuthorizationTests(unittest.TestCase):
+    def _scope_row(self, kind, identifier, reference="scope-1"):
+        return {"id": reference, "attributes": {
+            "asset_type": kind, "asset_identifier": identifier,
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "reference": reference,
+        }}
+
+    def test_surface_discovery_stops_before_first_request_when_scope_is_revoked(self):
+        asset = TerminalScopeBindingTests()._asset("https://example.com/app")
+        result = discover_surface(
+            "https://example.com/app/", asset,
+            authorization_check=lambda: False,
+        )
+        self.assertEqual(result["status"], "BLOCKED_SCOPE_REVOKED")
+        self.assertEqual(result["requests"], 0)
+
+    def test_engine_scope_recheck_requires_current_exact_scope_record(self):
+        asset = TerminalScopeBindingTests()._asset("https://example.com/app")
+        with patch("hunter350.engine.fetch_structured_scopes",
+                   return_value=[self._scope_row("URL", "https://example.com/app")]), \
+             patch("hunter350.engine._automation_prohibited", return_value=False):
+            self.assertTrue(_asset_authorized_now(asset, "allowed"))
+        with patch("hunter350.engine.fetch_structured_scopes", return_value=[]):
+            self.assertFalse(_asset_authorized_now(asset, "allowed"))
+
+    def test_engine_scope_recheck_accepts_only_child_of_current_wildcard_record(self):
+        asset = TerminalScopeBindingTests()._asset("api.example.com", kind="DOMAIN")
+        with patch("hunter350.engine.fetch_structured_scopes",
+                   return_value=[self._scope_row("WILDCARD", "*.example.com")]), \
+             patch("hunter350.engine._automation_prohibited", return_value=False):
+            self.assertTrue(_asset_authorized_now(asset, "allowed"))
+        outside = TerminalScopeBindingTests()._asset("example.net", kind="DOMAIN")
+        with patch("hunter350.engine.fetch_structured_scopes",
+                   return_value=[self._scope_row("WILDCARD", "*.example.com")]), \
+             patch("hunter350.engine._automation_prohibited", return_value=False):
+            self.assertFalse(_asset_authorized_now(outside, "allowed"))
 
 
 class RuntimeHealthConfigurationTests(unittest.TestCase):
