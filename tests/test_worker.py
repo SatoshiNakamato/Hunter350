@@ -87,7 +87,7 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(len(identity["source_sha256"]), 64)
         self.assertTrue({
-            "scope.py", "scope_guard.py", "nuclei_runner.py",
+            "scope.py", "scope_guard.py", "asset_workflows.py", "capability_audit.py", "evidence_provenance.py", "nuclei_runner.py",
             "autonomous_validation.py", "research_knowledge.py",
         }.issubset(set(seen)))
 
