@@ -59,8 +59,11 @@ The SQLite database is local to the configured research-state volume:
   are retained in the existing research-state JSON queue and retried on the
   next validation write. Research is not silently reclassified as clean.
 - The worker seeds the original built-in scenario catalog idempotently at
-  startup. No external repository is downloaded, no imported text is executed,
-  and no payload is automatically replayed.
+  startup. AI triage retrieves bounded prior-test, false-positive, and
+  scenario context for the selected program only; those rows are explicitly
+  labelled historical/reference context and cannot authorize a probe or prove
+  a finding. No external repository is downloaded, no imported text is
+  executed, and no payload is automatically replayed.
 
 ## Trust rules
 
