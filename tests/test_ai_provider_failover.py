@@ -47,12 +47,12 @@ class AIProviderFailoverTests(unittest.TestCase):
 
         with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
          patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
-        result = ai_analysis.analyze_surface(SCAN)
+            result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls[:2], ["gemini", "groq"])
-        self.assertEqual(result["status"], "ANALYZED")
-        self.assertEqual(result["provider"], "groq")
-        self.assertNotIn("lebrel", result["providers_attempted"])
+            self.assertEqual(calls[:2], ["gemini", "groq"])
+            self.assertEqual(result["status"], "ANALYZED")
+            self.assertEqual(result["provider"], "groq")
+            self.assertNotIn("lebrel", result["providers_attempted"])
 
     def test_all_providers_are_tried_once_when_each_fails(self):
         calls = []
@@ -63,11 +63,11 @@ class AIProviderFailoverTests(unittest.TestCase):
 
         with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
          patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
-        result = ai_analysis.analyze_surface(SCAN)
+            result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls, ["gemini", "groq", "lebrel"])
-        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
-        self.assertEqual(len(result["providers_attempted"]), 3)
+            self.assertEqual(calls, ["gemini", "groq", "lebrel"])
+            self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+            self.assertEqual(len(result["providers_attempted"]), 3)
 
     def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
         retry_at = time.time() + 3600
@@ -83,9 +83,9 @@ class AIProviderFailoverTests(unittest.TestCase):
     def test_missing_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "auto"}, clear=True), \
          patch.object(ai_analysis, "_call_provider_with_retry") as call:
-        result = ai_analysis.analyze_surface(SCAN)
-        self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
-        call.assert_not_called()
+            result = ai_analysis.analyze_surface(SCAN)
+            self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
+            call.assert_not_called()
 
 
     def test_lebrel_request_is_not_replayed_after_uncertain_failure(self):
