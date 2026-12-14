@@ -82,8 +82,8 @@ def _cookie_observations(headers) -> list[str]:
     return results
 
 
-def probe_cors(url: str, timeout: int = 8) -> dict:
-    """Send a single non-mutating OPTIONS preflight with a researcher-controlled origin."""
+def probe_cors(url: str, timeout: int = 8, *, authorization_check=None) -> dict:
+    """Send one non-mutating OPTIONS preflight after rechecking current scope."""
     origin = safe_payload_marker("cors-origin-canary", "https://hunter350.invalid")
     request = Request(url, method="OPTIONS", headers={
         "User-Agent": "Hunter-350/1.1 (authorized-scope CORS posture check)",
@@ -92,6 +92,9 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
         "Access-Control-Request-Headers": "content-type",
     })
     try:
+        if authorization_check is not None and not authorization_check():
+            return {"status": None, "error": "SCOPE_REVOKED", "observation": None,
+                    "scope_revoked": True, "active_requests_made": 0}
         opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
             headers, status = response.headers, response.status
@@ -141,6 +144,10 @@ def observe_url(url: str, timeout: int = 10, *, authorization_check=None) -> dic
     })
     started = time.monotonic()
     try:
+        if authorization_check is not None and not authorization_check():
+            return {"url": url, "status": None, "scope_revoked": True,
+                    "active_requests_made": 0, "observations": [],
+                    "observed_at": datetime.now(timezone.utc).isoformat()}
         opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
             status, headers = response.status, response.headers
@@ -170,7 +177,7 @@ def observe_url(url: str, timeout: int = 10, *, authorization_check=None) -> dic
                 "redirects_followed": False, "scope_revoked": True,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
                 "observed_at": datetime.now(timezone.utc).isoformat()}
-    cors = probe_cors(url)
+    cors = probe_cors(url, authorization_check=authorization_check)
     if cors.get("status") in {429, 503}:
         retry_after = max(1, min(int(cors.get("retry_after_seconds", 60) or 60), 86400))
         return {"url": url, "status": status, "headers": {},
