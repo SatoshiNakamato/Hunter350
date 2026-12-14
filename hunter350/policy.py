@@ -32,6 +32,10 @@ SCANNING_PERMISSION = (
 # clauses reduce automation to passive/scanner-only work; they never authorize
 # exploit validation merely because a broad phrase appeared elsewhere.
 SCANNER_ONLY_RESTRICTIONS = (
+    r"\\b(?:automated )?scanning only\\b",
+    r"\\bonly automated scanning\\b",
+    r"\\bscanner[- ]only\\b",
+    r"\\bonly (?:passive|non[- ]intrusive|reconnaissance) (?:checks|testing|scanning)\\b",
     r"\b(?:passive|non[- ]intrusive|reconnaissance) (?:checks|testing|scanning) only\b",
     r"\b(?:passive|non[- ]intrusive|reconnaissance) only\b",
     r"\bno (?:automated )?(?:active|intrusive|exploit(?:ation)?)(?: security)? testing\b",
