@@ -694,7 +694,7 @@ http:
         self.assertIn("-resume", command)
         self.assertIn("-include-templates", command)
         self.assertIn("-include-tags", command)
-        self.assertIn("fuzz,local,txt-service,intrusive,oast", command)
+        self.assertIn("fuzz,local,txt-service,oast", command)
         self.assertNotIn("unsafe", command[command.index("-include-tags") + 1])
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing", command)
@@ -725,9 +725,11 @@ http:
                 def __init__(self, command):
                     self.resume_path = Path(command[command.index("-resume") + 1])
                     self.calls = 0
+                def poll(self):
+                    return None
                 def communicate(self, timeout=None):
                     self.calls += 1
-                    if self.calls == 1:
+                    if self.calls <= 4:
                         raise __import__("subprocess").TimeoutExpired("nuclei", timeout)
                     return ("", "")
                 def send_signal(self, sig):
@@ -743,7 +745,9 @@ http:
                        return_value={"status": "CURRENT", "updated_at": 1}), \
                  patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen",
-                       side_effect=lambda command, **kwargs: Interrupted(command)):
+                       side_effect=lambda command, **kwargs: Interrupted(command)), \
+                 patch("hunter350.nuclei_runner.time.monotonic",
+                       side_effect=[0, 0, 15, 30, 45, 60, 60]):
                 result = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
             self.assertEqual(result["status"], "NUCLEI_INTERRUPTED_RESUMABLE")
             self.assertTrue(result["resume_state_saved"])
