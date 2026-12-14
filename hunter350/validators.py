@@ -4,11 +4,13 @@ These validators assess researcher-collected evidence. They do not send payloads
 make network requests, or turn a scanner observation into a vulnerability.
 """
 from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Any
-from .impact_gate import evaluate_finding
-from .class_validators import CLASS_SPECS, qualify_class_evidence
+
 from .class_proof_contracts import validate_class_proof
+from .class_validators import CLASS_SPECS, qualify_class_evidence
+from .impact_gate import evaluate_finding
 
 VALIDATOR_TYPES = {
     "authorization": "Cross-account or cross-role access to a researcher-controlled synthetic resource.",

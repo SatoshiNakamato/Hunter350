@@ -22,6 +22,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
         import json
         from pathlib import Path
         from unittest.mock import patch
+
         from hunter350.validation import run_validation_plan_data
         captured = {}
         def capture(path):
@@ -71,6 +72,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
         import os
         from pathlib import Path
         from unittest.mock import patch
+
         from hunter350.validation import run_auth_plan
         captured = {}
         def capture(path):

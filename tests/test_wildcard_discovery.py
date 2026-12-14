@@ -1,9 +1,10 @@
 """Regression tests for passive, paginated wildcard scope discovery."""
 import json
 import unittest
+from datetime import UTC
 from email.message import Message
-from urllib.error import HTTPError
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 from urllib.parse import parse_qs, urlsplit
 
 from hunter350.wildcard_discovery import discover_wildcard_hosts
@@ -111,8 +112,8 @@ class WildcardDiscoveryTests(unittest.TestCase):
         self.assertFalse(result["page_complete"])
 
     def test_waits_until_saved_retry_deadline_without_network_request(self):
-        from datetime import datetime, timedelta, timezone
-        deadline = (datetime.now(timezone.utc) + timedelta(minutes=3)).isoformat()
+        from datetime import datetime, timedelta
+        deadline = (datetime.now(UTC) + timedelta(minutes=3)).isoformat()
         with patch("hunter350.wildcard_discovery.safe_https_opener") as opener:
             result = discover_wildcard_hosts(
                 "*.example.com",
@@ -124,8 +125,8 @@ class WildcardDiscoveryTests(unittest.TestCase):
         self.assertFalse(result["page_complete"])
 
     def test_waiting_retry_returns_the_original_absolute_deadline(self):
-        from datetime import datetime, timedelta, timezone
-        deadline = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+        from datetime import datetime, timedelta
+        deadline = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
         with patch("hunter350.wildcard_discovery.safe_https_opener") as opener:
             result = discover_wildcard_hosts(
                 "*.example.com",

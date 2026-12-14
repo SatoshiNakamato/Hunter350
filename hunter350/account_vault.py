@@ -5,7 +5,7 @@ import json
 import os
 import stat
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 
 
@@ -110,7 +110,7 @@ class AccountVault:
         program = value["programs"].setdefault(str(program_handle), {})
         if program.get("A") or program.get("B"):
             return False
-        imported_at = datetime.now(timezone.utc).isoformat()
+        imported_at = datetime.now(UTC).isoformat()
         program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
                         "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
         program["B"] = {"status": "CREATED", "access_token": token_b.strip(),

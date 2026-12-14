@@ -6,7 +6,13 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
-from hunter350 import account_access, autonomous_validation, validation_engine, engine, policy
+from hunter350 import (
+    account_access,
+    autonomous_validation,
+    engine,
+    policy,
+    validation_engine,
+)
 from hunter350.research_memory import ResearchMemory
 
 

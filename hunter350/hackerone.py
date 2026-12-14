@@ -3,13 +3,14 @@ from __future__ import annotations
 
 import json
 import os
-import time
 import re
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
+
 API = "https://api.hackerone.com/v1/hackers/programs"
 USER_AGENT = "Hunter-350/1.0 (read-only public program discovery)"
 

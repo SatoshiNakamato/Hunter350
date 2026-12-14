@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from hunter350.ai_analysis import analyze_surface, _clean_recommendations
+from hunter350.ai_analysis import _clean_recommendations, analyze_surface
 
 
 class AIPaginationTests(unittest.TestCase):

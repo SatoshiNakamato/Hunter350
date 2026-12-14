@@ -5,7 +5,7 @@ This module ranks research work; it never authorizes or performs a network reque
 """
 from __future__ import annotations
 
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 
 
@@ -110,5 +110,5 @@ def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
 def checkpoint_record(phase: str, details: dict | None = None) -> dict:
     """Return bounded checkpoint metadata with a UTC timestamp."""
     return {"phase": str(phase)[:80],
-            "at": datetime.now(timezone.utc).isoformat(),
+            "at": datetime.now(UTC).isoformat(),
             "details": details if isinstance(details, dict) else {}}

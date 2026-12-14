@@ -3,7 +3,10 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.approved_fixture_validators import (
-    SUPPORTED_FIXTURES, run_approved_fixture_validators, _auto_fixture_row, _current_asset,
+    SUPPORTED_FIXTURES,
+    _auto_fixture_row,
+    _current_asset,
+    run_approved_fixture_validators,
 )
 
 

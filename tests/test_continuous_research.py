@@ -4,15 +4,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hunter350.research_memory import ResearchMemory
 from hunter350.research_intelligence import _class_ucb_score, prioritize_tasks
+from hunter350.research_memory import ResearchMemory
 
 
 class ContinuousResearchTests(unittest.TestCase):
     def test_throughput_settings_without_explicit_ceiling_accept_large_pages(self):
         import os
-        from hunter350.autonomous import _positive_int
         from unittest.mock import patch
+
+        from hunter350.autonomous import _positive_int
         with patch.dict(os.environ, {"HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE": "2500"}):
             self.assertEqual(_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1), 2500)
         with patch.dict(os.environ, {"HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE": "750"}):
@@ -21,6 +22,7 @@ class ContinuousResearchTests(unittest.TestCase):
     def test_active_request_delay_uses_program_rate_policy_without_hidden_one_rps_cap(self):
         import os
         from unittest.mock import patch
+
         from hunter350.autonomous import _program_request_delay
         with patch.dict(os.environ, {
             "HUNTER350_NUCLEI_RATE_LIMIT": "10",
@@ -39,8 +41,9 @@ class ContinuousResearchTests(unittest.TestCase):
 
     def test_program_discovery_cache_avoids_one_second_hackerone_polling_and_expires(self):
         import os
-        import hunter350.autonomous as autonomous
         from unittest.mock import patch
+
+        from hunter350 import autonomous
         autonomous._PROGRAM_DISCOVERY_CACHE = None
         autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
         try:
@@ -63,8 +66,9 @@ class ContinuousResearchTests(unittest.TestCase):
 
     def test_program_discovery_cache_never_uses_stale_policy_after_refresh_failure(self):
         import os
-        import hunter350.autonomous as autonomous
         from unittest.mock import patch
+
+        from hunter350 import autonomous
         autonomous._PROGRAM_DISCOVERY_CACHE = None
         autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
         try:
@@ -242,6 +246,7 @@ class ContinuousResearchTests(unittest.TestCase):
     def test_engine_pages_every_eligible_target_without_starvation(self):
         from types import SimpleNamespace
         from unittest.mock import patch
+
         from hunter350 import engine
 
         assets = [

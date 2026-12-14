@@ -4,8 +4,12 @@ State is local to the runner unless the workflow restores/saves its cache.
 Do not store credentials, response bodies, personal data, or private PoCs here.
 """
 from __future__ import annotations
-import hashlib, json, os, tempfile
-from datetime import datetime, timedelta, timezone
+
+import hashlib
+import json
+import os
+import tempfile
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -15,7 +19,7 @@ class MemoryError(RuntimeError):
     pass
 
 def _now():
-    return datetime.now(timezone.utc).isoformat()
+    return datetime.now(UTC).isoformat()
 
 def _target_key(value: str) -> str:
     parsed = urlsplit(str(value))
@@ -202,8 +206,8 @@ class ResearchMemory:
         previous = self.state["programs"].get(handle, {})
         attempts = max(0, int(previous.get("failure_attempts", 0))) + 1
         delay = min(max_delay_minutes, base_delay_minutes * (2 ** min(attempts - 1, 10)))
-        retry_at = (datetime.now(timezone.utc).timestamp() + delay * 60)
-        retry_iso = datetime.fromtimestamp(retry_at, timezone.utc).isoformat()
+        retry_at = (datetime.now(UTC).timestamp() + delay * 60)
+        retry_iso = datetime.fromtimestamp(retry_at, UTC).isoformat()
         self.state["programs"][handle] = {
             "name": str(program.get("name") or handle)[:160],
             "url": str(program.get("url") or "")[:500],
@@ -241,7 +245,7 @@ class ResearchMemory:
             raise MemoryError("Rate-limit program handle is required.")
         seconds = max(1, min(int(retry_after_seconds), 86400))
         row = self.state.setdefault("programs", {}).setdefault(handle, {"name": handle})
-        until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        until = (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
         row["rate_limit_until"] = until
         row["rate_limit_reason"] = str(reason or "HTTP_RATE_LIMIT")[:80]
         self.save()
@@ -256,8 +260,8 @@ class ResearchMemory:
         try:
             until = datetime.fromisoformat(value)
             if until.tzinfo is None:
-                until = until.replace(tzinfo=timezone.utc)
-            remaining = int((until - datetime.now(timezone.utc)).total_seconds())
+                until = until.replace(tzinfo=UTC)
+            remaining = int((until - datetime.now(UTC)).total_seconds())
             return {
                 "rate_limited": remaining > 0,
                 "retry_after_seconds": max(0, remaining),
@@ -298,7 +302,7 @@ class ResearchMemory:
             raise MemoryError("Program and phase are required for a work rate limit.")
         seconds = max(1, min(int(retry_after_seconds), 86400))
         root = self.state.setdefault("work_rate_limits", {}).setdefault(handle, {})
-        until = (datetime.now(timezone.utc) + timedelta(seconds=seconds)).isoformat()
+        until = (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
         for key in keys:
             root[key] = {"until": until, "reason": str(reason or "HTTP_RATE_LIMIT")[:80]}
         self.save()
@@ -318,8 +322,8 @@ class ResearchMemory:
             try:
                 until = datetime.fromisoformat(value)
                 if until.tzinfo is None:
-                    until = until.replace(tzinfo=timezone.utc)
-                remaining = int((until - datetime.now(timezone.utc)).total_seconds())
+                    until = until.replace(tzinfo=UTC)
+                remaining = int((until - datetime.now(UTC)).total_seconds())
             except (TypeError, ValueError):
                 continue
             if remaining > 0:
@@ -587,20 +591,20 @@ class ResearchMemory:
             retry_after = max(0, min(int(raw.get("retry_after_seconds", 0) or 0), 86400))
         except (TypeError, ValueError):
             retry_after = 0
-        now = datetime.now(timezone.utc)
+        now = datetime.now(UTC)
         retry_until = ""
         supplied_deadline = str(raw.get("retry_after_until") or "").strip()
         if supplied_deadline:
             try:
                 parsed_deadline = datetime.fromisoformat(supplied_deadline.replace("Z", "+00:00"))
                 if parsed_deadline.tzinfo is None:
-                    parsed_deadline = parsed_deadline.replace(tzinfo=timezone.utc)
+                    parsed_deadline = parsed_deadline.replace(tzinfo=UTC)
                 remaining = (parsed_deadline - now).total_seconds()
                 if remaining > 0:
                     # Preserve the original absolute deadline. Recomputing it from
                     # the remaining delay on every worker wake would slide forever.
                     retry_until = min(
-                        parsed_deadline.astimezone(timezone.utc),
+                        parsed_deadline.astimezone(UTC),
                         now + timedelta(seconds=86400),
                     ).isoformat()
                     retry_after = min(86400, max(1, int(remaining)))
@@ -1089,7 +1093,7 @@ class ResearchMemory:
             last = float(row.get("last_notified_epoch", 0))
         except (TypeError, ValueError):
             return True
-        return (datetime.now(timezone.utc).timestamp() - last) >= max(1, cooldown_hours) * 3600
+        return (datetime.now(UTC).timestamp() - last) >= max(1, cooldown_hours) * 3600
 
     def complete_account_setup_request(self, program: str) -> None:
         """Clear a pending manual request after program-scoped credentials are ready."""
@@ -1111,7 +1115,7 @@ class ResearchMemory:
             "classes": [str(x).lower()[:80] for x in request.get("classes", [])[:20]],
             "secret_names": [str(x)[:100] for x in names.values()],
             "signup_permission": str(request.get("signup_permission") or "ACCOUNT_CREATION_PERMISSION_UNCLEAR")[:80],
-            "last_notified_epoch": datetime.now(timezone.utc).timestamp(),
+            "last_notified_epoch": datetime.now(UTC).timestamp(),
             "updated_at": _now(),
         }
         self.state.setdefault("account_requests", {})[handle] = safe

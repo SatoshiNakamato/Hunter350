@@ -1,10 +1,14 @@
 """Tests for public-only DNS-pinned HTTPS transport."""
 import socket
 import unittest
-from urllib.error import URLError
 from unittest.mock import Mock, patch
+from urllib.error import URLError
 
-from hunter350.safe_http import _PinnedHTTPSConnection, resolve_public_https_target, safe_https_opener
+from hunter350.safe_http import (
+    _PinnedHTTPSConnection,
+    resolve_public_https_target,
+    safe_https_opener,
+)
 
 
 def _answer(ip, port=443):
@@ -16,9 +20,8 @@ class SafeHttpTests(unittest.TestCase):
         for address in ("127.0.0.1", "10.0.0.8", "169.254.169.254", "192.168.1.2"):
             with self.subTest(address=address), patch(
                 "hunter350.safe_http.socket.getaddrinfo", return_value=_answer(address)
-            ):
-                with self.assertRaises(URLError):
-                    resolve_public_https_target("https://target.example/")
+            ), self.assertRaises(URLError):
+                resolve_public_https_target("https://target.example/")
 
     def test_rejects_mixed_public_and_private_dns_answers(self):
         answers = _answer("93.184.216.34") + _answer("10.0.0.4")
@@ -31,9 +34,8 @@ class SafeHttpTests(unittest.TestCase):
             "https://user:pass@target.example/",
             "https://target.example:8443/",
         ):
-            with self.subTest(url=url):
-                with self.assertRaises(URLError):
-                    resolve_public_https_target(url)
+            with self.subTest(url=url), self.assertRaises(URLError):
+                resolve_public_https_target(url)
 
     def test_allows_public_http_default_port_and_pins_the_connection(self):
         with patch(

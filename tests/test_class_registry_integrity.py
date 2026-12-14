@@ -1,8 +1,8 @@
 """Registry integrity tests for vulnerability class metadata."""
 import ast
 import unittest
-from unittest.mock import patch
 from pathlib import Path
+from unittest.mock import patch
 
 
 class ClassRegistryIntegrityTests(unittest.TestCase):
@@ -18,8 +18,8 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
 
     def test_every_fixture_adapter_has_a_typed_class_contract(self):
         from hunter350.approved_fixture_validators import SUPPORTED_FIXTURES
-        from hunter350.class_validators import CLASS_SPECS
         from hunter350.class_proof_contracts import contract_catalog
+        from hunter350.class_validators import CLASS_SPECS
         from hunter350.validation_engine import AUTOMATED_ADAPTERS, CLASS_REQUIREMENTS
 
         contracts = contract_catalog()

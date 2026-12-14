@@ -7,8 +7,8 @@ No discovered production endpoint is substituted for a fixture.
 from __future__ import annotations
 
 import hashlib
-import json
 import ipaddress
+import json
 import os
 import secrets
 import socket
@@ -19,9 +19,10 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .class_proof_contracts import validate_class_proof
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status, asset_automation_policy_status
+from .policy import asset_automation_policy_status, automation_policy_status
 from .safe_http import safe_https_opener
-from .scope import scope_asset_from_api, target_url as scope_target_url, url_is_in_scope
+from .scope import scope_asset_from_api, url_is_in_scope
+from .scope import target_url as scope_target_url
 
 ADAPTER_ID = "approved_class_fixture.v1"
 ACK_VALUE = "I_OWN_OR_HAVE_WRITTEN_PERMISSION"

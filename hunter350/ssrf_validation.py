@@ -1,16 +1,25 @@
 """One-shot SSRF validation through a researcher-owned public callback service."""
 from __future__ import annotations
-import hashlib, ipaddress, json, secrets, socket, ssl, tempfile, time
-from datetime import datetime, timezone
+
+import hashlib
+import ipaddress
+import json
+import secrets
+import socket
+import ssl
+import tempfile
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
-from .validation import ValidationError, _asset_allows_automation
-from .policy import automation_policy_status
+
 from .hackerone import discover_programs, fetch_structured_scopes
+from .policy import automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
+from .validation import ValidationError, _asset_allows_automation
 
 MAX_RESPONSE = 16 * 1024
 MAX_POLLS = 3
@@ -53,7 +62,7 @@ def _get(url: str, json_expected: bool = False) -> tuple[int, bytes]:
                 retry_after = 60
             raise RateLimitedError(retry_after) from exc
         status, body = exc.code, exc.read(MAX_RESPONSE + 1)
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Bounded request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_RESPONSE:
         raise ValidationError("Callback response exceeded 16 KiB; stopped.")
@@ -190,7 +199,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         "title": title, "program": program["handle"], "target": safe_target,
         "scope_reference": plan["scope_reference"],
         "program_policy_url": f"https://hackerone.com/{program['handle']}",
-        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+        "scope_snapshot_at": datetime.now(UTC).isoformat(),
         "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
         "root_cause_explanation": (
             "A server-side URL fetch accepted a researcher-controlled destination. "
@@ -250,7 +259,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             "observed_behavior": impact,
             "request_count": 2,
             "repetition_count": 2,
-            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+            "policy_checked_at": datetime.now(UTC).isoformat(),
         },
         "class_proof": ({
             "redirect_dependency_proven": bool(verified and redirector_template),
@@ -279,7 +288,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         "artifacts": [{
             "label": "SSRF callback verification",
             "type": "sanitized_validation_summary",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sha256": hashlib.sha256(
                 f"{target_statuses}:{events_seen}:{len(verified_tokens)}:{callback_origin[1]}:{bool(redirector_template)}".encode()
             ).hexdigest(),

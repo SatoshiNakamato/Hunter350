@@ -4,13 +4,17 @@ AI output is untrusted hypothesis data. It cannot authorize traffic, establish p
 or cause a target request. Only sanitized endpoint metadata is sent to providers.
 """
 from __future__ import annotations
+
 import hashlib
-import json, os, time
+import json
+import os
+import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request
-from .safe_http import safe_https_opener
+
 from .class_validators import CLASS_SPECS
+from .safe_http import safe_https_opener
 
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
@@ -345,8 +349,8 @@ def provider_runtime_status(now: float | None = None) -> dict:
 
 import random
 import threading
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
-from datetime import datetime, timezone
 
 _AI_STATE_LOCK = threading.RLock()
 _AI_STATE_CACHE = {"providers": {}, "daily_usage": {}}
@@ -415,12 +419,12 @@ def _lebrel_daily_text_limit() -> int:
 
 def _lebrel_daily_text_budget_status(now: float | None = None) -> dict:
     current = time.time() if now is None else float(now)
-    day = datetime.fromtimestamp(current, timezone.utc).date().isoformat()
+    day = datetime.fromtimestamp(current, UTC).date().isoformat()
     with _AI_STATE_LOCK:
         usage = _load_provider_state().setdefault("daily_usage", {}).get("lebrel_text", {})
         used = int(usage.get("count", 0) or 0) if usage.get("date") == day else 0
         limit = _lebrel_daily_text_limit()
-        next_day = datetime.fromtimestamp(current, timezone.utc).replace(
+        next_day = datetime.fromtimestamp(current, UTC).replace(
             hour=0, minute=0, second=0, microsecond=0
         ).timestamp() + 86400
         return {"date_utc": day, "used": used, "limit": limit,
@@ -466,8 +470,8 @@ def _retry_after_seconds(exc: HTTPError) -> int | None:
         try:
             when = parsedate_to_datetime(value)
             if when.tzinfo is None:
-                when = when.replace(tzinfo=timezone.utc)
-            return max(1, min(int((when - datetime.now(timezone.utc)).total_seconds()), 86400))
+                when = when.replace(tzinfo=UTC)
+            return max(1, min(int((when - datetime.now(UTC)).total_seconds()), 86400))
         except (TypeError, ValueError, OverflowError):
             return None
 
@@ -692,7 +696,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             attempts_by_provider[name] = 1 if name == "lebrel" else PROVIDER_MAX_ATTEMPTS
             delay = _record_provider_failure(name, "UNAVAILABLE", exc)
             errors.append(f"{name}:UNAVAILABLE:cooldown_{delay}s")
-        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
             attempts_by_provider[name] = 1
             delay = _record_provider_failure(name, "INVALID_RESPONSE")
             errors.append(f"{name}:INVALID_RESPONSE:cooldown_{delay}s")

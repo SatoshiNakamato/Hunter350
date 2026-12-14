@@ -1,7 +1,9 @@
 import unittest
 from unittest.mock import patch
+
 from hunter350.scope import ScopedAsset, url_is_in_scope
-from hunter350.upstream_tools import _katana_scope_regex, _domain_in_scope, tool_status
+from hunter350.upstream_tools import _domain_in_scope, _katana_scope_regex, tool_status
+
 
 class UpstreamToolTests(unittest.TestCase):
     def setUp(self):
@@ -11,7 +13,6 @@ class UpstreamToolTests(unittest.TestCase):
 
     def test_katana_scope_regex_preserves_exact_url_path(self):
         pattern = _katana_scope_regex(self.path)
-        import re
         self.assertRegex("https://example.com/api/v1", pattern)
         self.assertNotRegex("https://example.com/admin", pattern)
 
@@ -22,7 +23,6 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertEqual(result["endpoints"], [])
 
     def test_domain_crawl_regex_binds_scheme_and_default_port(self):
-        import re
         pattern = _katana_scope_regex(self.domain)
         self.assertRegex("https://example.com/", pattern)
         self.assertRegex("http://example.com/", pattern)

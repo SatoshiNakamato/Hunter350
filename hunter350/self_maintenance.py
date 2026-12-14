@@ -14,10 +14,7 @@ import stat
 import subprocess
 import sys
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import HTTPRedirectHandler, Request
-from .safe_http import safe_https_opener
+from urllib.request import HTTPRedirectHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
@@ -136,8 +133,11 @@ Rules:
 Repository context follows:
 """ + context
     from .ai_analysis import (
-        _call_provider_with_retry, _clear_provider_failure,
-        _configured_ai_providers, _provider_available, _record_provider_failure,
+        _call_provider_with_retry,
+        _clear_provider_failure,
+        _configured_ai_providers,
+        _provider_available,
+        _record_provider_failure,
     )
     candidates, _mode = _configured_ai_providers(None, None, None, None)
     if not candidates:
@@ -175,7 +175,7 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     # compilation/test subprocesses; publication adds only its narrowly scoped
     # GitHub credential after validation has completed.
     for variable in list(child_env):
-        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.I):
+        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.IGNORECASE):
             child_env.pop(variable, None)
     child_env.pop("GEMINI_API_KEY", None)
     child_env.pop("GH_TOKEN", None)

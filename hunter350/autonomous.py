@@ -1,35 +1,42 @@
 """Sequential, multi-program autonomous HackerOne research."""
 from __future__ import annotations
 
-import os
-import hashlib
-import re
 import copy
+import hashlib
+import os
+import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from .hackerone import discover_programs
-from .research_memory import ResearchMemory
-from .policy import automation_policy_status
-from .engine import scan_program
-from .ai_analysis import analyze_surface
-from .validation_engine import build_validation_queue
-from .chain_planner import build_chain_validation_queue
-from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
-from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint, nuclei_scope_fingerprint, owned_interactsh_url
-from .browser import run_browser_recon
-from .lead_research import followup_scan_result, lead_chain_tasks
-from .chain_executor import execute_chain_revalidation
-from .chain_edge_evidence import assess_chain_edges
-from .chain_fixture_adapter import run_approved_chain_edge_fixtures
-from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .adaptive_research import sanitize_validation_feedback, rotate_due_programs
-from .evidence_pipeline import process_live_evidence_results
-from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
+from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
+from .ai_analysis import analyze_surface
 from .alerts import send_account_setup_request
-from .poc_intelligence import refresh_public_poc_intelligence, public_poc_patterns
-
+from .approved_fixture_validators import run_approved_fixture_validators
+from .autonomous_validation import (
+    run_autonomous_live_checks,
+    run_autonomous_ssrf_chain_checks,
+)
+from .browser import run_browser_recon
+from .chain_edge_evidence import assess_chain_edges
+from .chain_executor import execute_chain_revalidation
+from .chain_fixture_adapter import run_approved_chain_edge_fixtures
+from .chain_planner import build_chain_validation_queue
+from .engine import scan_program
+from .evidence_pipeline import process_live_evidence_results
+from .hackerone import discover_programs
+from .lead_research import followup_scan_result, lead_chain_tasks
+from .nuclei_runner import (
+    nuclei_scope_fingerprint,
+    nuclei_template_fingerprint,
+    owned_interactsh_url,
+    run_nuclei_batch,
+)
+from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
+from .policy import automation_policy_status
+from .research_intelligence import prioritize_tasks, summarize_evidence_states
+from .research_memory import ResearchMemory
+from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
@@ -258,8 +265,8 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     try:
         completed_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
         if completed_at.tzinfo is None:
-            completed_at = completed_at.replace(tzinfo=timezone.utc)
-        age_seconds = max(0.0, (datetime.now(timezone.utc) - completed_at).total_seconds())
+            completed_at = completed_at.replace(tzinfo=UTC)
+        age_seconds = max(0.0, (datetime.now(UTC) - completed_at).total_seconds())
     except (TypeError, ValueError):
         age_seconds = float("inf")
     try:

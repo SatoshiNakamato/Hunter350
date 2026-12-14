@@ -102,6 +102,7 @@ class RecoveryAndHealthTests(unittest.TestCase):
         import sys
         from types import SimpleNamespace
         from unittest.mock import MagicMock
+
         from hunter350.browser import browser_runtime_healthcheck
 
         browser = MagicMock()
@@ -144,6 +145,7 @@ class RecoveryAndHealthTests(unittest.TestCase):
     def test_startup_email_healthcheck_reports_config_without_sending(self):
         from contextlib import redirect_stdout
         from io import StringIO
+
         from hunter350.worker import _startup_notification_healthcheck
         env = {
             "SMTP_HOST": "smtp.example.test",

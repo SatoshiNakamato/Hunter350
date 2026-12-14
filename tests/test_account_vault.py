@@ -12,7 +12,9 @@ from cryptography.fernet import Fernet
 from hunter350 import account_access, autonomous_validation
 from hunter350.account_vault import AccountVault, AccountVaultError
 from hunter350.registration import (
-    RegistrationResult, provision_configured_program_accounts, _program_env_handle,
+    RegistrationResult,
+    _program_env_handle,
+    provision_configured_program_accounts,
 )
 
 SAMPLE_REG_PREFIX = _program_env_handle("sample-program")

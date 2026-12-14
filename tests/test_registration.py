@@ -6,9 +6,13 @@ from unittest.mock import patch
 
 from hunter350 import account_access, autonomous_validation
 from hunter350.registration import (
-    ExplicitRestJsonAdapter, RegistrationBlocked, RegistrationResult,
-    discover_browser_form_metadata, discover_registration_workflows,
-    registration_capability_summary, _program_env_handle,
+    ExplicitRestJsonAdapter,
+    RegistrationBlocked,
+    RegistrationResult,
+    _program_env_handle,
+    discover_browser_form_metadata,
+    discover_registration_workflows,
+    registration_capability_summary,
 )
 
 SAMPLE_PREFIX = _program_env_handle("sample-program")

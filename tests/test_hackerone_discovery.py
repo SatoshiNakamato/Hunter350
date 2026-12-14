@@ -1,7 +1,7 @@
 """Regression tests for complete API-visible HackerOne discovery."""
 import unittest
-from urllib.parse import parse_qs, urlsplit
 from unittest.mock import patch
+from urllib.parse import parse_qs, urlsplit
 
 from hunter350 import hackerone
 

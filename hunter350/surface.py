@@ -10,15 +10,15 @@ import hashlib
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .research_resources import wordlist_candidate_page
 from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
-from .research_resources import wordlist_candidate_page
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 API_PATH = re.compile(
@@ -26,15 +26,15 @@ API_PATH = re.compile(
     r"account|accounts|user|users|admin|internal|webhook|upload|download|"
     r"file|files|export|import|search|query|order|invoice|payment|report)"
     r"(?:/[A-Za-z0-9._~!$&'()*+,;=:@%-]*)*",
-    re.I,
+    re.IGNORECASE,
 )
 JS_ROUTE = re.compile(r"""["'`]((?:/|https?://)[^"'\s`<>]{1,500})["'`]""")
 HINTS = (
-    ("authorization", re.compile(r"/(?:users?|accounts?|admin|roles?|permissions?)(?:/|$)", re.I)),
-    ("authentication", re.compile(r"/(?:auth|oauth|sso|session|login|token)(?:/|$)", re.I)),
-    ("graphql_or_api", re.compile(r"/(?:api|rest|graphql|gql|v[0-9]+)(?:/|$)", re.I)),
-    ("file_handling", re.compile(r"/(?:upload|download|files?|export|import)(?:/|$)", re.I)),
-    ("business_workflow", re.compile(r"/(?:orders?|invoices?|payments?|checkout|refunds?)(?:/|$)", re.I)),
+    ("authorization", re.compile(r"/(?:users?|accounts?|admin|roles?|permissions?)(?:/|$)", re.IGNORECASE)),
+    ("authentication", re.compile(r"/(?:auth|oauth|sso|session|login|token)(?:/|$)", re.IGNORECASE)),
+    ("graphql_or_api", re.compile(r"/(?:api|rest|graphql|gql|v[0-9]+)(?:/|$)", re.IGNORECASE)),
+    ("file_handling", re.compile(r"/(?:upload|download|files?|export|import)(?:/|$)", re.IGNORECASE)),
+    ("business_workflow", re.compile(r"/(?:orders?|invoices?|payments?|checkout|refunds?)(?:/|$)", re.IGNORECASE)),
 )
 
 
@@ -158,9 +158,9 @@ def _redacted_js_line(line: str) -> str:
 def _javascript_signals(source: str, script_url: str) -> list[dict]:
     """Extract privacy-minimal static indicators; never retain source or secret values."""
     patterns = (
-        ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.I)),
-        ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.I)),
-        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.I)),
+        ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.IGNORECASE)),
+        ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.IGNORECASE)),
+        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.IGNORECASE)),
     )
     results = []
     for line_number, line in enumerate(source.splitlines(), 1):
@@ -324,7 +324,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     if script_offset == 0:
         for raw, source in parser.references:
             safe = _safe_candidate(raw, seed_url, asset)
-            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.IGNORECASE):
                 if safe not in openapi_urls:
                     openapi_urls.append(safe)
                 continue
@@ -393,7 +393,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         for raw in JS_ROUTE.findall(js_text):
             add_external(raw, script_url, "javascript_reference")
             safe = _safe_candidate(raw, script_url, asset)
-            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.IGNORECASE):
                 if safe not in openapi_urls:
                     openapi_urls.append(safe)
                 continue
@@ -551,7 +551,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     )
     return {
         "schema_version": "1.2",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
+        "generated_at": datetime.now(UTC).isoformat(),
         "status": "COMPLETED" if status and 200 <= status < 400 else "PARTIAL",
         "seed_url": seed_url,
         "http_status": status,

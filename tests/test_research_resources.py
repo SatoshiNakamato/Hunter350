@@ -1,16 +1,15 @@
 import unittest
 from urllib.parse import urlsplit
 
-from hunter350.scope import ScopedAsset
 from hunter350.research_resources import (
     load_payload_catalog,
     load_safe_live_payloads,
-    safe_payload_marker,
     load_wordlists,
+    safe_payload_marker,
     wordlist_candidate_page,
     wordlist_candidate_urls,
 )
-from hunter350.scope import scope_asset_from_api
+from hunter350.scope import ScopedAsset, scope_asset_from_api
 
 
 class ResearchResourceTests(unittest.TestCase):
@@ -132,6 +131,7 @@ class ResearchResourceTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from unittest.mock import patch
+
         from hunter350 import research_resources
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

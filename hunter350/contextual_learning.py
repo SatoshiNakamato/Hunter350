@@ -4,6 +4,7 @@ Only independently captured proof can earn strong live-target reward. Fixture
 results are tracked separately and never train live-target priors.
 """
 from __future__ import annotations
+
 import hashlib
 import math
 

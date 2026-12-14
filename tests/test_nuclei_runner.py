@@ -3,11 +3,17 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import UTC
 from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, _policy_rate_limit, _safe_targets, _template_is_scope_safe, _validate_scope_safe_templates, owned_interactsh_url, run_nuclei_batch,
+    _policy_rate_limit,
+    _prepare_scope_safe_templates,
+    _safe_targets,
+    _template_is_scope_safe,
+    owned_interactsh_url,
+    run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -751,7 +757,8 @@ http:
             self.assertFalse(result["coverage_complete"])
 
     def test_completed_nuclei_inventory_is_rescanned_after_refresh_interval(self):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
+
         from hunter350.autonomous import _run_resumable_nuclei
 
         class Memory:
@@ -768,12 +775,12 @@ http:
             "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
         }]}
         target_digest = __import__("hashlib").sha256(
-            "scope-a|https://example.com/api".encode()
+            b"scope-a|https://example.com/api"
         ).hexdigest()
         memory = Memory({
             "inventory_digest": "old-scan-digest", "next_offset": 0,
             "cycle_complete": True,
-            "updated_at": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+            "updated_at": (datetime.now(UTC) - timedelta(days=2)).isoformat(),
         })
         completed = {
             "status": "COMPLETED", "results": [], "checks_run": 1,
@@ -793,7 +800,8 @@ http:
         self.assertTrue(memory.saved[1]["cycle_complete"])
 
     def test_unchanged_recent_nuclei_inventory_is_skipped_until_refresh_due(self):
-        from datetime import datetime, timezone
+        from datetime import datetime
+
         from hunter350.autonomous import _run_resumable_nuclei
 
         class Memory:
@@ -809,7 +817,7 @@ http:
             "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
         }]}
         target_digest = __import__("hashlib").sha256(
-            "scope-a|https://example.com/api".encode()
+            b"scope-a|https://example.com/api"
         ).hexdigest()
         template_digest = "template-v1"
         oast_digest = __import__("hashlib").sha256(b"|").hexdigest()
@@ -819,7 +827,7 @@ http:
         memory = Memory({
             "inventory_digest": scan_digest, "next_offset": 0,
             "cycle_complete": True,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         })
         with patch("hunter350.autonomous.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": template_digest}), \

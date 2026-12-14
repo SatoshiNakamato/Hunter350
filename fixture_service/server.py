@@ -17,7 +17,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
-from hunter350.class_proof_contracts import CONTRACTS, MUST_FALSE, MUST_TRUE, validate_class_proof
+from hunter350.class_proof_contracts import (
+    CONTRACTS,
+    MUST_FALSE,
+    MUST_TRUE,
+    validate_class_proof,
+)
 
 CLASS_PROFILES = {
     "sql_injection": "sql_true_false_differential",
@@ -307,7 +312,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         artifact = (
             "SYNTHETIC CHAIN-EDGE CONTRACT CONFORMANCE ONLY\n"
             "No production dependency was exercised and no target endpoint was contacted.\n"
-            f"from={from_class}; to={to_class}; plan={str(payload.get('plan_id') or '')}; "
+            f"from={from_class}; to={to_class}; plan={payload.get('plan_id') or ''!s}; "
             f"source_digest={source['proof_artifact_sha256']}; target_digest={target['proof_artifact_sha256']}"
         )
         edge = {

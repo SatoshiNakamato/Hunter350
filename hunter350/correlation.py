@@ -8,9 +8,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
@@ -51,7 +50,7 @@ def _load(path: Path) -> dict:
 def record_observations(scan_result: dict, path: str | None = None) -> dict:
     state_path = Path(path or os.getenv("HUNTER350_STATE_PATH", DEFAULT_STATE))
     state = _load(state_path)
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     program = str((scan_result.get("program") or {}).get("handle") or "unknown")
     new_items, recurring_items = [], []
     observations = state["observations"]

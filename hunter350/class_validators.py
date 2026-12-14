@@ -6,9 +6,10 @@ are explicitly fixture-required or research-only until their evidence contract p
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
-import os
+
 from .class_proof_contracts import contract_catalog
 
 
@@ -132,7 +133,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
         if not program_handle:
             return False, "PROGRAM_HANDLE_REQUIRED_FOR_CREDENTIAL_READINESS"
         try:
-            from .account_access import account_credentials_status, TWO_ACCOUNT_CLASSES
+            from .account_access import TWO_ACCOUNT_CLASSES, account_credentials_status
             readiness = account_credentials_status(program_handle)
             if vulnerability_class in TWO_ACCOUNT_CLASSES:
                 configured = readiness.get("program_scoped_two_account_ready") is True
