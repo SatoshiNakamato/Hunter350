@@ -533,14 +533,15 @@ http:
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
             }
-            with patch.dict(os.environ, env, clear=False), \\
-                 patch("hunter350.nuclei_runner.automation_policy_status",
-                       return_value="AUTOMATION_ALLOWED"), \\
-                 patch("hunter350.nuclei_runner._current_assets", return_value=assets), \\
-                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
-                 patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}), \\
-                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
-                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen):
+            with (
+                patch.dict(os.environ, env, clear=False),
+                patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+                patch("hunter350.nuclei_runner._current_assets", return_value=assets),
+                patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"),
+                patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}),
+                patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True),
+                patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen),
+            ):
                 outcome = run_nuclei_batch(
                     self.program,
                     [
