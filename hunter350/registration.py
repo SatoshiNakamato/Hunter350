@@ -317,6 +317,15 @@ class ExplicitRestJsonAdapter:
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
         body = json.dumps(payload).encode("utf-8")
+        # Account creation is a state-changing request. Reconfirm current policy
+        # and exact scope after configuration processing and immediately before
+        # opening the network connection.
+        if not scope_check(endpoint):
+            payload.clear()
+            body = b""
+            raise RegistrationBlocked(
+                "Signup endpoint authorization changed before request; no account was created."
+            )
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
             "Accept": "application/json",
