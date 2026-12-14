@@ -4,6 +4,7 @@ from urllib.parse import urlsplit
 from hunter350.scope import ScopedAsset
 from hunter350.research_resources import (
     load_payload_catalog,
+    load_reference_payloads,
     load_safe_live_payloads,
     safe_payload_marker,
     load_wordlists,
@@ -188,5 +189,41 @@ class ResearchResourceTests(unittest.TestCase):
             with patch.object(research_resources, "_RESOURCE_ROOT", root):
                 selected = research_resources.load_safe_live_payloads()
             self.assertEqual([row["id"] for row in selected], ["safe-custom"])
+    def test_user_supplied_cuneiform_xss_is_manual_reference_only(self):
+        rows = load_reference_payloads()
+        entry = next(row for row in rows
+                     if row["id"] == "xss-cuneiform-unicode-identifier-obfuscation-001")
+        self.assertEqual(entry["status"], "UNVERIFIED_MANUAL_ONLY")
+        self.assertEqual(entry["execution_status"], "NOT_EXECUTED")
+        self.assertFalse(entry["automatic_replay"])
+        self.assertFalse(entry["live_payload_eligible"])
+        self.assertTrue(entry["reference_only"])
+        self.assertIn("𒀀", entry["payload"])
+        self.assertNotIn(entry["id"], {row["id"] for row in load_safe_live_payloads()})
+
+    def test_reference_payload_loader_rejects_any_live_replay_opt_in(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        import hunter350.research_resources as research_resources
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "payloads").mkdir()
+            (root / "payloads" / "reference_xss_payloads.json").write_text(json.dumps({
+                "schema_version": 1,
+                "entries": [{
+                    "id": "unsafe-reference",
+                    "vulnerability_class": "cross_site_scripting",
+                    "payload": "test-payload",
+                    "status": "UNVERIFIED_MANUAL_ONLY",
+                    "execution_status": "NOT_EXECUTED",
+                    "automatic_replay": True,
+                    "live_payload_eligible": False,
+                    "source": {"type": "user_supplied"},
+                }],
+            }), encoding="utf-8")
+            with patch.object(research_resources, "_RESOURCE_ROOT", root):
+                self.assertEqual(research_resources.load_reference_payloads(), [])
+
 if __name__ == "__main__":
     unittest.main()
