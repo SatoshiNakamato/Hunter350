@@ -92,3 +92,42 @@ Before any future direct code or corpus reuse:
 5. Do not ingest material whose license is absent, ambiguous, noncommercial
    when the intended use may be commercial, or incompatible with the intended
    distribution.
+
+
+## XSS reference payloads and versioned research memory
+
+The user-supplied Cuneiform/Unicode-identifier payload is stored in
+`resources/payloads/reference_xss_payloads.json`. It is explicitly marked
+`UNVERIFIED_MANUAL_ONLY`, `NOT_EXECUTED`, `automatic_replay=false`, and
+`live_payload_eligible=false`. The reference loader is separate from the
+live-safe payload loader. It is not replayed by the worker, Nuclei, browser
+automation, or any upstream tool. A WAF-bypass claim requires independent
+browser execution in an isolated fixture and a controlled WAF/negative-control
+comparison; a blocked response or reflection alone is not proof.
+
+The versioned, original Hunter350 XSS notes are in
+`resources/knowledge/xss_research_notes.json`. Startup seeds them into the
+SQLite knowledge store with `unverified` trust and source provenance. When
+the selected program's AI triage asks about XSS, these references can appear
+as clearly labelled planning context. They cannot authorize tests, upgrade
+findings, or trigger payload replay. The JSON file is committed to GitHub so
+general research notes survive container replacement; engagement-specific
+test history and private evidence remain in the persistent `/data` volume
+and are not committed to the public repository.
+
+Research references reviewed include Dalfox's documented context/DOM analysis
+and WAF fingerprinting, XSSMaze's isolated benchmark model, and the WAF
+Payload Collection's true-positive/false-positive corpus methodology. No
+third-party payload corpus or code is copied into Hunter350. The WAF
+Payload Collection is GPL-3.0 and its checked-in corpus is treated as a
+reference only; review its age and license before any future reuse. XSSMaze
+is MIT-licensed and is deliberately vulnerable, so it must be self-hosted and
+kept isolated.
+
+X posts were searched for the named Cuneiform technique, but no matching
+public post could be independently verified in the available search results.
+Hunter350 therefore does not claim that this payload originated from X.
+X's Master License Agreement restricts using X Content for machine-learning
+or AI training (Section 4.1(k)); this design does not scrape X posts or persist
+their content/derivatives as model-training memory. It uses versioned,
+independently authored notes and open-source references instead.
