@@ -1718,7 +1718,6 @@ def run_autonomous_hunt() -> int:
     # Process every currently due program in this cycle. Per-program asset,
     # endpoint, browser, Nuclei and chain cursors remain resumable; no program-count
     # ceiling silently defers the rest of the eligible queue.
-    batch_size = len(due)
     first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
     # Finish the current program's in-progress structured-scope page before moving
     # to other programs, then process the rest of the due queue.
