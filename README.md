@@ -18,6 +18,8 @@ Research remains continuous rather than one-pass. Leads retain provenance, confi
 
 ## Offline source and mobile analysis
 
+These are optional offline utilities, not requirements for the main web/API bug-hunting worker. They are relevant only when a bounty program explicitly includes source code or an Android/iOS app in its authorized scope; the worker does not need an APK or IPA to research web assets.
+
 For an explicitly authorized source-code asset, mount or copy the supplied source tree into the worker's persistent volume and run:
 
 ```sh
