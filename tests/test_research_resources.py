@@ -1,4 +1,5 @@
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from hunter350.scope import ScopedAsset
