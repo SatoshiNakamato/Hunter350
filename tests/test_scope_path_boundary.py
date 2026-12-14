@@ -422,5 +422,29 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertNotIn("secret-value", repr(coverage["scope_inventory_gaps"]))
 
 
+    def test_ip_cidr_and_mobile_assets_are_reported_as_offline_not_live_coverage(self):
+        raw_assets = [
+            {"id": "ip-1", "attributes": {"asset_type": "IP_ADDRESS",
+             "asset_identifier": "192.0.2.10", "reference": "ip-ref",
+             "eligible_for_submission": True, "eligible_for_bounty": True}},
+            {"id": "cidr-1", "attributes": {"asset_type": "CIDR",
+             "asset_identifier": "192.0.2.0/24", "reference": "cidr-ref",
+             "eligible_for_submission": True, "eligible_for_bounty": True}},
+            {"id": "apk-1", "attributes": {"asset_type": "ANDROID_APP",
+             "asset_identifier": "com.example.app", "reference": "apk-ref",
+             "eligible_for_submission": True, "eligible_for_bounty": True}},
+        ]
+        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
+             patch.object(engine, "fetch_structured_scopes", return_value=raw_assets):
+            result = engine.scan_program({"handle": "sample-program",
+                "policy": "automated testing is permitted", "research_eligible": True})
+        gaps = result["scope_coverage"]["scope_inventory_gaps"]
+        self.assertEqual(len(gaps), 3)
+        self.assertTrue(all(row["reason"] == "OFFLINE_WORKFLOW_NOT_ORCHESTRATED" for row in gaps))
+        self.assertTrue(all(row["offline_workflow_available"] for row in gaps))
+        self.assertEqual(sum(row["active_requests_made"] for row in gaps), 0)
+        self.assertFalse(result["scope_coverage"]["coverage_complete"])
+
+
 if __name__ == "__main__":
     unittest.main()
