@@ -33,6 +33,9 @@ class AssetWorkflowTests(unittest.TestCase):
         self.assertTrue(network_asset_allows(granted, "192.0.2.12", 8443))
         self.assertFalse(network_asset_allows(granted, "192.0.2.12", 22))
         self.assertFalse(network_asset_allows(granted, "192.0.3.12", 8443))
+        self.assertIsNone(parse_authorized_asset(explicit, "p", explicit_port_grant=[8443]))
+        self.assertIsNone(parse_authorized_asset(explicit, "p", explicit_port_grant=[0], port_grant_reference="grant"))
+        self.assertFalse(network_asset_allows(granted, "192.0.2.12", "not-a-port"))
         self.assertIsNone(parse_authorized_asset(scope("CIDR", "192.0.2.1/24"), "p"))
 
     def test_url_scope_binds_explicit_nondefault_port(self):
