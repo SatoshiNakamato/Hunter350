@@ -263,17 +263,17 @@ class AutomaticProvisioningTests(unittest.TestCase):
                        RegistrationResult("CREATED_EPHEMERAL", "rest", "A", token="token-a", account_id="id-a"),
                        RegistrationResult("CREATED_EPHEMERAL", "rest", "B", token="token-b", account_id="id-b"),
                    ]) as provision:
-            first = provision_configured_program_accounts(program)
-            second = provision_configured_program_accounts(program)
-            self.assertEqual(first["status"], "ACCOUNTS_READY")
-            self.assertEqual(first["created"], 2)
-            self.assertEqual(second["status"], "ACCOUNTS_ALREADY_CONFIGURED")
-            self.assertEqual(provision.call_count, 2)
-            vault_bytes = Path(env["HUNTER350_ACCOUNT_VAULT_PATH"]).read_bytes()
-            self.assertNotIn(b"token-a", vault_bytes)
-            self.assertNotIn(b"token-b", vault_bytes)
-            vault = AccountVault(path=env["HUNTER350_ACCOUNT_VAULT_PATH"], key=key)
-            self.assertEqual(vault.tokens("sample-program"), ("token-a", "token-b"))
+                first = provision_configured_program_accounts(program)
+                second = provision_configured_program_accounts(program)
+                self.assertEqual(first["status"], "ACCOUNTS_READY")
+                self.assertEqual(first["created"], 2)
+                self.assertEqual(second["status"], "ACCOUNTS_ALREADY_CONFIGURED")
+                self.assertEqual(provision.call_count, 2)
+                vault_bytes = Path(env["HUNTER350_ACCOUNT_VAULT_PATH"]).read_bytes()
+                self.assertNotIn(b"token-a", vault_bytes)
+                self.assertNotIn(b"token-b", vault_bytes)
+                vault = AccountVault(path=env["HUNTER350_ACCOUNT_VAULT_PATH"], key=key)
+                self.assertEqual(vault.tokens("sample-program"), ("token-a", "token-b"))
 
 
 if __name__ == "__main__":
