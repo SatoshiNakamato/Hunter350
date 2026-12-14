@@ -187,7 +187,7 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
         return {"status": "PUBLIC_CONTENT_NOT_EXPOSED", "source_url": url}
     if not title and not description and len(text_content) < 120:
         return {"status": "PUBLIC_CONTENT_NOT_EXPOSED", "source_url": url}
-    clean = _redact(" ".join([title, description, text_content]))
+    clean = _redact(f"{title} {description} {text_content}")
     taxonomy = _classify(clean)
     digest = hashlib.sha256(clean.encode("utf-8")).hexdigest()
     summary_source = description or title or _safe_reference_summary(text_content)
