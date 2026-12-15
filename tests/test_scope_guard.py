@@ -1,4 +1,5 @@
 """Tests for fail-closed current program/scope authorization refresh."""
+import os
 import unittest
 from unittest.mock import patch
 
