@@ -263,10 +263,12 @@ def _process_chain_component_evidence(results: list[dict], program: dict) -> dic
     return process_live_evidence_results(results, handle, program=program)
 
 
-def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
-                          scan_result: dict, *, max_targets: int = 5) -> dict:
-    """Resume target pages and rescan when templates change or the refresh interval expires."""
-    handle = str(program.get("handle") or "")
+def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
+    """Include each observed scope root alongside discovered endpoint candidates.
+
+    run_nuclei_batch re-fetches current structured scope and independently
+    rejects candidates outside their exact eligible scope record.
+    """
     targets = []
     seen = set()
     for observation in scan_result.get("observations", []):
@@ -274,14 +276,26 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
             continue
         scope_ref = str(observation.get("scope_reference") or "")
         manifest = observation.get("surface_manifest") or {}
-        for endpoint in manifest.get("endpoints", []):
-            if not isinstance(endpoint, dict) or endpoint.get("source") == "hunter350_wordlist":
-                continue
-            url = str(endpoint.get("url") or "")
+        candidates = [observation.get("url")]
+        candidates.extend(
+            endpoint.get("url")
+            for endpoint in manifest.get("endpoints", [])
+            if isinstance(endpoint, dict) and endpoint.get("source") != "hunter350_wordlist"
+        )
+        for raw_url in candidates:
+            url = str(raw_url or "").strip()
             key = (url, scope_ref)
             if url and scope_ref and key not in seen:
                 seen.add(key)
                 targets.append({"url": url, "scope_reference": scope_ref})
+    return sorted(targets, key=lambda row: (row["scope_reference"], row["url"]))
+
+
+def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
+                          scan_result: dict, *, max_targets: int = 5) -> dict:
+    """Resume target pages and rescan when templates change or the refresh interval expires."""
+    handle = str(program.get("handle") or "")
+    targets = _nuclei_target_inventory(scan_result)
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
     target_digest = hashlib.sha256("\n".join(
         item["scope_reference"] + "|" + item["url"] for item in targets
