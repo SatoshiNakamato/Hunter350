@@ -79,7 +79,6 @@ These pillars make the system autonomous within program authorization and techni
 ## Configuration
 
 Required:
-- HUNTER350_AUTOMATION_APPROVED=true
 - HACKERONE_USERNAME
 - HACKERONE_API_TOKEN
 - SMTP_HOST
