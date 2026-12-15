@@ -7,10 +7,8 @@ from datetime import UTC
 from pathlib import Path
 from unittest.mock import patch
 
-from hunter350 import nuclei_runner
 from hunter350.nuclei_runner import (
     _current_assets,
-    _guard_nuclei_operation,
     _policy_rate_limit,
     _prepare_scope_safe_templates,
     _safe_targets,
@@ -1046,6 +1044,8 @@ http:
 
 
     def test_permission_guard_reports_operation_without_exposing_path(self):
+        import hunter350.nuclei_runner as nuclei_runner
+
         def denied():
             raise PermissionError(13, "permission denied", "/data/private-path")
 

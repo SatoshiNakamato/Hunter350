@@ -558,7 +558,7 @@ def nuclei_template_fingerprint(*, cache_ttl_seconds: int = TEMPLATE_FINGERPRINT
     except OSError:
         root_stat = None
     cache_key = str(template_root.resolve())
-    now_mono = time.monotonic()
+    now_mono = time.time()
     cached = _TEMPLATE_FINGERPRINT_CACHE.get(cache_key)
     ttl = max(0, min(int(cache_ttl_seconds), 3600))
     if (root_stat is not None and cached is not None
