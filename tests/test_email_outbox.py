@@ -125,6 +125,33 @@ class EmailOutboxTests(unittest.TestCase):
         self.assertEqual(summary["uncertain"], 1)
         self.assertNotIn("private body", str(summary))
 
+    def test_temporary_smtp_data_rejection_is_retried_after_backoff(self):
+        key = enqueue_report("Finding", "body", path=self.database)
+        failure = smtplib.SMTPDataError(451, b"temporary server rejection")
+        first = deliver_pending(
+            path=self.database,
+            sender=lambda *_: (_ for _ in ()).throw(failure),
+            now=1000,
+        )
+        self.assertEqual(first["pending"], 1)
+        status = report_status(key, path=self.database)
+        self.assertEqual(status["state"], "PENDING")
+        self.assertEqual(status["next_attempt_at"], 1060)
+        second = deliver_pending(path=self.database, sender=lambda *_: None, now=1060)
+        self.assertEqual(second["sent"], 1)
+        self.assertEqual(report_status(key, path=self.database)["state"], "SENT")
+
+    def test_permanent_smtp_data_rejection_is_not_retried(self):
+        key = enqueue_report("Finding", "body", path=self.database)
+        failure = smtplib.SMTPDataError(554, b"permanent server rejection")
+        first = deliver_pending(
+            path=self.database,
+            sender=lambda *_: (_ for _ in ()).throw(failure),
+            now=1000,
+        )
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(report_status(key, path=self.database)["state"], "FAILED")
+
     def test_queue_and_deliver_persists_before_sending(self):
         with patch("hunter350.alerts._send_detailed_report_now") as sender:
             result = queue_and_deliver("Finding", "body", path=self.database)
