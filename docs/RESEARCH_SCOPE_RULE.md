@@ -5,7 +5,7 @@ This is the governing operating rule for every discovery, research, validation, 
 ## Asset boundary
 
 - The current program's exact, current structured scope is the boundary for target interaction.
-- In-scope means the asset is eligible for research and testing. Out-of-scope means do not send requests, launch scans, run browser actions, validate findings, or generate target-directed PoCs against that asset.
+- In-scope means the asset is eligible for research; active testing follows the program's published conditions. Out-of-scope means do not send requests, launch scans, run browser actions, validate findings, or generate target-directed PoCs against that asset.
 - Re-check the exact asset and scope reference before target interaction. Redirect destinations, related domains, third-party services, discovered hosts, and infrastructure dependencies are separate assets; do not assume they are in scope.
 - Scope filtering must happen before network access. Out-of-scope candidates may be recorded as excluded metadata without contacting them.
 
