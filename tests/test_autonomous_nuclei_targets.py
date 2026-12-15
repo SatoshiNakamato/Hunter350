@@ -36,14 +36,14 @@ class NucleiTargetInventoryTests(unittest.TestCase):
                 {"url": "https://example.com/wordlist", "source": "hunter350_wordlist"},
             ]},
         }]}
-        self.assertEqual(_nuclei_target_inventory(scan), [
+        self.assertEqual(autonomous._nuclei_target_inventory(scan), [
             {"url": "https://example.com/", "scope_reference": "scope-a"},
             {"url": "https://example.com/api/users", "scope_reference": "scope-a"},
             {"url": "https://example.com/search?q=x", "scope_reference": "scope-a"},
         ])
 
     def test_ignores_observations_without_scope_reference(self):
-        self.assertEqual(_nuclei_target_inventory({"observations": [
+        self.assertEqual(autonomous._nuclei_target_inventory({"observations": [
             {"url": "https://example.com/"}
         ]}), [])
 
