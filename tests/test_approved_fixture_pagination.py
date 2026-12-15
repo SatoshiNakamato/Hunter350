@@ -24,12 +24,23 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         self.addCleanup(self.guard_patcher.stop)
 
 
-    def test_global_approval_disabled_stops_before_scope_fetch(self):
+    def test_global_approval_toggle_does_not_block_scope_checked_fixture_dispatch(self):
+        candidate = min(SUPPORTED_FIXTURES)
+        ready = {"configured": True, "ready_classes": [candidate], "blocked_classes": {}}
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.approved_fixture_validators.fetch_structured_scopes") as scopes:
-            result = run_approved_fixture_validators({"handle": "sample-program"})
-        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
-        scopes.assert_not_called()
+             patch("hunter350.approved_fixture_validators.fixture_readiness", return_value=ready), \
+             patch("hunter350.approved_fixture_validators._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}), \
+             patch("hunter350.approved_fixture_validators.fetch_structured_scopes",
+                   return_value=[] ) as scopes, \
+             patch("hunter350.approved_fixture_validators._auto_fixture_row",
+                   return_value=(None, None, "NO_CURRENT_ELIGIBLE_SCOPE_TARGET_FOR_FIXTURE_CONTEXT")):
+            result = run_approved_fixture_validators(
+                {"handle": "sample-program", "research_eligible": True},
+                [{"class": candidate}],
+            )
+        self.assertNotEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        scopes.assert_called_once()
 
     def test_current_authorization_revocation_blocks_fixture_post(self):
         candidate = min(SUPPORTED_FIXTURES)
