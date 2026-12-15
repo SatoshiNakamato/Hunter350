@@ -388,7 +388,7 @@ def _load_provider_state() -> dict:
         path = _provider_state_path()
         if path:
             try:
-                with open(path, "r", encoding="utf-8") as handle:
+                with open(path, encoding="utf-8") as handle:
                     data = json.load(handle)
                 if isinstance(data, dict) and isinstance(data.get("providers"), dict):
                     _AI_STATE_CACHE["providers"] = data["providers"]

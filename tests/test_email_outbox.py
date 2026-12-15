@@ -12,9 +12,9 @@ from hunter350.email_outbox import (
     _connection,
     deliver_pending,
     enqueue_report,
+    outbox_summary,
     queue_and_deliver,
     report_status,
-    outbox_summary,
 )
 
 

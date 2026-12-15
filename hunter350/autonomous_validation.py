@@ -800,7 +800,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             suffix_hit = str(suffix_headers.get("X-Cache") or suffix_headers.get("X-Cache-Hits") or "")
             cacheable_suffix = bool(
                 re.search(r"public|s-maxage|max-age", suffix_cache, re.IGNORECASE)
-                or suffix_age.isdigit() and int(suffix_age) > 0
+                or (suffix_age.isdigit() and int(suffix_age) > 0)
                 or re.search(r"\bHIT\b", suffix_hit, re.IGNORECASE)
             )
             results.append({
