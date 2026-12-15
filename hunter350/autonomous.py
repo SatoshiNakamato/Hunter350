@@ -993,11 +993,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory.set_surface_cursor(
                     handle, asset_key, digest, next_cursor, complete=False,
                 )
-    # Retain every candidate discovered on every scope page for fixture and chain planning.
-    retained_tasks = (
-        lead_chain_tasks(handle, memory.open_leads(handle))
-        + memory.ai_hypothesis_tasks(handle)
-    )
+        # Retain every candidate discovered on every scope page for fixture and chain planning.
+        retained_tasks = (
+            lead_chain_tasks(handle, memory.open_leads(handle))
+            + memory.ai_hypothesis_tasks(handle)
+        )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
