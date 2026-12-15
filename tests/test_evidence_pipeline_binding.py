@@ -178,7 +178,6 @@ class EvidencePipelineBindingTests(unittest.TestCase):
 
     def test_normalized_evidence_record_is_hashed_and_ledgered(self):
         import json
-        from types import SimpleNamespace
         from hunter350.evidence_pipeline import _record_validated_evidence
         from hunter350.evidence_provenance import verify_provenance
 
