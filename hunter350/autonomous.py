@@ -639,7 +639,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 if not isinstance(endpoint, dict):
                     continue
                 key = (str(endpoint.get("url") or ""), scope_ref)
-                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints = {str(value).lower() for value in endpoint.get("class_hints", [])}
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
         # Ask for program-scoped credentials when authorization research needs them.
@@ -826,7 +826,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 if not isinstance(endpoint, dict):
                     continue
                 key = (str(endpoint.get("url") or ""), scope_ref)
-                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints = {str(value).lower() for value in endpoint.get("class_hints", [])}
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
         initial_browser_evidence_count = len(browser_evidence_rows)
