@@ -54,7 +54,7 @@ def _discover_program_inventory() -> list[dict]:
     # A failed refresh raises and pauses target work rather than risking stale scope.
     programs = discover_programs(page_size=100)
     if not isinstance(programs, list):
-        raise RuntimeError("HackerOne program discovery returned an invalid inventory.")
+        raise TypeError("HackerOne program discovery returned an invalid inventory.")
     _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
     _PROGRAM_DISCOVERY_CACHE_AT = now
     return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
