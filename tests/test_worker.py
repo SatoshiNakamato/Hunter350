@@ -98,8 +98,14 @@ class WorkerLifecycleTests(unittest.TestCase):
             "worker: python -m hunter350 --worker",
         )
 
-    def test_default_scheduler_yield_is_one_second(self):
-        self.assertEqual(worker._interval_seconds(), 1)
+    def test_default_scheduler_yield_is_sixty_seconds(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(worker._interval_seconds(), 60)
+
+    def test_scheduler_interval_is_configurable_but_bounded(self):
+        for raw, expected in (("1", 30), ("120", 120), ("9999", 300), ("invalid", 60)):
+            with self.subTest(raw=raw), patch.dict("os.environ", {"HUNTER350_WORKER_INTERVAL_SECONDS": raw}):
+                self.assertEqual(worker._interval_seconds(), expected)
 
 
 if __name__ == "__main__":
