@@ -298,11 +298,15 @@ def _call_lebrel(messages: list[dict], key: str, model: str = LEBREL_MODEL) -> t
     with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=90) as response:
         envelope = json.loads(response.read(1_000_000).decode())
     choices = envelope.get("choices") or []
-    if not choices or not isinstance(choices[0].get("message"), dict):
+    if not choices:
+        raise ValueError("Lebrel returned no Chat Completions message.")
+    if not isinstance(choices[0], dict):
+        raise TypeError("Lebrel returned a non-object choice.")
+    if not isinstance(choices[0].get("message"), dict):
         raise ValueError("Lebrel returned no Chat Completions message.")
     content = choices[0]["message"].get("content")
     if not isinstance(content, str):
-        raise ValueError("Lebrel returned a non-text assistant message.")
+        raise TypeError("Lebrel returned a non-text assistant message.")
     raw_usage = envelope.get("usage") if isinstance(envelope.get("usage"), dict) else {}
     usage = {name: int(raw_usage.get(source) or 0) for name, source in (
         ("prompt_tokens", "prompt_tokens"), ("completion_tokens", "completion_tokens"),
@@ -675,7 +679,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             raw, attempts, usage = _call_provider_with_retry(name, prompt, key, model_name)
             parsed = json.loads(raw)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
-                raise ValueError("response schema invalid")
+                raise TypeError("response schema invalid")
             _clear_provider_failure(name)
             next_offset = offset + len(endpoints)
             cycle_complete = next_offset >= total_endpoints
