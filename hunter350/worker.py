@@ -12,7 +12,7 @@ from pathlib import Path
 
 from .account_vault import AccountVault, AccountVaultError
 from .ai_analysis import configured_ai_provider_status
-from .alerts import smtp_healthcheck
+from .alerts import alert_recipient, smtp_healthcheck
 from .approved_fixture_validators import fixture_readiness
 from .autonomous import run_autonomous_hunt
 from .browser import browser_runtime_healthcheck
@@ -222,13 +222,18 @@ def _startup_notification_healthcheck() -> None:
         valid_port = 1 <= port <= 65535
     except (TypeError, ValueError):
         valid_port = False
-    recipient_ready = bool(os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com").strip())
+    try:
+        recipient = alert_recipient()
+        recipient_ready = True
+    except RuntimeError:
+        recipient = "INVALID"
+        recipient_ready = False
     configured = not missing and valid_port and recipient_ready
     if not configured:
         print("Email configuration: configured=False; missing=" +
               (",".join(missing) if missing else "none") +
               "; port_valid=" + str(valid_port) +
-              "; recipient_configured=" + str(recipient_ready) +
+              "; recipient=" + recipient +
               "; delivery=NOT_TESTED.", flush=True)
         return
     if os.getenv("HUNTER350_SMTP_PROBE", "false").strip().lower() != "true":
@@ -238,6 +243,7 @@ def _startup_notification_healthcheck() -> None:
     try:
         result = smtp_healthcheck()
         print("Email transport: status=" + str(result.get("status")) +
+              "; recipient=" + recipient +
               "; message_sent=false; delivery_receipt=NOT_VERIFIED.", flush=True)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
