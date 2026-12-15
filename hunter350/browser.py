@@ -146,7 +146,16 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     # generate same-origin requests. Scanner-only permission covers bounded
     # HTTP reconnaissance, not an automated browser session.
     if program.get("research_eligible") is not True or policy != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "pages_rendered": 0, "endpoints_discovered": 0}
+        return {
+            "status": "BLOCKED_POLICY", "policy_status": policy,
+            "reason": ("PROGRAM_NOT_RESEARCH_ELIGIBLE"
+                       if program.get("research_eligible") is not True
+                       else "BROWSER_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION"),
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "candidate_pages": len(scan_result.get("observations", [])),
+            "processed_pages": 0, "coverage_complete": False,
+            "cycle_complete": False,
+        }
 
     observations = scan_result.get("observations", [])
     try:
@@ -179,10 +188,19 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         offset = 0
     pages = eligible_pages[offset:offset + page_limit]
     if not pages:
-        return {"status": "NO_ELIGIBLE_PAGES", "pages_rendered": 0,
-                "endpoints_discovered": 0, "coverage_complete": True,
-                "inventory_digest": inventory_digest, "next_offset": 0,
-                "candidate_pages": 0, "processed_pages": 0}
+        policy_blocked = bool(observations) and not eligible_pages
+        return {
+            "status": "BLOCKED_POLICY" if policy_blocked else "NO_ELIGIBLE_PAGES",
+            "policy_status": "ASSET_POLICY_BLOCKED" if policy_blocked else "NO_SCOPE_MATCH",
+            "reason": ("NO_ASSET_WITH_EXPLICIT_AUTOMATION_PERMISSION"
+                       if policy_blocked else "NO_OBSERVED_PAGES"),
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "coverage_complete": not policy_blocked,
+            "cycle_complete": not policy_blocked,
+            "inventory_digest": inventory_digest, "next_offset": 0,
+            "candidate_pages": len(observations) if policy_blocked else 0,
+            "processed_pages": 0,
+        }
 
     try:
         from playwright.sync_api import sync_playwright
