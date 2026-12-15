@@ -169,7 +169,7 @@ Repository context follows:
                 raise MaintenanceError("AI provider returned an invalid JSON proposal.")
             _clear_provider_failure(name)
             return parsed
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             _record_provider_failure(name, type(exc).__name__, exc)
             diagnostic = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             diagnostic = diagnostic.replace(key, "[REDACTED_PROVIDER_KEY]")
