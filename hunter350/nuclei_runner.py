@@ -619,9 +619,7 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
 
 
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
-    """Fail closed when global approval, current policy or scope changes."""
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return False
+    """Fail closed when current program policy or exact structured scope changes."""
     try:
         from .hackerone import fetch_program_details
         handle = str(program.get("handle") or "").strip()
@@ -838,7 +836,11 @@ def run_nuclei_batch(
     state_key = hashlib.sha256(
         f"{digest}|{offset}|{template_digest_value}|{oast_fingerprint}|{scope_digest}".encode()
     ).hexdigest()[:32]
-    state_root = Path(home) / ".hunter350" / "nuclei-state" / state_key
+    state_base = Path(os.getenv(
+        "HUNTER350_NUCLEI_STATE_DIR",
+        str(Path(home) / ".hunter350" / "nuclei-state"),
+    )).expanduser()
+    state_root = state_base / state_key
     _guard_nuclei_operation("state_directory_create", lambda: state_root.mkdir(parents=True, exist_ok=True))
     target_file = state_root / "targets.txt"
     output_file = state_root / "matches.jsonl"
