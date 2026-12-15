@@ -107,12 +107,12 @@ class SMTPDeliveryTests(unittest.TestCase):
 
     def test_multiple_or_malformed_recipients_are_rejected_before_connect(self):
         for invalid in ("one@example.test, two@example.test", "not-an-email", "@example.test"):
-            with self.subTest(invalid=invalid), \\
-                 patch.dict("os.environ", {"ALERT_TO": invalid}), \\
-                 patch("hunter350.alerts.smtplib.SMTP") as connect:
-                with self.assertRaisesRegex(RuntimeError, "exactly one valid email address"):
-                    _send(self._message())
-                connect.assert_not_called()
+            with self.subTest(invalid=invalid):
+                with patch.dict("os.environ", {"ALERT_TO": invalid}):
+                    with patch("hunter350.alerts.smtplib.SMTP") as connect:
+                        with self.assertRaisesRegex(RuntimeError, "exactly one valid email address"):
+                            _send(self._message())
+                        connect.assert_not_called()
 
     def test_send_uses_researcher_default_when_alert_to_is_blank(self):
         smtp = _SMTP()
