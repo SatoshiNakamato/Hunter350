@@ -108,7 +108,7 @@ class ScopeAuthorizationGuard:
             current_assets = [scope_asset_from_api(row, handle) for row in raw_scopes]
             return {"checked_at": checked_at, "authorized": True, "reason": "AUTHORIZED",
                     "program": current_program, "assets": current_assets}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"checked_at": checked_at, "authorized": False,
                     "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__,
                     "program": {}, "assets": []}
