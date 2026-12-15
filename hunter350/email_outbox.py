@@ -70,6 +70,10 @@ def _connection(path: str | os.PathLike[str] | None = None):
     connection = _connect(path)
     try:
         yield connection
+        connection.commit()
+    except Exception:
+        connection.rollback()
+        raise
     finally:
         connection.close()
 
