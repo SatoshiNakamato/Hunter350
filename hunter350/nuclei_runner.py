@@ -856,7 +856,7 @@ def run_nuclei_batch(
         "target_inventory_write",
         lambda: target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8"),
     )
-    ready_marker = safe_template_dir / ".hunter350-ready"
+    ready_marker = state_root / "scope-safe-templates.ready"
     if safe_template_dir.exists() and not ready_marker.is_file():
         _guard_nuclei_operation("incomplete_template_stage_remove", lambda: shutil.rmtree(safe_template_dir))
     if not safe_template_dir.exists():
