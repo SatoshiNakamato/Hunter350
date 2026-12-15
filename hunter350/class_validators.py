@@ -149,7 +149,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
                 if configured else "PROGRAM_SCOPED_CREDENTIALS_OR_SYNTHETIC_RESOURCE_MISSING"
             )
             return configured, status
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return False, "PROGRAM_SCOPED_ACCOUNT_READINESS_ERROR"
     if mode == "owned_callback":
         configured = bool(
@@ -163,7 +163,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
             readiness = fixture_readiness()
             ready = adapter == "approved_class_fixture" and bool(readiness.get("ready_classes"))
             return ready, "APPROVED_CLASS_FIXTURE_CONFIGURED" if ready else "APPROVED_CLASS_FIXTURE_CONFIGURATION_MISSING"
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return False, "APPROVED_CLASS_FIXTURE_READINESS_ERROR"
     return True, "BOUNDED_CHECK_NOT_REPORT_PROOF"
 
@@ -185,7 +185,7 @@ def coverage_catalog(program_handle: str = "") -> dict[str, dict[str, Any]]:
                     "APPROVED_CLASS_FIXTURE_CONFIGURED"
                     if ready else readiness.get("blocked_classes", {}).get(name, "APPROVED_CLASS_FIXTURE_CONFIGURATION_MISSING")
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 ready, runtime_status = False, "APPROVED_CLASS_FIXTURE_READINESS_ERROR"
         catalog[name] = {
             "adapter": spec.adapter,
