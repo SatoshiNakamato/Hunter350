@@ -47,7 +47,8 @@ class _NucleiStageError(RuntimeError):
 
     def __init__(self, stage: str, cause: Exception):
         self.stage = str(stage)
-        self.cause_type = type(cause).__name__
+        self.cause_type = getattr(cause, "cause_type", type(cause).__name__)
+        self.errno = getattr(cause, "errno", None)
         super().__init__(f"Nuclei stage {self.stage} failed ({self.cause_type}).")
 
 
@@ -55,7 +56,7 @@ def _nuclei_stage(stage: str, operation):
     try:
         return operation()
     except Exception as exc:
-        raise _NucleiStageError(stage, exc) from exc
+        raise _NucleiStageError(getattr(exc, "stage", stage), exc) from exc
 
 
 def _browser_work_cycle_complete(
@@ -388,6 +389,7 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     outcome = _nuclei_stage("batch_execution", lambda: run_nuclei_batch(
         program, targets, start_offset=start_offset,
         cursor_digest=target_digest, max_targets=max_targets,
+        template_fingerprint=template_state,
     ))
     if outcome.get("status") not in {
         "NUCLEI_BINARY_UNAVAILABLE", "NUCLEI_TEMPLATE_DIRECTORY_MISSING",
@@ -772,6 +774,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "status": "NUCLEI_RUNTIME_ERROR",
                 "error_type": getattr(exc, "cause_type", type(exc).__name__),
                 "error_stage": getattr(exc, "stage", "unclassified"),
+                "error_errno": getattr(exc, "errno", None),
                 "results": [], "checks_run": 0,
                 "candidate_endpoints": nuclei_candidate_count,
                 "processed_endpoints": 0, "cycle_complete": False,
@@ -783,7 +786,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"{nuclei_validation.get('candidate_endpoints', 0)}; "
             f"matches={nuclei_validation.get('template_matches', 0)}; "
             f"error_type={nuclei_validation.get('error_type', 'none')}; "
-            f"error_stage={nuclei_validation.get('error_stage', 'none')}.",
+            f"error_stage={nuclei_validation.get('error_stage', 'none')}; "
+            f"error_errno={nuclei_validation.get('error_errno', 'none')}.",
             flush=True,
         )
         if memory.work_rate_limited(handle, "ssrf_chain"):

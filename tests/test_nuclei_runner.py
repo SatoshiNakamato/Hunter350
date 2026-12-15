@@ -1043,6 +1043,85 @@ http:
         self.assertNotIn("-interactsh-server", command)
 
 
+    def test_permission_guard_reports_operation_without_exposing_path(self):
+        import hunter350.nuclei_runner as nuclei_runner
+
+        def denied():
+            raise PermissionError(13, "permission denied", "/data/private-path")
+
+        with self.assertRaises(nuclei_runner.NucleiPermissionError) as raised:
+            nuclei_runner._guard_nuclei_operation("target_inventory_write", denied)
+
+        self.assertEqual(raised.exception.stage, "target_inventory_write")
+        self.assertEqual(raised.exception.errno, 13)
+        self.assertNotIn("/data/private-path", str(raised.exception))
+
+    def test_supplied_template_fingerprint_avoids_second_inventory_walk(self):
+        def fake_popen(command, **kwargs):
+            Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+            return type("Process", (), {
+                "returncode": 0,
+                "communicate": lambda self, timeout=None: ("", ""),
+            })()
+
+        with tempfile.TemporaryDirectory() as template_directory, tempfile.TemporaryDirectory() as home:
+            self._write_safe_template(template_directory)
+            env = {
+                "HOME": home,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }
+            supplied = {
+                "status": "READY", "digest": "precomputed-template-digest",
+                "template_update": {"status": "CURRENT"},
+            }
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
+                       side_effect=AssertionError("duplicate template fingerprint")), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                 patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=True), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen):
+                result = run_nuclei_batch(
+                    self.program, self.targets, max_targets=1,
+                    template_fingerprint=supplied,
+                )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(result["processed_endpoints"], 1)
+
+
+    def test_template_resource_directory_is_walked_once_for_many_templates(self):
+        original_rglob = Path.rglob
+        calls = {}
+
+        def counted_rglob(path, pattern):
+            key = str(path)
+            calls[key] = calls.get(key, 0) + 1
+            return original_rglob(path, pattern)
+
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
+            folder = Path(source, "templates")
+            folder.mkdir()
+            for index in range(4):
+                Path(folder, f"template-{index}.yaml").write_text("id: test", encoding="utf-8")
+            Path(folder, "payload.txt").write_text("safe", encoding="utf-8")
+            with patch("hunter350.nuclei_runner._template_is_scope_safe", return_value=True), \
+                 patch.object(Path, "rglob", counted_rglob):
+                accepted = _prepare_scope_safe_templates(
+                    Path(source), Path(destination), owned_oast=False, asset=self.asset,
+                )
+
+        self.assertEqual(accepted, 4)
+        self.assertEqual(calls[str(Path(source))], 1)
+        self.assertEqual(calls[str(folder)], 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
 

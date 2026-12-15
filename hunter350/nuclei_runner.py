@@ -24,6 +24,27 @@ from .policy import asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
+TEMPLATE_FINGERPRINT_CACHE_TTL_SECONDS = 300
+_TEMPLATE_FINGERPRINT_CACHE: dict[str, tuple[float, int, int, dict]] = {}
+
+
+class NucleiPermissionError(RuntimeError):
+    """Permission failure annotated with a safe operation stage, never a raw path."""
+
+    def __init__(self, stage: str, cause: PermissionError):
+        self.stage = str(stage)
+        self.cause_type = type(cause).__name__
+        self.errno = getattr(cause, "errno", None)
+        super().__init__(f"Nuclei filesystem permission failure at {self.stage}.")
+
+
+def _guard_nuclei_operation(stage: str, operation):
+    """Attach a safe operation label to filesystem permission errors."""
+    try:
+        return operation()
+    except PermissionError as exc:
+        raise NucleiPermissionError(stage, exc) from exc
+
 
 
 def _int_setting(name: str, default: int, minimum: int = 1,
@@ -477,6 +498,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
 def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool, asset=None) -> int:
     """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
     accepted = 0
+    copied_sibling_dirs: set[Path] = set()
     for template in source_root.rglob("*"):
         if not template.is_file() or template.suffix.lower() not in {".yaml", ".yml"}:
             continue
@@ -489,16 +511,20 @@ def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned
             target.symlink_to(template)
         except OSError:
             shutil.copy2(template, target)
-        for sibling in template.parent.rglob("*"):
-            if sibling.is_file() and sibling.suffix.lower() not in {".yaml", ".yml"}:
-                relative_sibling = sibling.relative_to(template.parent)
-                sibling_target = target.parent / relative_sibling
-                sibling_target.parent.mkdir(parents=True, exist_ok=True)
-                if not sibling_target.exists():
-                    try:
-                        sibling_target.symlink_to(sibling)
-                    except OSError:
-                        shutil.copy2(sibling, sibling_target)
+        # Related payload/resource files are shared by templates in a folder.
+        # Copy their links once per source directory, not once per accepted YAML.
+        if template.parent not in copied_sibling_dirs:
+            copied_sibling_dirs.add(template.parent)
+            for sibling in template.parent.rglob("*"):
+                if sibling.is_file() and sibling.suffix.lower() not in {".yaml", ".yml"}:
+                    relative_sibling = sibling.relative_to(template.parent)
+                    sibling_target = target.parent / relative_sibling
+                    sibling_target.parent.mkdir(parents=True, exist_ok=True)
+                    if not sibling_target.exists():
+                        try:
+                            sibling_target.symlink_to(sibling)
+                        except OSError:
+                            shutil.copy2(sibling, sibling_target)
         accepted += 1
     return accepted
 
@@ -518,8 +544,8 @@ def owned_interactsh_url() -> str:
         return ""
 
 
-def nuclei_template_fingerprint() -> dict:
-    """Refresh templates if due and fingerprint the exact local template inventory."""
+def nuclei_template_fingerprint(*, cache_ttl_seconds: int = TEMPLATE_FINGERPRINT_CACHE_TTL_SECONDS) -> dict:
+    """Refresh templates and reuse a short-lived exact inventory digest between program cycles."""
     binary = shutil.which("nuclei")
     if not binary:
         return {"status": "NUCLEI_BINARY_UNAVAILABLE", "digest": ""}
@@ -532,6 +558,19 @@ def nuclei_template_fingerprint() -> dict:
     if not template_root.is_dir():
         return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "digest": "",
                 "template_update": update}
+    try:
+        root_stat = template_root.stat()
+    except OSError:
+        root_stat = None
+    cache_key = str(template_root.resolve())
+    now_mono = time.time()
+    cached = _TEMPLATE_FINGERPRINT_CACHE.get(cache_key)
+    ttl = max(0, min(int(cache_ttl_seconds), 3600))
+    if (root_stat is not None and cached is not None
+            and now_mono - cached[0] < ttl
+            and cached[1] == root_stat.st_mtime_ns
+            and cached[2] == root_stat.st_ino):
+        return {**cached[3], "template_update": update, "fingerprint_cache": "HIT"}
     digest = hashlib.sha256()
     digest.update(TEMPLATE_PREFLIGHT_VERSION.encode("ascii"))
     for template in sorted(template_root.rglob("*")):
@@ -541,8 +580,15 @@ def nuclei_template_fingerprint() -> dict:
                 digest.update(template.read_bytes())
             except OSError:
                 continue
-    return {"status": "READY", "digest": digest.hexdigest(),
-            "template_update": update, "template_directory": str(template_root)}
+    result = {"status": "READY", "digest": digest.hexdigest(),
+              "template_update": update, "template_directory": str(template_root),
+              "fingerprint_cache": "MISS"}
+    if root_stat is not None:
+        _TEMPLATE_FINGERPRINT_CACHE[cache_key] = (
+            now_mono, root_stat.st_mtime_ns, root_stat.st_ino,
+            {key: value for key, value in result.items() if key != "template_update"},
+        )
+    return result
 
 
 def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
@@ -693,6 +739,7 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
 def run_nuclei_batch(
     program: dict, targets: list[dict], *, start_offset: int = 0,
     cursor_digest: str = "", max_targets: int = 25,
+    template_fingerprint: dict | None = None,
 ) -> dict:
     """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
@@ -756,7 +803,7 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False}
-    fingerprint = nuclei_template_fingerprint()
+    fingerprint = template_fingerprint if isinstance(template_fingerprint, dict) else nuclei_template_fingerprint()
     update = fingerprint.get("template_update", {"status": fingerprint.get("status", "UNKNOWN")})
     home = os.getenv("HOME", "/data")
     custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
@@ -773,8 +820,10 @@ def run_nuclei_batch(
     rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
-    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 10, 1)
-    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 10, 1)
+    # Keep the default worker footprint appropriate for small 0.2-vCPU containers;
+    # operators may raise these explicitly when CPU capacity is available.
+    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 2, 1)
+    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 2, 1)
     retries = _int_setting("HUNTER350_NUCLEI_RETRIES", 1, 0, 5)
     results = []
     # Keep inputs, staged templates, sanitized matches and resume state on the
@@ -794,23 +843,35 @@ def run_nuclei_batch(
         f"{digest}|{offset}|{template_digest_value}|{oast_fingerprint}|{scope_digest}".encode()
     ).hexdigest()[:32]
     state_root = Path(home) / ".hunter350" / "nuclei-state" / state_key
-    state_root.mkdir(parents=True, exist_ok=True)
+    _guard_nuclei_operation("state_directory_create", lambda: state_root.mkdir(parents=True, exist_ok=True))
     target_file = state_root / "targets.txt"
     output_file = state_root / "matches.jsonl"
-    raw_fd, raw_output_name = tempfile.mkstemp(prefix="hunter350-nuclei-", suffix=".raw.jsonl")
+    raw_fd, raw_output_name = _guard_nuclei_operation(
+        "temporary_output_create",
+        lambda: tempfile.mkstemp(prefix="hunter350-nuclei-", suffix=".raw.jsonl"),
+    )
     os.close(raw_fd)
     raw_output_file = Path(raw_output_name)
     resume_file = state_root / "resume.cfg"
     safe_template_dir = state_root / "scope-safe-templates"
-    target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
+    _guard_nuclei_operation(
+        "target_inventory_write",
+        lambda: target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8"),
+    )
     ready_marker = safe_template_dir / ".hunter350-ready"
     if safe_template_dir.exists() and not ready_marker.is_file():
-        shutil.rmtree(safe_template_dir)
+        _guard_nuclei_operation("incomplete_template_stage_remove", lambda: shutil.rmtree(safe_template_dir))
     if not safe_template_dir.exists():
-        safe_template_count = _prepare_scope_safe_templates(
-            template_root, safe_template_dir, owned_oast=bool(interactsh), asset=page_asset
+        safe_template_count = _guard_nuclei_operation(
+            "scope_safe_template_staging",
+            lambda: _prepare_scope_safe_templates(
+                template_root, safe_template_dir, owned_oast=bool(interactsh), asset=page_asset
+            ),
         )
-        ready_marker.write_text(template_digest_value, encoding="utf-8")
+        _guard_nuclei_operation(
+            "template_ready_marker_write",
+            lambda: ready_marker.write_text(template_digest_value, encoding="utf-8"),
+        )
     else:
         safe_template_count = sum(
             1 for item in safe_template_dir.rglob("*")
@@ -836,7 +897,11 @@ def run_nuclei_batch(
                         "inventory_digest": digest, "cycle_complete": False,
                         "coverage_complete": False, "template_update": update}
     validation_digest = hashlib.sha256("|".join(staged_material).encode()).hexdigest()
-    if not _validate_scope_safe_templates(binary, safe_template_dir, validation_digest, home):
+    if not _guard_nuclei_operation(
+        "template_validation", lambda: _validate_scope_safe_templates(
+            binary, safe_template_dir, validation_digest, home
+        )
+    ):
         return {"status": "NUCLEI_TEMPLATE_VALIDATION_FAILED", "results": [],
                 "checks_run": 0, "candidate_endpoints": total,
                 "processed_endpoints": 0, "next_offset": offset,
@@ -881,9 +946,12 @@ def run_nuclei_batch(
                 "coverage_complete": False, "scan_terminated": True,
                 "template_update": update}
     try:
-        process = subprocess.Popen(
-            command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-            env={**os.environ, "HOME": home},
+        process = _guard_nuclei_operation(
+            "nuclei_process_launch",
+            lambda: subprocess.Popen(
+                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                env={**os.environ, "HOME": home},
+            ),
         )
         deadline = time.monotonic() + process_timeout
         timed_out = False
