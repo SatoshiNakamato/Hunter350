@@ -467,7 +467,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 redirector_guard = candidate_guard
                 break
 
-        def authorization_check():
+        def authorization_check(fetcher_guard=fetcher_guard, redirector_guard=redirector_guard):
             return fetcher_guard() and (
                 redirector_guard() if redirector_guard is not None else True
             )
