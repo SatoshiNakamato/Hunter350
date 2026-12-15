@@ -107,11 +107,11 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         self.endpoint = "https://app.example/api/register"
 
     def _call(self, **overrides):
-        args = dict(program_handle="sample-program", account_label="A",
-                    endpoint=self.endpoint, policy_status="AUTOMATION_ALLOWED",
-                    signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
-                    multiple_accounts_allowed=True, consent=True,
-                    scope_check=lambda url: url == self.endpoint)
+        args = {"program_handle": "sample-program", "account_label": "A",
+                "endpoint": self.endpoint, "policy_status": "AUTOMATION_ALLOWED",
+                "signup_permission": "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                "multiple_accounts_allowed": True, "consent": True,
+                "scope_check": lambda url: url == self.endpoint}
         args.update(overrides)
         return self.adapter.provision(**args)
 
