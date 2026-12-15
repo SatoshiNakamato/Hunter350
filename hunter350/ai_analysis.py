@@ -199,7 +199,16 @@ def _call_gemini(prompt: str, key: str, model: str) -> str:
     req = Request(url, data=json.dumps(payload).encode(), headers={"Content-Type": "application/json", "x-goog-api-key": key}, method="POST")
     with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=60) as response:
         raw = response.read(1_000_000).decode()
-    return json.loads(raw)["candidates"][0]["content"]["parts"][0]["text"]
+    envelope = json.loads(raw)
+    candidates = envelope.get("candidates") if isinstance(envelope, dict) else None
+    candidate = candidates[0] if isinstance(candidates, list) and candidates else None
+    content = candidate.get("content") if isinstance(candidate, dict) else None
+    parts = content.get("parts") if isinstance(content, dict) else None
+    part = parts[0] if isinstance(parts, list) and parts else None
+    text = part.get("text") if isinstance(part, dict) else None
+    if not isinstance(text, str) or not text.strip():
+        raise ValueError("Gemini returned no text content.")
+    return text
 
 
 def _call_groq(prompt: str, key: str, model: str) -> str:
@@ -218,7 +227,14 @@ def _call_groq(prompt: str, key: str, model: str) -> str:
                   method="POST")
     with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=60) as response:
         raw = response.read(1_000_000).decode()
-    return json.loads(raw)["choices"][0]["message"]["content"]
+    envelope = json.loads(raw)
+    choices = envelope.get("choices") if isinstance(envelope, dict) else None
+    choice = choices[0] if isinstance(choices, list) and choices else None
+    message = choice.get("message") if isinstance(choice, dict) else None
+    content = message.get("content") if isinstance(message, dict) else None
+    if not isinstance(content, str) or not content.strip():
+        raise ValueError("Groq returned no text content.")
+    return content
 
 
 def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
