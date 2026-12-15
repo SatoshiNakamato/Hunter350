@@ -85,6 +85,8 @@ class NucleiRunnerTests(unittest.TestCase):
         ))
         expected = hashlib.sha256(material.encode("utf-8")).hexdigest()
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.nuclei_runner._safe_targets",
                    return_value=(self.targets, [self.asset])):
             self.assertTrue(_scope_snapshot_matches(self.program, self.targets, expected))
