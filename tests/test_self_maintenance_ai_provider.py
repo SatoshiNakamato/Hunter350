@@ -62,9 +62,9 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
              patch("hunter350.ai_analysis._provider_available", return_value=True), \
              patch("hunter350.ai_analysis._call_provider_with_retry",
                    side_effect=AttributeError("missing response field " + secret)), \
-             patch("hunter350.ai_analysis._record_provider_failure"):
-            with self.assertRaises(maintenance.MaintenanceError) as caught:
-                maintenance._ask_configured_ai("repository context")
+             patch("hunter350.ai_analysis._record_provider_failure"), \
+             self.assertRaises(maintenance.MaintenanceError) as caught:
+            maintenance._ask_configured_ai("repository context")
         self.assertIn("AttributeError", str(caught.exception))
         self.assertIn("missing response field", str(caught.exception))
         self.assertNotIn(secret, str(caught.exception))
