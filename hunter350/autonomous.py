@@ -1115,7 +1115,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"fixture_requests={approved_fixture_validation.get('fixture_requests', 0)}; "
             f"evidence_captured={approved_fixture_validation.get('proven_count', 0)}; "
             f"authorization_reasons={approved_fixture_validation.get('authorization_reason_counts', {}) or 'none'}; "
-            f"result_statuses={fixture_status_counts or 'none'}; 
+            f"result_statuses={fixture_status_counts or 'none'}; "
             f"blocked_reasons={approved_fixture_validation.get('reason_counts', {}) or 'none'}."
         , flush=True)
         adaptive_evidence_results = list(adaptive_validation.get("results", []))
