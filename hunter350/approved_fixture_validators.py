@@ -154,7 +154,7 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
             continue
         try:
             subject = scope_target_url(asset)
-        except Exception:
+        except Exception:  # noqa: BLE001 - malformed scope assets are skipped fail-closed
             continue
         if not url_is_in_scope(subject, asset):
             continue
