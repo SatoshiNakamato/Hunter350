@@ -1126,6 +1126,41 @@ http:
 
 
 
+    def test_nuclei_readiness_marker_is_outside_template_input_directory(self):
+        def fake_popen(command, **kwargs):
+            Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+            return type("Process", (), {
+                "returncode": 0,
+                "communicate": lambda self, timeout=None: ("", ""),
+            })()
+
+        with tempfile.TemporaryDirectory() as template_directory, tempfile.TemporaryDirectory() as home:
+            self._write_safe_template(template_directory)
+            env = {
+                "HOME": home,
+                "HUNTER350_NUCLEI_STATE_DIR": str(Path(home) / "state"),
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }
+            supplied = {"status": "READY", "digest": "test-template-digest",
+                        "template_update": {"status": "CURRENT"}}
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                 patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=True), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
+                result = run_nuclei_batch(self.program, self.targets, max_targets=1,
+                                          template_fingerprint=supplied)
+            command = runner.call_args.args[0]
+            template_input = Path(command[command.index("-templates") + 1])
+            self.assertTrue((template_input.parent / "scope-safe-templates.ready").is_file())
+            self.assertFalse((template_input / ".hunter350-ready").exists())
+            self.assertEqual(list(template_input.glob("*.yaml"))[0].name, "safe.yaml")
+        self.assertEqual(result["status"], "COMPLETED")
+
 if __name__ == "__main__":
     unittest.main()
 
