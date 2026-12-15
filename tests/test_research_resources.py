@@ -1,16 +1,15 @@
 import unittest
 from urllib.parse import urlsplit
 
-from hunter350.scope import ScopedAsset
 from hunter350.research_resources import (
     load_payload_catalog,
     load_safe_live_payloads,
-    safe_payload_marker,
     load_wordlists,
+    safe_payload_marker,
     wordlist_candidate_page,
     wordlist_candidate_urls,
 )
-from hunter350.scope import scope_asset_from_api
+from hunter350.scope import ScopedAsset, scope_asset_from_api
 
 
 class ResearchResourceTests(unittest.TestCase):
@@ -117,6 +116,24 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertTrue(all(row["catalog_origin"] in {"builtin", "custom"} for row in catalog["entries"]))
 
 
+
+    def test_custom_payload_catalog_can_be_reloaded_from_persistent_volume_path(self):
+        import json
+        import tempfile
+        from pathlib import Path
+
+        from hunter350 import research_resources
+        with tempfile.TemporaryDirectory() as directory:
+            custom = Path(directory) / "custom_payloads.json"
+            custom.write_text(json.dumps({"schema_version": 1, "entries": [
+                {"id": "volume-custom", "class": "server_side_template_injection",
+                 "type": "inert_expression", "marker": "{{8*8}}", "status": "signal_only"}
+            ]}), encoding="utf-8")
+            catalog = research_resources.load_payload_catalog(custom_path=str(custom))
+            self.assertIn("volume-custom", {row["id"] for row in catalog["entries"]})
+            safe = research_resources.load_safe_live_payloads(custom_path=str(custom))
+            self.assertIn("volume-custom", {row["id"] for row in safe})
+
     def test_live_payload_selection_uses_only_reviewed_inert_markers(self):
         rows = load_safe_live_payloads()
         ids = {row["id"] for row in rows}
@@ -132,6 +149,7 @@ class ResearchResourceTests(unittest.TestCase):
         import tempfile
         from pathlib import Path
         from unittest.mock import patch
+
         from hunter350 import research_resources
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)

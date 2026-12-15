@@ -1,18 +1,29 @@
 # Hunter-350
 
-Hunter350 autonomously discovers public HackerOne bounty programs, processes them sequentially, reads current policy and structured scope, performs continuous, resumable reconnaissance, runs supported automatic validation adapters, and emails only evidence-backed PoCs for manual review.
+Hunter350 autonomously discovers public HackerOne bounty programs, processes them through persistent fair scheduling, reads current policy and structured scope, performs continuous, resumable reconnaissance and iterative vulnerability validation, and emails evidence-backed PoCs for manual review.
 
 It never submits reports to HackerOne.
+
+## Research philosophy
+
+> **Stop finding bugs. Start finishing them.**  
+> **Severity isn't found. It's built.**
+
+A lead is the beginning of an investigation, not its conclusion. Hunter350 preserves promising leads, revisits them across research cycles, correlates related observations, studies public write-ups and proof-of-concept methodology, and keeps testing hypotheses until the impact is demonstrated or the lead is disproved. A first-pass signal must not be discarded merely because it does not yet establish severity.
+
+The objective is complete, reproducible, evidence-backed impact: establish the affected boundary, preconditions, attacker capability, realistic consequence, and each link in a proposed chain. Record what was actually demonstrated separately from inferred impact. Never fabricate impact, cross an asset's current authorization boundary, expose unrelated users' data, or cause destructive service impact to make a report sound more severe.
+
+Research remains continuous rather than one-pass. Leads retain provenance, confidence, next investigative questions, and revisit state so later discoveries, new public techniques, and researcher-added payload markers can advance earlier work. Custom payload entries are an extension point; each entry must be reviewed and validated for the intended class before a live adapter can use it.
 
 ## Background worker
 
 The Northflank background worker runs continuously:
 - Starts a hunt immediately.
-- Processes up to five due programs per cycle (configurable up to ten) using persistent fair scheduling: never-attempted programs first, then the oldest attempted programs. Policy skips count as attempts, so they cannot pin the queue.
+- Processes all currently due, policy-eligible programs each cycle using persistent fair scheduling: never-attempted programs first, then the oldest attempted programs. Policy skips count as attempts, so they cannot pin the queue.
 - Skips programs whose policy does not authorize automation and advances to the next.
 - Uses persistent state at /data/research.json when the /data volume is mounted.
 - Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
-- Repeats immediately after each completed cycle with a one-second cooperative yield (configurable from 1 second to 24 hours). The yield prevents a hot loop when a cycle returns quickly; it is not a per-target wait or a permanent research cap. Target request pacing is controlled separately by program policy.
+- Repeats immediately after each completed cycle with a fixed one-second cooperative yield. The yield prevents a hot loop when a cycle returns quickly; it is not a per-target wait or a permanent research cap. Target request pacing is controlled separately by program policy.
 
 Eligible programs remain in the fair rotating queue. A clean result is research history only; it never delays another pass. Scope pagination resumes across all eligible concrete in-scope assets, and unresolved leads remain available for further correlation and chain research. Wildcard entries are expanded from paginated passive Certificate Transparency issuances. Each discovered hostname is checked against the exact wildcard scope reference before it is stored or contacted. Issuance cursors and verified host inventories persist across worker runs. When the CT index returns an empty page, the worker records that the index is caught up and polls again after the provider Retry-After interval. This index covers public, unexpired certificate issuances only: hostnames without such certificates may be absent, so wildcard scope is never reported as exhaustively covered. Discovery errors and pagination gaps remain visible; no names are guessed and no out-of-scope host is contacted.
 
@@ -56,12 +67,12 @@ These pillars make the system autonomous within program authorization and techni
 ## Safety and evidence
 
 - Explicit automated-testing permission at program level is mandatory for active validation.
-- Current structured scope, submission eligibility and asset-specific restrictions are rechecked. Bounty eligibility is reward metadata only and is never a research gate.
+- The global automation approval flag, current program policy, structured scope, submission eligibility and asset-specific restrictions are rechecked at five-second intervals during active work; failed refreshes stop target activity. Bounty eligibility is reward metadata only and is never a research gate.
 - Scanner-rate limits authorize reconnaissance only, not active validation.
 - AI recommendations are hypotheses, never proof or authorization.
-- Every worker HTTPS request to targets, fixtures, callbacks, and configured registration/API endpoints is DNS-pinned to a globally routable address; mixed/private DNS answers and environment proxies are blocked. TLS verification still uses the original hostname.
+- Every native HTTP(S) request and HTTPX/TLSX CLI probe is pinned to a globally routable DNS answer; Chromium uses pinned host-resolver rules for browser sessions. Mixed/private DNS answers are rejected. Katana is configured to exclude private-IP destinations and disable redirects. Target-tool subprocesses do not inherit environment proxy settings. TLS SNI and certificate verification retain the original hostname.
 - URL-scoped path checks reject literal and encoded traversal before any request.
-- No brute force, destructive requests, real-user data access, private-network/metadata probing, persistence, or exfiltration.
+- No brute force, destructive requests, real-user data access, metadata probing, persistence, or exfiltration. A literal private IP is reachable only when the exact URL asset is explicitly in structured scope, one target at a time; loopback, link-local, reserved, and unlisted private destinations remain blocked.
 - Only reproducible findings with class-specific proof and demonstrated impact can be emailed.
 - Email is pinned to Ineed2pnaga@gmail.com. Nothing is submitted to HackerOne.
 
@@ -81,7 +92,7 @@ Optional:
 - All currently due, policy-eligible programs are processed each worker cycle; there is no program-count batch ceiling. Per-program asset, endpoint, browser, Nuclei and chain cursors resume unfinished pages.
 - Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling.
 - Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
-- HUNTER350_WORKER_INTERVAL_SECONDS (fixed one-second cooperative yield between completed cycles; not a target-request delay)
+- Worker scheduler yield is fixed at one second; HUNTER350_WORKER_INTERVAL_SECONDS is not read by the current worker.
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 10; persistent cursor continues through all eligible pages)
 - HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_MAX_FOLLOWUP_CHECKS, HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE, HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE and related throughput variables (positive integer page sizes; no fixed total-coverage ceiling)

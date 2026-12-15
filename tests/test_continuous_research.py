@@ -4,15 +4,16 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hunter350.research_memory import ResearchMemory
 from hunter350.research_intelligence import _class_ucb_score, prioritize_tasks
+from hunter350.research_memory import ResearchMemory
 
 
 class ContinuousResearchTests(unittest.TestCase):
     def test_throughput_settings_without_explicit_ceiling_accept_large_pages(self):
         import os
-        from hunter350.autonomous import _positive_int
         from unittest.mock import patch
+
+        from hunter350.autonomous import _positive_int
         with patch.dict(os.environ, {"HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE": "2500"}):
             self.assertEqual(_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 100, 1), 2500)
         with patch.dict(os.environ, {"HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE": "750"}):
@@ -21,6 +22,7 @@ class ContinuousResearchTests(unittest.TestCase):
     def test_active_request_delay_uses_program_rate_policy_without_hidden_one_rps_cap(self):
         import os
         from unittest.mock import patch
+
         from hunter350.autonomous import _program_request_delay
         with patch.dict(os.environ, {
             "HUNTER350_NUCLEI_RATE_LIMIT": "10",
@@ -39,8 +41,9 @@ class ContinuousResearchTests(unittest.TestCase):
 
     def test_program_discovery_cache_avoids_one_second_hackerone_polling_and_expires(self):
         import os
-        import hunter350.autonomous as autonomous
         from unittest.mock import patch
+
+        from hunter350 import autonomous
         autonomous._PROGRAM_DISCOVERY_CACHE = None
         autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
         try:
@@ -63,8 +66,9 @@ class ContinuousResearchTests(unittest.TestCase):
 
     def test_program_discovery_cache_never_uses_stale_policy_after_refresh_failure(self):
         import os
-        import hunter350.autonomous as autonomous
         from unittest.mock import patch
+
+        from hunter350 import autonomous
         autonomous._PROGRAM_DISCOVERY_CACHE = None
         autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
         try:
@@ -242,6 +246,7 @@ class ContinuousResearchTests(unittest.TestCase):
     def test_engine_pages_every_eligible_target_without_starvation(self):
         from types import SimpleNamespace
         from unittest.mock import patch
+
         from hunter350 import engine
 
         assets = [
@@ -648,6 +653,62 @@ class ContinuousResearchTests(unittest.TestCase):
         self.assertEqual([row["handle"] for row in eligible], ["allowed", "scanner-only"])
         self.assertEqual(blocked["POLICY_PERMISSION_UNCLEAR"], 1)
         self.assertEqual(blocked["AUTOMATION_PROHIBITED"], 1)
+
+    def test_policy_queue_and_execution_gate_share_one_policy_interpreter(self):
+        from hunter350.autonomous import (
+            _policy_eligible_programs,
+            _program_policy_status,
+        )
+        programs = [
+            {"handle": "allowed", "research_eligible": True,
+             "policy": "Automated security testing is permitted within scope."},
+            {"handle": "unclear", "research_eligible": True, "policy": "Be respectful."},
+            {"handle": "missing", "research_eligible": True, "policy": ""},
+        ]
+        eligible, blocked = _policy_eligible_programs(programs)
+        self.assertEqual([row["handle"] for row in eligible], ["allowed"])
+        self.assertEqual(_program_policy_status(eligible[0]), "AUTOMATION_ALLOWED")
+        self.assertEqual(blocked["POLICY_PERMISSION_UNCLEAR"], 1)
+        self.assertEqual(blocked["POLICY_MISSING"], 1)
+        for row in eligible:
+            self.assertIn(_program_policy_status(row), {
+                "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
+            })
+
+    def test_queue_selection_processes_all_due_eligible_programs_without_legacy_cap(self):
+        from hunter350.autonomous import _policy_eligible_programs, _select_due_programs
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            programs = [
+                {"handle": f"allowed-{index}", "research_eligible": True,
+                 "policy": "Automated security testing is permitted within scope."}
+                for index in range(12)
+            ]
+            programs.extend([
+                {"handle": f"unclear-{index}", "research_eligible": True, "policy": "Be respectful."}
+                for index in range(3)
+            ])
+            eligible, blocked = _policy_eligible_programs(programs)
+            selected, due, rate_limited = _select_due_programs(memory, eligible)
+            self.assertEqual(len(due), 12)
+            self.assertEqual(len(selected), 12)
+            self.assertEqual(rate_limited, [])
+            self.assertEqual(sum(blocked.values()), 3)
+            self.assertTrue(all(row["handle"].startswith("allowed-") for row in selected))
+
+    def test_incomplete_scope_page_is_resumed_before_other_due_programs(self):
+        from hunter350.autonomous import _select_due_programs
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            programs = [
+                {"handle": "first", "policy": "Automated security testing is permitted."},
+                {"handle": "second", "policy": "Automated security testing is permitted."},
+                {"handle": "third", "policy": "Automated security testing is permitted."},
+            ]
+            memory.set_scope_cursor("first", "scope-digest", 20, 100, cycle_complete=False)
+            selected, due, _ = _select_due_programs(memory, programs)
+            self.assertEqual(len(due), 3)
+            self.assertEqual([row["handle"] for row in selected], ["first"])
 
     def test_policy_skip_is_a_terminal_checkpoint_and_never_scans(self):
         from hunter350.autonomous import _research_program

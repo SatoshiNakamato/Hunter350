@@ -1,11 +1,37 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
-from dataclasses import dataclass
+
 import re
+from dataclasses import dataclass
 from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
+
 
 class ScopeError(ValueError):
     pass
+
+
+def safe_scope_identifier(value: object, limit: int = 200) -> str:
+    """Return a display-safe scope identifier without credentials or URL secrets."""
+    raw = str(value or "").strip()
+    if not raw:
+        return "unknown"
+    try:
+        parsed = urlsplit(raw)
+        if parsed.scheme.lower() in {"http", "https"} and parsed.hostname:
+            host = parsed.hostname.lower().rstrip(".")
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            netloc = host + (f":{port}" if port is not None else "")
+            return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", "", ""))[:limit]
+    except (TypeError, ValueError):
+        pass
+    # Also sanitize malformed or scheme-less identifiers. Never expose query
+    # strings or fragments in diagnostics, emails, or persisted coverage data.
+    return raw.split("?", 1)[0].split("#", 1)[0][:limit] or "unknown"
 
 @dataclass(frozen=True)
 class ScopedAsset:
@@ -97,7 +123,7 @@ def _safe_scope_path(path: str) -> str | None:
         if next_value == decoded:
             break
         decoded = next_value
-    if ("\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.I)
+    if ("\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.IGNORECASE)
             or any(part in {".", ".."} for part in decoded.split("/"))):
         return None
     if any(ord(char) < 32 or ord(char) == 127 for char in decoded):

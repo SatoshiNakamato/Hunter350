@@ -6,20 +6,21 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-import signal
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
+import tempfile
 import time
 from pathlib import Path
-
-import yaml
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .policy import automation_policy_status, asset_automation_policy_status
+import yaml
+
 from .hackerone import fetch_structured_scopes
+from .policy import asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
@@ -46,7 +47,7 @@ def _current_assets(program: dict) -> list:
             continue
         if asset_automation_policy_status(
             asset.instruction, str(program.get("policy") or "")
-        ) != "AUTOMATION_ALLOWED":
+        ) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
             continue
         assets.append(asset)
     return assets
@@ -130,6 +131,9 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         ), None)
         if not asset:
             continue
+        # Permit a literal private address only when the exact URL itself is
+        # an eligible structured-scope asset. Never resolve arbitrary hostnames
+        # into private space, and exclude loopback/link-local/reserved ranges.
         if host_ip is not None and not host_ip.is_global:
             if (asset.asset_type != "URL" or not host_ip.is_private
                     or host_ip.is_loopback or host_ip.is_link_local
@@ -145,8 +149,8 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
     return safe, assets
 
 
-
 def _is_explicit_private_ip_target(row: dict) -> bool:
+    """True only for a literal private IP carried by an exact URL scope record."""
     try:
         address = ipaddress.ip_address(urlsplit(str(row.get("url") or "")).hostname or "")
     except ValueError:
@@ -162,7 +166,7 @@ def _is_target_bound_host(value: object) -> bool:
     return bool(re.fullmatch(
         r"\{\{(?:Hostname|Host|BaseURL|RootURL)\}\}"
         r"(?::(?:[0-9]{1,5}|\{\{Port\}\}))?",
-        text, re.I,
+        text, re.IGNORECASE,
     ))
 
 
@@ -192,7 +196,7 @@ def _path_stays_within_url_scope(value: str, asset) -> bool:
         return url_is_in_scope(candidate, asset)
     scheme_host = re.match(
         r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(.*)$",
-        text, re.I,
+        text, re.IGNORECASE,
     )
     if scheme_host:
         suffix = scheme_host.group(1) or "/"
@@ -229,14 +233,14 @@ def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None)
                 text,
             )
         )
-    if re.match(r"^\{\{(?:BaseURL|RootURL)\}\}(?:[/;?#]|$)", text, re.I):
+    if re.match(r"^\{\{(?:BaseURL|RootURL)\}\}(?:[/;?#]|$)", text, re.IGNORECASE):
         return _path_stays_within_url_scope(text, asset)
     if re.match(
         r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(?:/|$)",
-        text, re.I,
+        text, re.IGNORECASE,
     ):
         return _path_stays_within_url_scope(text, asset)
-    if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.I):
+    if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.IGNORECASE):
         return owned_oast
     return _path_stays_within_url_scope(text, asset) and not text.startswith("\\\\")
 
@@ -393,7 +397,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             method = str(request.get("method") or "GET").strip().upper()
             if method in blocked_methods or method not in allowed_methods:
                 return False
-            if any(key in request for key in {"flow", "unsafe", "pipeline"}):
+            if any(key in request for key in ("flow", "unsafe", "pipeline")):
                 return False
             if request.get("redirects") is True:
                 return False
@@ -440,7 +444,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     lines = raw.splitlines()
                     request_lines = []
                     for line in lines:
-                        match = re.match(r"^\s*([A-Z]+)\s+(\S+)\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)
+                        match = re.match(r"^\s*([A-Z]+)\s+(\S+)\s+HTTP/\d(?:\.\d)?\s*$", line, re.IGNORECASE)
                         if match:
                             request_lines.append(match)
                         host = re.match(r"(?i)^\s*(?:Host|:authority)\s*:\s*(.*?)\s*$", line)
@@ -449,7 +453,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     if len(request_lines) != 1:
                         return False
                     first_request = next((index for index, line in enumerate(lines)
-                                          if re.match(r"^\s*[A-Z]+\s+\S+\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)), -1)
+                                          if re.match(r"^\s*[A-Z]+\s+\S+\s+HTTP/\d(?:\.\d)?\s*$", line, re.IGNORECASE)), -1)
                     if first_request < 0:
                         return False
                     blank = next((index for index in range(first_request + 1, len(lines))
@@ -466,7 +470,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 return False
             if not owned_oast:
                 request_text = json.dumps(request, sort_keys=True, default=str)
-                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.I):
+                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.IGNORECASE):
                     return False
     return True
 
@@ -568,6 +572,36 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
     return max(1, int(configured_rate)), "1s"
 
 
+def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
+    """Fail closed when global approval, current policy or scope changes."""
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return False
+    try:
+        from .hackerone import fetch_program_details
+        handle = str(program.get("handle") or "").strip()
+        fresh_program = fetch_program_details(handle)
+        if (fresh_program.get("handle") != handle
+                or fresh_program.get("research_eligible") is not True
+                or automation_policy_status(str(fresh_program.get("policy") or ""))
+                   not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
+            return False
+        fresh_rows, fresh_assets = _safe_targets(fresh_program, page)
+        material = "\n".join(sorted(
+            "|".join((str(asset.scope_reference), str(asset.asset_type),
+                      str(asset.identifier), str(asset.instruction),
+                      str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
+            for asset in fresh_assets
+        ))
+        digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
+        return (
+            digest == expected_digest
+            and {(row["url"], row["scope_reference"]) for row in fresh_rows}
+                == {(row["url"], row["scope_reference"]) for row in page}
+        )
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        return False
+
+
 def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_digest: str, home: str) -> bool:
     """Validate every staged template once per exact template/OAST inventory."""
     marker_root = Path(home) / ".hunter350" / "nuclei-template-validation"
@@ -578,7 +612,7 @@ def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_d
     try:
         result = subprocess.run(
             [binary, "-validate", "-t", str(template_dir), "-include-templates", str(template_dir), "-silent"],
-            capture_output=True, text=True, timeout=300,
+            capture_output=True, text=True, timeout=300, check=False,
             env={**os.environ, "HOME": home},
         )
     except (OSError, subprocess.TimeoutExpired):
@@ -661,8 +695,12 @@ def run_nuclei_batch(
     cursor_digest: str = "", max_targets: int = 25,
 ) -> dict:
     """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "results": [],
+                "checks_run": 0, "candidate_endpoints": 0, "processed_endpoints": 0,
+                "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
     if (program.get("research_eligible") is not True
-            or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"):
+            or automation_policy_status(str(program.get("policy") or "")) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
         return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
@@ -688,12 +726,6 @@ def run_nuclei_batch(
     page_scope_ref = page[0]["scope_reference"]
     page = [row for row in page if row["scope_reference"] == page_scope_ref]
     page_size = len(page)
-    page_asset = next((item for item in assets if item.scope_reference == page_scope_ref), None)
-    if page_asset is None:
-        return {"status": "SCOPE_ASSET_MISSING", "results": [], "checks_run": 0,
-                "candidate_endpoints": total, "processed_endpoints": 0,
-                "next_offset": offset, "inventory_digest": digest,
-                "cycle_complete": False, "coverage_complete": False}
     private_index = next((
         index for index, row in enumerate(page)
         if _is_explicit_private_ip_target(row)
@@ -707,6 +739,12 @@ def run_nuclei_batch(
         else:
             page = page[:private_index]
             page_size = len(page)
+    page_asset = next((item for item in assets if item.scope_reference == page_scope_ref), None)
+    if page_asset is None:
+        return {"status": "SCOPE_ASSET_MISSING", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": False, "coverage_complete": False}
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
@@ -759,7 +797,9 @@ def run_nuclei_batch(
     state_root.mkdir(parents=True, exist_ok=True)
     target_file = state_root / "targets.txt"
     output_file = state_root / "matches.jsonl"
-    raw_output_file = Path("/tmp") / f"hunter350-nuclei-{state_key}.raw.jsonl"
+    raw_fd, raw_output_name = tempfile.mkstemp(prefix="hunter350-nuclei-", suffix=".raw.jsonl")
+    os.close(raw_fd)
+    raw_output_file = Path(raw_output_name)
     resume_file = state_root / "resume.cfg"
     safe_template_dir = state_root / "scope-safe-templates"
     target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
@@ -814,7 +854,8 @@ def run_nuclei_batch(
         "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
         "-retries", str(retries), "-timeout", str(timeout),
         "-disable-redirects",
-        "-include-tags", "fuzz,local,txt-service,intrusive" + (",oast" if interactsh else ""),
+        # All staged templates already passed scope/method/payload preflight; do not
+        # narrow coverage to a small tag allowlist (for example, safe XSS/exposure checks).
         "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
         "-dast",
         "-jsonl", "-omit-raw", "-omit-template", "-silent",
@@ -828,21 +869,53 @@ def run_nuclei_batch(
             command.extend(["-interactsh-token", interactsh_token])
     else:
         command.append("-no-interactsh")
+    # Template refresh, staging and local validation can take time. Re-fetch
+    # the live program and exact scope immediately before starting any target
+    # traffic; the earlier snapshot is not sufficient after those operations.
+    if not _scope_snapshot_matches(program, page, scope_digest):
+        shutil.rmtree(state_root, ignore_errors=True)
+        return {"status": "NUCLEI_SCOPE_CHANGED_BEFORE_LAUNCH", "results": [],
+                "checks_run": 0, "candidate_endpoints": total,
+                "processed_endpoints": 0, "next_offset": offset,
+                "inventory_digest": digest, "cycle_complete": False,
+                "coverage_complete": False, "scan_terminated": True,
+                "template_update": update}
     try:
         process = subprocess.Popen(
             command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
             env={**os.environ, "HOME": home},
         )
-        try:
-            stdout, stderr = process.communicate(timeout=process_timeout)
-        except subprocess.TimeoutExpired:
+        deadline = time.monotonic() + process_timeout
+        timed_out = False
+        scope_revoked = False
+        while True:
+            remaining = deadline - time.monotonic()
+            try:
+                _stdout, stderr = process.communicate(timeout=max(0.1, min(5.0, remaining)))
+                break
+            except subprocess.TimeoutExpired:
+                if not _scope_snapshot_matches(program, page, scope_digest):
+                    scope_revoked = True
+                    break
+                if remaining <= 0:
+                    timed_out = True
+                    break
+        if scope_revoked or timed_out:
             process.send_signal(signal.SIGINT)
             try:
-                stdout, stderr = process.communicate(timeout=30)
+                _stdout, stderr = process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 process.kill()
-                stdout, stderr = process.communicate()
+                _stdout, stderr = process.communicate()
             _append_sanitized_nuclei_output(raw_output_file, output_file)
+            if scope_revoked:
+                shutil.rmtree(state_root, ignore_errors=True)
+                return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "scan_terminated": True,
+                        "template_update": update}
             if resume_file.exists():
                 return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
                         "checks_run": 0, "candidate_endpoints": total,
@@ -883,25 +956,14 @@ def run_nuclei_batch(
                     "processed_endpoints": 0, "next_offset": offset,
                     "inventory_digest": digest, "cycle_complete": False,
                     "coverage_complete": False, "template_update": update}
-        fresh_rows, fresh_assets = _safe_targets(program, page)
-        fresh_scope_material = "\n".join(sorted(
-            "|".join((str(asset.scope_reference), str(asset.asset_type),
-                      str(asset.identifier), str(asset.instruction),
-                      str(asset.eligible_for_submission), str(asset.eligible_for_bounty)))
-            for asset in fresh_assets
-        ))
-        fresh_scope_digest = hashlib.sha256(fresh_scope_material.encode("utf-8")).hexdigest()
-        if (automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"
-                or fresh_scope_digest != scope_digest
-                or {(row["url"], row["scope_reference"]) for row in fresh_rows}
-                   != {(row["url"], row["scope_reference"]) for row in page}):
+        if not _scope_snapshot_matches(program, page, scope_digest):
             shutil.rmtree(state_root, ignore_errors=True)
             return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
                     "checks_run": 0, "candidate_endpoints": total,
                     "processed_endpoints": 0, "next_offset": offset,
                     "inventory_digest": digest, "cycle_complete": False,
                     "coverage_complete": False, "template_update": update}
-        assets = fresh_assets
+        assets = _current_assets(program)
         if output_file.exists():
             seen_matches = set()
             for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():

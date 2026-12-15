@@ -1,19 +1,22 @@
 """Hunter-350 autonomous bounty research and manual-only report delivery."""
 from __future__ import annotations
+
 import argparse
 import json
 import os
+
+from .ai_analysis import test_lebrel_connection
 from .alerts import send_detailed_report, send_test_email
-from .hackerone import discover_programs
-from .reporting import build_report
-from .engine import run_scan
 from .autonomous import run_autonomous_hunt
+from .engine import run_scan
 from .evidence_pipeline import process_evidence_package
+from .hackerone import discover_programs
 from .operations import send_run_failure
-from .worker import run_worker
+from .reporting import build_report
 from .runtime_health import main as run_healthcheck
 from .status_dashboard import print_status
-from .ai_analysis import test_lebrel_connection
+from .worker import run_worker
+
 
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
@@ -26,7 +29,8 @@ def run_discovery() -> int:
             bounty = f'{program["currency"]} {minimum:g}' if minimum is not None else "not disclosed"
             print(f'{index}. {program["name"]} (@{program["handle"]}) — minimum bounty: {bounty}')
         return 0
-    except Exception as exc:
+    # Discovery is an external boundary; fail closed without crashing the CLI.
+    except Exception as exc:  # noqa: BLE001
         print(f"Discovery blocked: {type(exc).__name__}: {exc}")
         return 1
 
@@ -64,7 +68,7 @@ def main() -> None:
         try:
             print(json.dumps(test_lebrel_connection(), indent=2))
         except Exception as exc:
-            raise SystemExit(f"Lebrel test failed: {type(exc).__name__}: {exc}")
+            raise SystemExit(f"Lebrel test failed: {type(exc).__name__}: {exc}") from exc
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
     elif args.worker:
@@ -79,12 +83,12 @@ def main() -> None:
         try:
             send_detailed_report(build_report(args.report))
         except Exception as exc:
-            raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
+            raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}") from exc
     elif args.scan:
         try:
             raise SystemExit(run_scan(max_assets=max(1, min(args.scan_assets, 20))))
         except Exception as exc:
-            raise SystemExit(f"Recon blocked: {type(exc).__name__}: {exc}")
+            raise SystemExit(f"Recon blocked: {type(exc).__name__}: {exc}") from exc
     else:
         raise SystemExit(run_discovery())
 

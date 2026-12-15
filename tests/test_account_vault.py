@@ -12,7 +12,9 @@ from cryptography.fernet import Fernet
 from hunter350 import account_access, autonomous_validation
 from hunter350.account_vault import AccountVault, AccountVaultError
 from hunter350.registration import (
-    RegistrationResult, provision_configured_program_accounts, _program_env_handle,
+    RegistrationResult,
+    _program_env_handle,
+    provision_configured_program_accounts,
 )
 
 SAMPLE_REG_PREFIX = _program_env_handle("sample-program")
@@ -155,6 +157,17 @@ class AccountVaultTests(unittest.TestCase):
 
 
 class AutomaticProvisioningTests(unittest.TestCase):
+    def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
+        self.program_patcher = patch("hunter350.hackerone.fetch_program_details", return_value={
+            "handle": "sample-program", "research_eligible": True,
+            "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed.",
+        })
+        self.program_patcher.start()
+        self.addCleanup(self.program_patcher.stop)
+
     def test_disabled_registration_does_not_fetch_scope_or_contact_target(self):
         with patch.dict(os.environ, {}, clear=False):
             os.environ.pop(f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED", None)

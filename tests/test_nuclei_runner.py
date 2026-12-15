@@ -3,11 +3,18 @@ import json
 import os
 import tempfile
 import unittest
+from datetime import UTC
 from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
-    _prepare_scope_safe_templates, _policy_rate_limit, _safe_targets, _template_is_scope_safe, _validate_scope_safe_templates, owned_interactsh_url, run_nuclei_batch,
+    _current_assets,
+    _policy_rate_limit,
+    _prepare_scope_safe_templates,
+    _safe_targets,
+    _template_is_scope_safe,
+    owned_interactsh_url,
+    run_nuclei_batch,
 )
 from hunter350.scope import ScopedAsset
 
@@ -33,6 +40,14 @@ class NucleiRunnerTests(unittest.TestCase):
             "url": "https://example.com/api/users",
             "scope_reference": "scope-a",
         }]
+        self._approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self._approval_patcher.start()
+        self.addCleanup(self._approval_patcher.stop)
+        self._fresh_program_patcher = patch(
+            "hunter350.hackerone.fetch_program_details", return_value=self.program
+        )
+        self._fresh_program_patcher.start()
+        self.addCleanup(self._fresh_program_patcher.stop)
 
     def _write_safe_template(self, directory, filename="safe.yaml", method="GET", tags="intrusive, xss"):
         Path(directory, filename).write_text("\n".join([
@@ -49,6 +64,15 @@ class NucleiRunnerTests(unittest.TestCase):
             "",
         ]), encoding="utf-8")
 
+    def test_global_approval_disabled_stops_before_scope_or_scanner_access(self):
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.nuclei_runner._safe_targets") as safe_targets, \
+             patch("hunter350.nuclei_runner.subprocess.Popen") as popen:
+            result = run_nuclei_batch(self.program, self.targets)
+        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        safe_targets.assert_not_called()
+        popen.assert_not_called()
+
     def test_out_of_scope_targets_are_dropped_before_scanner_launch(self):
         with patch("hunter350.nuclei_runner.automation_policy_status",
                    return_value="AUTOMATION_ALLOWED"), \
@@ -60,6 +84,29 @@ class NucleiRunnerTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "NO_ELIGIBLE_TARGETS")
         self.assertTrue(result["coverage_complete"])
+
+    def test_scanner_only_program_permission_keeps_scanner_assets_eligible(self):
+        with (
+            patch("hunter350.nuclei_runner.fetch_structured_scopes", return_value=[{"asset": "fixture"}]),
+            patch("hunter350.nuclei_runner.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.nuclei_runner.asset_automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+        ):
+            assets = _current_assets({**self.program, "policy": "automated scanning only"})
+        self.assertEqual(assets, [self.asset])
+
+    def test_scanner_only_policy_reaches_nuclei_preflight(self):
+        with (
+            patch("hunter350.nuclei_runner.automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.nuclei_runner._safe_targets",
+                  return_value=(self.targets, [self.asset])),
+            patch("hunter350.nuclei_runner.shutil.which", return_value=None),
+        ):
+            result = run_nuclei_batch(
+                {**self.program, "policy": "automated scanning only"}, self.targets,
+            )
+        self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
 
     def test_policy_rate_limit_honors_per_n_seconds_and_per_minute(self):
         from hunter350.nuclei_runner import _policy_rate_limit
@@ -470,46 +517,44 @@ http:
 """, encoding="utf-8")
             self.assertTrue(_template_is_scope_safe(path, owned_oast=False))
 
-    def test_private_ip_literal_is_only_accepted_when_explicitly_scoped_url_asset(self):
+    def test_private_ip_literal_is_allowed_only_when_exact_url_is_scoped(self):
         private_asset = ScopedAsset(
             identifier="http://10.20.30.40/",
-            asset_type="URL",
-            eligible_for_submission=True,
-            eligible_for_bounty=False,
-            instruction="",
-            max_severity="critical",
-            scope_reference="private-scope",
-            program_handle="sample-program",
+            asset_type="URL", eligible_for_submission=True,
+            eligible_for_bounty=False, instruction="", max_severity="critical",
+            scope_reference="private-scope", program_handle="sample-program",
         )
         with patch("hunter350.nuclei_runner._current_assets", return_value=[private_asset]):
             rows, _ = _safe_targets(self.program, [{
-                "url": "http://10.20.30.40/admin",
-                "scope_reference": "private-scope",
+                "url": "http://10.20.30.40/admin", "scope_reference": "private-scope",
             }])
-            outside, _ = _safe_targets(self.program, [{
-                "url": "http://10.20.30.41/admin",
-                "scope_reference": "private-scope",
-            }])
-        self.assertEqual(len(rows), 1)
-        self.assertEqual(outside, [])
+        self.assertEqual(rows, [{
+            "url": "http://10.20.30.40/admin", "scope_reference": "private-scope",
+        }])
 
-    def test_private_ip_page_does_not_enable_blanket_local_network_block(self):
+    def test_private_ip_is_scanned_alone_without_broadening_other_targets(self):
         private_asset = ScopedAsset(
             identifier="http://10.20.30.40/",
-            asset_type="URL",
-            eligible_for_submission=True,
-            eligible_for_bounty=False,
-            instruction="",
-            max_severity="critical",
-            scope_reference="private-scope",
-            program_handle="sample-program",
+            asset_type="URL", eligible_for_submission=True,
+            eligible_for_bounty=False, instruction="", max_severity="critical",
+            scope_reference="private-scope", program_handle="sample-program",
         )
+        assets = [private_asset, self.asset]
+        runs = []
+
         def fake_popen(command, **kwargs):
+            target_file = Path(command[command.index("-l") + 1])
+            run = {
+                "targets": target_file.read_text(encoding="utf-8").splitlines(),
+                "command": command,
+            }
+            runs.append(run)
             Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
             return type("Process", (), {
                 "returncode": 0,
                 "communicate": lambda self, timeout=None: ("", ""),
             })()
+
         with tempfile.TemporaryDirectory() as template_directory:
             self._write_safe_template(template_directory)
             env = {
@@ -518,21 +563,54 @@ http:
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
             }
-            with patch.dict(os.environ, env, clear=False), \
-                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
-                 patch("hunter350.nuclei_runner._current_assets", return_value=[private_asset]), \
-                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
-                 patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}), \
-                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
-                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
+            with (
+                patch.dict(os.environ, env, clear=False),
+                patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+                patch("hunter350.nuclei_runner._current_assets", return_value=assets),
+                patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"),
+                patch("hunter350.nuclei_runner._template_update", return_value={"status": "CURRENT"}),
+                patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True),
+                patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen),
+            ):
                 outcome = run_nuclei_batch(
                     self.program,
-                    [{"url": "http://10.20.30.40/admin", "scope_reference": "private-scope"}],
-                    max_targets=1,
+                    [
+                        {"url": "http://10.20.30.40/admin", "scope_reference": "private-scope"},
+                        {"url": "https://example.com/api/users", "scope_reference": "scope-a"},
+                    ],
+                    max_targets=2,
                 )
-                command = runner.call_args.args[0]
-        self.assertTrue(outcome["coverage_complete"])
-        self.assertNotIn("-restrict-local-network-access", command)
+                self.assertFalse(outcome["coverage_complete"])
+                self.assertEqual(outcome["next_offset"], 1)
+                next_outcome = run_nuclei_batch(
+                    self.program,
+                    [
+                        {"url": "http://10.20.30.40/admin", "scope_reference": "private-scope"},
+                        {"url": "https://example.com/api/users", "scope_reference": "scope-a"},
+                    ],
+                    start_offset=outcome["next_offset"],
+                    cursor_digest=outcome["inventory_digest"],
+                    max_targets=2,
+                )
+
+        self.assertNotIn("-restrict-local-network-access", runs[0]["command"])
+        self.assertEqual(runs[0]["targets"], ["http://10.20.30.40/admin"])
+        self.assertIn("-restrict-local-network-access", runs[1]["command"])
+        self.assertEqual(runs[1]["targets"], ["https://example.com/api/users"])
+        self.assertTrue(next_outcome["coverage_complete"])
+
+    def test_loopback_and_link_local_targets_remain_blocked(self):
+        for url in ("http://127.0.0.1/admin", "http://169.254.169.254/latest/meta-data"):
+            asset = ScopedAsset(
+                identifier=url, asset_type="URL", eligible_for_submission=True,
+                eligible_for_bounty=False, instruction="", max_severity="critical",
+                scope_reference="private-scope", program_handle="sample-program",
+            )
+            with patch("hunter350.nuclei_runner._current_assets", return_value=[asset]):
+                rows, _ = _safe_targets(self.program, [{
+                    "url": url, "scope_reference": "private-scope",
+                }])
+            self.assertEqual(rows, [])
 
     def test_malformed_yaml_template_is_rejected(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -693,9 +771,7 @@ http:
         self.assertIn("-restrict-local-network-access", command)
         self.assertIn("-resume", command)
         self.assertIn("-include-templates", command)
-        self.assertIn("-include-tags", command)
-        self.assertIn("fuzz,local,txt-service,intrusive,oast", command)
-        self.assertNotIn("unsafe", command[command.index("-include-tags") + 1])
+        self.assertNotIn("-include-tags", command)
         self.assertIn("-exclude-tags", command)
         self.assertIn("dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing", command)
         self.assertIn("-interactsh-server", command)
@@ -743,7 +819,8 @@ http:
                        return_value={"status": "CURRENT", "updated_at": 1}), \
                  patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen",
-                       side_effect=lambda command, **kwargs: Interrupted(command)):
+                       side_effect=lambda command, **kwargs: Interrupted(command)), \
+                 patch("hunter350.nuclei_runner.time.monotonic", side_effect=[0, 61]):
                 result = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
             self.assertEqual(result["status"], "NUCLEI_INTERRUPTED_RESUMABLE")
             self.assertTrue(result["resume_state_saved"])
@@ -751,7 +828,8 @@ http:
             self.assertFalse(result["coverage_complete"])
 
     def test_completed_nuclei_inventory_is_rescanned_after_refresh_interval(self):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
+
         from hunter350.autonomous import _run_resumable_nuclei
 
         class Memory:
@@ -768,12 +846,12 @@ http:
             "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
         }]}
         target_digest = __import__("hashlib").sha256(
-            "scope-a|https://example.com/api".encode()
+            b"scope-a|https://example.com/api"
         ).hexdigest()
         memory = Memory({
             "inventory_digest": "old-scan-digest", "next_offset": 0,
             "cycle_complete": True,
-            "updated_at": (datetime.now(timezone.utc) - timedelta(days=2)).isoformat(),
+            "updated_at": (datetime.now(UTC) - timedelta(days=2)).isoformat(),
         })
         completed = {
             "status": "COMPLETED", "results": [], "checks_run": 1,
@@ -793,7 +871,8 @@ http:
         self.assertTrue(memory.saved[1]["cycle_complete"])
 
     def test_unchanged_recent_nuclei_inventory_is_skipped_until_refresh_due(self):
-        from datetime import datetime, timezone
+        from datetime import datetime
+
         from hunter350.autonomous import _run_resumable_nuclei
 
         class Memory:
@@ -809,7 +888,7 @@ http:
             "surface_manifest": {"endpoints": [{"url": "https://example.com/api"}]},
         }]}
         target_digest = __import__("hashlib").sha256(
-            "scope-a|https://example.com/api".encode()
+            b"scope-a|https://example.com/api"
         ).hexdigest()
         template_digest = "template-v1"
         oast_digest = __import__("hashlib").sha256(b"|").hexdigest()
@@ -819,7 +898,7 @@ http:
         memory = Memory({
             "inventory_digest": scan_digest, "next_offset": 0,
             "cycle_complete": True,
-            "updated_at": datetime.now(timezone.utc).isoformat(),
+            "updated_at": datetime.now(UTC).isoformat(),
         })
         with patch("hunter350.autonomous.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": template_digest}), \
@@ -852,11 +931,60 @@ http:
             self.assertNotIn('"request"', persisted)
             self.assertFalse(raw.exists())
 
+    def test_scope_revocation_interrupts_a_running_nuclei_process(self):
+        import subprocess
+        calls = {"count": 0, "signals": 0}
+
+        def current_assets(_program):
+            calls["count"] += 1
+            return [self.asset] if calls["count"] <= 2 else []
+
+        class Interrupted:
+            returncode = -2
+            def __init__(self, command, **kwargs):
+                Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+                self.communications = 0
+            def communicate(self, timeout=None):
+                self.communications += 1
+                if self.communications == 1:
+                    raise subprocess.TimeoutExpired("nuclei", timeout)
+                return "", ""
+            def send_signal(self, _sig):
+                calls["signals"] += 1
+            def kill(self):
+                raise AssertionError("Nuclei should stop after SIGINT")
+
+        with tempfile.TemporaryDirectory() as template_directory, tempfile.TemporaryDirectory() as home:
+            self._write_safe_template(template_directory)
+            env = {
+                "HOME": home,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "60",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status",
+                       return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", side_effect=current_assets), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._template_update",
+                       return_value={"status": "CURRENT"}), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=Interrupted):
+                outcome = run_nuclei_batch(self.program, self.targets, max_targets=1)
+
+        self.assertEqual(outcome["status"], "NUCLEI_SCOPE_CHANGED_DURING_SCAN")
+        self.assertTrue(outcome["scan_terminated"])
+        self.assertEqual(calls["signals"], 1)
+        self.assertFalse(outcome["coverage_complete"])
+
     def test_scope_is_rechecked_after_scan_before_matches_are_retained(self):
         calls = {"count": 0}
         def current_assets(_program):
             calls["count"] += 1
-            return [self.asset] if calls["count"] == 1 else []
+            return [self.asset] if calls["count"] <= 2 else []
         def fake_popen(command, **kwargs):
             Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
             return type("Process", (), {

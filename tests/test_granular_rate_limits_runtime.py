@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hunter350.research_memory import ResearchMemory
 from hunter350.chain_executor import execute_chain_revalidation
+from hunter350.research_memory import ResearchMemory
 
 
 class GranularRateLimitTests(unittest.TestCase):
@@ -90,12 +90,14 @@ class GranularRateLimitTests(unittest.TestCase):
                 self.assertEqual(worker.run_worker(max_cycles=1, hunt_fn=lambda: 0), 0)
             self.assertTrue(heartbeat.exists())
 
-    def test_worker_scheduler_ignores_long_environment_override(self):
+    def test_worker_scheduler_uses_bounded_environment_interval(self):
         from hunter350.worker import _interval_seconds
         with patch.dict(os.environ, {"HUNTER350_WORKER_INTERVAL_SECONDS": "60"}):
-            self.assertEqual(_interval_seconds(), 1)
+            self.assertEqual(_interval_seconds(), 60)
         with patch.dict(os.environ, {"HUNTER350_WORKER_INTERVAL_SECONDS": "3600"}):
-            self.assertEqual(_interval_seconds(), 1)
+            self.assertEqual(_interval_seconds(), 300)
+        with patch.dict(os.environ, {"HUNTER350_WORKER_INTERVAL_SECONDS": "1"}):
+            self.assertEqual(_interval_seconds(), 30)
 
 
 if __name__ == "__main__":

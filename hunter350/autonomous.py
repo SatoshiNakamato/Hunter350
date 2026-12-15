@@ -1,35 +1,42 @@
 """Sequential, multi-program autonomous HackerOne research."""
 from __future__ import annotations
 
-import os
-import hashlib
-import re
 import copy
+import hashlib
+import os
+import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
-from .hackerone import discover_programs
-from .research_memory import ResearchMemory
-from .policy import automation_policy_status
-from .engine import scan_program
-from .ai_analysis import analyze_surface
-from .validation_engine import build_validation_queue
-from .chain_planner import build_chain_validation_queue
-from .autonomous_validation import run_autonomous_live_checks, run_autonomous_ssrf_chain_checks
-from .nuclei_runner import run_nuclei_batch, nuclei_template_fingerprint, nuclei_scope_fingerprint, owned_interactsh_url
-from .browser import run_browser_recon
-from .lead_research import followup_scan_result, lead_chain_tasks
-from .chain_executor import execute_chain_revalidation
-from .chain_edge_evidence import assess_chain_edges
-from .chain_fixture_adapter import run_approved_chain_edge_fixtures
-from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .adaptive_research import sanitize_validation_feedback, rotate_due_programs
-from .evidence_pipeline import process_live_evidence_results
-from .approved_fixture_validators import run_approved_fixture_validators
 from .account_access import account_request_summary
+from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
+from .ai_analysis import analyze_surface
 from .alerts import send_account_setup_request
-from .poc_intelligence import refresh_public_poc_intelligence, public_poc_patterns
-
+from .approved_fixture_validators import run_approved_fixture_validators
+from .autonomous_validation import (
+    run_autonomous_live_checks,
+    run_autonomous_ssrf_chain_checks,
+)
+from .browser import run_browser_recon
+from .chain_edge_evidence import assess_chain_edges
+from .chain_executor import execute_chain_revalidation
+from .chain_fixture_adapter import run_approved_chain_edge_fixtures
+from .chain_planner import build_chain_validation_queue
+from .engine import scan_program
+from .evidence_pipeline import process_live_evidence_results
+from .hackerone import discover_programs
+from .lead_research import followup_scan_result, lead_chain_tasks
+from .nuclei_runner import (
+    nuclei_scope_fingerprint,
+    nuclei_template_fingerprint,
+    owned_interactsh_url,
+    run_nuclei_batch,
+)
+from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
+from .policy import automation_policy_status
+from .research_intelligence import prioritize_tasks, summarize_evidence_states
+from .research_memory import ResearchMemory
+from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
@@ -47,7 +54,7 @@ def _discover_program_inventory() -> list[dict]:
     # A failed refresh raises and pauses target work rather than risking stale scope.
     programs = discover_programs(page_size=100)
     if not isinstance(programs, list):
-        raise RuntimeError("HackerOne program discovery returned an invalid inventory.")
+        raise TypeError("HackerOne program discovery returned an invalid inventory.")
     _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
     _PROGRAM_DISCOVERY_CACHE_AT = now
     return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
@@ -89,13 +96,50 @@ def _bounded_float(name: str, default: float, low: float, high: float) -> float:
     return max(low, min(value, high))
 
 
+def _knowledge_feedback(program: dict, inventory: dict) -> list[dict]:
+    """Retrieve only this program's prior test history, traps, and relevant scenario cards."""
+    from .research_knowledge import KnowledgeStore, KnowledgeStoreError
+    handle = str(program.get("handle") or "").strip()
+    if not handle or not isinstance(inventory, dict):
+        return []
+    store = KnowledgeStore()
+    # The worker seeds the store at startup. Avoid creating an empty DB in test
+    # runs or treating a missing knowledge volume as an empty research history.
+    if not store.path.exists():
+        return []
+    classes = []
+    for observation in inventory.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        manifest = observation.get("surface_manifest") or {}
+        for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict):
+                continue
+            hints = endpoint.get("class_hints", [])
+            if isinstance(hints, list):
+                classes.extend(str(item)[:100] for item in hints if item)
+    try:
+        return store.prompt_context(handle, classes)
+    except KnowledgeStoreError:
+        return []
+
+
+
+
 def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
                                 inventory: dict, *, phase: str = "ai_triage") -> dict:
     """Triage every discovered endpoint in resumable provider-sized pages."""
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, phase)
+    analysis_inventory = dict(inventory)
+    existing_feedback = analysis_inventory.get("validation_feedback", [])
+    if not isinstance(existing_feedback, list):
+        existing_feedback = []
+    analysis_inventory["validation_feedback"] = (
+        existing_feedback + _knowledge_feedback(program, inventory)
+    )[:60]
     outcome = analyze_surface(
-        inventory,
+        analysis_inventory,
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
@@ -258,8 +302,8 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     try:
         completed_at = datetime.fromisoformat(updated_at.replace("Z", "+00:00"))
         if completed_at.tzinfo is None:
-            completed_at = completed_at.replace(tzinfo=timezone.utc)
-        age_seconds = max(0.0, (datetime.now(timezone.utc) - completed_at).total_seconds())
+            completed_at = completed_at.replace(tzinfo=UTC)
+        age_seconds = max(0.0, (datetime.now(UTC) - completed_at).total_seconds())
     except (TypeError, ValueError):
         age_seconds = float("inf")
     try:
@@ -410,7 +454,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
     handle = str(selected.get("handle") or "")
-    status = automation_policy_status(str(selected.get("policy") or ""))
+    status = _program_policy_status(selected)
     if status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         memory.record_run("PROGRAM_SKIPPED_POLICY", {
             "discovered_programs": discovered_count, "sequence_number": sequence_number,
@@ -504,7 +548,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     memory, selected, scan_result,
                     max_pages=_positive_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                   "pages_rendered": 0, "endpoints_discovered": 0}
         if browser_result.get("rate_limited") is True:
@@ -595,7 +639,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 if not isinstance(endpoint, dict):
                     continue
                 key = (str(endpoint.get("url") or ""), scope_ref)
-                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints = {str(value).lower() for value in endpoint.get("class_hints", [])}
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
         # Ask for program-scoped credentials when authorization research needs them.
@@ -615,7 +659,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         f"{registration_result.get('status')}; created={registration_result.get('created', 0)}.",
                         flush=True,
                     )
-            except Exception as registration_exc:
+            except Exception as registration_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 registration_result = {"status": "PROVISIONING_ERROR", "error_type": type(registration_exc).__name__}
                 print(f"Target test-account provisioning @{handle} stopped safely: {type(registration_exc).__name__}.", flush=True)
             # Re-check the encrypted vault after provisioning; never infer readiness from an HTTP success alone.
@@ -628,7 +672,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 send_account_setup_request(account_request)
                 memory.record_account_setup_request(account_request)
                 print(f"Researcher test-account credentials requested for @{handle}; unauthenticated research continues.", flush=True)
-            except Exception as account_alert_exc:
+            except Exception as account_alert_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry next cycle.", flush=True)
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
@@ -658,7 +702,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory, selected, scan_result,
                 max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             nuclei_validation = {
                 "status": "NUCLEI_RUNTIME_ERROR", "error_type": type(exc).__name__,
                 "results": [], "checks_run": 0, "candidate_endpoints": 0,
@@ -782,7 +826,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 if not isinstance(endpoint, dict):
                     continue
                 key = (str(endpoint.get("url") or ""), scope_ref)
-                hints = set(str(value).lower() for value in endpoint.get("class_hints", []))
+                hints = {str(value).lower() for value in endpoint.get("class_hints", [])}
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
         initial_browser_evidence_count = len(browser_evidence_rows)
@@ -825,7 +869,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                          "observations": adaptive_browser_observations},
                         max_pages=1, phase="adaptive_browser_recon",
                     )
-                except Exception as browser_exc:
+                except Exception as browser_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     adaptive_browser_result = {
                         "status": "BROWSER_ERROR", "error_type": type(browser_exc).__name__,
                         "pages_rendered": 0, "endpoints_discovered": 0,
@@ -956,6 +1000,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory.set_surface_cursor(
                     handle, asset_key, digest, next_cursor, complete=False,
                 )
+        # Retain every candidate discovered on every scope page for fixture and chain planning.
+        retained_tasks = (
+            lead_chain_tasks(handle, memory.open_leads(handle))
+            + memory.ai_hypothesis_tasks(handle)
+        )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
@@ -1012,7 +1061,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         })
         try:
             evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
-        except Exception as evidence_exc:
+        except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
                                "hackerone_submissions": 0}
@@ -1082,7 +1131,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "signal_summary": "; ".join(summary_parts),
             })
             retained_lead_count += 1
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         previous = memory.checkpoint_for(handle)
         memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
             "error_type": type(exc).__name__,
@@ -1114,12 +1163,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     contextual_dependencies = list(research_inventory.get("contextual_dependencies", []))
     memory.record_contextual_dependencies(handle, contextual_dependencies)
 
-    # Retain every candidate discovered on every scope page. Chain reasoning
-    # must see the program-wide component graph, not only the current asset page.
-    retained_tasks = (
-        lead_chain_tasks(handle, memory.open_leads(handle))
-        + memory.ai_hypothesis_tasks(handle)
-    )
+    # Reuse retained_tasks prepared before approved-fixture validation.
     current_chain_candidates = (
         list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks
     )
@@ -1324,7 +1368,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if chain_component_results else
             {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
         )
-    except Exception as chain_evidence_exc:
+    except Exception as chain_evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         chain_evidence_report = {
             "validated": 0, "pending": 0, "email_sent": False,
             "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
@@ -1607,11 +1651,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )}
 
 
+def _program_policy_status(program: dict) -> str:
+    """Use one canonical policy interpretation at queue and execution boundaries."""
+    return automation_policy_status(str(program.get("policy") or ""))
+
+
 def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[str, int]]:
     """Keep policy-unclear/prohibited programs out of the active queue.
 
-    Policy is reevaluated from fresh HackerOne discovery every cycle, so a
-    published policy change immediately makes a program eligible again.
+    The execution gate uses the same interpreter, preventing queue/gate drift.
     """
     allowed = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
     eligible = []
@@ -1619,12 +1667,39 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
     for program in programs or []:
         if not isinstance(program, dict) or program.get("research_eligible") is not True:
             continue
-        status = automation_policy_status(str(program.get("policy") or ""))
+        status = _program_policy_status(program)
         if status in allowed:
             eligible.append(program)
         else:
             blocked[status] = blocked.get(status, 0) + 1
     return eligible, blocked
+
+def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+    """Select the full due queue, or resume one incomplete scope page without starvation."""
+    ranked = memory.rank_programs(programs)
+    rotated = rotate_due_programs(ranked, memory.program_queue_cursor())
+    rate_limited = [
+        str(row.get("handle") or "") for row in rotated
+        if memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+    due = [
+        row for row in rotated
+        if not memory.program_rate_limited(str(row.get("handle") or ""))
+    ]
+
+    def scope_page_incomplete(row: dict) -> bool:
+        cursor = memory.scope_cursor_for(str(row.get("handle") or ""))
+        return bool(cursor.get("scope_digest") and cursor.get("cycle_complete") is False)
+
+    # Finish an in-progress structured-scope page before starting untouched programs.
+    due.sort(key=lambda row: 0 if scope_page_incomplete(row) else 1)
+    if not due:
+        return [], due, rate_limited
+    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
+    selected = due[:1] if (
+        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
+    ) else due
+    return selected, due, rate_limited
 
 
 def run_autonomous_hunt() -> int:
@@ -1638,13 +1713,23 @@ def run_autonomous_hunt() -> int:
     if not storage["ready"]:
         print("Research paused: persistent storage is unavailable or /data is not mounted. No program discovered or target contacted.")
         return 0
+
+    # Retry only definitely-undelivered report emails from the durable outbox.
+    # Ambiguous SMTP outcomes are quarantined and never resent automatically.
+    try:
+        from .email_outbox import deliver_pending
+        email_delivery = deliver_pending(limit=3)
+        if any(email_delivery.values()):
+            print("Report email outbox: " + str(email_delivery), flush=True)
+    except Exception as exc:  # noqa: BLE001 - optional notification subsystem is isolated from research
+        print("Report email outbox unavailable: " + type(exc).__name__, flush=True)
     try:
         learning = refresh_public_poc_intelligence()
         print("Public PoC intelligence: " + str(learning.get("status")) +
               "; checked=" + str(learning.get("sources_checked", 0)) +
               "; indexed_records=" + str(learning.get("records", 0)) +
               "; public references guide hypotheses only, never proof.", flush=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
               "; existing research continues without external learning context.", flush=True)
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
@@ -1671,22 +1756,9 @@ def run_autonomous_hunt() -> int:
             + "; no target requests sent to excluded programs.",
             flush=True,
         )
-    due = memory.rank_programs(researchable_programs)
-    due = rotate_due_programs(due, memory.program_queue_cursor())
-    rate_limited_handles = [
-        str(row.get("handle") or "") for row in due
-        if memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
-    due = [
-        row for row in due
-        if not memory.program_rate_limited(str(row.get("handle") or ""))
-    ]
-    # A program whose structured-scope cursor has not completed a full cycle
-    # stays ahead of untouched programs. Do not move on after a partial asset page.
-    due.sort(key=lambda row: (
-        0 if memory.scope_cursor_for(str(row.get("handle") or "")).get("cycle_complete") is False
-        and memory.scope_cursor_for(str(row.get("handle") or "")).get("scope_digest") else 1
-    ))
+    selected_batch, due, rate_limited_handles = _select_due_programs(
+        memory, researchable_programs,
+    )
     if not due:
         waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
         memory.record_run(waiting_status, {
@@ -1709,13 +1781,18 @@ def run_autonomous_hunt() -> int:
     # Process every currently due program in this cycle. Per-program asset,
     # endpoint, browser, Nuclei and chain cursors remain resumable; no program-count
     # ceiling silently defers the rest of the eligible queue.
-    batch_size = len(due)
-    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
-    # Finish the current program's in-progress structured-scope page before moving
-    # to other programs, then process the rest of the due queue.
-    selected_batch = due[:1] if (
-        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
-    ) else due
+    selected_handles = [str(row.get("handle") or "") for row in selected_batch]
+    print(
+        "Program queue state: "
+        f"discovered={len(programs)}; researchable={len(researchable_programs)}; "
+        f"policy_excluded={sum(policy_blocked.values())}; "
+        f"rate_limited={len(rate_limited_handles)}; due={len(due)}; "
+        f"selected={len(selected_batch)}; remaining_after_selection={max(0, len(due) - len(selected_batch))}; "
+        f"cursor={memory.program_queue_cursor() or 'START'}; "
+        f"selected_handles={selected_handles[:10]}"
+        + ("..." if len(selected_handles) > 10 else ""),
+        flush=True,
+    )
     outcomes = []
     for selected in selected_batch:
         # Persist before processing: even a policy skip or interrupted attempt advances

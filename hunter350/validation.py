@@ -9,19 +9,18 @@ import hashlib
 import json
 import os
 import re
-import socket
 import ssl
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request
 
-from .alerts import send_detailed_report
-from .hackerone import discover_programs, fetch_structured_scopes
+from .hackerone import fetch_program_details, fetch_structured_scopes
+from .policy import automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
-from .policy import automation_policy_status
+from .scope_guard import ScopeAuthorizationGuard
 
 MAX_BODY = 65536
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,80}$")
@@ -74,7 +73,9 @@ def load_plan(path: str) -> dict:
     return plan
 
 
-def _request_once(url: str, token: str | None) -> dict:
+def _request_once(url: str, token: str | None, authorization_check=None) -> dict:
+    if callable(authorization_check) and not authorization_check():
+        raise ValidationError("Current authorization was revoked; validation request stopped.")
     headers = {
         "User-Agent": "Hunter-350/2.1 (authorized synthetic-resource validation)",
         "Accept": "application/json, text/plain;q=0.9",
@@ -91,7 +92,7 @@ def _request_once(url: str, token: str | None) -> dict:
     except HTTPError as exc:
         status, headers = exc.code, exc.headers
         body = exc.read(MAX_BODY + 1)
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Target request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_BODY:
         raise ValidationError("Response exceeded 64 KiB safety cap; validation stopped.")
@@ -204,23 +205,31 @@ def _asset_matches_submission_scope(asset, target: str, scope_reference: str) ->
 
 def run_auth_plan(path: str) -> int:
     plan = load_auth_plan(path)
-    programs = discover_programs(page_size=100)
-    program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
-    if (not program or program.get("research_eligible") is not True
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        raise ValidationError("Global autonomous-research approval is disabled; no target contacted.")
+    try:
+        program = fetch_program_details(plan["program_handle"])
+    except Exception as exc:
+        raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
+    if (program.get("research_eligible") is not True
             or not program.get("policy", "").strip()
             or automation_policy_status(program["policy"]) != "AUTOMATION_ALLOWED"):
         raise ValidationError("Current public program policy does not explicitly permit automated testing; no target contacted.")
     target = plan["target_url"].replace("{{resource_id}}", quote(plan["resource_id"], safe=""))
-    matched = False
-    for raw in fetch_structured_scopes(plan["program_handle"]):
-        asset = scope_asset_from_api(raw, plan["program_handle"])
-        if _asset_matches_submission_scope(asset, target, plan["scope_reference"]):
-            matched = True
-            break
-    if not matched:
+    asset = next((
+        scope_asset_from_api(raw, plan["program_handle"])
+        for raw in fetch_structured_scopes(plan["program_handle"])
+        if _asset_matches_submission_scope(
+            scope_asset_from_api(raw, plan["program_handle"]), target, plan["scope_reference"]
+        )
+    ), None)
+    if asset is None:
         raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+    authorization_check = ScopeAuthorizationGuard(program, asset, target)
+    if not authorization_check(force=True):
+        raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
     owner_token = os.getenv(plan["owner_token_env"], "")
-    result = anonymous_access_check(target, owner_token, plan["expected_synthetic_marker"])
+    result = anonymous_access_check(target, owner_token, plan["expected_synthetic_marker"], authorization_check)
     confirmed = result["reproducible"]
     latest = result["pairs"][-1]
     package = {"packages": [{
@@ -231,7 +240,7 @@ def run_auth_plan(path: str) -> int:
         "program": program["handle"], "target": target,
         "scope_reference": plan["scope_reference"],
         "program_policy_url": f"https://hackerone.com/{program['handle']}",
-        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+        "scope_snapshot_at": datetime.now(UTC).isoformat(),
         "root_cause": "unauthenticated-api-resource-access",
         "root_cause_explanation": "The endpoint returned a private synthetic resource marker to a request with no Authorization header while the owner-authenticated control returned the same marker.",
         "technical_details": "The validator performed two anonymous GET requests and two owner-authenticated control GET requests to the exact same researcher-owned synthetic resource. It retained response status, byte count and SHA-256 only; response bodies and credentials were not retained.",
@@ -259,7 +268,7 @@ def run_auth_plan(path: str) -> int:
         "artifacts": [{
             "label": "Anonymous versus owner response comparison",
             "type": "sanitized_http_summary",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sha256": latest["anonymous"]["body_sha256"],
             "content": (
                 f"Anonymous request: method=GET, authorization_header_present={latest['anonymous']['authorization_header_present']}, "
@@ -296,7 +305,7 @@ def run_auth_plan(path: str) -> int:
                 if confirmed else "The anonymous comparison did not reproduce the marker exposure."
             ),
             "request_count": 4, "repetition_count": 2,
-            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+            "policy_checked_at": datetime.now(UTC).isoformat(),
             "reproduction_steps": [
                 "Create a private synthetic resource under the researcher's own account and store a unique non-sensitive marker in it.",
                 "Confirm the owner-authenticated GET returns the marker.",
@@ -333,8 +342,12 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
                              token_b_override: str | None = None) -> int:
     if not isinstance(plan, dict):
         raise ValidationError("Validation plan must be a JSON object.")
-    programs = discover_programs(page_size=100)
-    program = next((p for p in programs if p["handle"] == plan["program_handle"]), None)
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        raise ValidationError("Global autonomous-research approval is disabled; no target contacted.")
+    try:
+        program = fetch_program_details(plan["program_handle"])
+    except Exception as exc:
+        raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
     if not program or program.get("research_eligible") is not True:
         raise ValidationError("Program is not currently open for submissions and research-eligible.")
     if not program.get("policy", "").strip():
@@ -356,10 +369,13 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             assets.append(asset)
     if not assets:
         raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
+    authorization_check = ScopeAuthorizationGuard(program, assets[0], target)
+    if not authorization_check(force=True):
+        raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
 
     token_a = token_a_override if token_a_override is not None else os.getenv(plan["account_a_token_env"], "")
     token_b = token_b_override if token_b_override is not None else os.getenv(plan["account_b_token_env"], "")
-    result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"])
+    result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"], authorization_check)
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
     validator_kind = str(plan.get("vulnerability_class") or "authorization").strip().lower()
     if validator_kind not in {"authorization", "idor"}:
@@ -375,7 +391,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "target": target,
             "scope_reference": plan["scope_reference"],
             "program_policy_url": f"https://hackerone.com/{program['handle']}",
-            "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+            "scope_snapshot_at": datetime.now(UTC).isoformat(),
             "root_cause": "cross-account-object-authorization",
             "root_cause_explanation": "The same private object identifier returned Account B's unique synthetic marker when requested using a distinct researcher-owned Account A token. The owner account is the control and confirms the marker belongs to Account B.",
             "technical_details": "Two repeated differential rounds were executed. Each round made one GET with Account A and one GET with Account B against the same exact resource. Only status, marker-presence boolean, response byte count and SHA-256 were retained; response bodies and bearer tokens were discarded.",
@@ -403,7 +419,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "artifacts": [{
                 "label": "Two-account differential response evidence",
                 "type": "sanitized_http_summary",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "sha256": result["account_a"]["body_sha256"],
                 "content": chr(10).join(
                     f"Round {index}: Account A GET auth_header={pair['account_a']['authorization_header_present']}, HTTP {pair['account_a']['status']}, marker={pair['account_a']['marker_present']}, bytes={pair['account_a']['body_bytes']}, sha256={pair['account_a']['body_sha256']}, headers={pair['account_a']['headers']}; "
@@ -442,7 +458,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
                     if confirmed else "The repeated controlled comparison did not demonstrate cross-account access."
                 ),
                 "request_count": 4, "repetition_count": 2,
-                "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+                "policy_checked_at": datetime.now(UTC).isoformat(),
                 "reproduction_steps": [
                     "Create a private synthetic object under researcher-controlled Account B and store a unique non-sensitive marker.",
                     "Confirm Account B can retrieve the object and marker.",

@@ -1,4 +1,5 @@
 """Legacy validation adapters must accept submission-eligible VDP assets."""
+import os
 import unittest
 
 from hunter350.scope import ScopedAsset
@@ -22,6 +23,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
         import json
         from pathlib import Path
         from unittest.mock import patch
+
         from hunter350.validation import run_validation_plan_data
         captured = {}
         def capture(path):
@@ -43,10 +45,12 @@ class ValidationVDPScopeTests(unittest.TestCase):
             "accounts_are_distinct_researcher_owned": True,
             "vulnerability_class": "idor",
         }
-        with patch("hunter350.validation.discover_programs", return_value=[{
+        with patch("hunter350.validation.fetch_program_details", return_value={
                  "handle": "sample-program", "research_eligible": True,
-                 "policy": "automated testing is allowed"}]), \
+                 "policy": "automated testing is allowed"}), \
              patch("hunter350.validation.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.validation.ScopeAuthorizationGuard", return_value=lambda **kwargs: True), \
+             patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"}), \
              patch("hunter350.validation.fetch_structured_scopes", return_value=[{}]), \
              patch("hunter350.validation.scope_asset_from_api", return_value=self.asset), \
              patch("hunter350.validation._asset_matches_submission_scope", return_value=True), \
@@ -71,6 +75,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
         import os
         from pathlib import Path
         from unittest.mock import patch
+
         from hunter350.validation import run_auth_plan
         captured = {}
         def capture(path):
@@ -90,10 +95,12 @@ class ValidationVDPScopeTests(unittest.TestCase):
             "researcher_owns_resource": True, "resource_requires_auth": True,
         }
         with patch("hunter350.validation.load_auth_plan", return_value=plan), \
-             patch("hunter350.validation.discover_programs", return_value=[{
+             patch("hunter350.validation.fetch_program_details", return_value={
                  "handle": "sample-program", "research_eligible": True,
-                 "policy": "automated testing is allowed"}]), \
+                 "policy": "automated testing is allowed"}), \
              patch("hunter350.validation.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.validation.ScopeAuthorizationGuard", return_value=lambda **kwargs: True), \
+             patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"}), \
              patch("hunter350.validation.fetch_structured_scopes", return_value=[{}]), \
              patch("hunter350.validation.scope_asset_from_api", return_value=self.asset), \
              patch("hunter350.validation._asset_matches_submission_scope", return_value=True), \

@@ -13,26 +13,24 @@ import re
 import stat
 import subprocess
 import sys
+import traceback
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import HTTPRedirectHandler, Request
-from .safe_http import safe_https_opener
+from urllib.request import HTTPRedirectHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
     "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
-    "findings.py", "correlation.py", "research_memory.py", "validators.py",
-    "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
+    "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
     "operations.py", "policy.py", "self_maintenance.py",
-    "safe_http.py", "wildcard_discovery.py", "registration.py", "browser.py",
+    "safe_http.py", "scope_guard.py", "nuclei_runner.py", "live_proof_registry.py",
+    "research_resources.py", "wildcard_discovery.py", "registration.py", "browser.py",
     "account_vault.py", "account_access.py", "approved_fixture_validators.py",
     "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
     "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
     "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
-    "poc_report.py", "impact_gate.py",
+    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py", "research_knowledge.py", "email_outbox.py", "evidence_provenance.py",
 }
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
@@ -84,9 +82,18 @@ def allowed_change(path_text: str, action: str) -> Path:
             raise MaintenanceError("The agent may create new public learning JSON files only.")
     else:
         raise MaintenanceError("Only approved source, test, documentation and learning-data paths are writable.")
-    full = (ROOT / candidate).resolve()
-    if ROOT not in full.parents:
-        raise MaintenanceError("Output path escapes repository root.")
+    unresolved = ROOT / candidate
+    # Reject symlinks in every existing path component. Resolving only after
+    # accepting a basename would let an innocuous alias overwrite a protected
+    # module such as worker.py.
+    cursor = ROOT
+    for part in candidate.parts:
+        cursor = cursor / part
+        if cursor.is_symlink():
+            raise MaintenanceError("Symlink output paths are not allowed.")
+    full = unresolved.resolve()
+    if full != unresolved or ROOT not in full.parents:
+        raise MaintenanceError("Output path escapes or aliases another repository path.")
     exists = full.exists()
     if action == "create" and exists:
         raise MaintenanceError("Create action cannot overwrite an existing file.")
@@ -113,6 +120,28 @@ def _context() -> str:
     return context
 
 
+def _safe_provider_error_detail(exc: Exception) -> str:
+    """Return useful provider diagnostics without exposing configured credentials."""
+    detail = " ".join(str(exc).split())[:300]
+    secrets = sorted(
+        {
+            value for name, value in os.environ.items()
+            if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET)$", name, re.IGNORECASE)
+            and len(value) >= 6
+        },
+        key=len,
+        reverse=True,
+    )
+    for secret in secrets:
+        detail = detail.replace(secret, "[redacted]")
+    detail = re.sub(
+        r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+",
+        r"\1[redacted]",
+        detail,
+    )
+    return detail or "no exception message"
+
+
 def _ask_configured_ai(context: str) -> dict:
     """Use the same configured AI provider and failover policy as autonomous research."""
     prompt = """Audit this Python repository and propose at most one high-value, safe engineering improvement.
@@ -136,8 +165,12 @@ Rules:
 Repository context follows:
 """ + context
     from .ai_analysis import (
-        _call_provider_with_retry, _clear_provider_failure,
-        _configured_ai_providers, _provider_available, _record_provider_failure,
+        _call_provider_with_retry,
+        _clear_provider_failure,
+        _configured_ai_providers,
+        _provider_available,
+        _provider_state_path,
+        _record_provider_failure,
     )
     candidates, _mode = _configured_ai_providers(None, None, None, None)
     if not candidates:
@@ -145,6 +178,16 @@ Repository context follows:
     errors = []
     attempted = False
     for name, key, model in candidates:
+        # Daily quota reservations require state that survives workflow restarts.
+        # GitHub-hosted runners have no persistent /data mount by default.
+        persistent_state = bool(_provider_state_path())
+        ephemeral_github_runner = (
+            os.getenv("GITHUB_ACTIONS", "").strip().lower() == "true"
+            and os.getenv("HUNTER350_AI_STATE_PERSISTENT", "").strip().lower() != "true"
+        )
+        if name == "lebrel" and (not persistent_state or ephemeral_github_runner):
+            errors.append("lebrel:quota_state_unavailable_no_persistent_storage")
+            continue
         if not _provider_available(name):
             continue
         attempted = True
@@ -159,10 +202,23 @@ Repository context follows:
                 raise MaintenanceError("AI provider returned an invalid JSON proposal.")
             _clear_provider_failure(name)
             return parsed
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             _record_provider_failure(name, type(exc).__name__, exc)
-            errors.append(name + ":" + type(exc).__name__)
+            diagnostic = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            diagnostic = diagnostic.replace(key, "[REDACTED_PROVIDER_KEY]")
+            print(
+                f"Self-maintenance provider {name} failed with {type(exc).__name__}; "
+                f"diagnostic follows (provider key redacted):\\n{diagnostic[-3000:]}",
+                flush=True,
+            )
+            errors.append(
+                name + ":" + type(exc).__name__ + ":" + _safe_provider_error_detail(exc)
+            )
     if not attempted:
+        if errors:
+            raise MaintenanceError(
+                "No configured AI provider could be safely attempted (" + "; ".join(errors) + ")."
+            )
         raise MaintenanceError("All configured AI providers are cooling down or out of daily quota.")
     raise MaintenanceError("No configured AI provider returned a valid proposal (" + ", ".join(errors) + ").")
 
@@ -175,7 +231,7 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     # compilation/test subprocesses; publication adds only its narrowly scoped
     # GitHub credential after validation has completed.
     for variable in list(child_env):
-        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.I):
+        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.IGNORECASE):
             child_env.pop(variable, None)
     child_env.pop("GEMINI_API_KEY", None)
     child_env.pop("GH_TOKEN", None)
@@ -407,4 +463,4 @@ if __name__ == "__main__":
         raise SystemExit(main())
     except MaintenanceError as exc:
         print(f"Self-maintenance stopped safely: {exc}", file=sys.stderr)
-        raise SystemExit(1)
+        raise SystemExit(1) from exc

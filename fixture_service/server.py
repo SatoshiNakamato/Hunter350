@@ -16,7 +16,12 @@ from http.server import BaseHTTPRequestHandler, HTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
-from hunter350.class_proof_contracts import CONTRACTS, MUST_FALSE, MUST_TRUE, validate_class_proof
+from hunter350.class_proof_contracts import (
+    CONTRACTS,
+    MUST_FALSE,
+    MUST_TRUE,
+    validate_class_proof,
+)
 
 CLASS_PROFILES = {
     "sql_injection": "sql_true_false_differential",
@@ -125,6 +130,12 @@ def _json_bytes(payload: dict[str, Any]) -> bytes:
 class FixtureHandler(BaseHTTPRequestHandler):
     server_version = "Hunter350Fixture/1.0"
     sys_version = ""
+
+    def setup(self) -> None:
+        super().setup()
+        # Bound slow-client header/body reads so a stalled connection cannot
+        # hold the single-threaded fixture protocol server indefinitely.
+        self.connection.settimeout(10)
 
     def log_message(self, fmt: str, *args: Any) -> None:
         # Avoid logging request bodies, target URLs, or scope details.
@@ -306,7 +317,7 @@ class FixtureHandler(BaseHTTPRequestHandler):
         artifact = (
             "SYNTHETIC CHAIN-EDGE CONTRACT CONFORMANCE ONLY\n"
             "No production dependency was exercised and no target endpoint was contacted.\n"
-            f"from={from_class}; to={to_class}; plan={str(payload.get('plan_id') or '')}; "
+            f"from={from_class}; to={to_class}; plan={payload.get('plan_id') or ''!s}; "
             f"source_digest={source['proof_artifact_sha256']}; target_digest={target['proof_artifact_sha256']}"
         )
         edge = {
@@ -349,7 +360,9 @@ def main() -> None:
     port = int(os.environ.get("PORT", "8080"))
     if not 1 <= port <= 65535:
         raise SystemExit("PORT must be between 1 and 65535")
-    server = FixtureHTTPServer(("0.0.0.0", port), FixtureHandler)
+    # Northflank's public HTTP ingress connects through the container interface.
+    # This isolated conformance service never sends outbound target requests.
+    server = FixtureHTTPServer(("0.0.0.0", port), FixtureHandler)  # nosec B104
     print(f"Hunter350 fixture conformance service listening on 0.0.0.0:{port}; outbound_target_requests=0")
     try:
         server.serve_forever(poll_interval=0.5)

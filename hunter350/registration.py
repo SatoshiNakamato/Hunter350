@@ -12,10 +12,11 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime, timezone
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from html.parser import HTMLParser
-from typing import Callable, Protocol
+from typing import Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
@@ -210,8 +211,8 @@ def _safe_json_response(response_body: bytes) -> dict:
         raise RegistrationBlocked("Registration response exceeded the 64 KiB safety limit.")
     try:
         value = json.loads(response_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise RegistrationBlocked("Registration response was not valid JSON.")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RegistrationBlocked("Registration response was not valid JSON.") from exc
     if not isinstance(value, dict):
         raise RegistrationBlocked("Registration response must be a JSON object.")
     return value
@@ -232,6 +233,8 @@ class ExplicitRestJsonAdapter:
                   multiple_accounts_allowed: bool, consent: bool,
                   scope_check: Callable[[str], bool], timeout: int = 10,
                   idempotency_key: str = "") -> RegistrationResult:
+        if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+            raise RegistrationBlocked("Global autonomous-research approval is disabled.")
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
@@ -253,16 +256,16 @@ class ExplicitRestJsonAdapter:
         field_map_name = f"H350_REG_{handle}_{account_label}_FIELDS_JSON"
         try:
             field_map = json.loads(os.getenv(field_map_name, ""))
-        except json.JSONDecodeError:
-            raise RegistrationBlocked("Registration field map is missing or invalid.")
+        except json.JSONDecodeError as exc:
+            raise RegistrationBlocked("Registration field map is missing or invalid.") from exc
         if not isinstance(field_map, dict) or not field_map or len(field_map) > 20:
             raise RegistrationBlocked("Registration field map must contain 1–20 fields.")
         sibling_label = "B" if account_label == "A" else "A"
         sibling_name = f"H350_REG_{handle}_{sibling_label}_FIELDS_JSON"
         try:
             sibling_map = json.loads(os.getenv(sibling_name, ""))
-        except json.JSONDecodeError:
-            raise RegistrationBlocked("Both Account A and B field maps must be configured.")
+        except json.JSONDecodeError as exc:
+            raise RegistrationBlocked("Both Account A and B field maps must be configured.") from exc
         if not isinstance(sibling_map, dict):
             raise RegistrationBlocked("Both Account A and B field maps must be configured.")
         identity_fields = {"email", "username", "user_name", "phone"}
@@ -429,8 +432,24 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
 
 def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
     try:
-        return bool(_eligible_registration_assets(program_handle, policy, endpoint))
-    except Exception:
+        from .account_access import signup_permission_status
+        from .hackerone import fetch_program_details
+        from .policy import automation_policy_status
+        from .scope_guard import ScopeAuthorizationGuard
+
+        current_program = fetch_program_details(program_handle)
+        current_policy = str(current_program.get("policy") or "")
+        if (current_program.get("research_eligible") is not True
+                or automation_policy_status(current_policy) != "AUTOMATION_ALLOWED"
+                or signup_permission_status(current_policy)
+                   != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"):
+            return False
+        assets = _eligible_registration_assets(program_handle, current_policy, endpoint)
+        return any(
+            ScopeAuthorizationGuard(current_program, asset, endpoint)(force=True)
+            for asset in assets
+        )
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return False
 
 
@@ -444,6 +463,8 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if not handle:
         return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
     env_handle = _program_env_handle(handle)
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "created": 0}
     from .account_access import credential_env_names, load_program_bearer_tokens
     token_names = credential_env_names(handle)
     env_a = os.getenv(token_names["account_a"], "").strip()
@@ -459,8 +480,8 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
-    from .account_vault import AccountVault, AccountVaultError
     from .account_access import signup_permission_status
+    from .account_vault import AccountVault, AccountVaultError
     from .policy import automation_policy_status
 
     policy = str(program.get("policy") or "")
@@ -474,12 +495,25 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if not endpoint:
         return {"status": "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED", "created": 0}
     try:
+        from .hackerone import fetch_program_details
+        program = fetch_program_details(handle)
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        return {"status": "BLOCKED_CURRENT_PROGRAM_REFRESH_FAILED",
+                "error_type": type(exc).__name__, "created": 0}
+    if program.get("research_eligible") is not True:
+        return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
+    policy = str(program.get("policy") or "")
+    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_PROGRAM_POLICY", "created": 0}
+    if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
+    try:
         vault = AccountVault()
     except AccountVaultError:
         return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
     try:
         eligible_assets = _eligible_registration_assets(handle, policy, endpoint)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
@@ -497,7 +531,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
         idempotency_key = secrets.token_urlsafe(24)
         vault.put(handle, label, {
-            "status": "PENDING", "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
             "idempotency_key": idempotency_key,
         })
         try:
@@ -512,7 +546,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
                 ),
                 idempotency_key=idempotency_key,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
                     "accounts": outcomes, "error_type": type(exc).__name__}
@@ -520,14 +554,14 @@ def provision_configured_program_accounts(program: dict) -> dict:
             vault.put(handle, label, {
                 "status": "CREATED", "access_token": result.token,
                 "account_id": result.account_id,
-                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": datetime.now(UTC).isoformat(),
                 "idempotency_key": idempotency_key,
             })
             outcomes[label] = "CREATED"
             created += 1
             continue
         vault.put(handle, label, {
-            "status": result.status, "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": result.status, "created_at": datetime.now(UTC).isoformat(),
             "detail": result.detail[:300], "idempotency_key": idempotency_key,
         })
         outcomes[label] = result.status

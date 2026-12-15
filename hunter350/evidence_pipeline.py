@@ -1,24 +1,29 @@
 """Impact-gated evidence ingestion, duplicate review, and chain reporting."""
 from __future__ import annotations
+
+import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
+
 from .alerts import send_detailed_report
+from .hackerone import fetch_program_details, fetch_structured_scopes
+from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
+from .poc_report import render_poc_report
+from .policy import asset_automation_policy_status, automation_policy_status
+from .reporting import redact
 from .research_memory import ResearchMemory
+from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
-from .reporting import redact
-from .poc_report import render_poc_report
-from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
-from .hackerone import fetch_structured_scopes
-from .scope import scope_asset_from_api, url_is_in_scope
-from .policy import automation_policy_status, asset_automation_policy_status
+
 
 class EvidencePackageError(ValueError):
     pass
 
-_URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.I)
+_URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.IGNORECASE)
 
 
 def _endpoint_identity(value: str) -> tuple[str, str, int, str] | None:
@@ -40,6 +45,125 @@ def _safe_text(value, limit: int = 2000) -> str:
     text = redact(str(value or ""))
     text = _URL.sub(lambda match: match.group(0).split("?", 1)[0].split("#", 1)[0], text)
     return text[:limit]
+
+def _evidence_storage_paths() -> tuple[Path, Path]:
+    """Resolve private persistent evidence and provenance locations."""
+    state_path = os.getenv("HUNTER350_RESEARCH_STATE", "").strip()
+    base = Path(state_path).parent if state_path else Path(".hunter350-state")
+    root = Path(os.getenv("HUNTER350_EVIDENCE_ROOT", str(base / "evidence")))
+    manifest = Path(os.getenv(
+        "HUNTER350_EVIDENCE_PROVENANCE_PATH",
+        str(base / "evidence-provenance.jsonl"),
+    ))
+    return root, manifest
+
+
+def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
+    """Persist a normalized, redacted evidence record and hash it into the ledger.
+
+    This record is derived from validator output; it is not a raw HTTP capture.
+    Original request/response files must be retained separately when a validator
+    or researcher has them.
+    """
+    root, manifest = _evidence_storage_paths()
+    if root.is_symlink():
+        raise EvidencePackageError("Evidence root must not be a symbolic link.")
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root = root.resolve(strict=True)
+    os.chmod(root, 0o700)
+    proof = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
+    steps = package.get("reproduction_steps") or proof.get("reproduction_steps") or []
+    if isinstance(steps, str):
+        steps = [steps]
+    if not isinstance(steps, (list, tuple)):
+        steps = []
+    record = {
+        "record_type": "NORMALIZED_EVIDENCE_RECORD_NOT_RAW_CAPTURE",
+        "program": _safe_text(package.get("program"), 120),
+        "target": _safe_text(package.get("target"), 500),
+        "scope_reference": _safe_text(package.get("scope_reference"), 160),
+        "title": _safe_text(package.get("title"), 240),
+        "validator": _safe_text(package.get("validator"), 100),
+        "vulnerability_class": _safe_text(
+            package.get("vulnerability_class") or package.get("class"), 100
+        ),
+        "impact_type": _safe_text(result.impact_type, 100),
+        "proof_adapter": _safe_text(package.get("proof_adapter"), 160),
+        "proof_origin": _safe_text(package.get("proof_origin"), 100),
+        "finding_fingerprint": str(duplicate.get("fingerprint") or "")[:64],
+        "validation_status": _safe_text(result.status, 80),
+        "evidence_summary": _safe_text(proof.get("evidence_artifact"), 5000),
+        "impact_statement": _safe_text(proof.get("impact_statement"), 3000),
+        "reproduction_steps": [_safe_text(step, 1000) for step in steps[:20]],
+        "proof_checks": {
+            key: proof.get(key) is True
+            for key in (
+                "scope_confirmed", "policy_allows_test", "reproducible",
+                "actual_security_failure", "demonstrated_impact",
+                "researcher_controlled_data", "alternative_explanations_checked",
+                "non_destructive",
+            )
+        },
+    }
+    payload = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    program_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", str(package.get("program") or "unknown"))[:80]
+    if program_slug in {"", ".", ".."}:
+        program_slug = "unknown"
+    relative = Path(program_slug) / f"{record['finding_fingerprint'][:24] or 'finding'}-{digest[:16]}.json"
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if target.parent.is_symlink():
+        raise EvidencePackageError("Evidence record directory must not be a symbolic link.")
+    if target.resolve().parent != target.parent.resolve():
+        raise EvidencePackageError("Evidence record path escaped its evidence directory.")
+    os.chmod(target.parent, 0o700)
+    if target.is_symlink():
+        raise EvidencePackageError("Evidence record path must not be a symbolic link.")
+    try:
+        fd = os.open(
+            target,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except FileExistsError as exc:
+        if target.is_symlink() or not target.is_file():
+            raise EvidencePackageError("Existing evidence record is not a regular file.") from exc
+        existing = target.read_bytes()
+        if hashlib.sha256(existing).hexdigest() != digest:
+            raise EvidencePackageError("Existing evidence record failed its content hash.") from exc
+    else:
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+    from .evidence_provenance import record_evidence_event
+
+    event = record_evidence_event(
+        root, [target], manifest,
+        event_type="EVIDENCE_VALIDATED",
+        details={
+            "program": record["program"],
+            "finding_fingerprint": record["finding_fingerprint"],
+            "proof_adapter": record["proof_adapter"],
+            "scope_reference": record["scope_reference"],
+            "record_type": record["record_type"],
+        },
+    )
+    artifact = event["artifacts"][0]
+    return {
+        "artifact_path": str(target),
+        "manifest_path": str(manifest),
+        "sha256": str(artifact["sha256"]),
+        "event_hash": str(event["event_hash"]),
+        "sequence": int(event["sequence"]),
+        "relative_path": str(artifact["path"]),
+    }
+
 
 def load_package(path: str) -> dict:
     try:
@@ -72,6 +196,12 @@ def process_evidence_package(path: str) -> int:
         duplicate = memory.record_finding(record)
         summary = {"package": item, "result": result, "duplicate": duplicate}
         if result.reportable:
+            try:
+                summary["provenance"] = _record_validated_evidence(item, result, duplicate)
+            except Exception as exc:  # noqa: BLE001 - evidence must be persisted before report delivery
+                summary["provenance_error"] = type(exc).__name__
+                pending.append(summary)
+                continue
             validated.append(summary)
             if duplicate["disposition"] == "POSSIBLE_DUPLICATE_REVIEW":
                 duplicates.append(summary)
@@ -94,7 +224,10 @@ def process_evidence_package(path: str) -> int:
             "actual_security_failure": proof.get("actual_security_failure") is True,
             "demonstrated_impact": proof.get("demonstrated_impact") is True,
             "researcher_controlled_data": proof.get("researcher_controlled_data") is True,
-            "evidence_artifact": _safe_text(proof.get("evidence_artifact")),
+            "evidence_artifact": (
+                _safe_text(proof.get("evidence_artifact"))
+                + "; normalized-record-sha256=" + row["provenance"]["sha256"]
+            ),
             "impact_statement": _safe_text(proof.get("impact_statement")),
             "reproduction_steps": _safe_text(proof.get("reproduction_steps")),
         })
@@ -119,7 +252,15 @@ def process_evidence_package(path: str) -> int:
         for row in validated:
             item, result, dup = row["package"], row["result"], row["duplicate"]
             program_url = f"https://hackerone.com/{str(item.get('program') or '').strip()}"
-            lines.extend([render_poc_report(item, result, dup, program_url=program_url), "", "---", ""])
+            lines.extend([
+                render_poc_report(item, result, dup, program_url=program_url),
+                "Evidence record: " + row["provenance"]["relative_path"],
+                "Evidence record SHA-256: " + row["provenance"]["sha256"],
+                "Provenance event: #" + str(row["provenance"]["sequence"]),
+                "Provenance event SHA-256: " + row["provenance"]["event_hash"],
+                "Record type: normalized validator record, not raw HTTP capture.",
+                "", "---", "",
+            ])
         if chains:
             lines += ["## Demonstrated vulnerability chains", "",
                       "A chain is included only when each component passed its own evidence gate and every dependency edge passed the explicit combined-impact contract.", ""]
@@ -144,12 +285,16 @@ def process_evidence_package(path: str) -> int:
                 ]
         lines += [
             "## Manual review",
-            "Reconfirm current policy/scope, inspect raw evidence in your private working environment, compare possible duplicates, and submit manually if appropriate.",
+            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, compare possible duplicates, and submit manually if appropriate. The linked normalized record is not a raw HTTP capture.",
             "Email content is redacted and excludes URL query values. Do not put credentials or real-user data in evidence packages.",
         ]
         program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
-        send_detailed_report("\n".join(lines), subject=subject)
+        delivery = send_detailed_report("\n".join(lines), subject=subject)
+        print(
+            "Evidence report email outbox: "
+            + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
+        )
     print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
     return 0
 
@@ -165,11 +310,24 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     validated, pending = [], 0
     seen = set()
     handle = str(program_handle or "").strip()
-    policy_allowed = bool(
-        isinstance(program, dict)
-        and str(program.get("handle") or "") == handle
-        and automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED"
-    )
+    current_program = {}
+    policy_allowed = False
+    if isinstance(program, dict) and str(program.get("handle") or "") == handle:
+        try:
+            # Re-fetch policy immediately before promoting evidence to an email.
+            # The original discovery record may be stale after a policy change.
+            current_program = fetch_program_details(handle)
+            policy_allowed = bool(
+                isinstance(current_program, dict)
+                and str(current_program.get("handle") or "") == handle
+                and current_program.get("research_eligible") is True
+                and automation_policy_status(
+                    str(current_program.get("policy") or "")
+                ) == "AUTOMATION_ALLOWED"
+            )
+        except Exception:  # noqa: BLE001 - fail closed when current policy cannot be verified
+            current_program = {}
+            policy_allowed = False
     current_scope_assets = []
     if policy_allowed:
         try:
@@ -177,7 +335,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 asset for raw in fetch_structured_scopes(handle)
                 if (asset := scope_asset_from_api(raw, handle)) is not None
             ]
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             current_scope_assets = []
     # Researcher-owned approved fixtures are deliberately not report sources.
     # Only adapters that can capture production-target evidence are trusted here.
@@ -242,7 +400,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             asset.eligible_for_submission
             and asset.scope_reference == source_scope
             and asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
+                asset.instruction, str(current_program.get("policy") or "")
             ) == "AUTOMATION_ALLOWED"
             and url_is_in_scope(source_url, asset)
             for asset in current_scope_assets
@@ -265,13 +423,19 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             "impact_type": package.get("impact_type"),
             "status": result.status,
         })
+        try:
+            provenance = _record_validated_evidence(package, result, duplicate)
+        except Exception:  # noqa: BLE001 - do not email evidence that could not be persisted
+            pending += 1
+            continue
         identity = (duplicate["fingerprint"], str(package.get("title") or ""))
         if identity in seen:
             continue
         seen.add(identity)
-        validated.append((package, result, duplicate))
+        validated.append((package, result, duplicate, provenance))
 
     email_sent = False
+    email_status = "NOT_QUEUED"
     error_type = ""
     if validated:
         memory.save()
@@ -284,16 +448,38 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             f"Incomplete or unbound packages withheld: {pending}",
             "",
         ]
-        for package, result, duplicate in validated:
+        for package, result, duplicate, provenance in validated:
             program_url = f"https://hackerone.com/{str(program_handle or '').strip()}"
-            lines.extend([render_poc_report(package, result, duplicate, program_url=program_url), "", "---", ""])
-        lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
+            lines.extend([
+                render_poc_report(package, result, duplicate, program_url=program_url),
+                "Evidence record: " + provenance["relative_path"],
+                "Evidence record SHA-256: " + provenance["sha256"],
+                "Provenance event: #" + str(provenance["sequence"]),
+                "Provenance event SHA-256: " + provenance["event_hash"],
+                "Record type: normalized validator record, not raw HTTP capture.",
+                "", "---", "",
+            ])
+        lines.append(
+            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
+            "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
+        )
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
         try:
-            send_detailed_report("\n".join(lines), subject=subject)
-            email_sent = True
-        except Exception as exc:
+            delivery = send_detailed_report("\n".join(lines), subject=subject)
+            print(
+                "Evidence report email outbox: "
+                + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
+            )
+            if isinstance(delivery, dict):
+                email_status = str(delivery.get("state") or "UNKNOWN")
+                email_sent = email_status == "SENT"
+                error_type = str(delivery.get("last_error_type") or "")
+            else:
+                email_status = "UNKNOWN"
+                email_sent = True
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             error_type = type(exc).__name__
+            email_status = "OUTBOX_ERROR"
     return {"validated": len(validated), "pending": pending,
-            "email_sent": email_sent, "error_type": error_type,
-            "hackerone_submissions": 0}
+            "email_sent": email_sent, "email_status": email_status,
+            "error_type": error_type, "hackerone_submissions": 0}

@@ -12,12 +12,12 @@ import json
 import os
 import re
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
 
@@ -178,7 +178,7 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
     parser = _TextExtractor()
     try:
         parser.feed(decoded)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SOURCE_PARSE_FAILED", "source_url": url}
     title = parser.meta.get("og:title") or parser.meta.get("twitter:title") or " ".join(parser.title_parts)
     description = parser.meta.get("og:description") or parser.meta.get("description") or parser.meta.get("twitter:description") or ""
@@ -197,7 +197,7 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
         "title": _redact(title)[:240], "summary": _redact(summary_source)[:1200],
         "vulnerability_classes": taxonomy["vulnerability_classes"],
         "methodology_signals": taxonomy["methodology_signals"],
-        "content_sha256": digest, "retrieved_at": datetime.now(timezone.utc).isoformat(),
+        "content_sha256": digest, "retrieved_at": datetime.now(UTC).isoformat(),
         "public_source": True, "replayable_payloads_stored": False,
     }
 
@@ -229,7 +229,7 @@ def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
                                     *, force: bool = False) -> dict:
     """Refresh configured public seed disclosures at most daily; unavailable pages remain pending."""
     urls = tuple(urls) if urls is not None else _seed_urls()
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     state_path = _state_path()
     try:
         state = json.loads(state_path.read_text(encoding="utf-8"))
@@ -239,7 +239,7 @@ def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
         try:
             previous = datetime.fromisoformat(str(state.get("last_attempt_at") or ""))
             if previous.tzinfo is None:
-                previous = previous.replace(tzinfo=timezone.utc)
+                previous = previous.replace(tzinfo=UTC)
             if (now - previous).total_seconds() < REFRESH_INTERVAL_SECONDS:
                 return {"status": "THROTTLED_DAILY_REFRESH", "sources_checked": 0,
                         "records": len(_load_records())}

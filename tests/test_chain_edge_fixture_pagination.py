@@ -3,7 +3,9 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.chain_fixture_adapter import (
-    _component_proofs, _proof_artifact_digest, run_approved_chain_edge_fixtures,
+    _component_proofs,
+    _proof_artifact_digest,
+    run_approved_chain_edge_fixtures,
 )
 
 

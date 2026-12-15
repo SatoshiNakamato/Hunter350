@@ -6,9 +6,10 @@ are explicitly fixture-required or research-only until their evidence contract p
 """
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass
 from typing import Any
-import os
+
 from .class_proof_contracts import contract_catalog
 
 
@@ -26,8 +27,9 @@ CLASS_SPECS: dict[str, ClassSpec] = {
     "authorization": ClassSpec("owned_synthetic_authorization", "owned_live_proof",
         ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
         ("third_party_data_accessed",)),
-    "authentication": ClassSpec("owned_synthetic_authorization", "owned_fixture",
-        ("researcher_owned_accounts", "authenticated_control_passed", "session_boundary_failure_reproduced"),
+    "authentication": ClassSpec("approved_class_fixture", "approved_fixture",
+        ("fixture_id", "researcher_owned_accounts", "authenticated_control_passed",
+         "anonymous_or_expired_session_denied", "session_boundary_failure_reproduced"),
         ("session_tokens_collected",)),
     "api_exposure": ClassSpec("owned_synthetic_authorization", "owned_live_proof",
         ("anonymous_marker_observed", "owner_marker_observed", "synthetic_resource", "no_auth_header_sent"),
@@ -132,7 +134,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
         if not program_handle:
             return False, "PROGRAM_HANDLE_REQUIRED_FOR_CREDENTIAL_READINESS"
         try:
-            from .account_access import account_credentials_status, TWO_ACCOUNT_CLASSES
+            from .account_access import TWO_ACCOUNT_CLASSES, account_credentials_status
             readiness = account_credentials_status(program_handle)
             if vulnerability_class in TWO_ACCOUNT_CLASSES:
                 configured = readiness.get("program_scoped_two_account_ready") is True
@@ -148,7 +150,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
                 if configured else "PROGRAM_SCOPED_CREDENTIALS_OR_SYNTHETIC_RESOURCE_MISSING"
             )
             return configured, status
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return False, "PROGRAM_SCOPED_ACCOUNT_READINESS_ERROR"
     if mode == "owned_callback":
         configured = bool(
@@ -162,7 +164,7 @@ def _adapter_runtime_status(adapter: str | None, mode: str,
             readiness = fixture_readiness()
             ready = adapter == "approved_class_fixture" and bool(readiness.get("ready_classes"))
             return ready, "APPROVED_CLASS_FIXTURE_CONFIGURED" if ready else "APPROVED_CLASS_FIXTURE_CONFIGURATION_MISSING"
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return False, "APPROVED_CLASS_FIXTURE_READINESS_ERROR"
     return True, "BOUNDED_CHECK_NOT_REPORT_PROOF"
 
@@ -184,7 +186,7 @@ def coverage_catalog(program_handle: str = "") -> dict[str, dict[str, Any]]:
                     "APPROVED_CLASS_FIXTURE_CONFIGURED"
                     if ready else readiness.get("blocked_classes", {}).get(name, "APPROVED_CLASS_FIXTURE_CONFIGURATION_MISSING")
                 )
-            except Exception:
+            except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 ready, runtime_status = False, "APPROVED_CLASS_FIXTURE_READINESS_ERROR"
         catalog[name] = {
             "adapter": spec.adapter,

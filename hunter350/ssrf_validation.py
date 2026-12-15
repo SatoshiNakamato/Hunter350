@@ -1,16 +1,27 @@
 """One-shot SSRF validation through a researcher-owned public callback service."""
 from __future__ import annotations
-import hashlib, ipaddress, json, secrets, socket, ssl, tempfile, time
-from datetime import datetime, timezone
+
+import hashlib
+import ipaddress
+import json
+import os
+import secrets
+import socket
+import ssl
+import tempfile
+import time
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
-from .validation import ValidationError, _asset_allows_automation
+
+from .hackerone import fetch_program_details, fetch_structured_scopes
 from .policy import automation_policy_status
-from .hackerone import discover_programs, fetch_structured_scopes
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
+from .validation import ValidationError, _asset_allows_automation
 
 MAX_RESPONSE = 16 * 1024
 MAX_POLLS = 3
@@ -39,7 +50,9 @@ class RateLimitedError(ValidationError):
         super().__init__("Server requested a rate-limit wait; no further SSRF requests were sent.")
 
 
-def _get(url: str, json_expected: bool = False) -> tuple[int, bytes]:
+def _get(url: str, json_expected: bool = False, authorization_check=None) -> tuple[int, bytes]:
+    if callable(authorization_check) and not authorization_check():
+        raise ValidationError("Current authorization was revoked; request stopped.")
     req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
     try:
         with safe_https_opener(url, _NoRedirect()).open(req, timeout=8) as response:
@@ -53,7 +66,7 @@ def _get(url: str, json_expected: bool = False) -> tuple[int, bytes]:
                 retry_after = 60
             raise RateLimitedError(retry_after) from exc
         status, body = exc.code, exc.read(MAX_RESPONSE + 1)
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Bounded request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_RESPONSE:
         raise ValidationError("Callback response exceeded 16 KiB; stopped.")
@@ -80,9 +93,14 @@ def load_ssrf_plan(path: str) -> dict:
 
 def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     plan = load_ssrf_plan(path)
-    programs = discover_programs(max_pages=10, page_size=100)
-    program = next((p for p in programs if p.get("handle") == plan["program_handle"]), None)
-    if not program or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        raise ValidationError("Global autonomous-research approval is disabled; no target contacted.")
+    try:
+        program = fetch_program_details(plan["program_handle"])
+    except Exception as exc:
+        raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
+    if (program.get("research_eligible") is not True
+            or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"):
         raise ValidationError("Current program policy does not explicitly permit automated testing; no target contacted.")
 
     callback_origin = _public_origin(plan["callback_url_template"].replace("{{token}}", "placeholder"))
@@ -95,10 +113,15 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     assets = [a for a in scopes if a and a.eligible_for_submission
               and a.scope_reference == plan["scope_reference"] and _asset_allows_automation(a.instruction)]
     candidate = plan["target_url"].replace("{{callback_url}}", "https://callback.invalid/unique")
-    if not any(url_is_in_scope(candidate, asset) for asset in assets):
+    target_asset = next((asset for asset in assets if url_is_in_scope(candidate, asset)), None)
+    if target_asset is None:
         raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+    target_guard = ScopeAuthorizationGuard(program, target_asset, candidate)
+    if not target_guard(force=True):
+        raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
 
     redirector_asset = None
+    redirector_guard = None
     redirector_template = str(plan.get("redirector_url_template") or "")
     if redirector_template:
         redirector_asset = next((a for a in scopes if a and a.eligible_for_submission
@@ -109,6 +132,14 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         )
         if not redirector_asset or not url_is_in_scope(redirector_candidate, redirector_asset):
             raise ValidationError("Redirector hop is not in current eligible structured scope; no target contacted.")
+        redirector_guard = ScopeAuthorizationGuard(program, redirector_asset, redirector_candidate)
+        if not redirector_guard(force=True):
+            raise ValidationError("Current redirector policy or scope refresh failed; no target contacted.")
+
+    def authorization_check():
+        return target_guard() and (
+            redirector_guard() if redirector_guard is not None else True
+        )
 
     # Require two independent, single-use callback tokens before marking the
     # observation reproducible. Both requests remain bounded to the same freshly
@@ -119,7 +150,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     events_by_token = {}
     target_url = ""
     delivery_url = ""
-    for repetition in range(2):
+    for _repetition in range(2):
         token = secrets.token_urlsafe(24)
         tokens.append(token)
         callback_url = plan["callback_url_template"].replace("{{token}}", token)
@@ -137,12 +168,12 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         if not any(url_is_in_scope(target_url, asset) for asset in assets):
             raise ValidationError("Final target URL failed structured scope check; no target contacted.")
 
-        target_status, _ = _get(target_url)
+        target_status, _ = _get(target_url, authorization_check=authorization_check)
         target_statuses.append(target_status)
         token_verified = False
         matching_events = 0
         for attempt in range(MAX_POLLS):
-            status, body = _get(verifier_url, True)
+            status, body = _get(verifier_url, True, authorization_check=authorization_check)
             if 200 <= status < 300:
                 try:
                     payload = json.loads(body.decode("utf-8"))
@@ -190,7 +221,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         "title": title, "program": program["handle"], "target": safe_target,
         "scope_reference": plan["scope_reference"],
         "program_policy_url": f"https://hackerone.com/{program['handle']}",
-        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+        "scope_snapshot_at": datetime.now(UTC).isoformat(),
         "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
         "root_cause_explanation": (
             "A server-side URL fetch accepted a researcher-controlled destination. "
@@ -250,7 +281,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             "observed_behavior": impact,
             "request_count": 2,
             "repetition_count": 2,
-            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+            "policy_checked_at": datetime.now(UTC).isoformat(),
         },
         "class_proof": ({
             "redirect_dependency_proven": bool(verified and redirector_template),
@@ -279,7 +310,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         "artifacts": [{
             "label": "SSRF callback verification",
             "type": "sanitized_validation_summary",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sha256": hashlib.sha256(
                 f"{target_statuses}:{events_seen}:{len(verified_tokens)}:{callback_origin[1]}:{bool(redirector_template)}".encode()
             ).hexdigest(),

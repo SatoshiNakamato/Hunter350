@@ -1,7 +1,8 @@
 """Operational failure notification helpers."""
 from __future__ import annotations
-import os
+
 from .alerts import send_detailed_report
+
 
 def send_run_failure(status: str, run_url: str, commit: str = "") -> None:
     body = "\n".join([

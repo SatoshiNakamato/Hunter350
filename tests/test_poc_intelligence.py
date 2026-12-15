@@ -1,9 +1,8 @@
-import tempfile
 import unittest
 from pathlib import Path
-from pathlib import Path
-from unittest.mock import patch
+
 from hunter350 import poc_intelligence as poc
+
 
 class PocIntelligenceTests(unittest.TestCase):
     def test_only_allowlisted_https_sources_are_accepted(self):

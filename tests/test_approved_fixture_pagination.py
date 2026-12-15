@@ -1,14 +1,60 @@
 """Regression tests for complete approved class fixture pagination."""
+import os
 import unittest
 from unittest.mock import patch
 
 from hunter350.approved_fixture_validators import (
-    SUPPORTED_FIXTURES, run_approved_fixture_validators, _auto_fixture_row, _current_asset,
+    SUPPORTED_FIXTURES,
+    _auto_fixture_row,
+    _current_asset,
+    run_approved_fixture_validators,
 )
 
 
 class ApprovedFixturePaginationTests(unittest.TestCase):
+    def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
+        self.guard_patcher = patch(
+            "hunter350.approved_fixture_validators.ScopeAuthorizationGuard",
+            side_effect=lambda *args, **kwargs: (lambda **inner: True),
+        )
+        self.guard_patcher.start()
+        self.addCleanup(self.guard_patcher.stop)
 
+
+    def test_global_approval_disabled_stops_before_scope_fetch(self):
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.approved_fixture_validators.fetch_structured_scopes") as scopes:
+            result = run_approved_fixture_validators({"handle": "sample-program"})
+        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        scopes.assert_not_called()
+
+    def test_current_authorization_revocation_blocks_fixture_post(self):
+        candidate = min(SUPPORTED_FIXTURES)
+        ready = {"configured": True, "ready_classes": [candidate], "blocked_classes": {}}
+        row = {"url": "https://fixture.example/check", "fixture_id": "fixture",
+               "target_url": "https://example.com/api/resource", "scope_reference": "scope-a"}
+        asset = object()
+        with patch("hunter350.approved_fixture_validators.fixture_readiness", return_value=ready), \
+             patch("hunter350.approved_fixture_validators._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}), \
+             patch("hunter350.approved_fixture_validators.fetch_structured_scopes", return_value=[]), \
+             patch("hunter350.approved_fixture_validators._auto_fixture_row",
+                   return_value=(row, asset, "")), \
+             patch("hunter350.approved_fixture_validators._current_asset", return_value=(asset, "")), \
+             patch("hunter350.approved_fixture_validators.ScopeAuthorizationGuard",
+                   return_value=type("DeniedGuard", (), {
+                       "reason": "TEST_AUTHORIZATION_REVOKED",
+                       "__call__": lambda self, **kwargs: False,
+                   })()), \
+             patch("hunter350.approved_fixture_validators._request_fixture") as request:
+            result = run_approved_fixture_validators(
+                {"handle": "sample-program"}, [{"class": candidate}], limit=1
+            )
+        self.assertEqual(result["results"][0]["status"], "BLOCKED_AUTHORIZATION")
+        request.assert_not_called()
 
     def test_fixture_rate_limit_stops_remaining_class_requests(self):
         classes = sorted(SUPPORTED_FIXTURES)[:3]
@@ -46,7 +92,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_unrelated_unconfigured_fixture_classes_do_not_block_candidate_class(self):
-        candidate = sorted(SUPPORTED_FIXTURES)[0]
+        candidate = min(SUPPORTED_FIXTURES)
         ready = {
             "configured": True,
             "ready_classes": [candidate],

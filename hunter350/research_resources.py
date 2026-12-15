@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
@@ -87,7 +88,7 @@ def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) 
     return wordlist_candidate_page(seed_url, asset, limit=limit)["candidates"]
 
 
-def load_payload_catalog() -> dict:
+def load_payload_catalog(*, custom_path: str | Path | None = None) -> dict:
     """Load built-in and user-custom metadata, keeping custom entries separate."""
     def load(path: Path) -> dict:
         try:
@@ -99,7 +100,11 @@ def load_payload_catalog() -> dict:
         }
 
     built_in = load(_RESOURCE_ROOT / "payloads" / "payload_catalog.json")
-    custom = load(_RESOURCE_ROOT / "payloads" / "custom_payloads.json")
+    configured_custom_path = str(custom_path or os.getenv("HUNTER350_CUSTOM_PAYLOADS_PATH", "")).strip()
+    resolved_custom_path = Path(configured_custom_path) if configured_custom_path else (
+        _RESOURCE_ROOT / "payloads" / "custom_payloads.json"
+    )
+    custom = load(resolved_custom_path)
     entries = []
     seen = set()
     for origin, source in (("builtin", built_in), ("custom", custom)):
@@ -139,13 +144,13 @@ UNSAFE_PAYLOAD_MARKER = re.compile(
 )
 
 
-def load_safe_live_payloads() -> list[dict]:
+def load_safe_live_payloads(*, custom_path: str | Path | None = None) -> list[dict]:
     """Return only inert, explicitly reviewed markers safe for live signal checks.
 
     Third-party repositories are reference sources, not executable trust roots.
     Custom entries must pass the same narrow type/status/marker checks as built-ins.
     """
-    catalog = load_payload_catalog()
+    catalog = load_payload_catalog(custom_path=custom_path)
     safe = []
     for row in catalog["entries"]:
         marker = row.get("marker")

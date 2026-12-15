@@ -6,9 +6,13 @@ from unittest.mock import patch
 
 from hunter350 import account_access, autonomous_validation
 from hunter350.registration import (
-    ExplicitRestJsonAdapter, RegistrationBlocked, RegistrationResult,
-    discover_browser_form_metadata, discover_registration_workflows,
-    registration_capability_summary, _program_env_handle,
+    ExplicitRestJsonAdapter,
+    RegistrationBlocked,
+    RegistrationResult,
+    _program_env_handle,
+    discover_browser_form_metadata,
+    discover_registration_workflows,
+    registration_capability_summary,
 )
 
 SAMPLE_PREFIX = _program_env_handle("sample-program")
@@ -96,17 +100,27 @@ class RegistrationDiscoveryTests(unittest.TestCase):
 
 class ExplicitRestProvisioningTests(unittest.TestCase):
     def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
         self.adapter = ExplicitRestJsonAdapter()
         self.endpoint = "https://app.example/api/register"
 
     def _call(self, **overrides):
-        args = dict(program_handle="sample-program", account_label="A",
-                    endpoint=self.endpoint, policy_status="AUTOMATION_ALLOWED",
-                    signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
-                    multiple_accounts_allowed=True, consent=True,
-                    scope_check=lambda url: url == self.endpoint)
+        args = {"program_handle": "sample-program", "account_label": "A",
+                "endpoint": self.endpoint, "policy_status": "AUTOMATION_ALLOWED",
+                "signup_permission": "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                "multiple_accounts_allowed": True, "consent": True,
+                "scope_check": lambda url: url == self.endpoint}
         args.update(overrides)
         return self.adapter.provision(**args)
+
+    def test_blocks_when_global_automation_approval_is_disabled(self):
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.registration.safe_https_opener") as opener:
+            with self.assertRaises(RegistrationBlocked):
+                self._call()
+        opener.assert_not_called()
 
     def test_blocks_without_program_policy(self):
         with self.assertRaises(RegistrationBlocked):

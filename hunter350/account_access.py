@@ -6,6 +6,7 @@ Generic signup automation is intentionally not attempted: applications require
 site-specific adapters and may require human verification or prohibit duplicates.
 """
 from __future__ import annotations
+
 import hashlib
 import os
 import re
@@ -62,7 +63,7 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
     # persistent encrypted vault exactly once. Never mix partial env/vault pairs.
     if vault_key:
         try:
-            from .account_vault import AccountVault, AccountVaultError
+            from .account_vault import AccountVault
             vault = AccountVault()
             existing_a, existing_b = vault.tokens(program_handle)
             if existing_a and existing_b:
@@ -78,7 +79,7 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
                     return imported_a, imported_b
             # A malformed key, partial vault record, or incomplete pair fails closed.
             return "", ""
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return "", ""
 
     # Backward-compatible runtime-secret fallback when encrypted vault setup is
@@ -89,7 +90,7 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
         try:
             from .account_vault import load_vault_tokens
             return load_vault_tokens(program_handle)
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return "", ""
     return "", ""
 

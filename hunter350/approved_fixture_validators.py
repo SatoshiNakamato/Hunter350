@@ -7,8 +7,8 @@ No discovered production endpoint is substituted for a fixture.
 from __future__ import annotations
 
 import hashlib
-import json
 import ipaddress
+import json
 import os
 import secrets
 import socket
@@ -19,9 +19,11 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .class_proof_contracts import validate_class_proof
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status, asset_automation_policy_status
+from .policy import asset_automation_policy_status, automation_policy_status
 from .safe_http import safe_https_opener
-from .scope import scope_asset_from_api, target_url as scope_target_url, url_is_in_scope
+from .scope import scope_asset_from_api, url_is_in_scope
+from .scope import target_url as scope_target_url
+from .scope_guard import ScopeAuthorizationGuard
 
 ADAPTER_ID = "approved_class_fixture.v1"
 ACK_VALUE = "I_OWN_OR_HAVE_WRITTEN_PERMISSION"
@@ -152,7 +154,8 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
             continue
         try:
             subject = scope_target_url(asset)
-        except Exception:
+        # Malformed scope assets are skipped; they must never widen active scope.
+        except Exception:  # noqa: BLE001
             continue
         if not url_is_in_scope(subject, asset):
             continue
@@ -173,7 +176,7 @@ def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = Non
     if raw_scopes is None:
         try:
             raw_scopes = fetch_structured_scopes(handle)
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return None, "STRUCTURED_SCOPE_REFRESH_FAILED"
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, handle)
@@ -199,7 +202,7 @@ def _public_fixture_host(host: str) -> bool:
         return False
 
 
-def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
+def _request_fixture(kind: str, row: dict, program: dict, asset, authorization_check=None) -> dict:
     fixture_id, url = str(row.get("fixture_id") or "")[:120], str(row.get("url") or "")
     profile, purpose = SUPPORTED_FIXTURES[kind]
     if not _public_fixture_host(urlsplit(url).hostname or ""):
@@ -219,6 +222,9 @@ def _request_fixture(kind: str, row: dict, program: dict, asset) -> dict:
                    "no_arbitrary_commands": True,
                    "reset_required": kind in {"race_condition", "business_logic", "cache_poisoning", "cache_deception"}},
     }
+    if callable(authorization_check) and not authorization_check():
+        return {"class": kind, "status": "BLOCKED_AUTHORIZATION",
+                "authorization_revoked": True, "proof_status": "NOT_PROVEN"}
     request = Request(url, data=json.dumps(body, separators=(",", ":")).encode(),
                       headers={"Content-Type": "application/json", "Accept": "application/json",
                                "User-Agent": "Hunter350-Approved-Fixture/1.1",
@@ -309,6 +315,11 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     }) if tasks is not None else sorted(SUPPORTED_FIXTURES)
     readiness = fixture_readiness()
     mapping = _fixture_map()
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False, "candidate_classes": len(requested_classes),
+                "processed_classes": 0, "next_offset": 0}
     if not requested_classes:
         return {"status": "NO_RELEVANT_FIXTURE_CLASSES", "checks_run": 0,
                 "results": [], "readiness": readiness, "coverage_complete": True,
@@ -343,7 +354,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     fixture_requests = 0
     try:
         current_scopes = fetch_structured_scopes(handle)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
                 "results": [{"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}],
                 "readiness": readiness}
@@ -368,7 +379,18 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
             executed.add(kind)
             continue
-        fixture_result = _request_fixture(kind, row, program, asset)
+        authorization_check = ScopeAuthorizationGuard(
+            program, asset, str(row.get("target_url") or "")
+        )
+        if not authorization_check(force=True):
+            results.append({"class": kind, "status": "BLOCKED_AUTHORIZATION",
+                            "authorization_reason": authorization_check.reason,
+                            "proof_status": "NOT_PROVEN"})
+            executed.add(kind)
+            continue
+        fixture_result = _request_fixture(
+            kind, row, program, asset, authorization_check=authorization_check
+        )
         # Count outbound fixture POST attempts even when the service times out,
         # returns invalid JSON, or rejects the protocol. DNS/private-host blocks
         # are not counted as network requests.

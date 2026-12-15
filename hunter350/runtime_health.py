@@ -1,13 +1,26 @@
 """Container liveness/readiness checks for the Northflank worker."""
 from __future__ import annotations
+
 import json
 import os
-import sys
 import time
 from pathlib import Path
 
 HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
-MAX_AGE_SECONDS = max(120, min(int(os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180")), 3600))
+
+
+def _health_max_age_seconds(value: str | None = None) -> int:
+    """Parse the health threshold without allowing a bad env value to break imports."""
+    raw = os.getenv("HUNTER350_HEALTH_MAX_AGE_SECONDS", "180") if value is None else value
+    try:
+        parsed = int(raw)
+    except (TypeError, ValueError):
+        parsed = 180
+    return max(120, min(parsed, 3600))
+
+
+MAX_AGE_SECONDS = _health_max_age_seconds()
+
 
 def health_status() -> dict:
     automation_approved = os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() == "true"
@@ -27,7 +40,7 @@ def health_status() -> dict:
         try:
             from .account_vault import AccountVault
             result["account_vault_status"] = AccountVault().health_status().get("status", "UNKNOWN")
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             result["account_vault_status"] = "ERROR_" + type(exc).__name__
     else:
         result["account_vault_status"] = "NOT_CONFIGURED"
@@ -36,16 +49,18 @@ def health_status() -> dict:
         storage = ResearchMemory().storage_status()
         result["persistent_storage_ready"] = storage.get("ready") is True
         result["storage_mount_active"] = storage.get("data_mount_active")
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         result["storage_error"] = type(exc).__name__
     if result["heartbeat_fresh"] and result["persistent_storage_ready"]:
         result["status"] = "HEALTHY"
     return result
 
+
 def main() -> int:
     status = health_status()
     print(json.dumps(status, sort_keys=True), flush=True)
     return 0 if status["status"] == "HEALTHY" else 1
+
 
 if __name__ == "__main__":
     raise SystemExit(main())

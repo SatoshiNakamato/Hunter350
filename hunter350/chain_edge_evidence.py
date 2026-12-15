@@ -5,10 +5,16 @@ It accepts only explicit, artifact-backed observations emitted by a validator th
 has already rechecked current program policy and scope.
 """
 from __future__ import annotations
-import re
+
 import hashlib
-from .live_proof_registry import LIVE_CHAIN_EDGE_ADAPTERS, LIVE_PROOF_ADAPTERS, trusted_live_adapter
+import re
 from urllib.parse import urlsplit
+
+from .live_proof_registry import (
+    LIVE_CHAIN_EDGE_ADAPTERS,
+    LIVE_PROOF_ADAPTERS,
+    trusted_live_adapter,
+)
 
 _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 

@@ -4,11 +4,13 @@ These validators assess researcher-collected evidence. They do not send payloads
 make network requests, or turn a scanner observation into a vulnerability.
 """
 from __future__ import annotations
+
 from dataclasses import dataclass
 from typing import Any
-from .impact_gate import evaluate_finding
-from .class_validators import CLASS_SPECS, qualify_class_evidence
+
 from .class_proof_contracts import validate_class_proof
+from .class_validators import CLASS_SPECS, qualify_class_evidence
+from .impact_gate import evaluate_finding
 
 VALIDATOR_TYPES = {
     "authorization": "Cross-account or cross-role access to a researcher-controlled synthetic resource.",
@@ -61,13 +63,13 @@ def validation_checklist(kind: str) -> list[str]:
 
 def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
     if not isinstance(package, dict):
-        raise ValueError("Evidence package must be an object.")
+        raise TypeError("Evidence package must be an object.")
     kind = str(package.get("validator") or "")
     if kind not in VALIDATOR_TYPES:
         raise ValueError("Unknown validator type.")
     evidence = package.get("evidence")
     if not isinstance(evidence, dict):
-        raise ValueError("Evidence object is required.")
+        raise TypeError("Evidence object is required.")
     gate = evaluate_finding(evidence)
     class_proof = package.get("class_proof")
     if not isinstance(class_proof, dict):

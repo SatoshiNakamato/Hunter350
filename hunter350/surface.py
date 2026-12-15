@@ -10,15 +10,15 @@ import hashlib
 import json
 import re
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .research_resources import wordlist_candidate_page
 from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
-from .research_resources import wordlist_candidate_page
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 API_PATH = re.compile(
@@ -26,15 +26,15 @@ API_PATH = re.compile(
     r"account|accounts|user|users|admin|internal|webhook|upload|download|"
     r"file|files|export|import|search|query|order|invoice|payment|report)"
     r"(?:/[A-Za-z0-9._~!$&'()*+,;=:@%-]*)*",
-    re.I,
+    re.IGNORECASE,
 )
 JS_ROUTE = re.compile(r"""["'`]((?:/|https?://)[^"'\s`<>]{1,500})["'`]""")
 HINTS = (
-    ("authorization", re.compile(r"/(?:users?|accounts?|admin|roles?|permissions?)(?:/|$)", re.I)),
-    ("authentication", re.compile(r"/(?:auth|oauth|sso|session|login|token)(?:/|$)", re.I)),
-    ("graphql_or_api", re.compile(r"/(?:api|rest|graphql|gql|v[0-9]+)(?:/|$)", re.I)),
-    ("file_handling", re.compile(r"/(?:upload|download|files?|export|import)(?:/|$)", re.I)),
-    ("business_workflow", re.compile(r"/(?:orders?|invoices?|payments?|checkout|refunds?)(?:/|$)", re.I)),
+    ("authorization", re.compile(r"/(?:users?|accounts?|admin|roles?|permissions?)(?:/|$)", re.IGNORECASE)),
+    ("authentication", re.compile(r"/(?:auth|oauth|sso|session|login|token)(?:/|$)", re.IGNORECASE)),
+    ("graphql_or_api", re.compile(r"/(?:api|rest|graphql|gql|v[0-9]+)(?:/|$)", re.IGNORECASE)),
+    ("file_handling", re.compile(r"/(?:upload|download|files?|export|import)(?:/|$)", re.IGNORECASE)),
+    ("business_workflow", re.compile(r"/(?:orders?|invoices?|payments?|checkout|refunds?)(?:/|$)", re.IGNORECASE)),
 )
 
 
@@ -92,7 +92,9 @@ def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
     return clean if url_is_in_scope(clean, asset) else None
 
 
-def _fetch_text(url: str, timeout: float) -> tuple[int | None, str, str]:
+def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int | None, str, str]:
+    if callable(authorization_check) and not authorization_check():
+        return None, "", "hunter350-authorization-blocked"
     request = Request(url, method="GET", headers={
         "User-Agent": "Hunter-350/2.0 (authorized, bounded surface inventory)",
         "Accept": "text/html,application/javascript,text/javascript,*/*;q=0.1",
@@ -158,9 +160,9 @@ def _redacted_js_line(line: str) -> str:
 def _javascript_signals(source: str, script_url: str) -> list[dict]:
     """Extract privacy-minimal static indicators; never retain source or secret values."""
     patterns = (
-        ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.I)),
-        ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.I)),
-        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.I)),
+        ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.IGNORECASE)),
+        ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.IGNORECASE)),
+        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.IGNORECASE)),
     )
     results = []
     for line_number, line in enumerate(source.splitlines(), 1):
@@ -188,7 +190,8 @@ def _javascript_signals(source: str, script_url: str) -> list[dict]:
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                      max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
-                     program_assets: list[ScopedAsset] | None = None) -> dict:
+                     program_assets: list[ScopedAsset] | None = None,
+                     authorization_check=None) -> dict:
     """Paginated same-origin surface discovery with passive-only external context.
 
     Each call advances one endpoint/OpenAPI/script page. Cursor values contain
@@ -221,8 +224,23 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         attempts = int(previous.get("attempts", 0) or 0) + 1 if isinstance(previous, dict) else 1
         source_failures[key] = {"kind": kind, "attempts": attempts}
 
-    status, html, content_type = _fetch_text(seed_url, timeout)
+    if callable(authorization_check) and not authorization_check():
+        return {"status": "BLOCKED_AUTHORIZATION", "authorization_revoked": True,
+                "seed_url": seed_url, "requests": 0, "scripts": [], "endpoints": [],
+                "inventory_truncated": True, "surface_complete": False,
+                "next_surface_cursor": dict(cursor)}
+    def fetch_text(target_url: str):
+        if callable(authorization_check):
+            return _fetch_text(target_url, timeout, authorization_check)
+        return _fetch_text(target_url, timeout)
+    status, html, content_type = fetch_text(seed_url)
     requests_made = 1
+    authorization_revoked = "hunter350-authorization-blocked" in content_type
+    if authorization_revoked:
+        return {"status": "BLOCKED_AUTHORIZATION", "authorization_revoked": True,
+                "seed_url": seed_url, "requests": 0, "scripts": [], "endpoints": [],
+                "inventory_truncated": True, "surface_complete": False,
+                "next_surface_cursor": dict(cursor)}
     document_truncated = "hunter350-truncated" in content_type
     source_fetch_failed = not (status is not None and 200 <= status < 400)
     rate_limited = status in {429, 503} or "hunter350-rate-limited=" in content_type
@@ -324,7 +342,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     if script_offset == 0:
         for raw, source in parser.references:
             safe = _safe_candidate(raw, seed_url, asset)
-            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.IGNORECASE):
                 if safe not in openapi_urls:
                     openapi_urls.append(safe)
                 continue
@@ -355,8 +373,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     for script_url in script_page:
         if requests_made:
             time.sleep(max(0.1, float(delay)))
-        js_status, js_text, js_type = _fetch_text(script_url, timeout)
+        js_status, js_text, js_type = fetch_text(script_url)
         requests_made += 1
+        if "hunter350-authorization-blocked" in js_type:
+            authorization_revoked = True
+            break
         if "hunter350-truncated" in js_type:
             document_truncated = True
         if js_status in {429, 503} or "hunter350-rate-limited=" in js_type:
@@ -393,7 +414,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         for raw in JS_ROUTE.findall(js_text):
             add_external(raw, script_url, "javascript_reference")
             safe = _safe_candidate(raw, script_url, asset)
-            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.I):
+            if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.IGNORECASE):
                 if safe not in openapi_urls:
                     openapi_urls.append(safe)
                 continue
@@ -403,12 +424,15 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                     endpoints[item["url"]] = item
 
     openapi_documents = []
-    if not rate_limited and openapi_offset < len(openapi_urls):
+    if not rate_limited and not authorization_revoked and openapi_offset < len(openapi_urls):
         spec_url = openapi_urls[openapi_offset]
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
-        spec_status, spec_text, spec_type = _fetch_text(spec_url, timeout)
+        spec_status, spec_text, spec_type = fetch_text(spec_url)
         requests_made += 1
+        if "hunter350-authorization-blocked" in spec_type:
+            authorization_revoked = True
+            spec_text = ""
         if "hunter350-truncated" in spec_type:
             document_truncated = True
         try:
@@ -526,6 +550,15 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             "openapi_offset": openapi_offset,
             "endpoint_offset": endpoint_offset,
         }
+    if authorization_revoked:
+        next_cursor = {
+            "script_offset": script_offset,
+            "openapi_offset": openapi_offset,
+            "endpoint_offset": endpoint_offset,
+            "wordlist_offset": wordlist_offset,
+            "wordlist_digest": str(cursor.get("wordlist_digest") or ""),
+            "source_failures": source_failures,
+        }
     # Wordlist progress is independent of endpoint/script paging and is
     # persisted by the existing surface-cursor store across worker restarts.
     wordlist_page = wordlist_candidate_page(
@@ -537,7 +570,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     next_cursor["wordlist_digest"] = wordlist_page["wordlist_digest"]
     next_cursor["source_failures"] = source_failures
     surface_cycle_complete = (
-        not rate_limited
+        not rate_limited and not authorization_revoked
         and int(next_cursor.get("script_offset", 0) or 0) == 0
         and int(next_cursor.get("openapi_offset", 0) or 0) == 0
         and int(next_cursor.get("endpoint_offset", 0) or 0) == 0
@@ -551,8 +584,9 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     )
     return {
         "schema_version": "1.2",
-        "generated_at": datetime.now(timezone.utc).isoformat(),
-        "status": "COMPLETED" if status and 200 <= status < 400 else "PARTIAL",
+        "generated_at": datetime.now(UTC).isoformat(),
+        "status": "BLOCKED_AUTHORIZATION" if authorization_revoked else ("COMPLETED" if status and 200 <= status < 400 else "PARTIAL"),
+        "authorization_revoked": authorization_revoked,
         "seed_url": seed_url,
         "http_status": status,
         "requests": requests_made,

@@ -54,7 +54,7 @@ class WorkerQuotaRecoveryTests(unittest.TestCase):
             0,
         ])
         self.assertEqual(result, 0)
-        self.assertEqual(waits, [1, 60])
+        self.assertEqual(waits, [60, 60])
 
     def test_quota_classifier_does_not_match_unrelated_errors(self):
         self.assertTrue(worker._is_quota_limited(RuntimeError("HTTP 429")))

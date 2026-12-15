@@ -1,22 +1,51 @@
 """Long-running autonomous research worker with quota-aware backoff."""
 from __future__ import annotations
 
+import hashlib
 import os
 import signal
+import sys
 import threading
 import time
-from pathlib import Path
 from collections.abc import Callable
+from pathlib import Path
 
-from .autonomous import run_autonomous_hunt
-from .ai_analysis import configured_ai_provider_status
-from .capability_audit import build_capability_snapshot
-from .approved_fixture_validators import fixture_readiness
-from .chain_fixture_adapter import chain_fixture_readiness
 from .account_vault import AccountVault, AccountVaultError
-from .browser import browser_runtime_healthcheck
+from .ai_analysis import configured_ai_provider_status
 from .alerts import smtp_healthcheck
+from .approved_fixture_validators import fixture_readiness
+from .autonomous import run_autonomous_hunt
+from .browser import browser_runtime_healthcheck
+from .capability_audit import build_capability_snapshot
+from .chain_fixture_adapter import chain_fixture_readiness
+from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 from .upstream_tools import tool_status
+
+
+def _runtime_build_identity() -> dict:
+    """Fingerprint the code actually loaded by this container for deployment diagnosis."""
+    revision = next((os.getenv(name, "").strip() for name in (
+        "HUNTER350_BUILD_REVISION", "NORTHFLANK_GIT_COMMIT_SHA",
+        "SOURCE_COMMIT", "GIT_COMMIT", "GITHUB_SHA", "VCS_REF",
+    ) if os.getenv(name, "").strip()), "")
+    digest = hashlib.sha256()
+    for filename in (
+        "worker.py", "autonomous.py", "policy.py", "scope.py", "scope_guard.py",
+        "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
+        "research_memory.py", "research_knowledge.py", "ai_analysis.py",
+        "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py", "terminal.py",
+    ):
+        path = Path(__file__).with_name(filename)
+        digest.update(filename.encode("utf-8"))
+        try:
+            digest.update(path.read_bytes())
+        except OSError:
+            digest.update(b"UNREADABLE")
+    return {
+        "revision": revision[:80] if revision else "not-provided-by-platform",
+        "source_sha256": digest.hexdigest(),
+        "python": sys.version.split()[0],
+    }
 
 
 def _heartbeat_loop(stop_event: threading.Event) -> None:
@@ -32,12 +61,18 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
 
 
 def _interval_seconds() -> int:
-    """Use a fixed one-second cooperative yield; deployment env cannot add long idle gaps.
+    """Return a bounded idle delay between continuous research cycles.
 
-    Target request pacing and server Retry-After windows are enforced separately.
-    This scheduler yield is not a target-request rate limit.
+    A one-second full-cycle loop repeatedly rediscovers programs and refreshes
+    public intelligence even when there is no new work. Keep continuous research
+    responsive without creating avoidable API traffic or a worker hot loop.
+    Target request pacing and server Retry-After windows remain independently enforced.
     """
-    return 1
+    try:
+        configured = int(os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "60"))
+    except (TypeError, ValueError):
+        configured = 60
+    return max(30, min(configured, 300))
 
 
 def _quota_backoff(previous: int) -> int:
@@ -90,6 +125,26 @@ def _startup_ai_healthcheck() -> None:
         f"auto_configured={chain.get('auto_configured') is True}.",
         flush=True,
     )
+    try:
+        knowledge = KnowledgeStore()
+        seeded = knowledge.seed_builtin_knowledge()
+        knowledge_status = knowledge.stats()
+        print(
+            "Research knowledge store: "
+            f"status=READY; catalog_classes={seeded['classes']}; "
+            f"new_catalog_entries={seeded['inserted']}; "
+            f"test_events={knowledge_status['counts']['test_ledger']}; "
+            f"false_positive_traps={knowledge_status['counts']['false_positives']}; "
+            f"anomalies={knowledge_status['counts']['anomalies']}. "
+            "References remain untrusted planning context, never proof or authorization.",
+            flush=True,
+        )
+    except KnowledgeStoreError:
+        print(
+            "Research knowledge store: DEGRADED; research may continue, "
+            "and queued test history will retry on the next validation write.",
+            flush=True,
+        )
     upstream = tool_status()
     print("Upstream reconnaissance tools: " + ", ".join(
         f"{name}={'READY' if row.get('available') else 'MISSING'}@{row.get('expected_version')}"
@@ -148,7 +203,18 @@ def _startup_browser_healthcheck() -> None:
 
 
 def _startup_notification_healthcheck() -> None:
-    """Report SMTP configuration and optionally verify transport/auth without sending."""
+    """Report SMTP configuration and durable report-outbox state without sending."""
+    try:
+        from .email_outbox import outbox_summary
+        summary = outbox_summary()
+        print(
+            "Email outbox: "
+            + ", ".join(f"{key}={value}" for key, value in summary.items())
+            + ".",
+            flush=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - diagnostic must not stop the worker
+        print("Email outbox: UNAVAILABLE; error_type=" + type(exc).__name__ + ".", flush=True)
     required = ("SMTP_HOST", "SMTP_USER", "SMTP_APP_PASSWORD")
     missing = [name for name in required if not os.getenv(name, "").strip()]
     try:
@@ -173,9 +239,28 @@ def _startup_notification_healthcheck() -> None:
         result = smtp_healthcheck()
         print("Email transport: status=" + str(result.get("status")) +
               "; message_sent=false; delivery_receipt=NOT_VERIFIED.", flush=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
               "; message_sent=false.", flush=True)
+
+
+def _run_startup_checks() -> None:
+    """Run each diagnostic independently; a broken optional probe must not stop research."""
+    checks = (
+        ("AI/capability", _startup_ai_healthcheck),
+        ("account vault", _startup_vault_healthcheck),
+        ("browser", _startup_browser_healthcheck),
+        ("notifications", _startup_notification_healthcheck),
+    )
+    for name, check in checks:
+        try:
+            check()
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            print(
+                f"Startup diagnostic unavailable: component={name}; "
+                f"error_type={type(exc).__name__}; worker_startup=CONTINUES.",
+                flush=True,
+            )
 
 
 def run_worker(
@@ -186,7 +271,7 @@ def run_worker(
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
 ) -> int:
     """Run continuously; quota exhaustion pauses work and retries, not exits."""
-    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 86400))
+    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 5))
     stop = threading.Event()
     quota_delay = 0
 
@@ -207,11 +292,15 @@ def run_worker(
     heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
         heartbeat_thread.start()
+        identity = _runtime_build_identity()
+        print(
+            "Hunter350 runtime identity: "
+            f"revision={identity['revision']}; source_sha256={identity['source_sha256']}; "
+            f"python={identity['python']}.",
+            flush=True,
+        )
         print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
-        _startup_ai_healthcheck()
-        _startup_vault_healthcheck()
-        _startup_browser_healthcheck()
-        _startup_notification_healthcheck()
+        _run_startup_checks()
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
@@ -219,7 +308,7 @@ def run_worker(
             try:
                 result = hunt_fn()
                 print(f"Research cycle {cycles} finished with status {result}.", flush=True)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
                 print(f"Research cycle {cycles} failed: {type(exc).__name__}.", flush=True)
             if max_cycles is not None and cycles >= max_cycles:

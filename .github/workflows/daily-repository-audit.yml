@@ -1,0 +1,207 @@
+name: Hunter350 full repository audit
+
+on:
+  pull_request:
+    branches: [main, production/phase1-hardening-and-full-audit]
+  push:
+    branches: [main]
+  schedule:
+    # 21:10 UTC = 02:40 India Standard Time (IST), every day.
+    - cron: "10 21 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# One audit per PR/ref. New commits supersede stale runs instead of allowing
+# several complete test/security/Docker pipelines to compete for runners.
+concurrency:
+  group: hunter350-full-audit-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  changed-files:
+    name: Identify affected runtime images
+    runs-on: ubuntu-latest
+    outputs:
+      production: ${{ steps.filter.outputs.production }}
+      fixture: ${{ steps.filter.outputs.fixture }}
+    steps:
+      - name: Check out repository history
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - name: Detect production and fixture image inputs
+        id: filter
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "schedule" || "${GITHUB_EVENT_NAME}" == "workflow_dispatch" ]]; then
+            echo "production=true" >> "$GITHUB_OUTPUT"
+            echo "fixture=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" ]]; then
+            BASE_SHA="${{ github.event.pull_request.base.sha }}"
+          else
+            BASE_SHA="${{ github.event.before }}"
+          fi
+          if [[ -z "$BASE_SHA" || "$BASE_SHA" =~ ^0+$ ]] || ! git cat-file -e "$BASE_SHA^{commit}" 2>/dev/null; then
+            echo "production=true" >> "$GITHUB_OUTPUT"
+            echo "fixture=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          changed="$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA")"
+          printf '%s\n' "$changed"
+          if printf '%s\n' "$changed" | grep -Eq '^(Dockerfile|\.dockerignore|requirements\.txt|docker-entrypoint\.sh|hunter350/|resources/)'; then
+            echo "production=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "production=false" >> "$GITHUB_OUTPUT"
+          fi
+          if printf '%s\n' "$changed" | grep -Eq '^(fixture_service/|hunter350/__init__\.py$|hunter350/class_proof_contracts\.py$)'; then
+            echo "fixture=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "fixture=false" >> "$GITHUB_OUTPUT"
+          fi
+
+  unit-tests:
+    name: Compile, fixture contracts and complete unit suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install application dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Compile every tracked Python file
+        shell: bash
+        run: |
+          mapfile -d '' -t python_files < <(git ls-files -z -- '*.py')
+          if [ "${#python_files[@]}" -eq 0 ]; then
+            echo "No tracked Python files found."
+            exit 1
+          fi
+          python -m py_compile "${python_files[@]}"
+      - name: Check shell entrypoint syntax
+        run: sh -n docker-entrypoint.sh
+      - name: Check patch whitespace and conflict markers
+        run: git diff --check
+      - name: Validate approved fixture proof contracts
+        run: |
+          python - <<'PY'
+          from fixture_service.server import CLASS_PROFILES, _synthetic_proof
+          for kind in CLASS_PROFILES:
+              _synthetic_proof(kind, "ci-fixture", "ci-correlation", "ci-scope-reference")
+          print(f"Validated {len(CLASS_PROFILES)} synthetic fixture proof contracts.")
+          PY
+      # The complete suite runs once; the old workflows repeated selected
+      # subsets and then executed those same tests again in the full suite.
+      - name: Run complete unit test suite
+        run: python -m unittest discover -s tests -v
+
+  static-security:
+    name: Ruff, Bandit and dependency vulnerability audit
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install application and audit dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt pip-audit bandit ruff
+      # Existing Ruff debt is reported for review, not silently auto-fixed.
+      - name: Run Ruff whole-repository quality report
+        continue-on-error: true
+        run: ruff check hunter350 fixture_service tests --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --output-format json > ruff-report.json
+      - name: Run Bandit whole-application security report
+        continue-on-error: true
+        run: bandit -r hunter350 fixture_service -f json -o bandit-report.json
+      - name: Audit Python dependencies
+        run: pip-audit -r requirements.txt
+      - name: Upload quality and security reports
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: hunter350-quality-security-reports
+          path: |
+            ruff-report.json
+            bandit-report.json
+          if-no-files-found: ignore
+          retention-days: 30
+
+  codeql-analysis:
+    name: GitHub CodeQL whole-repository analysis
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    permissions:
+      actions: read
+      contents: read
+      security-events: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Initialize CodeQL
+        uses: github/codeql-action/init@v3
+        with:
+          languages: python
+          queries: security-extended
+      - name: Analyze repository with CodeQL
+        uses: github/codeql-action/analyze@v3
+        with:
+          category: "/language:python"
+
+  production-docker-build:
+    name: Cached production Docker build
+    needs: changed-files
+    if: needs.changed-files.outputs.production == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build production image with reusable cache
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: ./Dockerfile
+          push: false
+          tags: hunter350:ci
+          cache-from: type=gha,scope=hunter350-production
+          cache-to: type=gha,scope=hunter350-production,mode=max
+
+  fixture-docker-build:
+    name: Cached approved fixture Docker build
+    needs: changed-files
+    if: needs.changed-files.outputs.fixture == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
+      - name: Build fixture service image with reusable cache
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: ./fixture_service/Dockerfile
+          push: false
+          tags: hunter350-fixture:ci
+          cache-from: type=gha,scope=hunter350-fixture
+          cache-to: type=gha,scope=hunter350-fixture,mode=max

@@ -2,8 +2,8 @@
 import unittest
 from types import SimpleNamespace
 
-from hunter350.poc_report import render_poc_report
 from hunter350.class_proof_contracts import validate_class_proof
+from hunter350.poc_report import render_poc_report
 
 
 class ChainPoCRenderingTests(unittest.TestCase):

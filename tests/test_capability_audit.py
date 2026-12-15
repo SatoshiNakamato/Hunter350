@@ -2,6 +2,7 @@
 import os
 import unittest
 from unittest.mock import patch
+
 from hunter350.capability_audit import build_capability_snapshot
 
 

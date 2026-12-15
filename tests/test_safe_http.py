@@ -1,10 +1,15 @@
 """Tests for public-only DNS-pinned HTTPS transport."""
 import socket
 import unittest
-from urllib.error import URLError
 from unittest.mock import Mock, patch
+from urllib.error import URLError
+from urllib.request import Request
 
-from hunter350.safe_http import _PinnedHTTPSConnection, resolve_public_https_target, safe_https_opener
+from hunter350.safe_http import (
+    _PinnedHTTPSConnection,
+    resolve_public_https_target,
+    safe_https_opener,
+)
 
 
 def _answer(ip, port=443):
@@ -16,9 +21,8 @@ class SafeHttpTests(unittest.TestCase):
         for address in ("127.0.0.1", "10.0.0.8", "169.254.169.254", "192.168.1.2"):
             with self.subTest(address=address), patch(
                 "hunter350.safe_http.socket.getaddrinfo", return_value=_answer(address)
-            ):
-                with self.assertRaises(URLError):
-                    resolve_public_https_target("https://target.example/")
+            ), self.assertRaises(URLError):
+                resolve_public_https_target("https://target.example/")
 
     def test_rejects_mixed_public_and_private_dns_answers(self):
         answers = _answer("93.184.216.34") + _answer("10.0.0.4")
@@ -31,9 +35,8 @@ class SafeHttpTests(unittest.TestCase):
             "https://user:pass@target.example/",
             "https://target.example:8443/",
         ):
-            with self.subTest(url=url):
-                with self.assertRaises(URLError):
-                    resolve_public_https_target(url)
+            with self.subTest(url=url), self.assertRaises(URLError):
+                resolve_public_https_target(url)
 
     def test_allows_public_http_default_port_and_pins_the_connection(self):
         with patch(
@@ -73,6 +76,24 @@ class SafeHttpTests(unittest.TestCase):
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
         self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
                              for handler in opener.handlers))
+
+    def test_https_handler_uses_context_without_private_check_hostname_attribute(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34"),
+        ):
+            opener = safe_https_opener("https://target.example/path")
+        handler = next(
+            item for item in opener.handlers
+            if type(item).__name__ == "_PinnedHTTPSHandler"
+        )
+        self.assertFalse(hasattr(handler, "_check_hostname"))
+        marker = object()
+        with patch.object(handler, "do_open", return_value=marker) as do_open:
+            result = handler.https_open(Request("https://target.example/path"))
+        self.assertIs(result, marker)
+        self.assertIs(do_open.call_args.kwargs["context"], handler._context)
+        self.assertNotIn("check_hostname", do_open.call_args.kwargs)
 
     def test_connection_uses_the_pinned_ip_without_resolving_hostname_again(self):
         context = Mock()

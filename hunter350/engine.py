@@ -1,28 +1,39 @@
 """Low-impact, scope-bound HTTP posture reconnaissance (not exploit testing)."""
 from __future__ import annotations
+
 import hashlib
-from dataclasses import replace
 import os
 import re
 import shutil
-import socket
 import ssl
 import time
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
-from .safe_http import safe_https_opener
-from .scope import observation_targets, scope_asset_from_api, url_is_in_scope
-from .wildcard_discovery import discover_wildcard_hosts
-from .upstream_tools import enrich_scoped_asset, run_passive_subfinder, run_passive_amass, UpstreamToolError
-from .policy import automation_policy_status, asset_automation_policy_status
-from .surface import discover_surface
+from .policy import asset_automation_policy_status, automation_policy_status
 from .research_resources import safe_payload_marker
+from .safe_http import safe_https_opener
+from .scope import (
+    observation_targets,
+    safe_scope_identifier,
+    scope_asset_from_api,
+    url_is_in_scope,
+)
+from .scope_guard import ScopeAuthorizationGuard
+from .surface import discover_surface
+from .upstream_tools import (
+    UpstreamToolError,
+    enrich_scoped_asset,
+    run_passive_amass,
+    run_passive_subfinder,
+)
+from .wildcard_discovery import discover_wildcard_hosts
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -55,9 +66,12 @@ def _cookie_observations(headers) -> list[str]:
     return results
 
 
-def probe_cors(url: str, timeout: int = 8) -> dict:
+def probe_cors(url: str, timeout: int = 8, authorization_check=None) -> dict:
     """Send a single non-mutating OPTIONS preflight with a researcher-controlled origin."""
     origin = safe_payload_marker("cors-origin-canary", "https://hunter350.invalid")
+    if callable(authorization_check) and not authorization_check():
+        return {"status": None, "error": "AuthorizationRevoked",
+                "authorization_revoked": True, "observation": None}
     request = Request(url, method="OPTIONS", headers={
         "User-Agent": "Hunter-350/1.1 (authorized-scope CORS posture check)",
         "Origin": origin,
@@ -70,7 +84,7 @@ def probe_cors(url: str, timeout: int = 8) -> dict:
             headers, status = response.headers, response.status
     except HTTPError as exc:
         headers, status = exc.headers, exc.code
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         return {"status": None, "error": type(exc).__name__, "observation": None}
     retry_after_seconds = 60
     if status in {429, 503}:
@@ -97,7 +111,7 @@ def _safe_response_headers(headers) -> dict:
     sensitive = re.compile(
         r"(?:authorization|authenticate|cookie|token|secret|password|"
         r"api[-_]?key|session|credential|location|refresh|csrf)",
-        re.I,
+        re.IGNORECASE,
     )
     for key, value in (headers.items() if headers else []):
         name = str(key)
@@ -105,8 +119,12 @@ def _safe_response_headers(headers) -> dict:
     return safe
 
 
-def observe_url(url: str, timeout: int = 10) -> dict:
+def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
     """One unauthenticated HTTPS GET, no redirect following, no response body collection."""
+    if callable(authorization_check) and not authorization_check():
+        return {"url": url, "status": "BLOCKED_AUTHORIZATION",
+                "authorization_revoked": True, "observations": [],
+                "response_body_collected": False, "redirects_followed": False}
     request = Request(url, method="GET", headers={
         "User-Agent": "Hunter-350/1.1 (low-impact authorized-scope posture check; contact: researcher)",
         "Accept": "text/html,application/json;q=0.8,*/*;q=0.1",
@@ -119,9 +137,9 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             status, headers = response.status, response.headers
     except HTTPError as exc:
         status, headers = exc.code, exc.headers
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         return {"url": url, "error": type(exc).__name__,
-                "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
+                "observed_at": datetime.now(UTC).isoformat(), "observations": []}
 
     observations = []
     if status in {429, 503}:
@@ -136,8 +154,13 @@ def observe_url(url: str, timeout: int = 10) -> dict:
                 "redirects_followed": False, "rate_limited": True,
                 "retry_after_seconds": retry_after,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
-                "observed_at": datetime.now(timezone.utc).isoformat()}
-    cors = probe_cors(url)
+                "observed_at": datetime.now(UTC).isoformat()}
+    cors = (probe_cors(url, authorization_check=authorization_check)
+            if callable(authorization_check) else probe_cors(url))
+    if cors.get("authorization_revoked"):
+        return {"url": url, "status": "BLOCKED_AUTHORIZATION",
+                "authorization_revoked": True, "observations": [],
+                "response_body_collected": False, "redirects_followed": False}
     if cors.get("status") in {429, 503}:
         retry_after = max(1, min(int(cors.get("retry_after_seconds", 60) or 60), 86400))
         return {"url": url, "status": status, "headers": {},
@@ -145,7 +168,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
                 "redirects_followed": False, "rate_limited": True,
                 "retry_after_seconds": retry_after,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
-                "observed_at": datetime.now(timezone.utc).isoformat()}
+                "observed_at": datetime.now(UTC).isoformat()}
     if cors.get("observation"):
         observations.append({"type": "cors_posture", "detail": cors["observation"],
             "evidence": {"allow_origin": cors.get("allow_origin"),
@@ -160,7 +183,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
         if not headers.get(header):
             observations.append({"type": "header_posture", "detail": description, "confidence": "low"})
     server = headers.get("Server")
-    if server and re.search(r"/\d|\b(?:apache|nginx|iis)[ /][0-9]", server, re.I):
+    if server and re.search(r"/\d|\b(?:apache|nginx|iis)[ /][0-9]", server, re.IGNORECASE):
         observations.append({"type": "banner_disclosure", "detail": "Server response exposes a product/version banner.", "evidence": str(server)[:160], "confidence": "low"})
     powered = headers.get("X-Powered-By")
     if powered:
@@ -172,7 +195,7 @@ def observe_url(url: str, timeout: int = 10) -> dict:
             "observations": observations, "response_body_collected": False,
             "redirects_followed": False,
             "elapsed_seconds": round(time.monotonic() - started, 3),
-            "observed_at": datetime.now(timezone.utc).isoformat()}
+            "observed_at": datetime.now(UTC).isoformat()}
 
 
 def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
@@ -205,7 +228,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             attrs = attrs if isinstance(attrs, dict) else {}
             scope_inventory_gaps.append({
                 "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
-                "asset_identifier": str(attrs.get("asset_identifier") or "unknown")[:200],
+                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
                 "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
                 "active_requests_made": 0,
             })
@@ -398,7 +421,29 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "active_requests_made": 0,
             })
             continue
-        result = observe_url(url)
+        authorization_guard = ScopeAuthorizationGuard(
+            program, asset, url, required_permission="AUTOMATED_SCANNING_ALLOWED"
+        )
+        if not authorization_guard():
+            result = {
+                "url": url, "status": "BLOCKED_AUTHORIZATION",
+                "authorization_revoked": True, "authorization_reason": authorization_guard.reason,
+                "observations": [], "response_body_collected": False, "redirects_followed": False,
+            }
+            result.update({"program": handle, "program_url": program.get("url"),
+                "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "max_severity": asset.max_severity, "scope_instruction": asset.instruction[:1000]})
+            results.append(result)
+            continue
+        result = observe_url(url, authorization_check=authorization_guard)
+        if result.get("authorization_revoked"):
+            result.update({"program": handle, "program_url": program.get("url"),
+                "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "max_severity": asset.max_severity, "scope_instruction": asset.instruction[:1000]})
+            results.append(result)
+            continue
         if result.get("rate_limited") is True:
             result["surface_manifest"] = {
                 "inventory_truncated": True, "surface_complete": False,
@@ -414,13 +459,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             results.append(result)
             break
         asset_key = hashlib.sha256(
-            f"{asset.scope_reference}|{url}".encode("utf-8")
+            f"{asset.scope_reference}|{url}".encode()
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
         result["surface_manifest"] = discover_surface(
             url, asset, max_scripts=_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 20),
             max_endpoints=_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 250), delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
+            authorization_check=authorization_guard,
         )
         result["surface_cursor_key"] = asset_key
         result["surface_cursor_start"] = (
@@ -433,10 +479,16 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             result["surface_manifest"].get("surface_complete") is True
             and result["surface_manifest"].get("wordlist_complete") is True
         )
-        if (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
+        if (result["surface_manifest"].get("authorization_revoked") is True
+                or not authorization_guard()):
+            result["authorization_revoked"] = True
+            result["upstream_inventory"] = {"status": "BLOCKED_AUTHORIZATION", "signal_only": True}
+        elif (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
                 and any(shutil.which(name) for name in ("katana", "httpx", "tlsx"))):
             try:
-                upstream = enrich_scoped_asset(asset, result["surface_manifest"], delay_seconds=delay)
+                upstream = enrich_scoped_asset(asset, result["surface_manifest"],
+                                               delay_seconds=delay,
+                                               authorization_check=authorization_guard)
                 result["upstream_inventory"] = upstream
                 katana_rows = (upstream.get("tools", {}).get("katana", {}) or {}).get("endpoints", [])
                 existing = {str(row.get("url") or "") for row in result["surface_manifest"].get("endpoints", [])
@@ -451,7 +503,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                             "class_hints": [], "declared_methods": ["GET"],
                             "scope_reference": asset.scope_reference,
                         })
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 result["upstream_inventory"] = {
                     "status": "ERROR", "error_type": type(exc).__name__,
                     "signal_only": True,
@@ -460,11 +512,16 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             result["terminal_recon"] = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
             }
+        elif not authorization_guard():
+            result["authorization_revoked"] = True
+            result["terminal_recon"] = {"status": "BLOCKED_AUTHORIZATION", "commands": []}
         else:
             from .terminal import run_terminal_recon
             try:
-                result["terminal_recon"] = run_terminal_recon(url, asset)
-            except Exception as exc:
+                result["terminal_recon"] = run_terminal_recon(
+                    url, asset, authorization_check=authorization_guard
+                )
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
                                             "commands": []}
         result.update({"program": handle, "program_url": program.get("url"),
@@ -573,6 +630,7 @@ def format_scan_digest(result: dict) -> str:
 def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
     """Choose a program without bounty ranking, correlate leads, and email the digest."""
     import random
+
     from .hackerone import discover_programs
     programs = discover_programs(page_size=100)
     eligible = [program for program in programs if program.get("research_eligible") is True]
@@ -584,7 +642,7 @@ def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
     try:
         correlation = record_observations(result)
         digest += "\n\n" + format_correlation_summary(correlation)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         digest += ("\n\nCROSS-RUN CORRELATION UNAVAILABLE: "
                    f"{type(exc).__name__}. Existing state was not intentionally reset.")
     send_scan_digest(digest)

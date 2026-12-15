@@ -8,7 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-
 SIGNAL_HYPOTHESES = {
     "cors_posture": ("cross_origin_data_exposure", "Verify whether an untrusted origin can read sensitive authenticated data."),
     "banner_disclosure": ("known_component_vulnerability", "Verify the exact deployed component, affected version, vulnerable feature, and reachable impact."),

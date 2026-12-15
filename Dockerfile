@@ -1,6 +1,10 @@
+# syntax=docker/dockerfile:1.7
+
 FROM golang:1.27.4-bookworm AS upstream-tools
 ENV CGO_ENABLED=1 GOBIN=/out
-RUN mkdir -p /out /licenses \
+RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
+    --mount=type=cache,target=/root/.cache/go-build,sharing=locked \
+    mkdir -p /out /licenses \
     && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/katana/cmd/katana@v1.9.0 \
     && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/subfinder/v2/cmd/subfinder@v2.17.0 \
     && go install -trimpath -ldflags='-s -w' github.com/projectdiscovery/httpx/cmd/httpx@v1.13.1 \
@@ -21,9 +25,10 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     HOME=/data \
     NUCLEI_TEMPLATES_DIR=/data/nuclei-templates \
-    HUNTER350_WORKER_INTERVAL_SECONDS=1 \
+    HUNTER350_WORKER_INTERVAL_SECONDS=60 \
     HUNTER350_SMTP_PROBE=true \
     HUNTER350_RESEARCH_STATE=/data/research.json \
+    HUNTER350_CUSTOM_PAYLOADS_PATH=/data/custom_payloads.json \
     HUNTER350_BROWSER_ENABLED=true \
     HUNTER350_BROWSER_MAX_PAGES=10 \
     HUNTER350_NUCLEI_ENABLED=true \
@@ -47,8 +52,10 @@ COPY --from=upstream-tools /out/tlsx /usr/local/bin/tlsx
 COPY --from=upstream-tools /out/amass /usr/local/bin/amass
 COPY --from=upstream-tools /licenses/ /usr/share/licenses/hunter350-upstream/
 
-COPY requirements.txt ./
-RUN apt-get update \
+# Keep OS package metadata and archives in BuildKit caches across builds.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu curl unzip \
     && NUCLEI_ARCH="$(case "${TARGETARCH:-amd64}" in arm64) echo arm64 ;; arm) echo arm ;; 386) echo 386 ;; *) echo amd64 ;; esac)" \
     && curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_checksums.txt" -o /tmp/nuclei_checksums.txt \
@@ -66,17 +73,25 @@ RUN apt-get update \
     && nuclei -h 2>&1 | grep -q -- "-include-tags" \
     && nuclei -h 2>&1 | grep -q -- "-fuzz-aggression" \
     && nuclei -h 2>&1 | grep -q -- "-rate-limit-duration" \
-    && rm -f /tmp/nuclei.zip /tmp/nuclei_checksums.txt \
-    && pip install --no-cache-dir -r requirements.txt \
+    && rm -f /tmp/nuclei.zip /tmp/nuclei_checksums.txt
+
+# Dependency changes invalidate only this layer; BuildKit reuses pip downloads.
+COPY requirements.txt ./
+RUN --mount=type=cache,target=/root/.cache/pip,sharing=locked \
+    pip install -r requirements.txt
+
+# Chromium OS libraries and browser shell are kept in a separate layer so
+# Python application-code changes never trigger browser reinstallation.
+RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
+    --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
+    apt-get update \
     && python -m playwright install-deps chromium \
     && python -m playwright install --only-shell chromium \
     && groupadd --system --gid 10001 hunter350 \
     && useradd --system --uid 10001 --gid hunter350 --no-create-home hunter350 \
     && mkdir -p /data \
     && chown -R 10001:10001 /ms-playwright \
-    && chmod -R a+rX /ms-playwright \
-    && rm -rf /var/lib/apt/lists/*
-
+    && chmod -R a+rX /ms-playwright
 COPY hunter350/ ./hunter350/
 COPY resources/ ./resources/
 

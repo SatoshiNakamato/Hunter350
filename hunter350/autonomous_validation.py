@@ -13,23 +13,40 @@ import re
 import secrets
 import tempfile
 import time
-from datetime import datetime, timezone
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import wraps
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .class_validators import coverage_catalog
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status, asset_automation_policy_status
+from .policy import asset_automation_policy_status, automation_policy_status
+from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
-from .class_validators import coverage_catalog
-from .research_resources import safe_payload_marker
+from .scope_guard import ScopeAuthorizationGuard
 
 DEFAULT_ENDPOINT_PAGE = 100
 MAX_BODY = 65536
 MIN_DELAY = 0.1
+
+_ACTIVE_AUTHORIZATION_CHECK = ContextVar("hunter350_live_authorization_check", default=None)
+
+
+def _clear_authorization_context(function):
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        token = _ACTIVE_AUTHORIZATION_CHECK.set(None)
+        try:
+            return function(*args, **kwargs)
+        finally:
+            _ACTIVE_AUTHORIZATION_CHECK.reset(token)
+    return wrapped
+
 REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "returnto", "continue", "dest", "destination", "callback", "target"}
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
 AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
@@ -69,6 +86,11 @@ def _current_assets(program: dict) -> list:
 
 def _request(url: str, *, method: str = "GET", body: bytes | None = None,
              headers: dict | None = None, timeout: int = 8) -> dict:
+    authorization_check = _ACTIVE_AUTHORIZATION_CHECK.get()
+    if callable(authorization_check) and not authorization_check():
+        return {"status": None, "error": "AuthorizationRevoked",
+                "authorization_revoked": True, "response_body_collected": False,
+                "redirects_followed": False}
     request_headers = {
         "User-Agent": "Hunter-350/3.0 (bounded authorized security validation)",
         "Accept": "text/html,application/json,text/plain;q=0.9,*/*;q=0.1",
@@ -123,8 +145,8 @@ def _retry_after_seconds(response: dict, default: int = 60) -> int:
             try:
                 until = parsedate_to_datetime(raw)
                 if until.tzinfo is None:
-                    until = until.replace(tzinfo=timezone.utc)
-                return max(1, min(int((until - datetime.now(timezone.utc)).total_seconds()), 86400))
+                    until = until.replace(tzinfo=UTC)
+                return max(1, min(int((until - datetime.now(UTC)).total_seconds()), 86400))
             except (TypeError, ValueError, OverflowError):
                 pass
     return max(1, min(int(default), 86400))
@@ -204,10 +226,10 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
     if not all((resource_id, marker, template)):
         return None
-    from urllib.parse import quote
-    from urllib.parse import urlsplit
-    from .validation import run_validation_plan_data
+    from urllib.parse import quote, urlsplit
+
     from .account_access import credential_env_names, load_program_bearer_tokens
+    from .validation import run_validation_plan_data
     token_names = credential_env_names(str(program.get("handle") or ""))
     account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
     has_program_token_config = bool(
@@ -242,7 +264,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         try:
             run_validation_plan_data(plan, token_a_override=account_a, token_b_override=account_b)
             return {"status": "CROSS_ACCOUNT_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
     from .account_access import credential_env_names
@@ -265,7 +287,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
                 from .validation import run_auth_plan
                 run_auth_plan(handle.name)
             return {"status": "ANONYMOUS_ACCESS_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
     return None
 
@@ -310,7 +332,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
             "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "scope_reference": details.get("scope_reference"),
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         if getattr(exc, "rate_limited", False):
             return {
                 "status": "SSRF_RATE_LIMITED",
@@ -321,6 +343,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
         return {"status": "SSRF_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
 
+@_clear_authorization_context
 def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                                      redirector_results: list[dict] | None = None,
                                      retained_redirectors: list[dict] | None = None,
@@ -343,7 +366,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
 
     try:
         assets = _current_assets(program)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "checks_run": 0, "results": [],
                 "coverage_complete": False, "cycle_complete": False,
                 "error_type": type(exc).__name__}
@@ -408,9 +431,6 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
             asset for asset in assets
             if asset.scope_reference == scope_ref
             and asset.eligible_for_submission
-            and asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
             and url_is_in_scope(url, asset)
         ), None)
 
@@ -425,11 +445,34 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                             "status": "BLOCKED_SCOPE_RECHECK", "proof_status": "NOT_PROVEN"})
             processed += 1
             continue
-        redirector = next((
-            row for row in redirectors
-            if row["url"] != fetcher["url"]
-            and current_asset(row["url"], row["scope_reference"])
-        ), None)
+        fetcher_guard = ScopeAuthorizationGuard(program, fetcher_asset, fetcher["url"])
+        if not fetcher_guard():
+            results.append({"url": fetcher["url"], "scope_reference": fetcher["scope_reference"],
+                            "status": "BLOCKED_AUTHORIZATION_RECHECK",
+                            "authorization_reason": fetcher_guard.reason,
+                            "proof_status": "NOT_PROVEN"})
+            processed += 1
+            continue
+        redirector = None
+        redirector_guard = None
+        for candidate in redirectors:
+            if candidate["url"] == fetcher["url"]:
+                continue
+            candidate_asset = current_asset(candidate["url"], candidate["scope_reference"])
+            if not candidate_asset:
+                continue
+            candidate_guard = ScopeAuthorizationGuard(program, candidate_asset, candidate["url"])
+            if candidate_guard():
+                redirector = candidate
+                redirector_guard = candidate_guard
+                break
+
+        def authorization_check(fetcher_guard=fetcher_guard, redirector_guard=redirector_guard):
+            return fetcher_guard() and (
+                redirector_guard() if redirector_guard is not None else True
+            )
+
+        _ACTIVE_AUTHORIZATION_CHECK.set(authorization_check)
         if requests + 8 > limit * 8:
             results.append({"url": fetcher["url"], "status": "SKIPPED_REQUEST_BUDGET",
                             "proof_status": "NOT_PROVEN"})
@@ -467,8 +510,12 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         int(row.get("retry_after_seconds", 60) or 60)
         for row in results if isinstance(row, dict) and row.get("rate_limited") is True
     ), default=0)
-    skipped = any(str(row.get("status") or "").upper().startswith(("SKIPPED", "SSRF_VALIDATOR_ERROR"))
-                  for row in results)
+    skipped = any(
+        str(row.get("status") or "").upper().startswith(
+            ("SKIPPED", "BLOCKED", "SSRF_VALIDATOR_ERROR")
+        )
+        for row in results if isinstance(row, dict)
+    )
     return {
         "status": "COMPLETED" if results else "PENDING",
         "checks_run": requests, "results": results,
@@ -483,6 +530,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     }
 
 
+@_clear_authorization_context
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = DEFAULT_ENDPOINT_PAGE,
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
@@ -553,16 +601,17 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     pause = max(MIN_DELAY, float(delay))
 
     def permitted(endpoint: dict) -> bool:
-        current = _current_assets(program)
-        return any(
-            a.scope_reference == endpoint["scope_reference"]
-            and a.eligible_for_submission
-            and asset_automation_policy_status(
-                a.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
-            and url_is_in_scope(endpoint["url"], a)
-            for a in current
-        )
+        asset = next((
+            item for item in assets
+            if item.scope_reference == endpoint["scope_reference"]
+            and item.eligible_for_submission
+            and url_is_in_scope(endpoint["url"], item)
+        ), None)
+        if asset is None:
+            return False
+        authorization_check = ScopeAuthorizationGuard(program, asset, endpoint["url"])
+        _ACTIVE_AUTHORIZATION_CHECK.set(authorization_check)
+        return authorization_check()
 
     rate_limited = False
     retry_after_seconds = 0
@@ -727,7 +776,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # a unique no-store request. A cache header difference is a lead only.
         private_route = re.search(
             r"/(?:account|accounts|profile|profiles|dashboard|settings|billing|invoices?|orders?|private)(?:/|$)",
-            urlsplit(url).path, re.I,
+            urlsplit(url).path, re.IGNORECASE,
         )
         if private_route and requests < request_limit and permitted(endpoint):
             parsed_private = urlsplit(url)
@@ -750,9 +799,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             suffix_age = str(suffix_headers.get("Age") or "")
             suffix_hit = str(suffix_headers.get("X-Cache") or suffix_headers.get("X-Cache-Hits") or "")
             cacheable_suffix = bool(
-                re.search(r"public|s-maxage|max-age", suffix_cache, re.I)
-                or suffix_age.isdigit() and int(suffix_age) > 0
-                or re.search(r"\bHIT\b", suffix_hit, re.I)
+                re.search(r"public|s-maxage|max-age", suffix_cache, re.IGNORECASE)
+                or (suffix_age.isdigit() and int(suffix_age) > 0)
+                or re.search(r"\bHIT\b", suffix_hit, re.IGNORECASE)
             )
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],
@@ -769,7 +818,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
         if requests < request_limit and permitted(endpoint):
-            cors = probe_cors(url, timeout=8)
+            cors = probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
             requests += 1
             retry_after_seconds = _retry_after_seconds(cors)
             if retry_after_seconds:

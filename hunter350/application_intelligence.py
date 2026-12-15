@@ -5,6 +5,7 @@ It sends no requests, stores no raw headers/cookies/bodies/query values, and nev
 treats a technology fingerprint as a vulnerability.
 """
 from __future__ import annotations
+
 import hashlib
 import re
 from urllib.parse import urlsplit

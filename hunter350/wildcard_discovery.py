@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlencode
 from urllib.request import HTTPRedirectHandler, Request
@@ -90,14 +90,14 @@ def discover_wildcard_hosts(
         try:
             retry_at = datetime.fromisoformat(retry_until.replace("Z", "+00:00"))
             if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=timezone.utc)
-            remaining = int((retry_at - datetime.now(timezone.utc)).total_seconds())
+                retry_at = retry_at.replace(tzinfo=UTC)
+            remaining = int((retry_at - datetime.now(UTC)).total_seconds())
             if remaining > 0:
                 return {
                     "status": "WAITING_RETRY", "hosts": [], "after": after,
                     "page_complete": state.get("page_complete") is True,
                     "rate_limited": False, "retry_after_seconds": remaining,
-                    "retry_after_until": retry_at.astimezone(timezone.utc).isoformat(),
+                    "retry_after_until": retry_at.astimezone(UTC).isoformat(),
                     "source": "SSLMATE_CERTSPOTTER_CT",
                 }
         except (TypeError, ValueError, OverflowError):

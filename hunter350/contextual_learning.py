@@ -4,6 +4,7 @@ Only independently captured proof can earn strong live-target reward. Fixture
 results are tracked separately and never train live-target priors.
 """
 from __future__ import annotations
+
 import hashlib
 import math
 
@@ -65,7 +66,7 @@ def record_contextual_outcomes(state: dict, program: str, results: list[dict]) -
         stats = root.setdefault(key, {"attempts": 0, "proofs": 0, "signals": 0,
                                       "alpha": 1.0, "beta": 1.0})
         status = str(row.get("status") or "").upper()
-        if status.startswith("SKIPPED") or status.startswith("BLOCKED"):
+        if status.startswith(("SKIPPED", "BLOCKED")):
             continue
         proof = str(row.get("proof_status") or "").upper() == "EVIDENCE_CAPTURED"
         signals = bool(row.get("signals")) or any(row.get(k) is True for k in (

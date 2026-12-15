@@ -1,13 +1,19 @@
 """Regression tests for URL scope boundaries and wildcard coverage reporting."""
+import os
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 from hunter350 import engine
 from hunter350.scope import ScopedAsset, url_is_in_scope
+from hunter350.scope_guard import clear_scope_guard_cache
 
 
 class ScopePathBoundaryTests(unittest.TestCase):
     def setUp(self):
+        clear_scope_guard_cache()
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
         self.asset = ScopedAsset(
             identifier="https://example.com/app",
             asset_type="URL",
@@ -135,6 +141,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
             "instruction": "", "max_severity": "high", "reference": "unsafe-url-ref"}}
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "observe_url") as observe:
             result = engine.scan_program({"handle": "sample-program",
                 "policy": "automated testing is permitted", "research_eligible": True})
@@ -169,6 +179,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "_automation_prohibited", return_value=False), \
              patch.object(engine, "discover_wildcard_hosts", return_value={
                  "status": "INDEX_CAUGHT_UP", "hosts": [], "after": "",
@@ -230,9 +244,13 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "_automation_prohibited", return_value=False), \
              patch.object(engine, "discover_wildcard_hosts", return_value=discovery), \
-             patch.object(engine, "observe_url", side_effect=lambda url: {**observation, "url": url}) as observe, \
+             patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {**observation, "url": url}) as observe, \
              patch("hunter350.engine.discover_surface", return_value=surface), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
             result = engine.scan_program({
@@ -242,10 +260,8 @@ class ScopePathBoundaryTests(unittest.TestCase):
             })
 
         self.assertEqual(observe.call_count, 2)
-        observe.assert_has_calls([
-            call("https://api.example.com/"),
-            call("http://api.example.com/"),
-        ])
+        self.assertEqual([item.args[0] for item in observe.call_args_list],
+                         ["https://api.example.com/", "http://api.example.com/"])
         self.assertEqual(result["scanned"], [
             "https://api.example.com/", "http://api.example.com/",
         ])
@@ -280,8 +296,12 @@ class ScopePathBoundaryTests(unittest.TestCase):
             "page_complete": False, "rate_limited": False, "source": "SSLMATE_CERTSPOTTER_CT"}
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[wildcard, declared]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[wildcard, declared]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "_automation_prohibited", return_value=False), \
-             patch.object(engine, "observe_url", side_effect=lambda url: {**observation, "url": url}) as observe, \
+             patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {**observation, "url": url}) as observe, \
              patch("hunter350.engine.discover_surface", return_value=surface), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
             with patch.object(engine, "discover_wildcard_hosts", return_value=first_discovery):
@@ -324,7 +344,11 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
-             patch.object(engine, "observe_url", side_effect=lambda url: {**observation, "url": url}) as observe, \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch.object(engine, "observe_url", side_effect=lambda url, **kwargs: {**observation, "url": url}) as observe, \
              patch("hunter350.engine.discover_surface", return_value=surface), \
              patch("hunter350.terminal.run_terminal_recon", return_value={"status": "SKIPPED", "commands": []}):
             result = engine.scan_program({
@@ -333,10 +357,8 @@ class ScopePathBoundaryTests(unittest.TestCase):
                 "research_eligible": True,
             })
         self.assertEqual(observe.call_count, 2)
-        observe.assert_has_calls([
-            call("https://vdp.example.com/"),
-            call("http://vdp.example.com/"),
-        ])
+        self.assertEqual([item.args[0] for item in observe.call_args_list],
+                         ["https://vdp.example.com/", "http://vdp.example.com/"])
         self.assertEqual(result["scanned"], [
             "https://vdp.example.com/", "http://vdp.example.com/",
         ])
@@ -356,6 +378,10 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }
         with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.hackerone.fetch_program_details", return_value={"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[raw_scope]), \
+             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch.object(engine, "_automation_prohibited", return_value=True), \
              patch.object(engine, "discover_wildcard_hosts") as discover:
             result = engine.scan_program({
@@ -375,7 +401,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
             "id": "unsupported-1",
             "attributes": {
                 "asset_type": "IP",
-                "asset_identifier": "192.0.2.10",
+                "asset_identifier": "https://user:pass@192.0.2.10/admin?access_token=secret-value#session",
                 "eligible_for_submission": True,
                 "eligible_for_bounty": True,
             },
@@ -391,6 +417,9 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertFalse(coverage["coverage_complete"])
         self.assertEqual(coverage["scope_inventory_gaps"][0]["reason"],
                          "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET")
+        self.assertEqual(coverage["scope_inventory_gaps"][0]["asset_identifier"],
+                         "https://192.0.2.10/admin")
+        self.assertNotIn("secret-value", repr(coverage["scope_inventory_gaps"]))
 
 
 if __name__ == "__main__":
