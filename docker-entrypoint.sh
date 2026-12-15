@@ -40,7 +40,7 @@ chmod 0700 /data
 if ! gosu 10001:10001 sh -c '
     set -eu
     root="$1"
-    probe="$root/.startup-probe-$"
+    probe=$(mktemp -d "$root/.startup-probe.XXXXXX")
     mkdir "$probe"
     printf "hunter350-write-probe\\n" > "$probe/write-test"
     mv "$probe/write-test" "$probe/renamed-test"
@@ -54,7 +54,7 @@ fi
 if ! gosu 10001:10001 sh -c '
     set -eu
     root="$1"
-    probe="$root/.startup-probe-$"
+    probe=$(mktemp -d "$root/.startup-probe.XXXXXX")
     mkdir "$probe"
     rmdir "$probe"
 ' sh "$NUCLEI_VALIDATION_DIR"; then
