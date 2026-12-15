@@ -235,6 +235,10 @@ def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
+    # A syntactically valid but non-object state file (for example [], null,
+    # or a string) must not crash the entire research cycle on state.get().
+    if not isinstance(state, dict):
+        state = {}
     if not force:
         try:
             previous = datetime.fromisoformat(str(state.get("last_attempt_at") or ""))
