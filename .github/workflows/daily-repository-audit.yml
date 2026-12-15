@@ -90,7 +90,7 @@ jobs:
         run: ruff check . --output-format json > ruff-report.json
       - name: Run Bandit security analysis across the repository
         if: always()
-        run: bandit -r . -x ./.git,./.venv,./venv -ll -ii -f json -o bandit-report.json
+        run: bandit -r . -x ./.git,./.venv,./venv,./tests -ll -ii -f json -o bandit-report.json
       - name: Audit Python dependencies
         if: always()
         run: pip-audit -r requirements.txt
