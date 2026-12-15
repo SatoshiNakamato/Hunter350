@@ -46,6 +46,45 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
 
+    def test_scanner_only_permission_is_explicitly_available_for_recon_guard(self):
+        guard = ScopeAuthorizationGuard(
+            self.program, self.asset, "https://example.com/api/v1",
+            required_permission="AUTOMATED_SCANNING_ALLOWED",
+        )
+        with (
+            patch("hunter350.hackerone.fetch_program_details",
+                  return_value=dict(self.program, policy="automated scanning only")),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.scope_guard.automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+        ):
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
+
+    def test_active_and_scanner_guard_caches_do_not_share_permission(self):
+        scan_guard = ScopeAuthorizationGuard(
+            self.program, self.asset, "https://example.com/api/v1",
+            required_permission="AUTOMATED_SCANNING_ALLOWED",
+        )
+        active_guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with (
+            patch("hunter350.hackerone.fetch_program_details",
+                  return_value=dict(self.program, policy="automated scanning only")) as details,
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.scope_guard.automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+        ):
+            self.assertTrue(scan_guard(force=True))
+            self.assertFalse(active_guard(force=True))
+            self.assertEqual(details.call_count, 2)
+            self.assertEqual(active_guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+
     def test_asset_scanner_only_instruction_narrows_broad_program_permission(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         with (
