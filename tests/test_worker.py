@@ -1,4 +1,4 @@
-""""Regression tests for continuous worker lifecycle and startup resilience."""
+"""Regression tests for continuous worker lifecycle and startup resilience."""
 from __future__ import annotations
 
 import tempfile
