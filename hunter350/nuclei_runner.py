@@ -598,7 +598,7 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
             and {(row["url"], row["scope_reference"]) for row in fresh_rows}
                 == {(row["url"], row["scope_reference"]) for row in page}
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return False
 
 
