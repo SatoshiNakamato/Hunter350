@@ -1,7 +1,10 @@
 """Regression tests for resilient runtime-health environment parsing."""
 import unittest
 
-from hunter350.runtime_health import _health_max_age_seconds, _worker_cycle_yield_seconds
+from hunter350.runtime_health import (
+    _health_max_age_seconds,
+    _worker_cycle_yield_seconds,
+)
 
 
 class RuntimeHealthEnvironmentTests(unittest.TestCase):
