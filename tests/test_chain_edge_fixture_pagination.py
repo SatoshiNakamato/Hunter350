@@ -51,7 +51,9 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
             for row in components
         ]
         with patch("hunter350.chain_fixture_adapter.automation_policy_status",
-                   return_value="AUTOMATED_SCANNING_ALLOWED"):
+                   return_value="AUTOMATED_SCANNING_ALLOWED"), \
+             patch("hunter350.chain_fixture_adapter._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}):
             result = run_approved_chain_edge_fixtures(program, [plan], proofs)
         self.assertEqual(result["status"], "BLOCKED_POLICY")
         self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
@@ -77,17 +79,26 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
     def test_global_approval_disabled_blocks_before_scope_or_fixture_requests(self):
         program = {"handle": "sample-program", "policy": "automated testing allowed",
                    "research_eligible": True}
-        proofs = [{
-            "target_url": "https://example.com/a", "class": "ssrf",
-            "scope_reference": "scope-a", "proof_status": "EVIDENCE_CAPTURED",
-            "evidence_package": {"vulnerability_class": "ssrf",
-                                 "scope_reference": "scope-a"},
-        }]
+        components = [
+            {"endpoint": "https://example.com/a", "class": "ssrf", "scope_reference": "scope-a"},
+            {"endpoint": "https://example.com/b", "class": "open_redirect", "scope_reference": "scope-b"},
+        ]
+        plan = {"id": "chain-global-approval", "program": "sample-program",
+                "components": components}
+        proofs = [
+            {"target_url": row["endpoint"], "class": row["class"],
+             "scope_reference": row["scope_reference"], "proof_status": "EVIDENCE_CAPTURED",
+             "evidence_package": {"vulnerability_class": row["class"],
+                                  "scope_reference": row["scope_reference"]}}
+            for row in components
+        ]
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
              patch("hunter350.chain_fixture_adapter.automation_policy_status",
                    return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.chain_fixture_adapter._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}), \
              patch("hunter350.chain_fixture_adapter.fetch_structured_scopes") as scopes:
-            result = run_approved_chain_edge_fixtures(program, [], proofs)
+            result = run_approved_chain_edge_fixtures(program, [plan], proofs)
         self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
         scopes.assert_not_called()
 
