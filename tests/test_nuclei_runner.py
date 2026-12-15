@@ -9,10 +9,12 @@ from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
     _current_assets,
+    _guard_nuclei_operation,
     _policy_rate_limit,
     _prepare_scope_safe_templates,
     _safe_targets,
     _template_is_scope_safe,
+    NucleiPermissionError,
     owned_interactsh_url,
     run_nuclei_batch,
 )
@@ -1044,8 +1046,6 @@ http:
 
 
     def test_permission_guard_reports_operation_without_exposing_path(self):
-        from hunter350.nuclei_runner import NucleiPermissionError, _guard_nuclei_operation
-
         def denied():
             raise PermissionError(13, "permission denied", "/data/private-path")
 
