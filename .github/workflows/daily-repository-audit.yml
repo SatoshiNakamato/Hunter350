@@ -129,7 +129,7 @@ jobs:
         run: ruff check hunter350 fixture_service tests --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --output-format json > ruff-report.json
       - name: Run Bandit whole-application security report
         continue-on-error: true
-        run: bandit -r hunter350 fixture_service -ll -ii -f json -o bandit-report.json
+        run: bandit -r hunter350 fixture_service -f json -o bandit-report.json
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
       - name: Upload quality and security reports
