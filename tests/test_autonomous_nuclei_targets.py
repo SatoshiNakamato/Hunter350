@@ -1,7 +1,7 @@
 """Tests for root-scope and discovered-endpoint Nuclei inventory coverage."""
 import unittest
 
-from hunter350.autonomous import _NucleiStageError, _nuclei_stage, _nuclei_target_inventory
+from hunter350 import autonomous
 
 
 class NucleiTargetInventoryTests(unittest.TestCase):
@@ -9,8 +9,8 @@ class NucleiTargetInventoryTests(unittest.TestCase):
         def fail():
             raise ValueError("sensitive runtime detail must not be logged")
 
-        with self.assertRaises(_NucleiStageError) as raised:
-            _nuclei_stage("template_fingerprint", fail)
+        with self.assertRaises(autonomous._NucleiStageError) as raised:
+            autonomous._nuclei_stage("template_fingerprint", fail)
         self.assertEqual(raised.exception.stage, "template_fingerprint")
         self.assertEqual(raised.exception.cause_type, "ValueError")
         self.assertNotIn("sensitive runtime detail", str(raised.exception))
@@ -21,7 +21,7 @@ class NucleiTargetInventoryTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "surface_manifest": {"endpoints": []},
         }]}
-        self.assertEqual(_nuclei_target_inventory(scan), [{
+        self.assertEqual(autonomous._nuclei_target_inventory(scan), [{
             "url": "https://example.com/app/", "scope_reference": "scope-a",
         }])
 
