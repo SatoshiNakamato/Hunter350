@@ -200,7 +200,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     _HOST_CACHE.clear()
     pinned_hosts = {}
     dns_failed = False
-    for observation, seed, _asset in pages:
+    for _observation, seed, _asset in pages:
         host = urlsplit(seed).hostname or ""
         if host not in pinned_hosts:
             try:
@@ -265,7 +265,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests):
+                def route_request(route, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
                     nonlocal blocked_requests, allowed_requests
                     if not guard():
                         page_state["authorization_revoked"] = True
