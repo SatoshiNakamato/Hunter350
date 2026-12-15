@@ -540,6 +540,21 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"wildcard_coverage={coverage.get('wildcard_coverage_status', 'NOT_APPLICABLE')}.",
             flush=True,
         )
+        surface_observations = [
+            row for row in scan_result.get("observations", []) if isinstance(row, dict)
+        ]
+        surface_endpoint_count = sum(
+            len((row.get("surface_manifest") or {}).get("endpoints", []))
+            for row in surface_observations
+        )
+        print(
+            f"Surface inventory @{handle}: status={scan_result.get('status', 'UNKNOWN')}; "
+            f"scanned_urls={len(scan_result.get('scanned', []))}; "
+            f"observations={len(surface_observations)}; "
+            f"candidate_endpoints={surface_endpoint_count}; "
+            f"scope_targets={coverage.get('total_eligible_targets', 0)}.",
+            flush=True,
+        )
         memory.record_checkpoint(handle, "SURFACE_DISCOVERED", {
             "scanned_assets": len(scan_result.get("scanned", [])),
             "scope_coverage": scan_result.get("scope_coverage", {}),
@@ -1641,7 +1656,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     print(
         f"Processed program {sequence_number}/{discovered_count} @{handle}; "
         f"scan={final_status}; browser={browser_result.get('status')} "
-        f"({browser_result.get('pages_rendered', 0)} pages); terminal assets="
+        f"({browser_result.get('pages_rendered', 0)} pages; reason={browser_result.get('reason', 'none')}); terminal assets="
         f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
         f"validation tasks={len(tasks)}; live checks={live_requests}; "
         f"chain hypotheses={len(chain_plans)}; disposition={research_disposition}; "
@@ -1738,7 +1753,15 @@ def run_autonomous_hunt() -> int:
               "; indexed_records=" + str(learning.get("records", 0)) +
               "; public references guide hypotheses only, never proof.", flush=True)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        trace = exc.__traceback__
+        while trace is not None and trace.tb_next is not None:
+            trace = trace.tb_next
+        error_at = (
+            trace.tb_frame.f_code.co_filename.rsplit("/", 1)[-1] + ":" + str(trace.tb_lineno)
+            if trace is not None else "unknown"
+        )
         print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
+              "; error_at=" + error_at +
               "; existing research continues without external learning context.", flush=True)
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
         memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"target_requests": 0})
