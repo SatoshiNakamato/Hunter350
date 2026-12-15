@@ -49,6 +49,8 @@ class BrowserPaginationTests(unittest.TestCase):
              patch("hunter350.browser.fetch_structured_scopes") as fetch:
             result = run_browser_recon(program, {"observations": []})
         self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["reason"], "PROGRAM_POLICY_SCANNER_ONLY")
+        self.assertEqual(result["required_permission"], "AUTOMATION_ALLOWED")
         self.assertEqual(result["pages_rendered"], 0)
         fetch.assert_not_called()
 
