@@ -40,6 +40,9 @@ class NucleiRunnerTests(unittest.TestCase):
             "url": "https://example.com/api/users",
             "scope_reference": "scope-a",
         }]
+        self._approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self._approval_patcher.start()
+        self.addCleanup(self._approval_patcher.stop)
         self._fresh_program_patcher = patch(
             "hunter350.hackerone.fetch_program_details", return_value=self.program
         )
@@ -63,6 +66,8 @@ class NucleiRunnerTests(unittest.TestCase):
 
     def test_global_approval_env_does_not_block_policy_eligible_nuclei(self):
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.nuclei_runner._safe_targets",
                    return_value=(self.targets, [self.asset])), \
              patch("hunter350.nuclei_runner.shutil.which", return_value=None):
