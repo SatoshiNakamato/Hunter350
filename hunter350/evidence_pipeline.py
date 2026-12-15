@@ -164,26 +164,6 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     }
 
 
-def _record_report_email_event(provenance: dict, state: str, email_key: str = "") -> None:
-    """Append an idempotent chronology event for report email delivery state."""
-    if not isinstance(provenance, dict) or not provenance.get("artifact_path"):
-        return
-    normalized = str(state or "").upper()
-    if normalized not in {"SENT", "PENDING", "UNCERTAIN", "FAILED"}:
-        return
-    from .evidence_provenance import record_evidence_event
-
-    root, manifest = _evidence_storage_paths()
-    record_evidence_event(
-        root, [provenance["artifact_path"]], manifest,
-        event_type="REPORT_EMAIL_" + normalized,
-        details={
-            "email_idempotency_key": str(email_key or "")[:64],
-            "delivery_state": normalized,
-        },
-    )
-
-
 def load_package(path: str) -> dict:
     try:
         value = json.loads(Path(path).read_text(encoding="utf-8"))
