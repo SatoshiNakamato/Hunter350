@@ -146,7 +146,17 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     # generate same-origin requests. Scanner-only permission covers bounded
     # HTTP reconnaissance, not an automated browser session.
     if program.get("research_eligible") is not True or policy != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "pages_rendered": 0, "endpoints_discovered": 0}
+        if program.get("research_eligible") is not True:
+            reason = "PROGRAM_NOT_RESEARCH_ELIGIBLE"
+        elif policy == "AUTOMATED_SCANNING_ALLOWED":
+            reason = "PROGRAM_POLICY_SCANNER_ONLY"
+        else:
+            reason = "PROGRAM_POLICY_DOES_NOT_EXPLICITLY_ALLOW_BROWSER"
+        return {
+            "status": "BLOCKED_POLICY", "reason": reason,
+            "required_permission": "AUTOMATION_ALLOWED",
+            "pages_rendered": 0, "endpoints_discovered": 0,
+        }
 
     observations = scan_result.get("observations", [])
     try:
