@@ -349,6 +349,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     page = scheduled[offset:offset + max_checks]
     results, executed = [], set()
     fixture_requests = 0
+    authorization_snapshot_refreshed = False
     try:
         current_scopes = fetch_structured_scopes(handle)
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
@@ -381,9 +382,15 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         # scanner-only permission is sufficient for this scope recheck.
         authorization_check = ScopeAuthorizationGuard(
             program, asset, str(row.get("target_url") or ""),
+            interval_seconds=30.0,
             required_permission="AUTOMATED_SCANNING_ALLOWED",
         )
-        if not authorization_check(force=True):
+        # Force one current program+scope refresh for this batch. The guard cache
+        # contains the complete current scope inventory, so each later class can
+        # re-check its exact asset without issuing another API refresh.
+        force_refresh = not authorization_snapshot_refreshed
+        authorization_snapshot_refreshed = True
+        if not authorization_check(force=force_refresh):
             results.append({"class": kind, "status": "BLOCKED_AUTHORIZATION",
                             "authorization_reason": authorization_check.reason,
                             "proof_status": "NOT_PROVEN"})
