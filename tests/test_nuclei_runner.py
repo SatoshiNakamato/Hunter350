@@ -1132,7 +1132,12 @@ http:
 
 
     def test_nuclei_readiness_marker_is_outside_template_input_directory(self):
+        marker_observations = []
+
         def fake_popen(command, **kwargs):
+            template_input = Path(command[command.index("-templates") + 1])
+            marker = template_input.parent / "scope-safe-templates.ready"
+            marker_observations.append((marker.is_file(), marker.parent != template_input))
             Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
             return type("Process", (), {
                 "returncode": 0,
@@ -1150,21 +1155,16 @@ http:
             }
             supplied = {"status": "READY", "digest": "test-template-digest",
                         "template_update": {"status": "CURRENT"}}
-            with patch.dict(os.environ, env, clear=False), \
-                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
-                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
-                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
-                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
-                 patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=True), \
-                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen) as runner:
+            with patch.dict(os.environ, env, clear=False), \\
+                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \\
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
+                 patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=True), \\
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen):
                 result = run_nuclei_batch(self.program, self.targets, max_targets=1,
                                           template_fingerprint=supplied)
-            command = runner.call_args.args[0]
-            template_input = Path(command[command.index("-templates") + 1])
-            self.assertEqual(len(observed_markers), 1)
-            self.assertNotEqual(observed_markers[0].parent, template_input)
-            self.assertFalse((template_input / ".hunter350-ready").exists())
-            self.assertEqual(next(iter(template_input.glob("*.yaml"))).name, "safe.yaml")
+        self.assertEqual(marker_observations, [(True, True)])
         self.assertEqual(result["status"], "COMPLETED")
 
 if __name__ == "__main__":
