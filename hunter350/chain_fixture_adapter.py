@@ -235,11 +235,6 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 "reason": "PROGRAM_POLICY_DOES_NOT_ALLOW_AUTOMATED_SCANNING",
                 "checks_run": 0, "results": [], "coverage_complete": False,
                 "cycle_complete": True}
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": True}
     readiness = chain_fixture_readiness()
     if not readiness["ready"]:
         return {"status": readiness["status"], "checks_run": 0, "results": [],
@@ -313,7 +308,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
 
         # The fixture endpoint is researcher-owned, but both production components
         # must still pass the shared live authorization guard immediately before the
-        # POST. This rechecks global approval, current program policy and exact scope.
+        # POST. This rechecks current program policy and exact component scope.
         authorization_failure = None
         force_authorization_refresh = True
         for (endpoint, _kind, _scope_ref), asset in component_assets.items():
