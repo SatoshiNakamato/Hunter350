@@ -6,6 +6,7 @@ import os
 import smtplib
 import sqlite3
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Callable
 
@@ -64,6 +65,15 @@ def _connect(path: str | os.PathLike[str] | None = None) -> sqlite3.Connection:
         raise EmailOutboxError("Persistent email outbox is unavailable.") from exc
 
 
+@contextmanager
+def _connection(path: str | os.PathLike[str] | None = None):
+    connection = _connect(path)
+    try:
+        yield connection
+    finally:
+        connection.close()
+
+
 def enqueue_report(
     subject: str,
     body: str,
@@ -80,7 +90,7 @@ def enqueue_report(
     key = hashlib.sha256((subject_text + "\0" + body_text).encode("utf-8")).hexdigest()
     now = time.time()
     try:
-        with _connect(path) as connection:
+        with _connection(path) as connection:
             connection.execute(
                 """INSERT OR IGNORE INTO report_emails
                    (idempotency_key, subject, body, state, attempts, created_at, updated_at)
@@ -98,7 +108,7 @@ def report_status(
     path: str | os.PathLike[str] | None = None,
 ) -> dict:
     try:
-        with _connect(path) as connection:
+        with _connection(path) as connection:
             row = connection.execute(
                 """SELECT state, attempts, next_attempt_at, last_error_type
                    FROM report_emails WHERE idempotency_key = ?""",
@@ -127,7 +137,7 @@ def _set_state(
     next_attempt_at: float = 0,
 ) -> None:
     try:
-        with _connect(path) as connection:
+        with _connection(path) as connection:
             connection.execute(
                 """UPDATE report_emails
                    SET state = ?, updated_at = ?, lease_until = 0,
@@ -158,7 +168,7 @@ def deliver_pending(
     counts = {"attempted": 0, "sent": 0, "pending": 0, "uncertain": 0, "failed": 0}
 
     try:
-        with _connect(path) as connection:
+        with _connection(path) as connection:
             # A worker interrupted while sending cannot safely assume the message
             # was rejected. Expired leases become manual-review-only UNCERTAIN.
             connection.execute(
@@ -183,7 +193,7 @@ def deliver_pending(
         # Claim under a write lock so multiple worker processes cannot send the
         # same pending report concurrently.
         try:
-            with _connect(path) as connection:
+            with _connection(path) as connection:
                 connection.execute("BEGIN IMMEDIATE")
                 current = connection.execute(
                     "SELECT state, attempts, next_attempt_at FROM report_emails WHERE idempotency_key = ?",
