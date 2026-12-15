@@ -299,7 +299,7 @@ def _call_lebrel(messages: list[dict], key: str, model: str = LEBREL_MODEL) -> t
         envelope = json.loads(response.read(1_000_000).decode())
     choices = envelope.get("choices") or []
     if not choices:
-        raise ValueError("Lebrel returned no Chat Completions message.")
+        raise TypeError("Lebrel returned a non-object message.")
     if not isinstance(choices[0], dict):
         raise TypeError("Lebrel returned a non-object choice.")
     if not isinstance(choices[0].get("message"), dict):
