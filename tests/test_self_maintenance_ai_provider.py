@@ -28,6 +28,7 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
                    ("groq", "second-secret", "second-model"),
                ], "auto")), \
          patch("hunter350.ai_analysis._provider_available", return_value=True), \
+         patch("hunter350.ai_analysis._provider_state_path", return_value="/persistent/ai-state.json"), \
          patch("hunter350.ai_analysis._call_provider_with_retry",
                side_effect=[RuntimeError("temporary"), (json.dumps(payload), 1, {})]), \
          patch("hunter350.ai_analysis._record_provider_failure") as record, \
