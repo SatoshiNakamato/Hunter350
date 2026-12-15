@@ -117,7 +117,8 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation", source)
         self.assertIn('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
         self.assertIn('chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
-        self.assertIn('[ ! -w "$NUCLEI_STATE_DIR" ]', source)
+        self.assertIn('gosu 10001:10001 test -w "$NUCLEI_STATE_DIR"', source)
+        self.assertIn('chown 10001:10001 /data', source)
         self.assertLess(
             source.index('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"'),
             source.index('exec gosu 10001:10001 "$@"'),
