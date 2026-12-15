@@ -719,7 +719,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             nuclei_validation = {
                 "status": "NUCLEI_RUNTIME_ERROR", "error_type": type(exc).__name__,
-                "results": [], "checks_run": 0, "candidate_endpoints": 0,
+                "results": [], "checks_run": 0,
+                "candidate_endpoints": len(_nuclei_target_inventory(scan_result)),
                 "processed_endpoints": 0, "cycle_complete": False,
                 "coverage_complete": False,
             }
@@ -727,7 +728,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
             f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
             f"{nuclei_validation.get('candidate_endpoints', 0)}; "
-            f"matches={nuclei_validation.get('template_matches', 0)}.",
+            f"matches={nuclei_validation.get('template_matches', 0)}; "
+            f"error_type={nuclei_validation.get('error_type', 'none')}.",
             flush=True,
         )
         if memory.work_rate_limited(handle, "ssrf_chain"):
