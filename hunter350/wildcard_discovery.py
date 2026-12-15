@@ -90,7 +90,7 @@ def discover_wildcard_hosts(
         try:
             retry_at = datetime.fromisoformat(retry_until.replace("Z", "+00:00"))
             if retry_at.tzinfo is None:
-                retry_at = retry_at.replace(tzinfo=UTC)
+                retry_at = retry_at.replace(tzinfo=UTC)  # noqa: FURB162 - naive retry timestamps are UTC
             remaining = int((retry_at - datetime.now(UTC)).total_seconds())
             if remaining > 0:
                 return {
