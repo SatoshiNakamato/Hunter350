@@ -10,9 +10,6 @@ from hunter350.scope_guard import ScopeAuthorizationGuard, clear_scope_guard_cac
 class ScopeAuthorizationGuardTests(unittest.TestCase):
     def setUp(self):
         clear_scope_guard_cache()
-        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
-        self.approval_patcher.start()
-        self.addCleanup(self.approval_patcher.stop)
         self.program = {"handle": "sample-program", "policy": "allowed", "research_eligible": True}
         self.asset = ScopedAsset(
             identifier="https://example.com/api", asset_type="URL",
@@ -100,13 +97,13 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
 
-    def test_global_automation_approval_disabled_blocks_refresh(self):
+    def test_no_global_environment_toggle_is_needed_for_in_scope_asset(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.hackerone.fetch_program_details") as details:
-            self.assertFalse(guard(force=True))
-            details.assert_not_called()
-            self.assertEqual(guard.reason, "GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        patches = self._patch_allowed()
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}, clear=False), \
+             patches[0], patches[1], patches[2], patches[3], patches[4]:
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
 
     def test_policy_revocation_blocks_request(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")

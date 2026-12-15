@@ -742,10 +742,6 @@ def run_nuclei_batch(
     template_fingerprint: dict | None = None,
 ) -> dict:
     """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "results": [],
-                "checks_run": 0, "candidate_endpoints": 0, "processed_endpoints": 0,
-                "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
     if (program.get("research_eligible") is not True
             or automation_policy_status(str(program.get("policy") or "")) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
         return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,

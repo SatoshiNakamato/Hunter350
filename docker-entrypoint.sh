@@ -31,13 +31,18 @@ chown 10001:10001 /data/.hunter350
 chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
 chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
 
-# Fail deployment startup clearly instead of running a worker that cannot
-# persist resumable Nuclei state.
-if [ ! -w "$NUCLEI_STATE_DIR" ] || [ ! -w "$NUCLEI_VALIDATION_DIR" ]; then
-    echo "FATAL: Nuclei runtime state directories are not writable by the worker." >&2
+# The mount root itself must remain traversable by the worker even when an
+# older volume already contains the ownership marker but was remounted root-owned.
+chown 10001:10001 /data
+chmod 0700 /data
+
+# Check access as the actual worker UID; a root-side -w check can succeed even
+# when the unprivileged process cannot create its resumable state directories.
+if ! gosu 10001:10001 test -w "$NUCLEI_STATE_DIR" \
+        || ! gosu 10001:10001 test -w "$NUCLEI_VALIDATION_DIR"; then
+    echo "FATAL: Nuclei runtime state directories are not writable by UID 10001." >&2
     exit 1
 fi
-echo "Nuclei runtime permissions: state_writable=yes; validation_writable=yes; uid=10001"
+echo "Nuclei runtime storage: state_writable=yes; validation_writable=yes; data_root_owner=10001"
 
-chmod 0700 /data
 exec gosu 10001:10001 "$@"
