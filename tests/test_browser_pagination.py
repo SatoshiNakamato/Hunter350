@@ -31,7 +31,10 @@ class BrowserPaginationTests(unittest.TestCase):
         }, clear=True):
             child = _browser_process_env()
         self.assertEqual(child["PATH"], "/usr/bin")
-        self.assertEqual(child["HOME"], "/tmp")
+        self.assertTrue(child["HOME"].startswith("/tmp/hunter350-browser-"))
+        self.assertEqual(os.stat(child["HOME"]).st_mode & 0o777, 0o700)
+        self.assertEqual(child["TMPDIR"], child["HOME"])
+        self.assertTrue(child["XDG_CACHE_HOME"].startswith(child["HOME"] + "/"))
         self.assertNotIn("HACKERONE_API_TOKEN", child)
         self.assertNotIn("HUNTER350_ACCOUNT_VAULT_KEY", child)
         self.assertNotIn("LEBREL_API_KEY", child)
