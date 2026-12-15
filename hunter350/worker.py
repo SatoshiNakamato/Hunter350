@@ -222,7 +222,8 @@ def _startup_notification_healthcheck() -> None:
         valid_port = 1 <= port <= 65535
     except (TypeError, ValueError):
         valid_port = False
-    recipient_ready = bool(os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com").strip())
+    from .alerts import alert_recipient
+    recipient_ready = bool(alert_recipient())
     configured = not missing and valid_port and recipient_ready
     if not configured:
         print("Email configuration: configured=False; missing=" +
