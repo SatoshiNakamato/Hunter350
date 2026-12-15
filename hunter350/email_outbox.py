@@ -6,9 +6,9 @@ import os
 import smtplib
 import sqlite3
 import time
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Callable
 
 MAX_ATTEMPTS = 10
 MAX_BATCH = 10

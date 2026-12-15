@@ -2,8 +2,8 @@
 import socket
 import unittest
 from unittest.mock import Mock, patch
-from urllib.request import Request
 from urllib.error import URLError
+from urllib.request import Request
 
 from hunter350.safe_http import (
     _PinnedHTTPSConnection,

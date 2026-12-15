@@ -9,11 +9,11 @@ from unittest.mock import patch
 
 from hunter350.alerts import SMTPDeliveryUncertain
 from hunter350.email_outbox import (
+    _connection,
     deliver_pending,
     enqueue_report,
     queue_and_deliver,
     report_status,
-    _connection,
 )
 
 
