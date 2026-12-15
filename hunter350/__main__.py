@@ -67,7 +67,7 @@ def main() -> None:
         try:
             print(json.dumps(test_lebrel_connection(), indent=2))
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            raise SystemExit(f"Lebrel test failed: {type(exc).__name__}: {exc}")
+            raise SystemExit(f"Lebrel test failed: {type(exc).__name__}: {exc}") from exc
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
     elif args.worker:
@@ -82,12 +82,12 @@ def main() -> None:
         try:
             send_detailed_report(build_report(args.report))
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}")
+            raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}") from exc
     elif args.scan:
         try:
             raise SystemExit(run_scan(max_assets=max(1, min(args.scan_assets, 20))))
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            raise SystemExit(f"Recon blocked: {type(exc).__name__}: {exc}")
+            raise SystemExit(f"Recon blocked: {type(exc).__name__}: {exc}") from exc
     else:
         raise SystemExit(run_discovery())
 
