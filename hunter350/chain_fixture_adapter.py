@@ -443,7 +443,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
             "proof_status": "FIXTURE_EVIDENCE_CAPTURED", "proof_adapter": ADAPTER_ID,
             "proof_origin": "APPROVED_FIXTURE_ONLY", "plan_id": plan.get("id"),
             "evidence_package": {"chain_edge": edge}, "fixture_only": True,
-            "target_requests": 1,
+            "target_requests": 0, "fixture_requests": 1,
         })
         processed += 1
         if requests >= maximum:
