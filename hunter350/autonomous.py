@@ -1721,7 +1721,7 @@ def run_autonomous_hunt() -> int:
         email_delivery = deliver_pending(limit=3)
         if any(email_delivery.values()):
             print("Report email outbox: " + str(email_delivery), flush=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - optional notification subsystem is isolated from research
         print("Report email outbox unavailable: " + type(exc).__name__, flush=True)
     try:
         learning = refresh_public_poc_intelligence()
