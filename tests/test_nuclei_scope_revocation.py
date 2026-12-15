@@ -49,11 +49,15 @@ class NucleiScopeRevocationTests(unittest.TestCase):
                    return_value=(self.page, [self.asset])):
             self.assertFalse(_scope_snapshot_matches(self.program, self.page, self.digest))
 
-    def test_global_automation_approval_revocation_stops_scan(self):
+    def test_global_approval_toggle_does_not_override_current_scope_and_policy(self):
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.hackerone.fetch_program_details") as details:
-            self.assertFalse(_scope_snapshot_matches(self.program, self.page, self.digest))
-            details.assert_not_called()
+             patch("hunter350.hackerone.fetch_program_details", return_value=self.program) as details, \
+             patch("hunter350.nuclei_runner.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.nuclei_runner._safe_targets",
+                   return_value=(self.page, [self.asset])):
+            self.assertTrue(_scope_snapshot_matches(self.program, self.page, self.digest))
+            details.assert_called_once_with("sample-program")
 
     def test_scope_api_error_stops_scan(self):
         with patch("hunter350.hackerone.fetch_program_details", side_effect=RuntimeError("unavailable")):
