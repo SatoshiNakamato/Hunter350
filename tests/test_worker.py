@@ -32,6 +32,23 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(calls, ["ai", "vault", "browser", "notifications"])
 
+    def test_browser_startup_log_distinguishes_unprobed_navigation_from_disabled_navigation(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        with patch.object(worker, "browser_runtime_healthcheck", return_value={
+            "status": "READY", "version": "test-chromium", "sandbox_requested": True,
+        }), redirect_stdout(output):
+            worker._startup_browser_healthcheck()
+
+        log = output.getvalue()
+        self.assertIn("status=READY", log)
+        self.assertIn("startup_navigation_probe=NOT_PERFORMED", log)
+        self.assertIn("scoped_navigation=POLICY_GATED", log)
+        self.assertIn("requests=scope-and-authorization-checked", log)
+        self.assertNotIn("network_navigation=none", log)
+
     def test_worker_continues_after_non_quota_cycle_exception(self):
         calls = []
 
