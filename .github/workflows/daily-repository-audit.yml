@@ -2,7 +2,7 @@ name: Hunter350 full repository audit
 
 on:
   pull_request:
-    branches: [main]
+    branches: [main, production/phase1-hardening-and-full-audit]
   push:
     branches: [main]
   schedule:
