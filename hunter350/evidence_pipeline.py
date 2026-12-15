@@ -7,7 +7,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
-from .hackerone import fetch_structured_scopes
+from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import asset_automation_policy_status, automation_policy_status
@@ -168,11 +168,24 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     validated, pending = [], 0
     seen = set()
     handle = str(program_handle or "").strip()
-    policy_allowed = bool(
-        isinstance(program, dict)
-        and str(program.get("handle") or "") == handle
-        and automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED"
-    )
+    current_program = {}
+    policy_allowed = False
+    if isinstance(program, dict) and str(program.get("handle") or "") == handle:
+        try:
+            # Re-fetch policy immediately before promoting evidence to an email.
+            # The original discovery record may be stale after a policy change.
+            current_program = fetch_program_details(handle)
+            policy_allowed = bool(
+                isinstance(current_program, dict)
+                and str(current_program.get("handle") or "") == handle
+                and current_program.get("research_eligible") is True
+                and automation_policy_status(
+                    str(current_program.get("policy") or "")
+                ) == "AUTOMATION_ALLOWED"
+            )
+        except Exception:  # noqa: BLE001 - fail closed when current policy cannot be verified
+            current_program = {}
+            policy_allowed = False
     current_scope_assets = []
     if policy_allowed:
         try:
@@ -245,7 +258,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             asset.eligible_for_submission
             and asset.scope_reference == source_scope
             and asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
+                asset.instruction, str(current_program.get("policy") or "")
             ) == "AUTOMATION_ALLOWED"
             and url_is_in_scope(source_url, asset)
             for asset in current_scope_assets
