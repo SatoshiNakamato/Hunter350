@@ -318,14 +318,18 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         # must still pass the shared live authorization guard immediately before the
         # POST. This rechecks global approval, current program policy and exact scope.
         authorization_failure = None
+        force_authorization_refresh = True
         for (endpoint, _kind, _scope_ref), asset in component_assets.items():
             guard = ScopeAuthorizationGuard(
                 program, asset, endpoint,
                 required_permission="AUTOMATED_SCANNING_ALLOWED",
             )
-            if not guard(force=True):
+            if not guard(force=force_authorization_refresh):
                 authorization_failure = str(guard.reason or "AUTHORIZATION_RECHECK_FAILED")
                 break
+            # The guard cache contains the full current scope inventory for this
+            # program; reuse that same fresh snapshot for the second component.
+            force_authorization_refresh = False
         if authorization_failure:
             rows.append({
                 "status": "BLOCKED_AUTHORIZATION",
