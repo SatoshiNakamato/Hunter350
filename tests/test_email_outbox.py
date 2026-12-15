@@ -14,6 +14,7 @@ from hunter350.email_outbox import (
     enqueue_report,
     queue_and_deliver,
     report_status,
+    outbox_summary,
 )
 
 
@@ -101,6 +102,28 @@ class EmailOutboxTests(unittest.TestCase):
         result = deliver_pending(path=self.database, sender=lambda *_: None, now=1000)
         self.assertEqual(result["attempted"], 0)
         self.assertEqual(report_status(key, path=self.database)["state"], "UNCERTAIN")
+
+    def test_summary_exposes_counts_without_report_content(self):
+        keys = [
+            enqueue_report("Pending", "private body", path=self.database),
+            enqueue_report("Sent", "private body 2", path=self.database),
+            enqueue_report("Uncertain", "private body 3", path=self.database),
+        ]
+        with _connection(self.database) as connection:
+            connection.execute(
+                "UPDATE report_emails SET state = 'SENT' WHERE idempotency_key = ?",
+                (keys[1],),
+            )
+            connection.execute(
+                "UPDATE report_emails SET state = 'UNCERTAIN' WHERE idempotency_key = ?",
+                (keys[2],),
+            )
+        summary = outbox_summary(path=self.database)
+        self.assertEqual(summary["total"], 3)
+        self.assertEqual(summary["pending"], 1)
+        self.assertEqual(summary["sent"], 1)
+        self.assertEqual(summary["uncertain"], 1)
+        self.assertNotIn("private body", str(summary))
 
     def test_queue_and_deliver_persists_before_sending(self):
         with patch("hunter350.alerts._send_detailed_report_now") as sender:
