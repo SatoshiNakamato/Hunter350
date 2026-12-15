@@ -54,7 +54,7 @@ class _NucleiStageError(RuntimeError):
 def _nuclei_stage(stage: str, operation):
     try:
         return operation()
-    except Exception as exc:  # noqa: BLE001 - preserve fail-closed wrapper boundary
+    except Exception as exc:
         raise _NucleiStageError(stage, exc) from exc
 
 
