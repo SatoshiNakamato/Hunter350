@@ -126,7 +126,7 @@ def _safe_provider_error_detail(exc: Exception) -> str:
     secrets = sorted(
         {
             value for name, value in os.environ.items()
-            if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET)$", name, re.I)
+            if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET)$", name, re.IGNORECASE)
             and len(value) >= 6
         },
         key=len,
