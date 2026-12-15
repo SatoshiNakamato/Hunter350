@@ -62,7 +62,14 @@ class ScopeAuthorizationGuard:
         cache_key = (handle, self.required_permission)
         with _LOCK:
             cached = _CACHE.get(cache_key)
-            if force or not cached or now - float(cached.get("checked_at", 0)) >= self.interval_seconds:
+            # Successful policy/scope snapshots use the configured freshness
+            # interval. Transient API failures use a short cooldown so one
+            # HackerOne outage cannot poison every class in a long fixture batch.
+            refresh_interval = (
+                float(cached.get("retry_interval_seconds", self.interval_seconds))
+                if cached else self.interval_seconds
+            )
+            if force or not cached or now - float(cached.get("checked_at", 0)) >= refresh_interval:
                 cached = self._refresh(handle, now, self._allowed_statuses)
                 _CACHE[cache_key] = cached
 
@@ -106,4 +113,4 @@ class ScopeAuthorizationGuard:
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"checked_at": checked_at, "authorized": False,
                     "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__,
-                    "program": {}, "assets": []}
+                    "program": {}, "assets": [], "retry_interval_seconds": 5.0}
