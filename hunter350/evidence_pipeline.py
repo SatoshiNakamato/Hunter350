@@ -285,7 +285,7 @@ def process_evidence_package(path: str) -> int:
                 ]
         lines += [
             "## Manual review",
-            "Reconfirm current policy/scope, inspect raw evidence in your private working environment, compare possible duplicates, and submit manually if appropriate.",
+            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, compare possible duplicates, and submit manually if appropriate. The linked normalized record is not a raw HTTP capture.",
             "Email content is redacted and excludes URL query values. Do not put credentials or real-user data in evidence packages.",
         ]
         program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
@@ -459,7 +459,10 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 "Record type: normalized validator record, not raw HTTP capture.",
                 "", "---", "",
             ])
-        lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
+        lines.append(
+            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, "
+            "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
+        )
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
         try:
             delivery = send_detailed_report("\n".join(lines), subject=subject)
