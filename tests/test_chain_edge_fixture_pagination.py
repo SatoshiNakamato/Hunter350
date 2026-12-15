@@ -35,7 +35,31 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         self.assertEqual(result["reason"], "NO_COMPONENT_PROOFS_AVAILABLE")
         self.assertTrue(result["coverage_complete"])
 
-    def test_scanner_only_policy_still_blocks_chain_fixture_when_component_proofs_exist(self):
+    def test_scanner_only_policy_still_blocks_a_real_candidate_chain(self):
+        program = {"handle": "sample-program", "policy": "scanner only",
+                   "research_eligible": True}
+        components = [
+            {"endpoint": "https://example.com/a", "class": "ssrf", "scope_reference": "scope-a"},
+            {"endpoint": "https://example.com/b", "class": "open_redirect", "scope_reference": "scope-b"},
+        ]
+        plan = {"id": "chain-policy", "program": "sample-program", "components": components}
+        proofs = [
+            {"target_url": row["endpoint"], "class": row["class"],
+             "scope_reference": row["scope_reference"], "proof_status": "EVIDENCE_CAPTURED",
+             "evidence_package": {"vulnerability_class": row["class"],
+                                  "scope_reference": row["scope_reference"]}}
+            for row in components
+        ]
+        with patch("hunter350.chain_fixture_adapter.automation_policy_status",
+                   return_value="AUTOMATED_SCANNING_ALLOWED"):
+            result = run_approved_chain_edge_fixtures(program, [plan], proofs)
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
+        self.assertEqual(result["reason"],
+                         "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION")
+        self.assertFalse(result["coverage_complete"])
+
+    def test_component_proofs_without_matching_chain_plan_do_not_report_policy_block(self):
         program = {"handle": "sample-program", "policy": "scanner only",
                    "research_eligible": True}
         proofs = [{
@@ -47,11 +71,8 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         with patch("hunter350.chain_fixture_adapter.automation_policy_status",
                    return_value="AUTOMATED_SCANNING_ALLOWED"):
             result = run_approved_chain_edge_fixtures(program, [], proofs)
-        self.assertEqual(result["status"], "BLOCKED_POLICY")
-        self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
-        self.assertEqual(result["reason"],
-                         "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION")
-        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["status"], "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS")
+        self.assertTrue(result["coverage_complete"])
 
     def test_global_approval_disabled_blocks_before_scope_or_fixture_requests(self):
         program = {"handle": "sample-program", "policy": "automated testing allowed",
