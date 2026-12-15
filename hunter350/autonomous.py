@@ -58,6 +58,28 @@ def _nuclei_stage(stage: str, operation):
         raise _NucleiStageError(stage, exc) from exc
 
 
+def _browser_work_cycle_complete(browser_result: dict, adaptive_browser_complete: bool) -> bool:
+    """Finish non-retryable browser capability gaps without claiming full coverage."""
+    result = browser_result if isinstance(browser_result, dict) else {}
+    inventory_complete = (
+        result.get("coverage_complete") is True
+        and not bool(result.get("page_inventory_truncated"))
+        and not bool(result.get("browser_endpoint_inventory_truncated"))
+        and adaptive_browser_complete
+    )
+    terminal_status = str(result.get("status") or "").upper()
+    non_retryable_statuses = {
+        "DISABLED", "BLOCKED_POLICY", "SCOPE_RECHECK_INCOMPLETE",
+        "BROWSER_ERROR", "BROWSER_UNAVAILABLE",
+        "BROWSER_LAUNCH_OR_RUNTIME_FAILED",
+        "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS", "NO_ELIGIBLE_PAGES",
+    }
+    return inventory_complete or (
+        not bool(result.get("rate_limited"))
+        and terminal_status in non_retryable_statuses
+    )
+
+
 def _discover_program_inventory() -> list[dict]:
     """Cache the public HackerOne program index briefly; refresh policy before expiry."""
     global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
@@ -1488,16 +1510,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         and not bool((browser_result or {}).get("browser_endpoint_inventory_truncated"))
         and adaptive_browser_complete
     )
-    browser_work_cycle_complete = (
-        browser_inventory_complete
-        or (
-            not bool((browser_result or {}).get("rate_limited"))
-            and str((browser_result or {}).get("status") or "").upper() in {
-                "DISABLED", "BROWSER_ERROR", "BROWSER_UNAVAILABLE",
-                "BROWSER_LAUNCH_OR_RUNTIME_FAILED",
-                "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS", "NO_ELIGIBLE_PAGES",
-            }
-        )
+    browser_work_cycle_complete = _browser_work_cycle_complete(
+        browser_result, adaptive_browser_complete,
     )
     candidate_classes = {
         str(row.get("class") or "").lower()
