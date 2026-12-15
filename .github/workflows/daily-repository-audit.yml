@@ -20,7 +20,7 @@ concurrency:
 jobs:
   safe-ruff-autofix:
     name: Apply Ruff safe automatic fixes
-    if: (github.event_name == 'push' && github.ref == 'refs/heads/automation/daily-repository-audit') || (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'automation/daily-repository-audit')
+    if: (github.event_name == 'push' && github.ref == 'refs/heads/production/phase1-hardening-and-full-audit') || (github.event_name == 'pull_request' && github.event.pull_request.head.ref == 'production/phase1-hardening-and-full-audit')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -28,7 +28,7 @@ jobs:
       - name: Check out repair branch
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: automation/daily-repository-audit
+          ref: production/phase1-hardening-and-full-audit
           fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
@@ -46,12 +46,14 @@ jobs:
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git add -u
             git commit -m "Apply safe Ruff code-quality fixes"
-            git push origin HEAD:automation/daily-repository-audit
+            git push origin HEAD:production/phase1-hardening-and-full-audit
           else
             echo "No safe Ruff fixes to apply."
           fi
 
   code-and-security-audit:
+    needs: safe-ruff-autofix
+    if: always()
     name: Whole-repository Python quality and dependency audit
     runs-on: ubuntu-latest
     timeout-minutes: 60
