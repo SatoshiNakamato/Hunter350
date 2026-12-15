@@ -26,9 +26,9 @@ class FixtureServiceTimeoutTests(unittest.TestCase):
 
 
     def test_fixture_service_binds_for_northflank_public_ingress(self):
-        with patch.dict(os.environ, {"PORT": "8080"}, clear=True), \\
-             patch("fixture_service.server.FixtureHTTPServer") as server:
-            main()
+        with patch.dict(os.environ, {"PORT": "8080"}, clear=True):
+            with patch("fixture_service.server.FixtureHTTPServer") as server:
+                main()
         server.assert_called_once()
         self.assertEqual(server.call_args.args[0], ("0.0.0.0", 8080))
 
