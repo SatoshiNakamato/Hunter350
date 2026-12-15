@@ -256,13 +256,25 @@ def deliver_pending(
             smtplib.SMTPSenderRefused,
             smtplib.SMTPHeloError,
             smtplib.SMTPNotSupportedError,
-            smtplib.SMTPDataError,
         ) as exc:
             _set_state(
                 key, "FAILED", path=path, now=timestamp,
                 error_type=type(exc).__name__,
             )
             counts["failed"] += 1
+        except smtplib.SMTPDataError as exc:
+            if 400 <= int(exc.smtp_code) < 500 and attempts < MAX_ATTEMPTS:
+                state = "PENDING"
+                counts["pending"] += 1
+                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+            else:
+                state = "FAILED"
+                counts["failed"] += 1
+                next_attempt = 0
+            _set_state(
+                key, state, path=path, now=timestamp,
+                error_type=type(exc).__name__, next_attempt_at=next_attempt,
+            )
         except smtplib.SMTPConnectError as exc:
             if int(exc.smtp_code) >= 500 or attempts >= MAX_ATTEMPTS:
                 state = "FAILED"
