@@ -449,7 +449,7 @@ def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: s
             ScopeAuthorizationGuard(current_program, asset, endpoint)(force=True)
             for asset in assets
         )
-    except Exception:
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return False
 
 
@@ -497,7 +497,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
     try:
         from .hackerone import fetch_program_details
         program = fetch_program_details(handle)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BLOCKED_CURRENT_PROGRAM_REFRESH_FAILED",
                 "error_type": type(exc).__name__, "created": 0}
     if program.get("research_eligible") is not True:
@@ -513,7 +513,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "BLOCKED_ENCRYPTED_VAULT_NOT_READY", "created": 0}
     try:
         eligible_assets = _eligible_registration_assets(handle, policy, endpoint)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
@@ -546,7 +546,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
                 ),
                 idempotency_key=idempotency_key,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
                     "accounts": outcomes, "error_type": type(exc).__name__}
