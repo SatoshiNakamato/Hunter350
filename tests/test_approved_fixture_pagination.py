@@ -32,7 +32,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         scopes.assert_not_called()
 
     def test_current_authorization_revocation_blocks_fixture_post(self):
-        candidate = sorted(SUPPORTED_FIXTURES)[0]
+        candidate = min(SUPPORTED_FIXTURES)
         ready = {"configured": True, "ready_classes": [candidate], "blocked_classes": {}}
         row = {"url": "https://fixture.example/check", "fixture_id": "fixture",
                "target_url": "https://example.com/api/resource", "scope_reference": "scope-a"}
@@ -92,7 +92,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         sleep.assert_not_called()
 
     def test_unrelated_unconfigured_fixture_classes_do_not_block_candidate_class(self):
-        candidate = sorted(SUPPORTED_FIXTURES)[0]
+        candidate = min(SUPPORTED_FIXTURES)
         ready = {
             "configured": True,
             "ready_classes": [candidate],
