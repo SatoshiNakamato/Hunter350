@@ -1058,8 +1058,13 @@ http:
         self.assertNotIn("/data/private-path", str(raised.exception))
 
     def test_supplied_template_fingerprint_avoids_second_inventory_walk(self):
+        observed_markers = []
+
         def fake_popen(command, **kwargs):
             Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+            observed_markers.extend(
+                (Path(home) / "state").rglob("scope-safe-templates.ready")
+            )
             return type("Process", (), {
                 "returncode": 0,
                 "communicate": lambda self, timeout=None: ("", ""),
@@ -1156,9 +1161,8 @@ http:
                                           template_fingerprint=supplied)
             command = runner.call_args.args[0]
             template_input = Path(command[command.index("-templates") + 1])
-            ready_markers = list((Path(home) / "state").rglob("scope-safe-templates.ready"))
-            self.assertEqual(len(ready_markers), 1)
-            self.assertNotEqual(ready_markers[0].parent, template_input)
+            self.assertEqual(len(observed_markers), 1)
+            self.assertNotEqual(observed_markers[0].parent, template_input)
             self.assertFalse((template_input / ".hunter350-ready").exists())
             self.assertEqual(next(iter(template_input.glob("*.yaml"))).name, "safe.yaml")
         self.assertEqual(result["status"], "COMPLETED")
