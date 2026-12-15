@@ -455,7 +455,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route, *, guard=authorization_guard, request_counts=request_counts, proof_page=proof_page, expected_origin=expected_origin, scoped_assets=scoped_assets, allowed_hosts=allowed_hosts):
+                                    def xss_route(route, *, guard=authorization_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
                                         if not guard():
                                             request_counts["blocked"] += 1
                                             route.abort()
