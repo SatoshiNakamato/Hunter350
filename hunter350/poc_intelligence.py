@@ -235,6 +235,10 @@ def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
         state = json.loads(state_path.read_text(encoding="utf-8"))
     except (OSError, ValueError):
         state = {}
+    # A syntactically valid JSON value can still have the wrong shape.
+    # Recover as empty state rather than aborting the research cycle.
+    if not isinstance(state, dict):
+        state = {}
     if not force:
         try:
             previous = datetime.fromisoformat(str(state.get("last_attempt_at") or ""))
