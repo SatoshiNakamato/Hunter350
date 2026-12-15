@@ -24,11 +24,14 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         self.addCleanup(self.guard_patcher.stop)
 
 
-    def test_global_approval_disabled_stops_before_scope_fetch(self):
+    def test_global_approval_environment_flag_does_not_gate_owned_fixtures(self):
+        readiness = {"configured": False, "ready_classes": [], "blocked_classes": {}}
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.approved_fixture_validators.fixture_readiness",
+                   return_value=readiness), \
              patch("hunter350.approved_fixture_validators.fetch_structured_scopes") as scopes:
             result = run_approved_fixture_validators({"handle": "sample-program"})
-        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        self.assertEqual(result["status"], "NO_APPROVED_FIXTURES_CONFIGURED")
         scopes.assert_not_called()
 
     def test_current_authorization_revocation_blocks_fixture_post(self):
@@ -176,6 +179,25 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         self.assertEqual(third["processed_classes"], len(SUPPORTED_FIXTURES) - 20)
         self.assertTrue(third["coverage_complete"])
 
+
+    def test_scanner_only_permission_can_supply_owned_fixture_context(self):
+        raw = {"id": "scope-scan", "attributes": {
+            "asset_type": "URL", "asset_identifier": "https://example.com/app",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "reference": "scope-scan",
+        }}
+        program = {"handle": "sample-program", "policy": "automated scanning is permitted; scanning only",
+                   "research_eligible": True}
+        row, _, reason = _auto_fixture_row(
+            "sql_injection", "https://fixture.example", program, [raw]
+        )
+        self.assertEqual(reason, "")
+        self.assertIsNotNone(row)
+        current, reason = _current_asset(program, {
+            "target_url": "https://example.com/app/api", "scope_reference": "scope-scan"
+        }, [raw])
+        self.assertEqual(reason, "")
+        self.assertIsNotNone(current)
 
     def test_submission_eligible_vdp_asset_is_accepted_for_fixture_context(self):
         raw = {"id": "scope-vdp", "attributes": {

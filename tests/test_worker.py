@@ -118,6 +118,8 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
         self.assertIn('chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
         self.assertIn('gosu 10001:10001 test -w "$NUCLEI_STATE_DIR"', source)
+        self.assertIn('export HUNTER350_NUCLEI_STATE_DIR="$NUCLEI_STATE_DIR"', source)
+        self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
         self.assertIn('chown 10001:10001 /data', source)
         self.assertLess(
             source.index('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"'),

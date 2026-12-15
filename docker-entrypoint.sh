@@ -26,6 +26,7 @@ fi
 # the much larger Nuclei template cache on every restart.
 NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state
 NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation
+export HUNTER350_NUCLEI_STATE_DIR="$NUCLEI_STATE_DIR"
 mkdir -p "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR" /data/nuclei-templates
 chown 10001:10001 /data/.hunter350
 chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
@@ -39,10 +40,12 @@ chmod 0700 /data
 # Check access as the actual worker UID; a root-side -w check can succeed even
 # when the unprivileged process cannot create its resumable state directories.
 if ! gosu 10001:10001 test -w "$NUCLEI_STATE_DIR" \
-        || ! gosu 10001:10001 test -w "$NUCLEI_VALIDATION_DIR"; then
-    echo "FATAL: Nuclei runtime state directories are not writable by UID 10001." >&2
+        || ! gosu 10001:10001 test -w "$NUCLEI_VALIDATION_DIR" \
+        || ! gosu 10001:10001 sh -c 'probe=$(mktemp "$1/.hunter350-write-test.XXXXXX") && rm -f "$probe"' sh "$NUCLEI_STATE_DIR" \
+        || ! gosu 10001:10001 sh -c 'probe=$(mktemp "$1/.hunter350-write-test.XXXXXX") && rm -f "$probe"' sh "$NUCLEI_VALIDATION_DIR"; then
+    echo "FATAL: Nuclei runtime state directories failed the UID 10001 create/write/delete probe." >&2
     exit 1
 fi
-echo "Nuclei runtime storage: state_writable=yes; validation_writable=yes; data_root_owner=10001"
+echo "Nuclei runtime storage: state_create_write_delete=yes; validation_create_write_delete=yes; state_root=$HUNTER350_NUCLEI_STATE_DIR; data_root_owner=10001"
 
 exec gosu 10001:10001 "$@"
