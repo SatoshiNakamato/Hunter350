@@ -1,5 +1,8 @@
+import json
+import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from hunter350 import poc_intelligence as poc
 
@@ -40,6 +43,18 @@ class PocIntelligenceTests(unittest.TestCase):
         self.assertNotIn("rm -rf", summary)
         self.assertNotIn("{{7*7}}", summary)
         self.assertNotIn("https://example.com", summary)
+    def test_non_object_refresh_state_is_recovered_without_crashing(self):
+        for payload in ("[]", "null", '"invalid-state"'):
+            with self.subTest(payload=payload), tempfile.TemporaryDirectory() as directory:
+                store = Path(directory) / "poc-intelligence.json"
+                state = Path(directory) / "poc-intelligence.state.json"
+                state.write_text(payload, encoding="utf-8")
+                with patch.object(poc, "STORE_PATH", store), \
+                     patch.object(poc, "_seed_urls", return_value=()):
+                    result = poc.refresh_public_poc_intelligence()
+                self.assertEqual(result["status"], "COMPLETED")
+                self.assertEqual(json.loads(state.read_text(encoding="utf-8"))["source_statuses"], {})
+
     def test_payload_source_registry_pins_upstream_commits(self):
         import json
         registry = json.loads(Path("resources/payloads/upstream_sources.json").read_text())
