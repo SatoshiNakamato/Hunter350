@@ -171,13 +171,14 @@ def deliver_pending(
         with _connection(path) as connection:
             # A worker interrupted while sending cannot safely assume the message
             # was rejected. Expired leases become manual-review-only UNCERTAIN.
-            connection.execute(
+            expired = connection.execute(
                 """UPDATE report_emails
                    SET state = 'UNCERTAIN', updated_at = ?, lease_until = 0,
                        last_error_type = 'DeliveryWorkerInterrupted'
                    WHERE state = 'SENDING' AND lease_until <= ?""",
                 (timestamp, timestamp),
             )
+            counts["uncertain"] += max(0, int(expired.rowcount))
             rows = connection.execute(
                 """SELECT idempotency_key, subject, body
                    FROM report_emails
