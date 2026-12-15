@@ -61,12 +61,18 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
 
 
 def _interval_seconds() -> int:
-    """Use a fixed one-second cooperative yield; deployment env cannot add long idle gaps.
+    """Return a bounded idle delay between continuous research cycles.
 
-    Target request pacing and server Retry-After windows are enforced separately.
-    This scheduler yield is not a target-request rate limit.
+    A one-second full-cycle loop repeatedly rediscovers programs and refreshes
+    public intelligence even when there is no new work. Keep continuous research
+    responsive without creating avoidable API traffic or a worker hot loop.
+    Target request pacing and server Retry-After windows remain independently enforced.
     """
-    return 1
+    try:
+        configured = int(os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "60"))
+    except (TypeError, ValueError):
+        configured = 60
+    return max(30, min(configured, 300))
 
 
 def _quota_backoff(previous: int) -> int:
