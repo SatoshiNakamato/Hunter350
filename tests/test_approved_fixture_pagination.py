@@ -186,7 +186,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
             "eligible_for_submission": True, "eligible_for_bounty": True,
             "instruction": "", "reference": "scope-scan",
         }}
-        program = {"handle": "sample-program", "policy": "automated scanning only",
+        program = {"handle": "sample-program", "policy": "automated scanning is permitted; scanning only",
                    "research_eligible": True}
         row, _, reason = _auto_fixture_row(
             "sql_injection", "https://fixture.example", program, [raw]
