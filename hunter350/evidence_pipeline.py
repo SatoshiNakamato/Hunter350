@@ -1,7 +1,9 @@
 """Impact-gated evidence ingestion, duplicate review, and chain reporting."""
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -43,6 +45,133 @@ def _safe_text(value, limit: int = 2000) -> str:
     text = redact(str(value or ""))
     text = _URL.sub(lambda match: match.group(0).split("?", 1)[0].split("#", 1)[0], text)
     return text[:limit]
+
+def _evidence_storage_paths() -> tuple[Path, Path]:
+    """Resolve private persistent evidence and provenance locations."""
+    state_path = os.getenv("HUNTER350_RESEARCH_STATE", "").strip()
+    base = Path(state_path).parent if state_path else Path(".hunter350-state")
+    root = Path(os.getenv("HUNTER350_EVIDENCE_ROOT", str(base / "evidence")))
+    manifest = Path(os.getenv(
+        "HUNTER350_EVIDENCE_PROVENANCE_PATH",
+        str(base / "evidence-provenance.jsonl"),
+    ))
+    return root, manifest
+
+
+def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
+    """Persist a normalized, redacted evidence record and hash it into the ledger.
+
+    This record is derived from validator output; it is not a raw HTTP capture.
+    Original request/response files must be retained separately when a validator
+    or researcher has them.
+    """
+    root, manifest = _evidence_storage_paths()
+    root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(root, 0o700)
+    proof = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
+    steps = package.get("reproduction_steps") or proof.get("reproduction_steps") or []
+    if isinstance(steps, str):
+        steps = [steps]
+    record = {
+        "record_type": "NORMALIZED_EVIDENCE_RECORD_NOT_RAW_CAPTURE",
+        "program": _safe_text(package.get("program"), 120),
+        "target": _safe_text(package.get("target"), 500),
+        "scope_reference": _safe_text(package.get("scope_reference"), 160),
+        "title": _safe_text(package.get("title"), 240),
+        "validator": _safe_text(package.get("validator"), 100),
+        "vulnerability_class": _safe_text(
+            package.get("vulnerability_class") or package.get("class"), 100
+        ),
+        "impact_type": _safe_text(result.impact_type, 100),
+        "proof_adapter": _safe_text(package.get("proof_adapter"), 160),
+        "proof_origin": _safe_text(package.get("proof_origin"), 100),
+        "finding_fingerprint": str(duplicate.get("fingerprint") or "")[:64],
+        "validation_status": _safe_text(result.status, 80),
+        "evidence_summary": _safe_text(proof.get("evidence_artifact"), 5000),
+        "impact_statement": _safe_text(proof.get("impact_statement"), 3000),
+        "reproduction_steps": [_safe_text(step, 1000) for step in steps[:20]],
+        "proof_checks": {
+            key: proof.get(key) is True
+            for key in (
+                "scope_confirmed", "policy_allows_test", "reproducible",
+                "actual_security_failure", "demonstrated_impact",
+                "researcher_controlled_data", "alternative_explanations_checked",
+                "non_destructive",
+            )
+        },
+    }
+    payload = json.dumps(record, sort_keys=True, separators=(",", ":"), ensure_ascii=False).encode("utf-8")
+    digest = hashlib.sha256(payload).hexdigest()
+    program_slug = re.sub(r"[^A-Za-z0-9._-]+", "_", str(package.get("program") or "unknown"))[:80]
+    if program_slug in {"", ".", ".."}:
+        program_slug = "unknown"
+    relative = Path(program_slug) / f"{record['finding_fingerprint'][:24] or 'finding'}-{digest[:16]}.json"
+    target = root / relative
+    target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    os.chmod(target.parent, 0o700)
+    if target.is_symlink():
+        raise EvidencePackageError("Evidence record path must not be a symbolic link.")
+    try:
+        fd = os.open(
+            target,
+            os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
+            0o600,
+        )
+    except FileExistsError:
+        existing = target.read_bytes()
+        if hashlib.sha256(existing).hexdigest() != digest:
+            raise EvidencePackageError("Existing evidence record failed its content hash.")
+    else:
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb", closefd=False) as stream:
+                stream.write(payload)
+                stream.flush()
+                os.fsync(fd)
+        finally:
+            os.close(fd)
+    from .evidence_provenance import record_evidence_event
+
+    event = record_evidence_event(
+        root, [target], manifest,
+        event_type="EVIDENCE_VALIDATED",
+        details={
+            "program": record["program"],
+            "finding_fingerprint": record["finding_fingerprint"],
+            "proof_adapter": record["proof_adapter"],
+            "scope_reference": record["scope_reference"],
+            "record_type": record["record_type"],
+        },
+    )
+    artifact = event["artifacts"][0]
+    return {
+        "artifact_path": str(target),
+        "manifest_path": str(manifest),
+        "sha256": str(artifact["sha256"]),
+        "event_hash": str(event["event_hash"]),
+        "sequence": int(event["sequence"]),
+    }
+
+
+def _record_report_email_event(provenance: dict, state: str, email_key: str = "") -> None:
+    """Append an idempotent chronology event for report email delivery state."""
+    if not isinstance(provenance, dict) or not provenance.get("artifact_path"):
+        return
+    normalized = str(state or "").upper()
+    if normalized not in {"SENT", "PENDING", "UNCERTAIN", "FAILED"}:
+        return
+    from .evidence_provenance import record_evidence_event
+
+    root, manifest = _evidence_storage_paths()
+    record_evidence_event(
+        root, [provenance["artifact_path"]], manifest,
+        event_type="REPORT_EMAIL_" + normalized,
+        details={
+            "email_idempotency_key": str(email_key or "")[:64],
+            "delivery_state": normalized,
+        },
+    )
+
 
 def load_package(path: str) -> dict:
     try:
