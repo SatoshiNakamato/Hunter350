@@ -125,7 +125,29 @@ jobs:
           python -m pip install -r requirements.txt pip-audit bandit ruff
       # Existing Ruff debt is reported for review, not silently auto-fixed.
       - name: Run Ruff whole-repository quality report
-        run: ruff check hunter350 fixture_service tests --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --output-format json > ruff-report.json
+        shell: bash
+        run: |
+          set +e
+          ruff check hunter350 fixture_service tests --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --output-format json > ruff-report.json
+          ruff_status=$?
+          set -e
+          python - <<'PY'
+          import json
+          from pathlib import Path
+
+          findings = json.loads(Path("ruff-report.json").read_text(encoding="utf-8"))
+          print(f"Ruff findings: {len(findings)}")
+          for finding in findings[:100]:
+              location = finding.get("location") or {}
+              print(
+                  f"{finding.get('filename')}:{location.get('row', 0)}:"
+                  f"{location.get('column', 0)}: {finding.get('code')} "
+                  f"{finding.get('message')}"
+              )
+          if len(findings) > 100:
+              print(f"... {len(findings) - 100} additional findings remain in the uploaded JSON report.")
+          PY
+          exit "$ruff_status"
       - name: Run Bandit whole-application security report
         run: bandit -r hunter350 fixture_service -ll -f json -o bandit-report.json
       - name: Audit Python dependencies

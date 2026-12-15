@@ -17,6 +17,45 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["candidate_pages"], 0)
 
+    def test_asset_policy_block_is_not_reported_as_complete_browser_coverage(self):
+        program = {"handle": "sample-program", "policy": "allowed",
+                   "research_eligible": True}
+        observation = {"url": "https://example.com/", "scope_reference": "scope-a"}
+        blocked_asset = type("Asset", (), {
+            "eligible_for_submission": True, "scope_reference": "scope-a",
+            "instruction": "manual testing only",
+        })()
+        with patch("hunter350.browser.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+             patch("hunter350.browser.scope_asset_from_api", return_value=blocked_asset), \
+             patch("hunter350.browser.asset_automation_policy_status",
+                   return_value="AUTOMATED_SCANNING_ALLOWED"), \
+             patch("hunter350.browser.url_is_in_scope", return_value=True):
+            result = run_browser_recon(program, {"observations": [observation]})
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["candidate_pages"], 1)
+        self.assertEqual(result["processed_pages"], 0)
+
+    def test_observed_page_without_current_scope_match_is_incomplete_not_policy_blocked(self):
+        program = {"handle": "sample-program", "policy": "allowed",
+                   "research_eligible": True}
+        observation = {"url": "https://example.com/out-of-scope",
+                       "scope_reference": "old-scope"}
+        current_asset = type("Asset", (), {
+            "eligible_for_submission": True, "scope_reference": "new-scope",
+            "instruction": "",
+        })()
+        with patch("hunter350.browser.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+             patch("hunter350.browser.scope_asset_from_api", return_value=current_asset):
+            result = run_browser_recon(program, {"observations": [observation]})
+        self.assertEqual(result["status"], "SCOPE_RECHECK_INCOMPLETE")
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["candidate_pages"], 1)
+
     def test_browser_child_environment_excludes_worker_secrets(self):
         import os
 

@@ -298,7 +298,7 @@ def _request_fixture(kind: str, row: dict, program: dict, asset, authorization_c
             "fixture_only": True, "proof_origin": "APPROVED_FIXTURE_ONLY",
             "class_proof": proof, "class_proof_gate": gate, "evidence_package": package,
             "response_sha256": digest, "http_status": status, "fixture_id": fixture_id,
-            "synthetic_data_only": True, "target_requests": 1,
+            "synthetic_data_only": True, "target_requests": 0, "fixture_requests": 1,
             "program_policy_rechecked": True, "structured_scope_rechecked": True}
 
 

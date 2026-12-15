@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import secrets
 import socket
 from urllib.error import HTTPError, URLError
@@ -26,6 +27,7 @@ from .hackerone import fetch_structured_scopes
 from .policy import asset_automation_policy_status, automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 
 ADAPTER_ID = "approved_chain_edge_fixture.v1"
 PROTOCOL = "hunter350.approved-chain-edge.v1"
@@ -150,31 +152,25 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     The fixture service is researcher-owned infrastructure. Only in-scope component
     URLs are rechecked; contextual/out-of-scope nodes never enter this adapter.
     """
-    import hashlib
-
     handle = str((program or {}).get("handle") or "")
-    if not handle or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
-                "coverage_complete": False}
+    if not handle:
+        return {"status": "INVALID_PROGRAM_CONTEXT", "reason": "MISSING_PROGRAM_HANDLE",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
+
+    # No fixture edge can be constructed without independently captured component
+    # proofs. Report this before policy gating so an empty proof inventory is not
+    # mislabeled as a policy failure.
     proofs = _component_proofs(component_results)
     if not proofs:
-        return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS", "checks_run": 0,
-                "results": [], "coverage_complete": True, "cycle_complete": True,
-                "candidate_edges": 0, "next_offset": 0}
-    readiness = chain_fixture_readiness()
-    if not readiness["ready"]:
-        return {"status": readiness["status"], "checks_run": 0, "results": [],
-                "readiness": readiness, "coverage_complete": False,
-                "cycle_complete": True, "candidate_edges": 0,
-                "processed_edges": 0, "next_offset": 0}
+        return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS",
+                "reason": "NO_COMPONENT_PROOFS_AVAILABLE",
+                "checks_run": 0, "results": [], "coverage_complete": True,
+                "cycle_complete": True, "candidate_edges": 0, "next_offset": 0}
+
     fixture_config = _fixture_map()
     mapping = fixture_config.get("chain_edges", [])
     service_url = str(fixture_config.get("service_url") or "").strip()
-    try:
-        scopes = fetch_structured_scopes(handle)
-    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
-                "results": [], "readiness": readiness, "coverage_complete": False}
 
     candidates, seen = [], set()
     for plan in plans or []:
@@ -215,6 +211,46 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         continue
                     seen.add(key)
                     candidates.append((plan, a, b, fixture))
+
+    if not candidates:
+        return {"status": "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS",
+                "reason": "NO_MATCHING_CHAIN_PLAN_WITH_TWO_INDEPENDENT_COMPONENT_PROOFS",
+                "checks_run": 0, "results": [], "coverage_complete": True,
+                "cycle_complete": True, "candidate_edges": 0,
+                "processed_edges": 0, "next_offset": 0}
+
+    if program.get("research_eligible") is not True:
+        return {"status": "BLOCKED_POLICY", "policy_status": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": True}
+    policy_status = automation_policy_status(str(program.get("policy") or ""))
+    # This adapter POSTs only to the researcher's explicitly acknowledged fixture
+    # service. It never sends a request to either program component. Scanner-only
+    # permission is therefore sufficient for this synthetic contract check; each
+    # component is still rechecked against current scope and scanner permission.
+    allowed_fixture_policies = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+    if policy_status not in allowed_fixture_policies:
+        return {"status": "BLOCKED_POLICY", "policy_status": policy_status,
+                "reason": "PROGRAM_POLICY_DOES_NOT_ALLOW_AUTOMATED_SCANNING",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": True}
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": True}
+    readiness = chain_fixture_readiness()
+    if not readiness["ready"]:
+        return {"status": readiness["status"], "checks_run": 0, "results": [],
+                "readiness": readiness, "coverage_complete": False,
+                "cycle_complete": True, "candidate_edges": len(candidates),
+                "processed_edges": 0, "next_offset": 0}
+    try:
+        scopes = fetch_structured_scopes(handle)
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
+                "results": [], "readiness": readiness, "coverage_complete": False}
 
     inventory_digest = hashlib.sha256(json.dumps([
         [str(plan.get("id") or ""), list(a), list(b),
@@ -261,7 +297,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         and candidate_asset.eligible_for_submission
                         and asset_automation_policy_status(
                             candidate_asset.instruction, str(program.get("policy") or "")
-                        ) == "AUTOMATION_ALLOWED"
+                        ) in allowed_fixture_policies
                         and url_is_in_scope(endpoint, candidate_asset)):
                     asset = candidate_asset
                     break
@@ -272,6 +308,31 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         if len(component_assets) != 2:
             rows.append({"status": "COMPONENT_SCOPE_RECHECK_FAILED",
                          "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
+            processed += 1
+            continue
+
+        # The fixture endpoint is researcher-owned, but both production components
+        # must still pass the shared live authorization guard immediately before the
+        # POST. This rechecks global approval, current program policy and exact scope.
+        authorization_failure = None
+        force_authorization_refresh = True
+        for (endpoint, _kind, _scope_ref), asset in component_assets.items():
+            guard = ScopeAuthorizationGuard(
+                program, asset, endpoint,
+                required_permission="AUTOMATED_SCANNING_ALLOWED",
+            )
+            if not guard(force=force_authorization_refresh):
+                authorization_failure = str(guard.reason or "AUTHORIZATION_RECHECK_FAILED")
+                break
+            # The guard cache contains the full current scope inventory for this
+            # program; reuse that same fresh snapshot for the second component.
+            force_authorization_refresh = False
+        if authorization_failure:
+            rows.append({
+                "status": "BLOCKED_AUTHORIZATION",
+                "authorization_reason": authorization_failure,
+                "proof_status": "NOT_PROVEN", "plan_id": plan.get("id"),
+            })
             processed += 1
             continue
 
@@ -382,7 +443,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
             "proof_status": "FIXTURE_EVIDENCE_CAPTURED", "proof_adapter": ADAPTER_ID,
             "proof_origin": "APPROVED_FIXTURE_ONLY", "plan_id": plan.get("id"),
             "evidence_package": {"chain_edge": edge}, "fixture_only": True,
-            "target_requests": 1,
+            "target_requests": 0, "fixture_requests": 1,
         })
         processed += 1
         if requests >= maximum:
@@ -393,9 +454,11 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     if cycle_complete:
         next_offset = 0
     failed_statuses = {
-        "EDGE_FIXTURE_RESPONSE_REJECTED", "EDGE_FIXTURE_BINDING_MISMATCH",
-        "EDGE_PROOF_MISSING", "EDGE_COMPONENT_BINDING_MISMATCH",
-        "EDGE_PROOF_CONTRACT_INCOMPLETE",
+        "FIXTURE_HOST_NOT_PUBLIC", "COMPONENT_SCOPE_RECHECK_FAILED",
+        "BLOCKED_AUTHORIZATION", "EDGE_FIXTURE_REQUEST_FAILED",
+        "EDGE_FIXTURE_RATE_LIMITED", "EDGE_FIXTURE_RESPONSE_REJECTED",
+        "EDGE_FIXTURE_BINDING_MISMATCH", "EDGE_PROOF_MISSING",
+        "EDGE_COMPONENT_BINDING_MISMATCH", "EDGE_PROOF_CONTRACT_INCOMPLETE",
     }
     validator_failed = any(str(row.get("status") or "") in failed_statuses for row in rows)
     return {

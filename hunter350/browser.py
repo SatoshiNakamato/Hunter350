@@ -146,15 +146,33 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     # generate same-origin requests. Scanner-only permission covers bounded
     # HTTP reconnaissance, not an automated browser session.
     if program.get("research_eligible") is not True or policy != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "pages_rendered": 0, "endpoints_discovered": 0}
+        return {
+            "status": "BLOCKED_POLICY", "policy_status": policy,
+            "reason": ("PROGRAM_NOT_RESEARCH_ELIGIBLE"
+                       if program.get("research_eligible") is not True
+                       else "BROWSER_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION"),
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "candidate_pages": len(scan_result.get("observations", [])),
+            "processed_pages": 0, "coverage_complete": False,
+            "cycle_complete": False,
+        }
 
     observations = scan_result.get("observations", [])
     try:
         raw_assets = fetch_structured_scopes(str(program.get("handle") or ""))
-        assets = [scope_asset_from_api(raw, str(program.get("handle") or "")) for raw in raw_assets]
-        assets = [asset for asset in assets if asset and asset.eligible_for_submission
-                  and asset_automation_policy_status(asset.instruction, str(program.get("policy") or ""))
-                  == "AUTOMATION_ALLOWED"]
+        scope_assets = [
+            asset for asset in (
+                scope_asset_from_api(raw, str(program.get("handle") or ""))
+                for raw in raw_assets
+            )
+            if asset and asset.eligible_for_submission
+        ]
+        assets = [
+            asset for asset in scope_assets
+            if asset_automation_policy_status(
+                asset.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+        ]
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
@@ -179,10 +197,31 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         offset = 0
     pages = eligible_pages[offset:offset + page_limit]
     if not pages:
-        return {"status": "NO_ELIGIBLE_PAGES", "pages_rendered": 0,
-                "endpoints_discovered": 0, "coverage_complete": True,
-                "inventory_digest": inventory_digest, "next_offset": 0,
-                "candidate_pages": 0, "processed_pages": 0}
+        if not observations:
+            status, policy_status, reason = "NO_ELIGIBLE_PAGES", "NO_SCOPE_MATCH", "NO_OBSERVED_PAGES"
+        elif any(
+            observation.get("scope_reference") == asset.scope_reference
+            and url_is_in_scope(str(observation.get("url") or ""), asset)
+            for observation in observations if isinstance(observation, dict)
+            for asset in scope_assets
+        ):
+            status, policy_status, reason = (
+                "BLOCKED_POLICY", "ASSET_POLICY_BLOCKED",
+                "NO_ASSET_WITH_EXPLICIT_AUTOMATION_PERMISSION",
+            )
+        else:
+            status, policy_status, reason = (
+                "SCOPE_RECHECK_INCOMPLETE", "NO_CURRENT_SCOPE_MATCH",
+                "OBSERVED_PAGES_NOT_PRESENT_IN_CURRENT_ELIGIBLE_SCOPE",
+            )
+        return {
+            "status": status, "policy_status": policy_status, "reason": reason,
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "coverage_complete": not observations,
+            "cycle_complete": not observations,
+            "inventory_digest": inventory_digest, "next_offset": 0,
+            "candidate_pages": len(observations), "processed_pages": 0,
+        }
 
     try:
         from playwright.sync_api import sync_playwright
