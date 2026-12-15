@@ -189,7 +189,9 @@ def _startup_browser_healthcheck() -> None:
         print(
             f"Browser runtime: status=READY; chromium_version={result.get('version')}; "
             f"sandbox_requested={result.get('sandbox_requested') is True}; "
-            "network_navigation=none.",
+            "startup_navigation_probe=NOT_PERFORMED; "
+            "scoped_navigation=POLICY_GATED; "
+            "requests=scope-and-authorization-checked.",
             flush=True,
         )
     else:
