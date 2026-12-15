@@ -9,7 +9,6 @@ from urllib.error import HTTPError
 
 from hunter350 import ai_analysis
 
-
 SCAN = {"observations": [{
     "scope_reference": "approved-program",
     "surface_manifest": {"endpoints": [{"url": "https://example.test/api", "source": "fixture"}]},

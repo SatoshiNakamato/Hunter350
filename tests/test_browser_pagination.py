@@ -19,6 +19,7 @@ class BrowserPaginationTests(unittest.TestCase):
 
     def test_browser_child_environment_excludes_worker_secrets(self):
         import os
+
         from hunter350.browser import _browser_process_env
 
         with patch.dict(os.environ, {

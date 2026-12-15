@@ -7,7 +7,7 @@ short, sanitized excerpts captured by an adapter.
 from __future__ import annotations
 
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 
 from .reporting import redact
@@ -79,7 +79,7 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
     if not isinstance(package, dict) or not isinstance(package.get("evidence"), dict):
         raise ValueError("A validated evidence package is required.")
     proof = package["evidence"]
-    now = datetime.now(timezone.utc).isoformat()
+    now = datetime.now(UTC).isoformat()
     quality = score_report_quality(package)
     target = safe_url(package.get("target") or package.get("target_url") or "")
     lines = [

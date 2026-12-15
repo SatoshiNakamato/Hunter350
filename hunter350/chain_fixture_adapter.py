@@ -12,15 +12,18 @@ import ipaddress
 import json
 import secrets
 import socket
-import time
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-from .approved_fixture_validators import (ACK_VALUE, _current_asset, _fixture_map,
-                                           _fixture_endpoint, _valid_service_base)
+from .approved_fixture_validators import (
+    ACK_VALUE,
+    _fixture_endpoint,
+    _fixture_map,
+    _valid_service_base,
+)
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status, asset_automation_policy_status
+from .policy import asset_automation_policy_status, automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 
@@ -148,7 +151,6 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     URLs are rechecked; contextual/out-of-scope nodes never enter this adapter.
     """
     import hashlib
-    import json
 
     handle = str((program or {}).get("handle") or "")
     if not handle or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":

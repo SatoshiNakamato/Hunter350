@@ -1,8 +1,8 @@
 """Regression tests for worker transport failures and response metadata redaction."""
 import unittest
 from email.message import Message
-from urllib.error import URLError
 from unittest.mock import patch
+from urllib.error import URLError
 
 from hunter350 import engine
 

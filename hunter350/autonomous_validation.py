@@ -7,27 +7,27 @@ are never promoted to findings without reproducible impact evidence.
 from __future__ import annotations
 
 import hashlib
-from contextvars import ContextVar
-from functools import wraps
 import json
 import os
 import re
 import secrets
 import tempfile
 import time
-from datetime import datetime, timezone
+from contextvars import ContextVar
+from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
+from functools import wraps
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlencode, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .class_validators import coverage_catalog
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status, asset_automation_policy_status
+from .policy import asset_automation_policy_status, automation_policy_status
+from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
-from .class_validators import coverage_catalog
-from .research_resources import safe_payload_marker
 from .scope_guard import ScopeAuthorizationGuard
 
 DEFAULT_ENDPOINT_PAGE = 100
@@ -145,8 +145,8 @@ def _retry_after_seconds(response: dict, default: int = 60) -> int:
             try:
                 until = parsedate_to_datetime(raw)
                 if until.tzinfo is None:
-                    until = until.replace(tzinfo=timezone.utc)
-                return max(1, min(int((until - datetime.now(timezone.utc)).total_seconds()), 86400))
+                    until = until.replace(tzinfo=UTC)
+                return max(1, min(int((until - datetime.now(UTC)).total_seconds()), 86400))
             except (TypeError, ValueError, OverflowError):
                 pass
     return max(1, min(int(default), 86400))
@@ -226,10 +226,10 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
     if not all((resource_id, marker, template)):
         return None
-    from urllib.parse import quote
-    from urllib.parse import urlsplit
-    from .validation import run_validation_plan_data
+    from urllib.parse import quote, urlsplit
+
     from .account_access import credential_env_names, load_program_bearer_tokens
+    from .validation import run_validation_plan_data
     token_names = credential_env_names(str(program.get("handle") or ""))
     account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
     has_program_token_config = bool(
@@ -776,7 +776,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # a unique no-store request. A cache header difference is a lead only.
         private_route = re.search(
             r"/(?:account|accounts|profile|profiles|dashboard|settings|billing|invoices?|orders?|private)(?:/|$)",
-            urlsplit(url).path, re.I,
+            urlsplit(url).path, re.IGNORECASE,
         )
         if private_route and requests < request_limit and permitted(endpoint):
             parsed_private = urlsplit(url)
@@ -799,9 +799,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             suffix_age = str(suffix_headers.get("Age") or "")
             suffix_hit = str(suffix_headers.get("X-Cache") or suffix_headers.get("X-Cache-Hits") or "")
             cacheable_suffix = bool(
-                re.search(r"public|s-maxage|max-age", suffix_cache, re.I)
+                re.search(r"public|s-maxage|max-age", suffix_cache, re.IGNORECASE)
                 or suffix_age.isdigit() and int(suffix_age) > 0
-                or re.search(r"\bHIT\b", suffix_hit, re.I)
+                or re.search(r"\bHIT\b", suffix_hit, re.IGNORECASE)
             )
             results.append({
                 "url": url, "scope_reference": endpoint["scope_reference"],

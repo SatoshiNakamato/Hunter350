@@ -1,7 +1,7 @@
 """Policy permission qualifiers must never broaden scanner-only authorization."""
 import unittest
 
-from hunter350.policy import automation_policy_status, asset_automation_policy_status
+from hunter350.policy import asset_automation_policy_status, automation_policy_status
 
 
 class ScannerOnlyPolicyTests(unittest.TestCase):

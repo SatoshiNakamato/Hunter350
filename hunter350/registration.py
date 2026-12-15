@@ -12,10 +12,11 @@ import json
 import os
 import re
 import secrets
-from datetime import datetime, timezone
+from collections.abc import Callable
 from dataclasses import dataclass, field
+from datetime import UTC, datetime
 from html.parser import HTMLParser
-from typing import Callable, Protocol
+from typing import Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
@@ -431,9 +432,9 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
 
 def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
     try:
+        from .account_access import signup_permission_status
         from .hackerone import fetch_program_details
         from .policy import automation_policy_status
-        from .account_access import signup_permission_status
         from .scope_guard import ScopeAuthorizationGuard
 
         current_program = fetch_program_details(program_handle)
@@ -479,8 +480,8 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
-    from .account_vault import AccountVault, AccountVaultError
     from .account_access import signup_permission_status
+    from .account_vault import AccountVault, AccountVaultError
     from .policy import automation_policy_status
 
     policy = str(program.get("policy") or "")
@@ -530,7 +531,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
         idempotency_key = secrets.token_urlsafe(24)
         vault.put(handle, label, {
-            "status": "PENDING", "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
             "idempotency_key": idempotency_key,
         })
         try:
@@ -553,14 +554,14 @@ def provision_configured_program_accounts(program: dict) -> dict:
             vault.put(handle, label, {
                 "status": "CREATED", "access_token": result.token,
                 "account_id": result.account_id,
-                "created_at": datetime.now(timezone.utc).isoformat(),
+                "created_at": datetime.now(UTC).isoformat(),
                 "idempotency_key": idempotency_key,
             })
             outcomes[label] = "CREATED"
             created += 1
             continue
         vault.put(handle, label, {
-            "status": result.status, "created_at": datetime.now(timezone.utc).isoformat(),
+            "status": result.status, "created_at": datetime.now(UTC).isoformat(),
             "detail": result.detail[:300], "idempotency_key": idempotency_key,
         })
         outcomes[label] = result.status

@@ -1,29 +1,39 @@
 """Low-impact, scope-bound HTTP posture reconnaissance (not exploit testing)."""
 from __future__ import annotations
+
 import hashlib
-from dataclasses import replace
 import os
 import re
 import shutil
-import socket
 import ssl
 import time
-from datetime import datetime, timezone
+from dataclasses import replace
+from datetime import UTC, datetime
 from urllib.error import HTTPError, URLError
-from urllib.request import HTTPRedirectHandler, Request
 from urllib.parse import urlsplit
+from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
-from .safe_http import safe_https_opener
-from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api, url_is_in_scope
-from .wildcard_discovery import discover_wildcard_hosts
-from .upstream_tools import enrich_scoped_asset, run_passive_subfinder, run_passive_amass, UpstreamToolError
-from .policy import automation_policy_status, asset_automation_policy_status
-from .surface import discover_surface
-from .scope_guard import ScopeAuthorizationGuard
+from .policy import asset_automation_policy_status, automation_policy_status
 from .research_resources import safe_payload_marker
+from .safe_http import safe_https_opener
+from .scope import (
+    observation_targets,
+    safe_scope_identifier,
+    scope_asset_from_api,
+    url_is_in_scope,
+)
+from .scope_guard import ScopeAuthorizationGuard
+from .surface import discover_surface
+from .upstream_tools import (
+    UpstreamToolError,
+    enrich_scoped_asset,
+    run_passive_amass,
+    run_passive_subfinder,
+)
+from .wildcard_discovery import discover_wildcard_hosts
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -74,7 +84,7 @@ def probe_cors(url: str, timeout: int = 8, authorization_check=None) -> dict:
             headers, status = response.headers, response.status
     except HTTPError as exc:
         headers, status = exc.headers, exc.code
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         return {"status": None, "error": type(exc).__name__, "observation": None}
     retry_after_seconds = 60
     if status in {429, 503}:
@@ -101,7 +111,7 @@ def _safe_response_headers(headers) -> dict:
     sensitive = re.compile(
         r"(?:authorization|authenticate|cookie|token|secret|password|"
         r"api[-_]?key|session|credential|location|refresh|csrf)",
-        re.I,
+        re.IGNORECASE,
     )
     for key, value in (headers.items() if headers else []):
         name = str(key)
@@ -127,9 +137,9 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
             status, headers = response.status, response.headers
     except HTTPError as exc:
         status, headers = exc.code, exc.headers
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         return {"url": url, "error": type(exc).__name__,
-                "observed_at": datetime.now(timezone.utc).isoformat(), "observations": []}
+                "observed_at": datetime.now(UTC).isoformat(), "observations": []}
 
     observations = []
     if status in {429, 503}:
@@ -144,7 +154,7 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
                 "redirects_followed": False, "rate_limited": True,
                 "retry_after_seconds": retry_after,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
-                "observed_at": datetime.now(timezone.utc).isoformat()}
+                "observed_at": datetime.now(UTC).isoformat()}
     cors = (probe_cors(url, authorization_check=authorization_check)
             if callable(authorization_check) else probe_cors(url))
     if cors.get("authorization_revoked"):
@@ -158,7 +168,7 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
                 "redirects_followed": False, "rate_limited": True,
                 "retry_after_seconds": retry_after,
                 "elapsed_seconds": round(time.monotonic() - started, 3),
-                "observed_at": datetime.now(timezone.utc).isoformat()}
+                "observed_at": datetime.now(UTC).isoformat()}
     if cors.get("observation"):
         observations.append({"type": "cors_posture", "detail": cors["observation"],
             "evidence": {"allow_origin": cors.get("allow_origin"),
@@ -173,7 +183,7 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
         if not headers.get(header):
             observations.append({"type": "header_posture", "detail": description, "confidence": "low"})
     server = headers.get("Server")
-    if server and re.search(r"/\d|\b(?:apache|nginx|iis)[ /][0-9]", server, re.I):
+    if server and re.search(r"/\d|\b(?:apache|nginx|iis)[ /][0-9]", server, re.IGNORECASE):
         observations.append({"type": "banner_disclosure", "detail": "Server response exposes a product/version banner.", "evidence": str(server)[:160], "confidence": "low"})
     powered = headers.get("X-Powered-By")
     if powered:
@@ -185,7 +195,7 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
             "observations": observations, "response_body_collected": False,
             "redirects_followed": False,
             "elapsed_seconds": round(time.monotonic() - started, 3),
-            "observed_at": datetime.now(timezone.utc).isoformat()}
+            "observed_at": datetime.now(UTC).isoformat()}
 
 
 def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
@@ -447,7 +457,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             results.append(result)
             break
         asset_key = hashlib.sha256(
-            f"{asset.scope_reference}|{url}".encode("utf-8")
+            f"{asset.scope_reference}|{url}".encode()
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
         result["surface_manifest"] = discover_surface(
@@ -618,6 +628,7 @@ def format_scan_digest(result: dict) -> str:
 def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
     """Choose a program without bounty ranking, correlate leads, and email the digest."""
     import random
+
     from .hackerone import discover_programs
     programs = discover_programs(page_size=100)
     eligible = [program for program in programs if program.get("research_eligible") is True]

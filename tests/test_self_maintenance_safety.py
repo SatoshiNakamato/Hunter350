@@ -65,7 +65,6 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
     def test_validation_snapshot_rejects_file_mode_and_symlink_changes(self):
         import tempfile
         from pathlib import Path
-        import stat
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -98,8 +97,9 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                 self_maintenance._assert_snapshot_unchanged(snapshot)
 
     def test_lebrel_provider_key_is_header_only_and_redirects_are_blocked(self):
-        from email.message import Message
         import json
+        from email.message import Message
+
         from hunter350 import ai_analysis
 
         class Response:

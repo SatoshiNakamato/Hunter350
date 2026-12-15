@@ -11,22 +11,18 @@ import json
 import os
 import re
 import stat
-import traceback
 import subprocess
 import sys
+import traceback
 from pathlib import Path
-from urllib.error import HTTPError, URLError
-from urllib.parse import quote
-from urllib.request import HTTPRedirectHandler, Request
-from .safe_http import safe_https_opener
+from urllib.request import HTTPRedirectHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
     "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
-    "findings.py", "correlation.py", "research_memory.py", "validators.py",
-    "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
+    "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
     "operations.py", "policy.py", "self_maintenance.py",
     "safe_http.py", "scope_guard.py", "nuclei_runner.py", "live_proof_registry.py",
     "research_resources.py", "wildcard_discovery.py", "registration.py", "browser.py",
@@ -34,7 +30,7 @@ PROTECTED = {
     "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
     "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
     "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
-    "poc_report.py", "impact_gate.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py", "research_knowledge.py",
+    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py", "research_knowledge.py",
 }
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
@@ -147,8 +143,11 @@ Rules:
 Repository context follows:
 """ + context
     from .ai_analysis import (
-        _call_provider_with_retry, _clear_provider_failure,
-        _configured_ai_providers, _provider_available, _record_provider_failure,
+        _call_provider_with_retry,
+        _clear_provider_failure,
+        _configured_ai_providers,
+        _provider_available,
+        _record_provider_failure,
     )
     candidates, _mode = _configured_ai_providers(None, None, None, None)
     if not candidates:
@@ -193,7 +192,7 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     # compilation/test subprocesses; publication adds only its narrowly scoped
     # GitHub credential after validation has completed.
     for variable in list(child_env):
-        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.I):
+        if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.IGNORECASE):
             child_env.pop(variable, None)
     child_env.pop("GEMINI_API_KEY", None)
     child_env.pop("GH_TOKEN", None)

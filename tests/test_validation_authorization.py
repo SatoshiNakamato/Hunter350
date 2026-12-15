@@ -3,7 +3,12 @@ import os
 import unittest
 from unittest.mock import patch
 
-from hunter350.validation import ValidationError, _request_once, run_auth_plan, run_validation_plan_data
+from hunter350.validation import (
+    ValidationError,
+    _request_once,
+    run_auth_plan,
+    run_validation_plan_data,
+)
 
 
 class ValidationAuthorizationTests(unittest.TestCase):

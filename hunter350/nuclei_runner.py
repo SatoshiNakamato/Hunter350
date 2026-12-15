@@ -6,21 +6,21 @@ from __future__ import annotations
 
 import hashlib
 import ipaddress
-import signal
 import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import tempfile
 import time
 from pathlib import Path
-
-import yaml
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-from .policy import automation_policy_status, asset_automation_policy_status
+import yaml
+
 from .hackerone import fetch_structured_scopes
+from .policy import asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
@@ -166,7 +166,7 @@ def _is_target_bound_host(value: object) -> bool:
     return bool(re.fullmatch(
         r"\{\{(?:Hostname|Host|BaseURL|RootURL)\}\}"
         r"(?::(?:[0-9]{1,5}|\{\{Port\}\}))?",
-        text, re.I,
+        text, re.IGNORECASE,
     ))
 
 
@@ -196,7 +196,7 @@ def _path_stays_within_url_scope(value: str, asset) -> bool:
         return url_is_in_scope(candidate, asset)
     scheme_host = re.match(
         r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(.*)$",
-        text, re.I,
+        text, re.IGNORECASE,
     )
     if scheme_host:
         suffix = scheme_host.group(1) or "/"
@@ -233,14 +233,14 @@ def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None)
                 text,
             )
         )
-    if re.match(r"^\{\{(?:BaseURL|RootURL)\}\}(?:[/;?#]|$)", text, re.I):
+    if re.match(r"^\{\{(?:BaseURL|RootURL)\}\}(?:[/;?#]|$)", text, re.IGNORECASE):
         return _path_stays_within_url_scope(text, asset)
     if re.match(
         r"^\{\{Scheme\}\}://\{\{Hostname\}\}(?::\{\{Port\}\})?(?:/|$)",
-        text, re.I,
+        text, re.IGNORECASE,
     ):
         return _path_stays_within_url_scope(text, asset)
-    if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.I):
+    if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.IGNORECASE):
         return owned_oast
     return _path_stays_within_url_scope(text, asset) and not text.startswith("\\\\")
 
@@ -397,7 +397,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             method = str(request.get("method") or "GET").strip().upper()
             if method in blocked_methods or method not in allowed_methods:
                 return False
-            if any(key in request for key in {"flow", "unsafe", "pipeline"}):
+            if any(key in request for key in ("flow", "unsafe", "pipeline")):
                 return False
             if request.get("redirects") is True:
                 return False
@@ -444,7 +444,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     lines = raw.splitlines()
                     request_lines = []
                     for line in lines:
-                        match = re.match(r"^\s*([A-Z]+)\s+(\S+)\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)
+                        match = re.match(r"^\s*([A-Z]+)\s+(\S+)\s+HTTP/\d(?:\.\d)?\s*$", line, re.IGNORECASE)
                         if match:
                             request_lines.append(match)
                         host = re.match(r"(?i)^\s*(?:Host|:authority)\s*:\s*(.*?)\s*$", line)
@@ -453,7 +453,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     if len(request_lines) != 1:
                         return False
                     first_request = next((index for index, line in enumerate(lines)
-                                          if re.match(r"^\s*[A-Z]+\s+\S+\s+HTTP/\d(?:\.\d)?\s*$", line, re.I)), -1)
+                                          if re.match(r"^\s*[A-Z]+\s+\S+\s+HTTP/\d(?:\.\d)?\s*$", line, re.IGNORECASE)), -1)
                     if first_request < 0:
                         return False
                     blank = next((index for index in range(first_request + 1, len(lines))
@@ -470,7 +470,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 return False
             if not owned_oast:
                 request_text = json.dumps(request, sort_keys=True, default=str)
-                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.I):
+                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.IGNORECASE):
                     return False
     return True
 

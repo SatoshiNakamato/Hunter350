@@ -1,24 +1,27 @@
 """Impact-gated evidence ingestion, duplicate review, and chain reporting."""
 from __future__ import annotations
+
 import json
 import re
 from pathlib import Path
 from urllib.parse import urlsplit
+
 from .alerts import send_detailed_report
+from .hackerone import fetch_structured_scopes
+from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
+from .poc_report import render_poc_report
+from .policy import asset_automation_policy_status, automation_policy_status
+from .reporting import redact
 from .research_memory import ResearchMemory
+from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
-from .reporting import redact
-from .poc_report import render_poc_report
-from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
-from .hackerone import fetch_structured_scopes
-from .scope import scope_asset_from_api, url_is_in_scope
-from .policy import automation_policy_status, asset_automation_policy_status
+
 
 class EvidencePackageError(ValueError):
     pass
 
-_URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.I)
+_URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.IGNORECASE)
 
 
 def _endpoint_identity(value: str) -> tuple[str, str, int, str] | None:

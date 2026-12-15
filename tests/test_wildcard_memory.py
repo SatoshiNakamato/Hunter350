@@ -2,9 +2,11 @@
 import json
 import tempfile
 import unittest
+from datetime import UTC
 from pathlib import Path
 
-from hunter350.research_memory import MemoryError as ResearchMemoryError, ResearchMemory
+from hunter350.research_memory import MemoryError as ResearchMemoryError
+from hunter350.research_memory import ResearchMemory
 
 
 class WildcardMemoryTests(unittest.TestCase):
@@ -41,10 +43,10 @@ class WildcardMemoryTests(unittest.TestCase):
             )
 
     def test_retry_deadline_is_absolute_and_does_not_slide_on_worker_wake(self):
-        from datetime import datetime, timedelta, timezone
+        from datetime import datetime, timedelta
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
-            deadline = (datetime.now(timezone.utc) + timedelta(minutes=2)).isoformat()
+            deadline = (datetime.now(UTC) + timedelta(minutes=2)).isoformat()
             first = memory.set_wildcard_cursor("program-a", "scope-ref", {
                 "after": "issuance-90", "status": "WAITING_RETRY",
                 "retry_after_seconds": 119, "retry_after_until": deadline,

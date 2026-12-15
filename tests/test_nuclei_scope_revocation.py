@@ -63,6 +63,7 @@ class NucleiScopeRevocationTests(unittest.TestCase):
     def test_revocation_after_template_preflight_blocks_nuclei_launch(self):
         import tempfile
         from pathlib import Path
+
         from hunter350.nuclei_runner import run_nuclei_batch
 
         with tempfile.TemporaryDirectory() as home:

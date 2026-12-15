@@ -5,8 +5,11 @@ import unittest
 from pathlib import Path
 
 from hunter350.evidence_provenance import (
-    ProvenanceError, record_evidence_event, verify_provenance,
+    ProvenanceError,
+    record_evidence_event,
+    verify_provenance,
 )
+
 
 class EvidenceProvenanceTests(unittest.TestCase):
     def test_hashes_original_file_and_chronology_are_verifiable(self):

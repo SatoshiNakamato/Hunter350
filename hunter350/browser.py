@@ -8,15 +8,15 @@ import re
 import secrets
 import socket
 import tempfile
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
-from .policy import automation_policy_status, asset_automation_policy_status
-from .scope import scope_asset_from_api, url_is_in_scope
-from .surface import _hints
-from .scope_guard import ScopeAuthorizationGuard
+from .policy import asset_automation_policy_status, automation_policy_status
 from .registration import discover_browser_form_metadata
+from .scope import scope_asset_from_api, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
+from .surface import _hints
 
 DEFAULT_PAGE_COUNT = 10
 NAVIGATION_TIMEOUT_MS = 15000
@@ -113,7 +113,7 @@ def _candidate(url: str, source: str, method: str, assets: list) -> dict | None:
         return None
     path = urlsplit(safe).path
     if not (re.search(r"/(?:api|rest|graphql|gql|auth|oauth|users?|accounts?|admin|"
-                      r"upload|download|files?|orders?|payments?|checkout|search|v\d+)(?:/|$)", path, re.I)
+                      r"upload|download|files?|orders?|payments?|checkout|search|v\d+)(?:/|$)", path, re.IGNORECASE)
             or _parameter_names(url) or source in {"browser_form", "browser_xhr", "browser_fetch"}):
         return None
     return {
@@ -165,7 +165,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                       and url_is_in_scope(seed, item)), None)
         if asset:
             eligible_pages.append((observation, seed, asset))
-    import hashlib
     inventory_digest = hashlib.sha256("\\n".join(
         str(row.get("scope_reference") or "") + "|" + str(row.get("url") or "")
         for row in observations if isinstance(row, dict)
@@ -528,8 +527,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         "program": str(program.get("handle") or ""),
                                         "target": urlunsplit((parsed_base.scheme, parsed_base.netloc, parsed_base.path, "", "")),
                                         "scope_reference": str(observation.get("scope_reference") or ""),
-                                        "program_policy_url": f"https://hackerone.com/{str(program.get('handle') or '')}",
-                                        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+                                        "program_policy_url": f"https://hackerone.com/{program.get('handle') or ''!s}",
+                                        "scope_snapshot_at": datetime.now(UTC).isoformat(),
                                         "validator": "xss",
                                         "proof_adapter": "isolated_browser_dom_canary.v1",
                                         "proof_origin": "ISOLATED_BROWSER_CANARY",
@@ -602,7 +601,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                                 "Confirm both executions occur on the exact expected origin in a fresh anonymous browser context.",
                                             ],
                                             "request_count": len(passes), "repetition_count": len(passes),
-                                            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+                                            "policy_checked_at": datetime.now(UTC).isoformat(),
                                         },
                                         "class_proof": {
                                             "browser_execution_verified": confirmed,
@@ -619,7 +618,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         "artifacts": [{
                                             "label": "Isolated browser DOM execution proof",
                                             "type": "sanitized_dom_execution_summary",
-                                            "timestamp": datetime.now(timezone.utc).isoformat(),
+                                            "timestamp": datetime.now(UTC).isoformat(),
                                             "sha256": hashlib.sha256(
                                                 "|".join(row["token_sha256"] for row in passes).encode()
                                             ).hexdigest(),
@@ -703,7 +702,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         "processed_pages": processed_pages,
         "page_inventory_truncated": not cycle_complete,
         "browser_endpoint_inventory_truncated": any(
-            bool(((observation.get("surface_manifest") or {}).get("browser_endpoint_inventory_truncated")))
+            bool((observation.get("surface_manifest") or {}).get("browser_endpoint_inventory_truncated"))
             for observation in observations if isinstance(observation, dict)
         ),
         "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,

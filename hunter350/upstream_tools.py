@@ -8,17 +8,16 @@ from __future__ import annotations
 
 import json
 import os
-import re
 import shutil
 import signal
 import subprocess
-import time
 import tempfile
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .scope import ScopedAsset, url_is_in_scope
 from .safe_http import resolve_public_https_target
+from .scope import ScopedAsset, url_is_in_scope
 
 TOOL_VERSIONS = {
     "katana": "1.9.0",

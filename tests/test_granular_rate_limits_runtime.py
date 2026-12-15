@@ -5,8 +5,8 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
-from hunter350.research_memory import ResearchMemory
 from hunter350.chain_executor import execute_chain_revalidation
+from hunter350.research_memory import ResearchMemory
 
 
 class GranularRateLimitTests(unittest.TestCase):

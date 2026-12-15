@@ -1,7 +1,7 @@
 """Regression tests for URL scope boundaries and wildcard coverage reporting."""
 import os
 import unittest
-from unittest.mock import call, patch
+from unittest.mock import patch
 
 from hunter350 import engine
 from hunter350.scope import ScopedAsset, url_is_in_scope

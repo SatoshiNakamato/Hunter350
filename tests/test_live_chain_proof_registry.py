@@ -4,7 +4,9 @@ import unittest
 
 from hunter350.chain_edge_evidence import assess_chain_edges
 from hunter350.live_proof_registry import (
-    LIVE_PROOF_ADAPTERS, live_adapter_catalog, trusted_live_adapter,
+    LIVE_PROOF_ADAPTERS,
+    live_adapter_catalog,
+    trusted_live_adapter,
 )
 
 

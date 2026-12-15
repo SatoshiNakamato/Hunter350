@@ -1,5 +1,7 @@
 import unittest
+
 from hunter350.ai_analysis import _prompt
+
 
 class PublicPocPromptTests(unittest.TestCase):
     def test_public_patterns_are_learning_context_not_authorization_or_proof(self):

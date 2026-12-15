@@ -12,9 +12,10 @@ import json
 import os
 import re
 import stat
-from datetime import datetime, timezone
+from collections.abc import Iterable
+from datetime import UTC, datetime
 from pathlib import Path
-from typing import Iterable
+
 
 class ProvenanceError(ValueError):
     """Invalid or unstable evidence/manifest input."""
@@ -131,7 +132,7 @@ def record_evidence_event(
         previous = _ledger_tip(existing)
         event = {
             "sequence": len(existing) + 1,
-            "recorded_at_utc": datetime.now(timezone.utc).isoformat(),
+            "recorded_at_utc": datetime.now(UTC).isoformat(),
             "event_type": kind,
             "details": safe_details,
             "artifacts": artifacts,

@@ -9,20 +9,18 @@ import hashlib
 import json
 import os
 import re
-import socket
 import ssl
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request
 
-from .alerts import send_detailed_report
 from .hackerone import fetch_program_details, fetch_structured_scopes
+from .policy import automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
-from .policy import automation_policy_status
 
 MAX_BODY = 65536
 ENV_NAME = re.compile(r"^[A-Z][A-Z0-9_]{1,80}$")
@@ -94,7 +92,7 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
     except HTTPError as exc:
         status, headers = exc.code, exc.headers
         body = exc.read(MAX_BODY + 1)
-    except (URLError, TimeoutError, socket.timeout, ssl.SSLError) as exc:
+    except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Target request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_BODY:
         raise ValidationError("Response exceeded 64 KiB safety cap; validation stopped.")
@@ -242,7 +240,7 @@ def run_auth_plan(path: str) -> int:
         "program": program["handle"], "target": target,
         "scope_reference": plan["scope_reference"],
         "program_policy_url": f"https://hackerone.com/{program['handle']}",
-        "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+        "scope_snapshot_at": datetime.now(UTC).isoformat(),
         "root_cause": "unauthenticated-api-resource-access",
         "root_cause_explanation": "The endpoint returned a private synthetic resource marker to a request with no Authorization header while the owner-authenticated control returned the same marker.",
         "technical_details": "The validator performed two anonymous GET requests and two owner-authenticated control GET requests to the exact same researcher-owned synthetic resource. It retained response status, byte count and SHA-256 only; response bodies and credentials were not retained.",
@@ -270,7 +268,7 @@ def run_auth_plan(path: str) -> int:
         "artifacts": [{
             "label": "Anonymous versus owner response comparison",
             "type": "sanitized_http_summary",
-            "timestamp": datetime.now(timezone.utc).isoformat(),
+            "timestamp": datetime.now(UTC).isoformat(),
             "sha256": latest["anonymous"]["body_sha256"],
             "content": (
                 f"Anonymous request: method=GET, authorization_header_present={latest['anonymous']['authorization_header_present']}, "
@@ -307,7 +305,7 @@ def run_auth_plan(path: str) -> int:
                 if confirmed else "The anonymous comparison did not reproduce the marker exposure."
             ),
             "request_count": 4, "repetition_count": 2,
-            "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+            "policy_checked_at": datetime.now(UTC).isoformat(),
             "reproduction_steps": [
                 "Create a private synthetic resource under the researcher's own account and store a unique non-sensitive marker in it.",
                 "Confirm the owner-authenticated GET returns the marker.",
@@ -393,7 +391,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "target": target,
             "scope_reference": plan["scope_reference"],
             "program_policy_url": f"https://hackerone.com/{program['handle']}",
-            "scope_snapshot_at": datetime.now(timezone.utc).isoformat(),
+            "scope_snapshot_at": datetime.now(UTC).isoformat(),
             "root_cause": "cross-account-object-authorization",
             "root_cause_explanation": "The same private object identifier returned Account B's unique synthetic marker when requested using a distinct researcher-owned Account A token. The owner account is the control and confirms the marker belongs to Account B.",
             "technical_details": "Two repeated differential rounds were executed. Each round made one GET with Account A and one GET with Account B against the same exact resource. Only status, marker-presence boolean, response byte count and SHA-256 were retained; response bodies and bearer tokens were discarded.",
@@ -421,7 +419,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "artifacts": [{
                 "label": "Two-account differential response evidence",
                 "type": "sanitized_http_summary",
-                "timestamp": datetime.now(timezone.utc).isoformat(),
+                "timestamp": datetime.now(UTC).isoformat(),
                 "sha256": result["account_a"]["body_sha256"],
                 "content": chr(10).join(
                     f"Round {index}: Account A GET auth_header={pair['account_a']['authorization_header_present']}, HTTP {pair['account_a']['status']}, marker={pair['account_a']['marker_present']}, bytes={pair['account_a']['body_bytes']}, sha256={pair['account_a']['body_sha256']}, headers={pair['account_a']['headers']}; "
@@ -460,7 +458,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
                     if confirmed else "The repeated controlled comparison did not demonstrate cross-account access."
                 ),
                 "request_count": 4, "repetition_count": 2,
-                "policy_checked_at": datetime.now(timezone.utc).isoformat(),
+                "policy_checked_at": datetime.now(UTC).isoformat(),
                 "reproduction_steps": [
                     "Create a private synthetic object under researcher-controlled Account B and store a unique non-sensitive marker.",
                     "Confirm Account B can retrieve the object and marker.",

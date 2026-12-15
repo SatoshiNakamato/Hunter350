@@ -5,8 +5,8 @@ a probe, upgrades severity, or turns a hypothesis into a finding.
 """
 from __future__ import annotations
 
-from collections import Counter
 import math
+from collections import Counter
 from urllib.parse import urlsplit
 
 CLASS_VALUE = {

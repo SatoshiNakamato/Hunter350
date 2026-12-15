@@ -1,19 +1,22 @@
 """Hunter-350 autonomous bounty research and manual-only report delivery."""
 from __future__ import annotations
+
 import argparse
 import json
 import os
+
+from .ai_analysis import test_lebrel_connection
 from .alerts import send_detailed_report, send_test_email
-from .hackerone import discover_programs
-from .reporting import build_report
-from .engine import run_scan
 from .autonomous import run_autonomous_hunt
+from .engine import run_scan
 from .evidence_pipeline import process_evidence_package
+from .hackerone import discover_programs
 from .operations import send_run_failure
-from .worker import run_worker
+from .reporting import build_report
 from .runtime_health import main as run_healthcheck
 from .status_dashboard import print_status
-from .ai_analysis import test_lebrel_connection
+from .worker import run_worker
+
 
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""

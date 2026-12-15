@@ -8,7 +8,8 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.research_knowledge import (
-    KnowledgeStore, prepare_validation_events,
+    KnowledgeStore,
+    prepare_validation_events,
 )
 from hunter350.research_memory import ResearchMemory
 
@@ -114,6 +115,7 @@ class ResearchKnowledgeTests(unittest.TestCase):
 
     def test_builtin_catalog_covers_every_registered_class(self):
         import json
+
         from hunter350.class_validators import CLASS_SPECS
         catalog_path = Path(__file__).resolve().parents[1] / "resources" / "knowledge" / "scenario_catalog.json"
         catalog = json.loads(catalog_path.read_text(encoding="utf-8"))

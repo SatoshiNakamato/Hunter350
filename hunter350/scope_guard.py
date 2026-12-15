@@ -5,7 +5,7 @@ import os
 import threading
 import time
 
-from .policy import automation_policy_status, asset_automation_policy_status
+from .policy import asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 _AUTOMATION_ALLOWED = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}

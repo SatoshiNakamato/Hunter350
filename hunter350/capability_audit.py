@@ -5,17 +5,17 @@ which still require owned fixtures or protocol-specific engineering.
 """
 from __future__ import annotations
 
-from collections import Counter
 import os
 import shutil
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
-from .class_validators import CLASS_SPECS, coverage_catalog
 from .chain_fixture_adapter import chain_fixture_readiness
+from .class_validators import CLASS_SPECS, coverage_catalog
 from .live_proof_registry import live_adapter_catalog, live_chain_edge_adapter_catalog
-from .research_resources import load_wordlists
 from .nuclei_runner import owned_interactsh_url
+from .research_resources import load_wordlists
 
 
 def _safe_int_env(name: str, default: int, minimum: int = 0, maximum: int | None = None) -> int:

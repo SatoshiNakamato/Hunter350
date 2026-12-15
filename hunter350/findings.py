@@ -1,9 +1,11 @@
 """Legacy lead persistence; only the evidence pipeline may send report alerts."""
 from __future__ import annotations
+
 import json
 import os
 import re
-from datetime import datetime, timezone
+from datetime import UTC, datetime
+
 from .scope import ScopedAsset, url_is_in_scope
 
 SECRET_PATTERNS = [
@@ -36,7 +38,7 @@ def report_candidate(*, title: str, target: str, description: str,
         "proof_status": "NOT_PROVEN", "alert_sent": False,
         "program": scope_asset.program_handle,
         "scope_reference": scope_asset.scope_reference,
-        "observed_at": datetime.now(timezone.utc).isoformat(),
+        "observed_at": datetime.now(UTC).isoformat(),
     }
     with open("data/findings.jsonl", "a", encoding="utf-8") as handle:
         handle.write(json.dumps(item, sort_keys=True) + "\n")

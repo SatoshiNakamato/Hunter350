@@ -1,10 +1,12 @@
 """Email alerts and HackerOne program discovery digests."""
 from __future__ import annotations
+
 import os
 import smtplib
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from email.message import EmailMessage
+
 
 def _smtp_settings():
     host, user, password = os.getenv("SMTP_HOST", ""), os.getenv("SMTP_USER", ""), os.getenv("SMTP_APP_PASSWORD", "")
@@ -74,7 +76,7 @@ def smtp_healthcheck() -> dict:
 def send_test_email() -> None:
     msg = EmailMessage()
     msg["Subject"] = "[Hunter-350] SMTP test successful"
-    msg.set_content("Hunter-350 SMTP test\n\n" + f"Sent at: {datetime.now(timezone.utc).isoformat()}\n" + "This confirms GitHub Actions can send email through the configured SMTP account.\n")
+    msg.set_content("Hunter-350 SMTP test\n\n" + f"Sent at: {datetime.now(UTC).isoformat()}\n" + "This confirms GitHub Actions can send email through the configured SMTP account.\n")
     _send(msg)
     print("SMTP test email sent.")
 
@@ -115,7 +117,7 @@ def send_account_setup_request(request: dict) -> None:
         "Hunter-350 needs researcher-owned target-application setup for authorization research.",
         "",
         f"HackerOne program: {program}",
-        f"Program page: {str(request.get('program_url') or '')}",
+        f"Program page: {request.get('program_url') or ''!s}",
         "In-scope application origins observed:",
         *[f"  - {str(origin)[:180]}" for origin in origins],
         "",

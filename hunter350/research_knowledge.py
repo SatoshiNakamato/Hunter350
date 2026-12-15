@@ -8,11 +8,12 @@ executes imported content, or treats a reference as authorization or proof.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 import sqlite3
 import uuid
-import json
+from datetime import UTC
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -27,8 +28,8 @@ class KnowledgeStoreError(RuntimeError):
 
 
 def _now() -> str:
-    from datetime import datetime, timezone
-    return datetime.now(timezone.utc).isoformat()
+    from datetime import datetime
+    return datetime.now(UTC).isoformat()
 
 
 def _clean(value: object, limit: int = _MAX_TEXT) -> str:
