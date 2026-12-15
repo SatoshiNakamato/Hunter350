@@ -72,7 +72,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
     import hashlib
     import json
     if not isinstance(tasks, list):
-        raise ValueError("tasks must be a list")
+        raise TypeError("tasks must be a list")
     candidates, seen = [], set()
     for task in tasks:
         if not isinstance(task, dict):
@@ -149,7 +149,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
         stack = []
         for position, frame in enumerate(raw_stack):
             if not isinstance(frame, dict):
-                raise ValueError("invalid DFS frame")
+                raise TypeError("invalid DFS frame")
             node = int(frame.get("node"))
             host_pos = int(frame.get("host_pos", 0))
             scope_pos = int(frame.get("scope_pos", 0))
