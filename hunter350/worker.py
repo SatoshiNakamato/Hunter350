@@ -197,7 +197,18 @@ def _startup_browser_healthcheck() -> None:
 
 
 def _startup_notification_healthcheck() -> None:
-    """Report SMTP configuration and optionally verify transport/auth without sending."""
+    """Report SMTP configuration and durable report-outbox state without sending."""
+    try:
+        from .email_outbox import outbox_summary
+        summary = outbox_summary()
+        print(
+            "Email outbox: "
+            + ", ".join(f"{key}={value}" for key, value in summary.items())
+            + ".",
+            flush=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - diagnostic must not stop the worker
+        print("Email outbox: UNAVAILABLE; error_type=" + type(exc).__name__ + ".", flush=True)
     required = ("SMTP_HOST", "SMTP_USER", "SMTP_APP_PASSWORD")
     missing = [name for name in required if not os.getenv(name, "").strip()]
     try:
