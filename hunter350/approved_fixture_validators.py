@@ -315,11 +315,6 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     }) if tasks is not None else sorted(SUPPORTED_FIXTURES)
     readiness = fixture_readiness()
     mapping = _fixture_map()
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": False, "candidate_classes": len(requested_classes),
-                "processed_classes": 0, "next_offset": 0}
     if not requested_classes:
         return {"status": "NO_RELEVANT_FIXTURE_CLASSES", "checks_run": 0,
                 "results": [], "readiness": readiness, "coverage_complete": True,
