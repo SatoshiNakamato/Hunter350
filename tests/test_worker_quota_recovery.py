@@ -1,5 +1,6 @@
 """Regression tests for the long-running worker's quota recovery."""
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from hunter350 import worker
@@ -55,6 +56,13 @@ class WorkerQuotaRecoveryTests(unittest.TestCase):
         ])
         self.assertEqual(result, 0)
         self.assertEqual(waits, [1, 60])
+
+    def test_procfile_starts_the_continuous_worker(self):
+        procfile = Path(__file__).resolve().parents[1] / "Procfile"
+        self.assertEqual(
+            procfile.read_text(encoding="utf-8").strip(),
+            "worker: python -m hunter350 --worker",
+        )
 
     def test_quota_classifier_does_not_match_unrelated_errors(self):
         self.assertTrue(worker._is_quota_limited(RuntimeError("HTTP 429")))
