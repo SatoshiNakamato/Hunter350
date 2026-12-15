@@ -133,7 +133,6 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         scopes.assert_not_called()
 
     def test_current_authorization_revocation_blocks_fixture_post(self):
-        from unittest.mock import MagicMock
         program = {"handle": "sample-program", "policy": "automated testing allowed",
                    "research_eligible": True}
         source_url, target_url = ("https://example.com/api/a",
