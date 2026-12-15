@@ -91,6 +91,13 @@ class WorkerLifecycleTests(unittest.TestCase):
             "autonomous_validation.py", "research_knowledge.py",
         }.issubset(set(seen)))
 
+    def test_procfile_starts_the_continuous_worker(self):
+        procfile = Path(__file__).resolve().parents[1] / "Procfile"
+        self.assertEqual(
+            procfile.read_text(encoding="utf-8").strip(),
+            "worker: python -m hunter350 --worker",
+        )
+
     def test_default_scheduler_yield_is_one_second(self):
         self.assertEqual(worker._interval_seconds(), 1)
 
