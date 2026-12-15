@@ -827,6 +827,42 @@ http:
             self.assertEqual(result["next_offset"], 0)
             self.assertFalse(result["coverage_complete"])
 
+    def test_resumable_nuclei_includes_scoped_root_when_no_routes_exist(self):
+        from hunter350.autonomous import _run_resumable_nuclei
+
+        class Memory:
+            def __init__(self):
+                self.saved = None
+            def work_cursor_for(self, handle, phase):
+                return {}
+            def set_work_cursor(self, *args, **kwargs):
+                self.saved = (args, kwargs)
+
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": []},
+        }]}
+        completed = {
+            "status": "COMPLETED", "results": [], "checks_run": 1,
+            "candidate_endpoints": 1, "processed_endpoints": 1,
+            "next_offset": 0, "inventory_digest": __import__("hashlib").sha256(
+                b"scope-a|https://example.com/"
+            ).hexdigest(),
+            "cycle_complete": True, "coverage_complete": True,
+        }
+        memory = Memory()
+        with patch("hunter350.autonomous.nuclei_template_fingerprint",
+                   return_value={"status": "READY", "digest": "template-v1"}), \
+             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+                   return_value={"digest": "scope-v1", "eligible_assets": 1}), \
+             patch("hunter350.autonomous.run_nuclei_batch", return_value=completed) as run:
+            result = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(run.call_args.args[1], [{
+            "url": "https://example.com/", "scope_reference": "scope-a",
+        }])
+
     def test_completed_nuclei_inventory_is_rescanned_after_refresh_interval(self):
         from datetime import datetime, timedelta
 
