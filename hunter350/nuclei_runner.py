@@ -498,6 +498,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
 def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool, asset=None) -> int:
     """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
     accepted = 0
+    copied_sibling_dirs: set[Path] = set()
     for template in source_root.rglob("*"):
         if not template.is_file() or template.suffix.lower() not in {".yaml", ".yml"}:
             continue
@@ -510,16 +511,20 @@ def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned
             target.symlink_to(template)
         except OSError:
             shutil.copy2(template, target)
-        for sibling in template.parent.rglob("*"):
-            if sibling.is_file() and sibling.suffix.lower() not in {".yaml", ".yml"}:
-                relative_sibling = sibling.relative_to(template.parent)
-                sibling_target = target.parent / relative_sibling
-                sibling_target.parent.mkdir(parents=True, exist_ok=True)
-                if not sibling_target.exists():
-                    try:
-                        sibling_target.symlink_to(sibling)
-                    except OSError:
-                        shutil.copy2(sibling, sibling_target)
+        # Related payload/resource files are shared by templates in a folder.
+        # Copy their links once per source directory, not once per accepted YAML.
+        if template.parent not in copied_sibling_dirs:
+            copied_sibling_dirs.add(template.parent)
+            for sibling in template.parent.rglob("*"):
+                if sibling.is_file() and sibling.suffix.lower() not in {".yaml", ".yml"}:
+                    relative_sibling = sibling.relative_to(template.parent)
+                    sibling_target = target.parent / relative_sibling
+                    sibling_target.parent.mkdir(parents=True, exist_ok=True)
+                    if not sibling_target.exists():
+                        try:
+                            sibling_target.symlink_to(sibling)
+                        except OSError:
+                            shutil.copy2(sibling, sibling_target)
         accepted += 1
     return accepted
 

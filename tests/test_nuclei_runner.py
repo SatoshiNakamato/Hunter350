@@ -1095,6 +1095,33 @@ http:
         self.assertEqual(result["processed_endpoints"], 1)
 
 
+    def test_template_resource_directory_is_walked_once_for_many_templates(self):
+        original_rglob = Path.rglob
+        calls = {}
+
+        def counted_rglob(path, pattern):
+            key = str(path)
+            calls[key] = calls.get(key, 0) + 1
+            return original_rglob(path, pattern)
+
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
+            folder = Path(source, "templates")
+            folder.mkdir()
+            for index in range(4):
+                Path(folder, f"template-{index}.yaml").write_text("id: test", encoding="utf-8")
+            Path(folder, "payload.txt").write_text("safe", encoding="utf-8")
+            with patch("hunter350.nuclei_runner._template_is_scope_safe", return_value=True), \
+                 patch.object(Path, "rglob", counted_rglob):
+                accepted = _prepare_scope_safe_templates(
+                    Path(source), Path(destination), owned_oast=False, asset=self.asset,
+                )
+
+        self.assertEqual(accepted, 4)
+        self.assertEqual(calls[str(Path(source))], 1)
+        self.assertEqual(calls[str(folder)], 1)
+
+
+
 if __name__ == "__main__":
     unittest.main()
 
