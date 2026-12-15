@@ -188,7 +188,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         }}
         program = {"handle": "sample-program", "policy": "automated scanning only",
                    "research_eligible": True}
-        row, asset, reason = _auto_fixture_row(
+        row, _, reason = _auto_fixture_row(
             "sql_injection", "https://fixture.example", program, [raw]
         )
         self.assertEqual(reason, "")
