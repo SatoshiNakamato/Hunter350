@@ -66,12 +66,17 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     or researcher has them.
     """
     root, manifest = _evidence_storage_paths()
+    if root.is_symlink():
+        raise EvidencePackageError("Evidence root must not be a symbolic link.")
     root.mkdir(parents=True, exist_ok=True, mode=0o700)
+    root = root.resolve(strict=True)
     os.chmod(root, 0o700)
     proof = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
     steps = package.get("reproduction_steps") or proof.get("reproduction_steps") or []
     if isinstance(steps, str):
         steps = [steps]
+    if not isinstance(steps, (list, tuple)):
+        steps = []
     record = {
         "record_type": "NORMALIZED_EVIDENCE_RECORD_NOT_RAW_CAPTURE",
         "program": _safe_text(package.get("program"), 120),
@@ -108,6 +113,10 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     relative = Path(program_slug) / f"{record['finding_fingerprint'][:24] or 'finding'}-{digest[:16]}.json"
     target = root / relative
     target.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if target.parent.is_symlink():
+        raise EvidencePackageError("Evidence record directory must not be a symbolic link.")
+    if target.resolve().parent != target.parent.resolve():
+        raise EvidencePackageError("Evidence record path escaped its evidence directory.")
     os.chmod(target.parent, 0o700)
     if target.is_symlink():
         raise EvidencePackageError("Evidence record path must not be a symbolic link.")
@@ -118,6 +127,8 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
             0o600,
         )
     except FileExistsError:
+        if target.is_symlink() or not target.is_file():
+            raise EvidencePackageError("Existing evidence record is not a regular file.")
         existing = target.read_bytes()
         if hashlib.sha256(existing).hexdigest() != digest:
             raise EvidencePackageError("Existing evidence record failed its content hash.")
