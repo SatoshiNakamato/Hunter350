@@ -41,8 +41,7 @@ if ! gosu 10001:10001 sh -c '
     set -eu
     root="$1"
     probe=$(mktemp -d "$root/.startup-probe.XXXXXX")
-    mkdir "$probe"
-    printf "hunter350-write-probe\\n" > "$probe/write-test"
+    printf '%s\n' "hunter350-write-probe" > "$probe/write-test"
     mv "$probe/write-test" "$probe/renamed-test"
     test -s "$probe/renamed-test"
     rm "$probe/renamed-test"
@@ -55,7 +54,6 @@ if ! gosu 10001:10001 sh -c '
     set -eu
     root="$1"
     probe=$(mktemp -d "$root/.startup-probe.XXXXXX")
-    mkdir "$probe"
     rmdir "$probe"
 ' sh "$NUCLEI_VALIDATION_DIR"; then
     echo "FATAL: Nuclei validation directory cannot create directories as UID 10001." >&2
