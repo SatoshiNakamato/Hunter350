@@ -35,7 +35,8 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         self.assertEqual(result["reason"], "NO_COMPONENT_PROOFS_AVAILABLE")
         self.assertTrue(result["coverage_complete"])
 
-    def test_scanner_only_policy_still_blocks_a_real_candidate_chain(self):
+    def test_scanner_only_policy_allows_owned_fixture_post_but_no_target_requests(self):
+        from unittest.mock import MagicMock
         program = {"handle": "sample-program", "policy": "scanner only",
                    "research_eligible": True}
         components = [
@@ -50,16 +51,44 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
                                   "scope_reference": row["scope_reference"]}}
             for row in components
         ]
+        scopes = [
+            {"id": row["scope_reference"], "attributes": {
+                "asset_type": "URL", "asset_identifier": row["endpoint"],
+                "eligible_for_submission": True, "instruction": "automated scanning allowed",
+                "reference": row["scope_reference"],
+            }}
+            for row in components
+        ]
+        response = MagicMock()
+        response.__enter__.return_value = response
+        response.read.return_value = b"not-json"
+        response.status = 500
+        opener = MagicMock()
+        opener.open.return_value = response
+        guard = MagicMock()
+        guard.return_value = True
         with patch("hunter350.chain_fixture_adapter.automation_policy_status",
                    return_value="AUTOMATED_SCANNING_ALLOWED"), \
              patch("hunter350.chain_fixture_adapter._fixture_map",
-                   return_value={"service_url": "https://fixture.example"}):
-            result = run_approved_chain_edge_fixtures(program, [plan], proofs)
-        self.assertEqual(result["status"], "BLOCKED_POLICY")
-        self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
-        self.assertEqual(result["reason"],
-                         "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION")
-        self.assertFalse(result["coverage_complete"])
+                   return_value={"service_url": "https://fixture.example"}), \
+             patch("hunter350.chain_fixture_adapter.chain_fixture_readiness",
+                   return_value={"ready": True}), \
+             patch("hunter350.chain_fixture_adapter.fetch_structured_scopes",
+                   return_value=scopes), \
+             patch("hunter350.chain_fixture_adapter._public_host", return_value=True), \
+             patch("hunter350.chain_fixture_adapter.ScopeAuthorizationGuard",
+                   return_value=guard) as guard_factory, \
+             patch("hunter350.chain_fixture_adapter.safe_https_opener",
+                   return_value=opener):
+            result = run_approved_chain_edge_fixtures(program, [plan], proofs, limit=1)
+        self.assertEqual(result["checks_run"], 1)
+        self.assertEqual(result["results"][0]["status"], "EDGE_FIXTURE_RESPONSE_REJECTED")
+        self.assertEqual(guard.call_count, 2)
+        self.assertTrue(all(call.kwargs["required_permission"] == "AUTOMATED_SCANNING_ALLOWED"
+                            for call in guard_factory.call_args_list))
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://fixture.example/hunter350/chain-edge")
+        self.assertEqual(request.get_method(), "POST")
 
     def test_component_proofs_without_matching_chain_plan_do_not_report_policy_block(self):
         program = {"handle": "sample-program", "policy": "scanner only",
