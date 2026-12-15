@@ -1,8 +1,10 @@
 """Fixture HTTP handler bounds a slow client's request read."""
+import os
 import socket
 import unittest
+from unittest.mock import patch
 
-from fixture_service.server import FixtureHandler
+from fixture_service.server import FixtureHandler, main
 
 
 class _Server:
@@ -22,6 +24,20 @@ class FixtureServiceTimeoutTests(unittest.TestCase):
             server_side.close()
             client_side.close()
 
+
+    def test_fixture_service_rejects_non_loopback_bind_host(self):
+        with patch.dict(os.environ, {"PORT": "8080", "HUNTER350_FIXTURE_BIND_HOST": "0.0.0.0"}, clear=True), \
+             patch("fixture_service.server.FixtureHTTPServer") as server:
+            with self.assertRaises(SystemExit):
+                main()
+        server.assert_not_called()
+
+    def test_fixture_service_defaults_to_loopback_bind_host(self):
+        with patch.dict(os.environ, {"PORT": "8080"}, clear=True), \
+             patch("fixture_service.server.FixtureHTTPServer") as server:
+            main()
+        server.assert_called_once()
+        self.assertEqual(server.call_args.args[0], ("127.0.0.1", 8080))
 
 if __name__ == "__main__":
     unittest.main()
