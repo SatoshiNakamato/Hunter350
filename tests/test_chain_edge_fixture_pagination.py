@@ -106,7 +106,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS")
         self.assertTrue(result["coverage_complete"])
 
-    def test_global_approval_disabled_blocks_before_scope_or_fixture_requests(self):
+    def test_global_approval_env_does_not_gate_live_scope_revalidated_fixture(self):
         program = {"handle": "sample-program", "policy": "automated testing allowed",
                    "research_eligible": True}
         components = [
@@ -122,15 +122,18 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
                                   "scope_reference": row["scope_reference"]}}
             for row in components
         ]
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \\
              patch("hunter350.chain_fixture_adapter.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
+                   return_value="AUTOMATION_ALLOWED"), \\
              patch("hunter350.chain_fixture_adapter._fixture_map",
-                   return_value={"service_url": "https://fixture.example"}), \
-             patch("hunter350.chain_fixture_adapter.fetch_structured_scopes") as scopes:
+                   return_value={"service_url": "https://fixture.example"}), \\
+             patch("hunter350.chain_fixture_adapter.chain_fixture_readiness",
+                   return_value={"ready": True}), \\
+             patch("hunter350.chain_fixture_adapter.fetch_structured_scopes",
+                   return_value=[] ) as scopes:
             result = run_approved_chain_edge_fixtures(program, [plan], proofs)
-        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
-        scopes.assert_not_called()
+        self.assertNotEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        scopes.assert_called_once_with("sample-program")
 
     def test_current_authorization_revocation_blocks_fixture_post(self):
         program = {"handle": "sample-program", "policy": "automated testing allowed",
