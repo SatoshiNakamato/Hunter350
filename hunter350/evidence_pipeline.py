@@ -161,6 +161,7 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
         "sha256": str(artifact["sha256"]),
         "event_hash": str(event["event_hash"]),
         "sequence": int(event["sequence"]),
+        "relative_path": str(artifact["path"]),
     }
 
 
@@ -195,6 +196,12 @@ def process_evidence_package(path: str) -> int:
         duplicate = memory.record_finding(record)
         summary = {"package": item, "result": result, "duplicate": duplicate}
         if result.reportable:
+            try:
+                summary["provenance"] = _record_validated_evidence(item, result, duplicate)
+            except Exception as exc:  # noqa: BLE001 - evidence must be persisted before report delivery
+                summary["provenance_error"] = type(exc).__name__
+                pending.append(summary)
+                continue
             validated.append(summary)
             if duplicate["disposition"] == "POSSIBLE_DUPLICATE_REVIEW":
                 duplicates.append(summary)
@@ -217,7 +224,10 @@ def process_evidence_package(path: str) -> int:
             "actual_security_failure": proof.get("actual_security_failure") is True,
             "demonstrated_impact": proof.get("demonstrated_impact") is True,
             "researcher_controlled_data": proof.get("researcher_controlled_data") is True,
-            "evidence_artifact": _safe_text(proof.get("evidence_artifact")),
+            "evidence_artifact": (
+                _safe_text(proof.get("evidence_artifact"))
+                + "; normalized-record-sha256=" + row["provenance"]["sha256"]
+            ),
             "impact_statement": _safe_text(proof.get("impact_statement")),
             "reproduction_steps": _safe_text(proof.get("reproduction_steps")),
         })
@@ -242,7 +252,13 @@ def process_evidence_package(path: str) -> int:
         for row in validated:
             item, result, dup = row["package"], row["result"], row["duplicate"]
             program_url = f"https://hackerone.com/{str(item.get('program') or '').strip()}"
-            lines.extend([render_poc_report(item, result, dup, program_url=program_url), "", "---", ""])
+            lines.extend([
+                render_poc_report(item, result, dup, program_url=program_url),
+                "Evidence record: " + row["provenance"]["relative_path"],
+                "Evidence record SHA-256: " + row["provenance"]["sha256"],
+                "Record type: normalized validator record, not raw HTTP capture.",
+                "", "---", "",
+            ])
         if chains:
             lines += ["## Demonstrated vulnerability chains", "",
                       "A chain is included only when each component passed its own evidence gate and every dependency edge passed the explicit combined-impact contract.", ""]
@@ -272,7 +288,11 @@ def process_evidence_package(path: str) -> int:
         ]
         program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
-        send_detailed_report("\n".join(lines), subject=subject)
+        delivery = send_detailed_report("\n".join(lines), subject=subject)
+        print(
+            "Evidence report email outbox: "
+            + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
+        )
     print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
     return 0
 
@@ -401,11 +421,16 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             "impact_type": package.get("impact_type"),
             "status": result.status,
         })
+        try:
+            provenance = _record_validated_evidence(package, result, duplicate)
+        except Exception:  # noqa: BLE001 - do not email evidence that could not be persisted
+            pending += 1
+            continue
         identity = (duplicate["fingerprint"], str(package.get("title") or ""))
         if identity in seen:
             continue
         seen.add(identity)
-        validated.append((package, result, duplicate))
+        validated.append((package, result, duplicate, provenance))
 
     email_sent = False
     email_status = "NOT_QUEUED"
@@ -421,9 +446,15 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             f"Incomplete or unbound packages withheld: {pending}",
             "",
         ]
-        for package, result, duplicate in validated:
+        for package, result, duplicate, provenance in validated:
             program_url = f"https://hackerone.com/{str(program_handle or '').strip()}"
-            lines.extend([render_poc_report(package, result, duplicate, program_url=program_url), "", "---", ""])
+            lines.extend([
+                render_poc_report(package, result, duplicate, program_url=program_url),
+                "Evidence record: " + provenance["relative_path"],
+                "Evidence record SHA-256: " + provenance["sha256"],
+                "Record type: normalized validator record, not raw HTTP capture.",
+                "", "---", "",
+            ])
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
         try:
