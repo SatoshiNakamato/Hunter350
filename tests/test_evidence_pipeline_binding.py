@@ -107,6 +107,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
              patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
+                 "sequence": 1, "event_hash": "b" * 64,
              }), \
              patch("hunter350.evidence_pipeline.send_detailed_report") as send:
             result = process_live_evidence_results([row], "sample-program", program={
@@ -164,6 +165,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
              patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
              patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+                 "sequence": 1, "event_hash": "b" * 64,
              }), \
              patch("hunter350.evidence_pipeline.send_detailed_report", side_effect=RuntimeError("smtp unavailable")):
             result = process_live_evidence_results([row], "sample-program", program={
