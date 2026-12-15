@@ -1,4 +1,4 @@
-"""Regression tests for continuous worker lifecycle and startup resilience."""
+""""Regression tests for continuous worker lifecycle and startup resilience."""
 from __future__ import annotations
 
 import tempfile
@@ -116,7 +116,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state", source)
         self.assertIn("NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation", source)
         self.assertIn('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
-        self.assertIn('chmod 0700 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
+        self.assertIn('chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
         self.assertIn('[ ! -w "$NUCLEI_STATE_DIR" ]', source)
         self.assertLess(
             source.index('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"'),
