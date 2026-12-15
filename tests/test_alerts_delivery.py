@@ -6,7 +6,7 @@ import unittest
 from email.message import EmailMessage
 from unittest.mock import patch
 
-from hunter350.alerts import SMTPDeliveryUncertain, _send
+from hunter350.alerts import SMTPDeliveryUncertain, _send, alert_recipient
 
 
 class _SMTP:
@@ -99,6 +99,20 @@ class SMTPDeliveryTests(unittest.TestCase):
             with self.assertRaises(smtplib.SMTPServerDisconnected):
                 _send(self._message())
         self.assertEqual(connect.call_count, 5)
+
+
+    def test_missing_or_blank_recipient_falls_back_to_researcher_email(self):
+        with patch.dict("os.environ", {"ALERT_TO": ""}):
+            self.assertEqual(alert_recipient(), "Ineed2pnaga@gmail.com")
+
+    def test_send_uses_researcher_default_when_alert_to_is_blank(self):
+        smtp = _SMTP()
+        message = self._message()
+        with patch.dict("os.environ", {"ALERT_TO": ""}), \
+             patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
+            _send(message)
+        self.assertEqual(message["To"], "Ineed2pnaga@gmail.com")
+        self.assertEqual(smtp.sent, 1)
 
 
 if __name__ == "__main__":
