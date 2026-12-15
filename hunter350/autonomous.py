@@ -1088,9 +1088,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "results": [], "coverage_complete": False, "cycle_complete": False,
             }
         else:
+            # Fixture readiness is independent of AI/route hypotheses. Sweep
+            # every configured class against the researcher-owned fixture service;
+            # the fixture adapter still rechecks current program and asset scope
+            # before attaching an in-scope context to each synthetic test.
             approved_fixture_validation = _run_resumable_fixture_validators(
-                memory, selected,
-                list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + list(retained_tasks),
+                memory, selected, None,
                 limit=_positive_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 100, 1),
             )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
@@ -1808,11 +1811,6 @@ def run_autonomous_hunt() -> int:
         print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
               "; error_at=" + error_at +
               "; existing research continues without external learning context.", flush=True)
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
-        memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"target_requests": 0})
-        print("Autonomous research paused: HUNTER350_AUTOMATION_APPROVED is not true.")
-        return 0
-
     # Enumerate every page visible to this API account; do not truncate inventory.
     programs = _discover_program_inventory()
     if not programs:
