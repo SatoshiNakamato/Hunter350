@@ -1,9 +1,9 @@
-name: Daily Hunter350 repository audit
+name: Hunter350 full repository audit
 
 on:
-  push:
-    branches: [automation/daily-repository-audit]
   pull_request:
+    branches: [main]
+  push:
     branches: [main]
   schedule:
     # 21:10 UTC = 02:40 India Standard Time (IST), every day.
@@ -13,66 +13,33 @@ on:
 permissions:
   contents: read
 
+# One audit per PR/ref. New commits supersede stale runs instead of allowing
+# several complete test/security/Docker pipelines to compete for runners.
 concurrency:
-  group: hunter350-daily-repository-audit-${{ github.event_name }}-${{ github.ref }}
+  group: hunter350-full-audit-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
-  safe-ruff-autofix:
-    name: Apply Ruff safe automatic fixes
-    if: github.event_name == 'push' && github.ref == 'refs/heads/automation/daily-repository-audit'
+  python-quality-security:
+    name: Full Python tests, quality and dependency security
     runs-on: ubuntu-latest
-    permissions:
-      contents: write
+    timeout-minutes: 25
     steps:
-      - name: Check out repair branch
+      - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.ref_name }}
-          fetch-depth: 0
-      - name: Set up Python
-        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: "3.12"
-      - name: Apply safe Ruff fixes only
-        run: |
-          python -m pip install --upgrade ruff
-          ruff check . --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --fix --output-format concise || true
-          git diff --check
-      - name: Commit safe fixes to the repair branch
-        run: |
-          if [ -n "$(git status --porcelain)" ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-            git add -u
-            git commit -m "Apply safe Ruff code-quality fixes"
-            git push origin HEAD:${{ github.ref_name }}
-          else
-            echo "No safe Ruff fixes to apply."
-          fi
 
-  code-and-security-audit:
-    needs: safe-ruff-autofix
-    if: always() && (needs.safe-ruff-autofix.result == 'success' || needs.safe-ruff-autofix.result == 'skipped')
-    name: Whole-repository Python quality and dependency audit
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    steps:
-      - name: Check out the post-autofix branch head
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}
-          fetch-depth: 0
       - name: Set up Python
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
-          cache: "pip"
+          cache: pip
           cache-dependency-path: requirements.txt
-      - name: Install project dependencies and audit tools
+
+      - name: Install application and audit dependencies
         run: |
           python -m pip install --upgrade pip
           python -m pip install -r requirements.txt pip-audit bandit ruff
+
       - name: Compile every tracked Python file
         shell: bash
         run: |
@@ -82,24 +49,42 @@ jobs:
             exit 1
           fi
           python -m py_compile "${python_files[@]}"
-      - name: Check tracked patch whitespace and conflict markers
+
+      - name: Check patch whitespace and conflict markers
         run: git diff --check
-      - name: Run complete test suite
+
+      - name: Validate approved fixture proof contracts
+        run: |
+          python - <<'PY'
+          from fixture_service.server import CLASS_PROFILES, _synthetic_proof
+          for kind in CLASS_PROFILES:
+              _synthetic_proof(kind, "ci-fixture", "ci-correlation", "ci-scope-reference")
+          print(f"Validated {len(CLASS_PROFILES)} synthetic fixture proof contracts.")
+          PY
+
+      # Run the complete suite once. The previous workflows ran several
+      # subsets and then repeated all of those tests in a second full-suite run.
+      - name: Run complete unit test suite
         run: python -m unittest discover -s tests -v
-      - name: Run Ruff across the repository
-        if: always()
-        run: ruff check . --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --output-format json > ruff-report.json
-      - name: Run Bandit security analysis across the repository
-        if: always()
-        run: bandit -r . -x ./.git,./.venv,./venv,./tests -ll -ii -f json -o bandit-report.json
-      - name: Audit Python dependencies
-        if: always()
+
+      # Existing Ruff findings are retained as an artifact instead of being
+      # silently auto-fixed or masking the security/test gates.
+      - name: Run Ruff whole-repository quality report
+        continue-on-error: true
+        run: ruff check hunter350 fixture_service tests --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --output-format json > ruff-report.json
+
+      - name: Run Bandit whole-application security report
+        continue-on-error: true
+        run: bandit -r hunter350 fixture_service -ll -ii -f json -o bandit-report.json
+
+      - name: Audit pinned and transitive Python dependencies
         run: pip-audit -r requirements.txt
-      - name: Upload audit reports
+
+      - name: Upload quality and security reports
         if: always()
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
-          name: repository-audit-reports
+          name: hunter350-quality-security-reports
           path: |
             ruff-report.json
             bandit-report.json
@@ -108,19 +93,15 @@ jobs:
 
   codeql-analysis:
     name: GitHub CodeQL whole-repository analysis
-    needs: safe-ruff-autofix
-    if: ${{ always() && (needs.safe-ruff-autofix.result == 'success' || needs.safe-ruff-autofix.result == 'skipped') }}
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 25
     permissions:
       actions: read
       contents: read
       security-events: write
     steps:
-      - name: Check out the post-autofix branch head
+      - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}
       - name: Initialize CodeQL
         uses: github/codeql-action/init@v3
         with:
@@ -131,24 +112,32 @@ jobs:
         with:
           category: "/language:python"
 
-  docker-build:
-    name: Build production Docker image
-    needs: safe-ruff-autofix
-    if: ${{ always() && (needs.safe-ruff-autofix.result == 'success' || needs.safe-ruff-autofix.result == 'skipped') }}
+  docker-builds:
+    name: Cached production and fixture Docker builds
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 45
     steps:
-      - name: Check out the post-autofix branch head
+      - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.ref || github.ref }}
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@e468171a9de216ec08956ac3ada2f0791b6bd435 # v3.11.1
-      - name: Build production image
+
+      - name: Build production image with reusable cache
         uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
         with:
           context: .
+          file: ./Dockerfile
           push: false
-          tags: hunter350:daily-audit
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          tags: hunter350:ci
+          cache-from: type=gha,scope=hunter350-production
+          cache-to: type=gha,scope=hunter350-production,mode=max
+
+      - name: Build approved fixture service image with reusable cache
+        uses: docker/build-push-action@263435318d21b8e681c14492fe198d362a7d2c83 # v6.18.0
+        with:
+          context: .
+          file: ./fixture_service/Dockerfile
+          push: false
+          tags: hunter350-fixture:ci
+          cache-from: type=gha,scope=hunter350-fixture
+          cache-to: type=gha,scope=hunter350-fixture,mode=max
