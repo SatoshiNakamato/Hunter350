@@ -7,6 +7,7 @@ import os
 import re
 import secrets
 import socket
+import tempfile
 from datetime import datetime, timezone
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -20,6 +21,7 @@ from .registration import discover_browser_form_metadata
 DEFAULT_PAGE_COUNT = 10
 NAVIGATION_TIMEOUT_MS = 15000
 _HOST_CACHE: dict[str, bool] = {}
+_BROWSER_TEMP_DIR: str | None = None
 
 
 def _browser_process_env() -> dict[str, str]:
@@ -29,10 +31,15 @@ def _browser_process_env() -> dict[str, str]:
         "FONTCONFIG_PATH", "PLAYWRIGHT_BROWSERS_PATH",
     }
     result = {key: os.environ[key] for key in allowed if os.environ.get(key)}
-    # Keep browser caches and temporary files away from the worker home/state.
-    result["HOME"] = "/tmp"
-    result["TMPDIR"] = "/tmp"
-    result["XDG_CACHE_HOME"] = "/tmp/.cache"
+    # Give Chromium a private, mode-0700 temporary home instead of shared /tmp.
+    global _BROWSER_TEMP_DIR
+    if _BROWSER_TEMP_DIR is None:
+        _BROWSER_TEMP_DIR = tempfile.mkdtemp(prefix="hunter350-browser-")
+    cache_dir = os.path.join(_BROWSER_TEMP_DIR, "cache")
+    os.makedirs(cache_dir, mode=0o700, exist_ok=True)
+    result["HOME"] = _BROWSER_TEMP_DIR
+    result["TMPDIR"] = _BROWSER_TEMP_DIR
+    result["XDG_CACHE_HOME"] = cache_dir
     return result
 
 
