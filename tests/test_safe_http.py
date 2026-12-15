@@ -2,6 +2,7 @@
 import socket
 import unittest
 from unittest.mock import Mock, patch
+from urllib.request import Request
 from urllib.error import URLError
 
 from hunter350.safe_http import (
@@ -89,9 +90,7 @@ class SafeHttpTests(unittest.TestCase):
         self.assertFalse(hasattr(handler, "_check_hostname"))
         marker = object()
         with patch.object(handler, "do_open", return_value=marker) as do_open:
-            result = handler.https_open(__import__("urllib.request").request.Request(
-                "https://target.example/path"
-            ))
+            result = handler.https_open(Request("https://target.example/path"))
         self.assertIs(result, marker)
         self.assertIs(do_open.call_args.kwargs["context"], handler._context)
         self.assertNotIn("check_hostname", do_open.call_args.kwargs)
