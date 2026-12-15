@@ -23,8 +23,8 @@ def _send(msg: EmailMessage) -> None:
     """Deliver mail with bounded retries for transient connection failures only.
 
     Authentication, recipient, and message errors are permanent and are surfaced
-    immediately. A retry is never treated as proof of delivery; callers must retain
-    their own pending state when this function raises.
+    immediately. A retry is never treated as proof of delivery; the durable report
+    outbox owns retry state and quarantines ambiguous send outcomes.
     """
     host, port, user, password = _smtp_settings()
     if not 1 <= port <= 65535:
