@@ -18,5 +18,17 @@ if [ ! -f "$OWNERSHIP_MARKER" ]; then
     chown 10001:10001 "$OWNERSHIP_MARKER"
     chmod 0600 "$OWNERSHIP_MARKER"
 fi
+# Nuclei stores resumable batch state and its template cache under HOME=/data.
+# Repair these specific trees once without recursively chowning the entire volume
+# on every restart. This also repairs stale root-owned files left by older images.
+NUCLEI_RUNTIME_MARKER=/data/.hunter350-nuclei-runtime-permissions-v1
+if [ ! -f "$NUCLEI_RUNTIME_MARKER" ]; then
+    mkdir -p /data/.hunter350/nuclei-state /data/nuclei-templates
+    chown -R 10001:10001 /data/.hunter350 /data/nuclei-templates
+    : > "$NUCLEI_RUNTIME_MARKER"
+    chown 10001:10001 "$NUCLEI_RUNTIME_MARKER"
+    chmod 0600 "$NUCLEI_RUNTIME_MARKER"
+fi
+
 chmod 0700 /data
 exec gosu 10001:10001 "$@"

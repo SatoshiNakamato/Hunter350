@@ -108,6 +108,17 @@ class WorkerLifecycleTests(unittest.TestCase):
             "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
         }.issubset(set(seen)))
 
+    def test_entrypoint_repairs_persistent_nuclei_state_ownership_once(self):
+        entrypoint = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
+        source = entrypoint.read_text(encoding="utf-8")
+
+        self.assertIn("NUCLEI_RUNTIME_MARKER=/data/.hunter350-nuclei-runtime-permissions-v1", source)
+        self.assertIn("mkdir -p /data/.hunter350/nuclei-state /data/nuclei-templates", source)
+        self.assertIn("chown -R 10001:10001 /data/.hunter350 /data/nuclei-templates", source)
+        self.assertIn('if [ ! -f "$NUCLEI_RUNTIME_MARKER" ]; then', source)
+        self.assertLess(source.index("chown -R 10001:10001 /data/.hunter350 /data/nuclei-templates"),
+                        source.index('exec gosu 10001:10001 "$@"'))
+
     def test_procfile_starts_the_continuous_worker(self):
         procfile = Path(__file__).resolve().parents[1] / "Procfile"
         self.assertEqual(
