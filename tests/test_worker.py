@@ -122,7 +122,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('state_create_write_rename=yes', source)
         self.assertIn('chown 10001:10001 /data', source)
         self.assertLess(
-            source.index('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"'),
+            source.index('chown -R 10001:10001 /data/.hunter350'),
             source.index('exec gosu 10001:10001 "$@"'),
         )
 
