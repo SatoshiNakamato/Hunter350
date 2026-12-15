@@ -12,7 +12,7 @@ class SelfMaintenanceProtectedRuntimeTests(unittest.TestCase):
         for path in ("hunter350/worker.py", "hunter350/runtime_health.py", "hunter350/scope_guard.py",
          "hunter350/nuclei_runner.py", "hunter350/live_proof_registry.py",
          "hunter350/status_dashboard.py", "hunter350/capability_audit.py",
-         "hunter350/research_resources.py", "hunter350/email_outbox.py"):
+         "hunter350/research_resources.py", "hunter350/email_outbox.py", "hunter350/evidence_provenance.py"):
             with self.subTest(path=path):
                 with self.assertRaises(MaintenanceError):
                     allowed_change(path, "update")
