@@ -72,6 +72,49 @@ class WildcardMemoryTests(unittest.TestCase):
             self.assertEqual(memory.wildcard_inventory_for("program-a")["scope-ref"],
                              ["z.example.com", "a.example.com", "b.example.com"])
 
+    def test_previous_valid_snapshot_recovers_corrupt_primary(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            memory = ResearchMemory(str(path))
+            memory.set_wildcard_cursor("program-a", "scope-ref", {"after": "saved-page"})
+            memory.record_run("second-write")
+            backup = path.with_suffix(".json.bak")
+            self.assertTrue(backup.exists())
+
+            path.write_text("{corrupt", encoding="utf-8")
+            recovered = ResearchMemory(str(path))
+            self.assertEqual(recovered.wildcard_cursors_for("program-a")["scope-ref"]["after"], "saved-page")
+            self.assertTrue(recovered._recovered_from_backup)
+
+            recovered.record_run("recovered-write")
+            self.assertFalse(recovered._recovered_from_backup)
+            self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["runs"][-1]["status"], "recovered-write")
+            backup_state = json.loads(backup.read_text(encoding="utf-8"))
+            self.assertEqual(backup_state["wildcard_cursors"]["program-a::scope-ref"]["after"], "saved-page")
+
+    def test_missing_primary_recovers_from_backup_instead_of_starting_empty(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            memory = ResearchMemory(str(path))
+            memory.record_run("first")
+            memory.record_run("second")
+            path.unlink()
+            recovered = ResearchMemory(str(path))
+            self.assertEqual(recovered.state["runs"][-1]["status"], "first")
+
+    def test_checkpoint_journal_is_bounded_but_latest_resume_checkpoint_survives(self):
+        from hunter350.research_memory import MAX_CHECKPOINT_EVENTS
+
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            memory = ResearchMemory(str(path))
+            for index in range(MAX_CHECKPOINT_EVENTS + 7):
+                memory.record_checkpoint("program-a", f"PHASE_{index}")
+            self.assertEqual(len(memory.state["checkpoint_events"]), MAX_CHECKPOINT_EVENTS)
+            self.assertEqual(memory.checkpoint_for("program-a")["phase"], f"PHASE_{MAX_CHECKPOINT_EVENTS + 6}")
+            reloaded = ResearchMemory(str(path))
+            self.assertEqual(reloaded.checkpoint_for("program-a")["phase"], f"PHASE_{MAX_CHECKPOINT_EVENTS + 6}")
+
     def test_invalid_legacy_wildcard_state_fails_closed(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"

@@ -8,12 +8,14 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import shutil
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
 DEFAULT_PATH = ".hunter350-state/research.json"
+MAX_CHECKPOINT_EVENTS = 1000
 
 class MemoryError(RuntimeError):
     pass
@@ -43,15 +45,21 @@ def fingerprint_finding(item: dict) -> str:
 class ResearchMemory:
     def __init__(self, path: str | None = None):
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
+        self._recovered_from_backup = False
         self.state = self._load()
 
     def _load(self):
-        if not self.path.exists():
+        backup = self.path.with_suffix(self.path.suffix + ".bak")
+        if not self.path.exists() and not backup.exists():
             return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError) as exc:
-            raise MemoryError("Research memory is unreadable; refusing to overwrite it.") from exc
+        except (OSError, json.JSONDecodeError):
+            try:
+                state = json.loads(backup.read_text(encoding="utf-8"))
+            except (OSError, json.JSONDecodeError) as backup_error:
+                raise MemoryError("Research memory and its recovery backup are unreadable; refusing to overwrite either.") from backup_error
+            self._recovered_from_backup = True
         if (not isinstance(state, dict) or state.get("schema_version") != 1
                 or not isinstance(state.get("programs"), dict)
                 or not isinstance(state.get("findings"), dict)
@@ -130,15 +138,40 @@ class ResearchMemory:
         }
 
     def save(self):
+        """Durably replace state while retaining the previous valid snapshot."""
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        backup = self.path.with_suffix(self.path.suffix + ".bak")
         fd, tmp = tempfile.mkstemp(prefix="research-", suffix=".tmp", dir=str(self.path.parent))
+        backup_tmp = None
         try:
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                json.dump(self.state, f, sort_keys=True, indent=2)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(self.state, stream, sort_keys=True, separators=(",", ":"))
+                stream.flush()
+                os.fsync(stream.fileno())
+
+            # Never rotate a corrupt primary over the known-good backup during recovery.
+            if self.path.exists() and not self._recovered_from_backup:
+                backup_fd, backup_tmp = tempfile.mkstemp(
+                    prefix="research-backup-", suffix=".tmp", dir=str(self.path.parent)
+                )
+                with os.fdopen(backup_fd, "wb") as backup_stream, self.path.open("rb") as current:
+                    shutil.copyfileobj(current, backup_stream)
+                    backup_stream.flush()
+                    os.fsync(backup_stream.fileno())
+                os.replace(backup_tmp, backup)
+                backup_tmp = None
+
             os.replace(tmp, self.path)
+            self._recovered_from_backup = False
+            directory_fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
         finally:
-            if os.path.exists(tmp):
-                os.unlink(tmp)
+            for temporary in (tmp, backup_tmp):
+                if temporary and os.path.exists(temporary):
+                    os.unlink(temporary)
 
     def program_due(self, handle: str, interval_hours: int = 24) -> bool:
         """Programs are continuously eligible; deduplication belongs to task/endpoint state.
@@ -365,8 +398,10 @@ class ResearchMemory:
         self.state["checkpoints"][handle] = event
         journal = self.state.setdefault("checkpoint_events", [])
         journal.append(dict(event))
-        # Keep the full checkpoint journal; unfinished programs must never lose
-        # their recovery history to a fixed event-count eviction policy.
+        # The per-program checkpoint map is the authoritative resume state.
+        # Bound diagnostic history so a long-running worker cannot grow it forever.
+        if len(journal) > MAX_CHECKPOINT_EVENTS:
+            del journal[:-MAX_CHECKPOINT_EVENTS]
         self.save()
 
     def checkpoint_for(self, program: str) -> dict:
