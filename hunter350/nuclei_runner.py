@@ -891,7 +891,7 @@ def run_nuclei_batch(
         while True:
             remaining = deadline - time.monotonic()
             try:
-                stdout, stderr = process.communicate(timeout=max(0.1, min(5.0, remaining)))
+                _stdout, stderr = process.communicate(timeout=max(0.1, min(5.0, remaining)))
                 break
             except subprocess.TimeoutExpired:
                 if not _scope_snapshot_matches(program, page, scope_digest):
