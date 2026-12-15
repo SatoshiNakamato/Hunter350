@@ -119,6 +119,10 @@ class AIProviderFailoverTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_LEBREL_DAILY_TEXT_LIMIT": "999"}):
             self.assertEqual(ai_analysis._lebrel_daily_text_limit(), 20)
 
+    def test_lebrel_is_unavailable_without_persistent_quota_state(self):
+        with patch.object(ai_analysis, "_provider_state_path", return_value=""):
+            self.assertFalse(ai_analysis._provider_available("lebrel"))
+
     def test_lebrel_fails_closed_when_quota_state_cannot_be_persisted(self):
         with patch.object(ai_analysis, "_provider_state_path", return_value=""):
             with self.assertRaises(ai_analysis.LebrelQuotaStateUnavailable):
