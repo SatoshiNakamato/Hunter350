@@ -9,7 +9,6 @@ vulnerability evidence.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import os
 import time
@@ -356,14 +355,10 @@ def main() -> None:
     port = int(os.environ.get("PORT", "8080"))
     if not 1 <= port <= 65535:
         raise SystemExit("PORT must be between 1 and 65535")
-    bind_host = os.environ.get("HUNTER350_FIXTURE_BIND_HOST", "127.0.0.1").strip()
-    try:
-        if not ipaddress.ip_address(bind_host).is_loopback:
-            raise SystemExit("HUNTER350_FIXTURE_BIND_HOST must be a loopback address")
-    except ValueError as exc:
-        raise SystemExit("HUNTER350_FIXTURE_BIND_HOST must be a loopback IP address") from exc
-    server = FixtureHTTPServer((bind_host, port), FixtureHandler)
-    print(f"Hunter350 fixture conformance service listening on {bind_host}:{port}; outbound_target_requests=0")
+    # Northflank's public HTTP ingress connects through the container interface.
+    # This isolated conformance service never sends outbound target requests.
+    server = FixtureHTTPServer(("0.0.0.0", port), FixtureHandler)  # nosec B104
+    print(f"Hunter350 fixture conformance service listening on 0.0.0.0:{port}; outbound_target_requests=0")
     try:
         server.serve_forever(poll_interval=0.5)
     except KeyboardInterrupt:
