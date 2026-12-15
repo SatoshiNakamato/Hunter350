@@ -89,6 +89,8 @@ jobs:
             exit 1
           fi
           python -m py_compile "${python_files[@]}"
+      - name: Check shell entrypoint syntax
+        run: sh -n docker-entrypoint.sh
       - name: Check patch whitespace and conflict markers
         run: git diff --check
       - name: Validate approved fixture proof contracts
