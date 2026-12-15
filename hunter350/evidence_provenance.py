@@ -93,7 +93,10 @@ def record_evidence_event(
 ) -> dict:
     """Append one hash-linked event with hashes for every supplied original file."""
     root = Path(evidence_root).resolve(strict=True)
-    manifest = Path(manifest_path).resolve()
+    manifest_input = Path(manifest_path)
+    if manifest_input.is_symlink():
+        raise ProvenanceError("Symbolic-link provenance ledgers are not accepted.")
+    manifest = manifest_input.resolve()
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Keep the provenance ledger outside the evidence root.")
     kind = str(event_type or "").strip().upper()
@@ -124,12 +127,23 @@ def record_evidence_event(
             raise ProvenanceError("Credential-bearing or query-string chronology values are not accepted.")
         safe_details[key_text] = value if not isinstance(value, str) else value[:500]
     manifest.parent.mkdir(parents=True, exist_ok=True)
-    fd = os.open(manifest, os.O_CREAT | os.O_APPEND | os.O_RDWR, 0o600)
+    flags = os.O_CREAT | os.O_APPEND | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(manifest, flags, 0o600)
     try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode):
+            raise ProvenanceError("Provenance ledger must be a regular file.")
+        os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         with os.fdopen(os.dup(fd), "rb") as reader:
             existing = reader.read().splitlines()
         previous = _ledger_tip(existing)
+        for raw in existing:
+            prior_event = json.loads(raw)
+            if (prior_event.get("event_type") == kind
+                    and prior_event.get("details") == safe_details
+                    and prior_event.get("artifacts") == artifacts):
+                return prior_event
         event = {
             "sequence": len(existing) + 1,
             "recorded_at_utc": datetime.now(UTC).isoformat(),
@@ -154,7 +168,12 @@ def record_evidence_event(
 def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> dict:
     """Verify ledger hash chain and each referenced file's current SHA-256."""
     root = Path(evidence_root).resolve(strict=True)
-    manifest = Path(manifest_path)
+    manifest_input = Path(manifest_path)
+    if manifest_input.is_symlink():
+        raise ProvenanceError("Symbolic-link provenance ledgers are not accepted.")
+    manifest = manifest_input.resolve(strict=True)
+    if manifest == root or root in manifest.parents:
+        raise ProvenanceError("Provenance ledger must be outside the evidence root.")
     try:
         lines = manifest.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
