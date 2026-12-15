@@ -120,6 +120,28 @@ def _context() -> str:
     return context
 
 
+def _safe_provider_error_detail(exc: Exception) -> str:
+    """Return useful provider diagnostics without exposing configured credentials."""
+    detail = " ".join(str(exc).split())[:300]
+    secrets = sorted(
+        {
+            value for name, value in os.environ.items()
+            if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET)$", name, re.I)
+            and len(value) >= 6
+        },
+        key=len,
+        reverse=True,
+    )
+    for secret in secrets:
+        detail = detail.replace(secret, "[redacted]")
+    detail = re.sub(
+        r"(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+",
+        r"\\1[redacted]",
+        detail,
+    )
+    return detail or "no exception message"
+
+
 def _ask_configured_ai(context: str) -> dict:
     """Use the same configured AI provider and failover policy as autonomous research."""
     prompt = """Audit this Python repository and propose at most one high-value, safe engineering improvement.
@@ -147,6 +169,7 @@ Repository context follows:
         _clear_provider_failure,
         _configured_ai_providers,
         _provider_available,
+        _provider_state_path,
         _record_provider_failure,
     )
     candidates, _mode = _configured_ai_providers(None, None, None, None)
@@ -155,6 +178,11 @@ Repository context follows:
     errors = []
     attempted = False
     for name, key, model in candidates:
+        # Daily quota reservations require state that survives workflow restarts.
+        # GitHub-hosted runners have no persistent /data mount by default.
+        if name == "lebrel" and not _provider_state_path():
+            errors.append("lebrel:quota_state_unavailable_no_persistent_storage")
+            continue
         if not _provider_available(name):
             continue
         attempted = True
@@ -178,8 +206,14 @@ Repository context follows:
                 f"diagnostic follows (provider key redacted):\\n{diagnostic[-3000:]}",
                 flush=True,
             )
-            errors.append(name + ":" + type(exc).__name__)
+            errors.append(
+                name + ":" + type(exc).__name__ + ":" + _safe_provider_error_detail(exc)
+            )
     if not attempted:
+        if errors:
+            raise MaintenanceError(
+                "No configured AI provider could be safely attempted (" + "; ".join(errors) + ")."
+            )
         raise MaintenanceError("All configured AI providers are cooling down or out of daily quota.")
     raise MaintenanceError("No configured AI provider returned a valid proposal (" + ", ".join(errors) + ").")
 
