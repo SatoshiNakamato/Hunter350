@@ -275,6 +275,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         validated.append((package, result, duplicate))
 
     email_sent = False
+    email_status = "NOT_QUEUED"
     error_type = ""
     if validated:
         memory.save()
@@ -298,9 +299,16 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 "Evidence report email outbox: "
                 + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
             )
-            email_sent = True
+            if isinstance(delivery, dict):
+                email_status = str(delivery.get("state") or "UNKNOWN")
+                email_sent = email_status == "SENT"
+                error_type = str(delivery.get("last_error_type") or "")
+            else:
+                email_status = "UNKNOWN"
+                email_sent = True
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             error_type = type(exc).__name__
+            email_status = "OUTBOX_ERROR"
     return {"validated": len(validated), "pending": pending,
-            "email_sent": email_sent, "error_type": error_type,
-            "hackerone_submissions": 0}
+            "email_sent": email_sent, "email_status": email_status,
+            "error_type": error_type, "hackerone_submissions": 0}
