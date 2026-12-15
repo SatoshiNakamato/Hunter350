@@ -77,7 +77,7 @@ def _run(name: str, args: list[str], *, input_text: str = "",
             while True:
                 remaining = deadline - time.monotonic()
                 try:
-                    stdout, stderr = process.communicate(
+                    stdout, _stderr = process.communicate(
                         input=input_text if first_communicate else None,
                         timeout=max(0.1, min(5.0, remaining)),
                     )
@@ -202,7 +202,7 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
             return {"status": "BLOCKED_AUTHORIZATION", "results": [],
                     "authorization_revoked": True}
         try:
-            host, pinned_ip, _port = resolve_public_https_target(url)
+            _host, pinned_ip, _port = resolve_public_https_target(url)
         except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             rejected_dns += 1
             continue
