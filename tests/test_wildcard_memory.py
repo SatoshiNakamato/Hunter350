@@ -89,7 +89,8 @@ class WildcardMemoryTests(unittest.TestCase):
             recovered.record_run("recovered-write")
             self.assertFalse(recovered._recovered_from_backup)
             self.assertEqual(json.loads(path.read_text(encoding="utf-8"))["runs"][-1]["status"], "recovered-write")
-            self.assertEqual(json.loads(backup.read_text(encoding="utf-8"))["runs"][-1]["status"], "second-write")
+            backup_state = json.loads(backup.read_text(encoding="utf-8"))
+            self.assertEqual(backup_state["wildcard_cursors"]["program-a"]["scope-ref"]["after"], "saved-page")
 
     def test_missing_primary_recovers_from_backup_instead_of_starting_empty(self):
         with tempfile.TemporaryDirectory() as directory:
