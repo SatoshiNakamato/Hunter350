@@ -624,7 +624,7 @@ class ResearchMemory:
             try:
                 parsed_deadline = datetime.fromisoformat(supplied_deadline.replace("Z", "+00:00"))
                 if parsed_deadline.tzinfo is None:
-                    parsed_deadline = parsed_deadline.replace(tzinfo=UTC)
+                    parsed_deadline = parsed_deadline.replace(tzinfo=UTC)  # noqa: FURB162 - naive persisted deadlines are UTC
                 remaining = (parsed_deadline - now).total_seconds()
                 if remaining > 0:
                     # Preserve the original absolute deadline. Recomputing it from
