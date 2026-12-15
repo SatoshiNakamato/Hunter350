@@ -27,8 +27,7 @@ fi
 NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state
 NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation
 mkdir -p "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR" /data/nuclei-templates
-chown 10001:10001 /data/.hunter350
-chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
+chown -R 10001:10001 /data/.hunter350
 chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
 
 # The mount root itself must remain traversable by the worker even when an
@@ -38,11 +37,30 @@ chmod 0700 /data
 
 # Check access as the actual worker UID; a root-side -w check can succeed even
 # when the unprivileged process cannot create its resumable state directories.
-if ! gosu 10001:10001 test -w "$NUCLEI_STATE_DIR" \
-        || ! gosu 10001:10001 test -w "$NUCLEI_VALIDATION_DIR"; then
-    echo "FATAL: Nuclei runtime state directories are not writable by UID 10001." >&2
+if ! gosu 10001:10001 sh -c '
+    set -eu
+    root="$1"
+    probe="$root/.startup-probe-$"
+    mkdir "$probe"
+    printf "hunter350-write-probe\\n" > "$probe/write-test"
+    mv "$probe/write-test" "$probe/renamed-test"
+    test -s "$probe/renamed-test"
+    rm "$probe/renamed-test"
+    rmdir "$probe"
+' sh "$NUCLEI_STATE_DIR"; then
+    echo "FATAL: Nuclei state directory cannot create, write, rename, and remove files as UID 10001." >&2
     exit 1
 fi
-echo "Nuclei runtime storage: state_writable=yes; validation_writable=yes; data_root_owner=10001"
+if ! gosu 10001:10001 sh -c '
+    set -eu
+    root="$1"
+    probe="$root/.startup-probe-$"
+    mkdir "$probe"
+    rmdir "$probe"
+' sh "$NUCLEI_VALIDATION_DIR"; then
+    echo "FATAL: Nuclei validation directory cannot create directories as UID 10001." >&2
+    exit 1
+fi
+echo "Nuclei runtime storage: state_create_write_rename=yes; validation_create=yes; data_root_owner=10001"
 
 exec gosu 10001:10001 "$@"
