@@ -10,6 +10,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import secrets
 import socket
 from urllib.error import HTTPError, URLError
@@ -151,10 +152,6 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     The fixture service is researcher-owned infrastructure. Only in-scope component
     URLs are rechecked; contextual/out-of-scope nodes never enter this adapter.
     """
-    import hashlib
-
-    import os
-
     handle = str((program or {}).get("handle") or "")
     if not handle:
         return {"status": "INVALID_PROGRAM_CONTEXT", "reason": "MISSING_PROGRAM_HANDLE",
