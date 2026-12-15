@@ -240,7 +240,8 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         self.assertEqual(second["processed_edges"], 4)
         self.assertFalse(second["coverage_complete"])
         self.assertEqual(third["processed_edges"], 2)
-        self.assertTrue(third["coverage_complete"])
+        self.assertTrue(third["cycle_complete"])
+        self.assertFalse(third["coverage_complete"])
         self.assertEqual(first["checks_run"], 0)
 
 
