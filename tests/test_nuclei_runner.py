@@ -1155,12 +1155,12 @@ http:
             }
             supplied = {"status": "READY", "digest": "test-template-digest",
                         "template_update": {"status": "CURRENT"}}
-            with patch.dict(os.environ, env, clear=False), \\
-                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \\
-                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \\
-                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \\
-                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \\
-                 patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=True), \\
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                 patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=True), \
                  patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen):
                 result = run_nuclei_batch(self.program, self.targets, max_targets=1,
                                           template_fingerprint=supplied)
