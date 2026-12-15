@@ -256,7 +256,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                          "authorization_revoked": True})
                     break
-                authorization_revoked = False
+                page_state = {"authorization_revoked": False}
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                 page_assets = assets
@@ -266,9 +266,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
                 def route_request(route, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests):
-                    nonlocal blocked_requests, allowed_requests, authorization_revoked
+                    nonlocal blocked_requests, allowed_requests
                     if not guard():
-                        authorization_revoked = True
+                        page_state["authorization_revoked"] = True
                         blocked_requests += 1
                         route.abort()
                         return
@@ -302,7 +302,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 try:
                     response = page.goto(seed, wait_until="domcontentloaded",
                                          timeout=NAVIGATION_TIMEOUT_MS)
-                    if authorization_revoked:
+                    if page_state["authorization_revoked"]:
                         page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                              "authorization_revoked": True})
                         break
