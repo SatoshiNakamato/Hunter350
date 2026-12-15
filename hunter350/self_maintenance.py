@@ -30,7 +30,7 @@ PROTECTED = {
     "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
     "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
     "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
-    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py", "research_knowledge.py", "email_outbox.py",
+    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py", "research_knowledge.py", "email_outbox.py", "evidence_provenance.py",
 }
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
