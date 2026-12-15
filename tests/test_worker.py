@@ -117,7 +117,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation", source)
         self.assertIn('chown -R 10001:10001 /data/.hunter350', source)
         self.assertIn('chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
-        self.assertIn('probe="$root/.startup-probe-$"', source)
+        self.assertIn('mktemp -d "$root/.startup-probe.XXXXXX"', source)
         self.assertIn('mv "$probe/write-test" "$probe/renamed-test"', source)
         self.assertIn('state_create_write_rename=yes', source)
         self.assertIn('chown 10001:10001 /data', source)
