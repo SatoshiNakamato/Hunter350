@@ -273,6 +273,14 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
         if not isinstance(observation, dict):
             continue
         scope_ref = str(observation.get("scope_reference") or "")
+        # Include the exact in-scope asset URL itself. Previously Nuclei only
+        # received discovered child endpoints, so a valid scoped host with no
+        # extracted API routes incorrectly produced NO_ELIGIBLE_TARGETS (0/0).
+        root_url = str(observation.get("url") or "")
+        root_key = (root_url, scope_ref)
+        if root_url and scope_ref and root_key not in seen:
+            seen.add(root_key)
+            targets.append({"url": root_url, "scope_reference": scope_ref})
         manifest = observation.get("surface_manifest") or {}
         for endpoint in manifest.get("endpoints", []):
             if not isinstance(endpoint, dict) or endpoint.get("source") == "hunter350_wordlist":
