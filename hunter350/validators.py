@@ -63,13 +63,13 @@ def validation_checklist(kind: str) -> list[str]:
 
 def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
     if not isinstance(package, dict):
-        raise ValueError("Evidence package must be an object.")
+        raise TypeError("Evidence package must be an object.")
     kind = str(package.get("validator") or "")
     if kind not in VALIDATOR_TYPES:
         raise ValueError("Unknown validator type.")
     evidence = package.get("evidence")
     if not isinstance(evidence, dict):
-        raise ValueError("Evidence object is required.")
+        raise TypeError("Evidence object is required.")
     gate = evaluate_finding(evidence)
     class_proof = package.get("class_proof")
     if not isinstance(class_proof, dict):
