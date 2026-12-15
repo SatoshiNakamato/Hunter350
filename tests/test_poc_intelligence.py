@@ -49,5 +49,30 @@ class PocIntelligenceTests(unittest.TestCase):
         urls = poc._seed_urls()
         self.assertTrue(any("584cde3844d341e73cb7387e0eba73275d15d6d1" in url for url in urls))
         self.assertTrue(any("e404f83fa710db87a0972d6a404c3a66485fc97f" in url for url in urls))
+    def test_malformed_json_state_shape_does_not_crash_refresh(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "poc-intelligence.json"
+            state = Path(directory) / "poc-intelligence.state.json"
+            state.write_text(json.dumps(["legacy", "wrong-shape"]), encoding="utf-8")
+            with patch.object(poc, "STORE_PATH", store), \
+                 patch.object(poc, "_state_path", return_value=state), \
+                 patch.object(poc, "_seed_urls", return_value=("https://portswigger.net/web-security/ssrf",)), \
+                 patch.object(poc, "ingest_public_report", return_value={
+                     "status": "INGESTED", "source_url": "https://portswigger.net/web-security/ssrf",
+                     "vulnerability_classes": ["ssrf"],
+                 }):
+                result = poc.refresh_public_poc_intelligence(force=True)
+            self.assertEqual(result["status"], "COMPLETED")
+            self.assertEqual(result["sources_checked"], 1)
+            persisted = json.loads(state.read_text(encoding="utf-8"))
+            self.assertEqual(persisted["source_statuses"][
+                "https://portswigger.net/web-security/ssrf"
+            ], "INGESTED")
+
+
 if __name__ == "__main__":
     unittest.main()

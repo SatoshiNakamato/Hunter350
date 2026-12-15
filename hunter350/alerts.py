@@ -7,6 +7,13 @@ import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
 
+DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
+
+
+def alert_recipient() -> str:
+    """Use the configured destination, falling back when ALERT_TO is unset or blank."""
+    return os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
+
 
 def _smtp_settings():
     host, user, password = os.getenv("SMTP_HOST", ""), os.getenv("SMTP_USER", ""), os.getenv("SMTP_APP_PASSWORD", "")
@@ -30,7 +37,7 @@ def _send(msg: EmailMessage) -> None:
     if not 1 <= port <= 65535:
         raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
     msg["From"] = user
-    msg["To"] = os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com")
+    msg["To"] = alert_recipient()
     try:
         attempts = max(1, min(int(os.getenv("HUNTER350_SMTP_ATTEMPTS", "3")), 5))
     except (TypeError, ValueError):
