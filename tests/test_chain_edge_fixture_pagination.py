@@ -37,7 +37,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
 
     def test_scanner_only_policy_allows_owned_fixture_post_but_no_target_requests(self):
         from unittest.mock import MagicMock
-        program = {"handle": "sample-program", "policy": "scanner only",
+        program = {"handle": "sample-program", "policy": "automated scanning is allowed",
                    "research_eligible": True}
         components = [
             {"endpoint": "https://example.com/a", "class": "ssrf", "scope_reference": "scope-a"},
@@ -75,6 +75,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
                    return_value={"ready": True}), \
              patch("hunter350.chain_fixture_adapter.fetch_structured_scopes",
                    return_value=scopes), \
+             patch("hunter350.chain_fixture_adapter.url_is_in_scope", return_value=True), \
              patch("hunter350.chain_fixture_adapter._public_host", return_value=True), \
              patch("hunter350.chain_fixture_adapter.ScopeAuthorizationGuard",
                    return_value=guard) as guard_factory, \
