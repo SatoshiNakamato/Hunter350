@@ -180,6 +180,25 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         self.assertTrue(third["coverage_complete"])
 
 
+    def test_scanner_only_permission_can_supply_owned_fixture_context(self):
+        raw = {"id": "scope-scan", "attributes": {
+            "asset_type": "URL", "asset_identifier": "https://example.com/app",
+            "eligible_for_submission": True, "eligible_for_bounty": True,
+            "instruction": "", "reference": "scope-scan",
+        }}
+        program = {"handle": "sample-program", "policy": "automated scanning only",
+                   "research_eligible": True}
+        row, asset, reason = _auto_fixture_row(
+            "sql_injection", "https://fixture.example", program, [raw]
+        )
+        self.assertEqual(reason, "")
+        self.assertIsNotNone(row)
+        current, reason = _current_asset(program, {
+            "target_url": "https://example.com/app/api", "scope_reference": "scope-scan"
+        }, [raw])
+        self.assertEqual(reason, "")
+        self.assertIsNotNone(current)
+
     def test_submission_eligible_vdp_asset_is_accepted_for_fixture_context(self):
         raw = {"id": "scope-vdp", "attributes": {
             "asset_type": "URL", "asset_identifier": "https://example.com/app",
