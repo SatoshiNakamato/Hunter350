@@ -71,7 +71,7 @@ def _connection(path: str | os.PathLike[str] | None = None):
     try:
         yield connection
         connection.commit()
-    except Exception:
+    except Exception:  # noqa: BLE001 - transaction rollback must cover every failure type
         connection.rollback()
         raise
     finally:
@@ -289,7 +289,7 @@ def deliver_pending(
                 key, state, path=path, now=timestamp,
                 error_type=type(exc).__name__, next_attempt_at=next_attempt,
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - unexpected sender failures are quarantined, never retried
             _set_state(
                 key, "FAILED", path=path, now=timestamp,
                 error_type=type(exc).__name__,
