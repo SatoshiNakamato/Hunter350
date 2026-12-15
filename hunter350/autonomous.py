@@ -1713,6 +1713,16 @@ def run_autonomous_hunt() -> int:
     if not storage["ready"]:
         print("Research paused: persistent storage is unavailable or /data is not mounted. No program discovered or target contacted.")
         return 0
+
+    # Retry only definitely-undelivered report emails from the durable outbox.
+    # Ambiguous SMTP outcomes are quarantined and never resent automatically.
+    try:
+        from .email_outbox import deliver_pending
+        email_delivery = deliver_pending(limit=3)
+        if any(email_delivery.values()):
+            print("Report email outbox: " + str(email_delivery), flush=True)
+    except Exception as exc:
+        print("Report email outbox unavailable: " + type(exc).__name__, flush=True)
     try:
         learning = refresh_public_poc_intelligence()
         print("Public PoC intelligence: " + str(learning.get("status")) +
