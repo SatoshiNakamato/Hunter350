@@ -421,7 +421,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "active_requests_made": 0,
             })
             continue
-        authorization_guard = ScopeAuthorizationGuard(program, asset, url)
+        authorization_guard = ScopeAuthorizationGuard(
+            program, asset, url, required_permission="AUTOMATED_SCANNING_ALLOWED"
+        )
         if not authorization_guard():
             result = {
                 "url": url, "status": "BLOCKED_AUTHORIZATION",
