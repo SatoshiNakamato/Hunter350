@@ -6,6 +6,21 @@ import smtplib
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from email.utils import parseaddr
+
+DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
+
+
+def alert_recipient() -> str:
+    """Return one validated researcher recipient shared by diagnostics and SMTP sends."""
+    recipient = (os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT)
+    _display_name, parsed = parseaddr(recipient)
+    if (parsed != recipient or recipient.count("@") != 1
+            or any(char.isspace() for char in recipient)
+            or recipient.startswith("@") or recipient.endswith("@")
+            or "." not in recipient.rsplit("@", 1)[-1]):
+        raise RuntimeError("ALERT_TO must contain exactly one valid email address.")
+    return recipient
 
 
 def _smtp_settings():
@@ -30,7 +45,7 @@ def _send(msg: EmailMessage) -> None:
     if not 1 <= port <= 65535:
         raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
     msg["From"] = user
-    msg["To"] = os.getenv("ALERT_TO", "Ineed2pnaga@gmail.com")
+    msg["To"] = alert_recipient()
     try:
         attempts = max(1, min(int(os.getenv("HUNTER350_SMTP_ATTEMPTS", "3")), 5))
     except (TypeError, ValueError):
