@@ -1156,9 +1156,11 @@ http:
                                           template_fingerprint=supplied)
             command = runner.call_args.args[0]
             template_input = Path(command[command.index("-templates") + 1])
-            self.assertTrue((template_input.parent / "scope-safe-templates.ready").is_file())
+            ready_markers = list((Path(home) / "state").rglob("scope-safe-templates.ready"))
+            self.assertEqual(len(ready_markers), 1)
+            self.assertNotEqual(ready_markers[0].parent, template_input)
             self.assertFalse((template_input / ".hunter350-ready").exists())
-            self.assertEqual(list(template_input.glob("*.yaml"))[0].name, "safe.yaml")
+            self.assertEqual(next(iter(template_input.glob("*.yaml"))).name, "safe.yaml")
         self.assertEqual(result["status"], "COMPLETED")
 
 if __name__ == "__main__":
