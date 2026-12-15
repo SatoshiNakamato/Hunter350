@@ -203,7 +203,7 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
                     "authorization_revoked": True}
         try:
             host, pinned_ip, _port = resolve_public_https_target(url)
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             rejected_dns += 1
             continue
         pinned_rows.append(json.dumps(
@@ -264,7 +264,7 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                     "authorization_revoked": True}
         try:
             _resolved_host, pinned_ip, _port = resolve_public_https_target("https://" + host + "/")
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             rejected_dns += 1
             continue
         try:
