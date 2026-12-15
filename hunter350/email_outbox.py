@@ -131,6 +131,28 @@ def report_status(
     }
 
 
+def outbox_summary(
+    *,
+    path: str | os.PathLike[str] | None = None,
+) -> dict:
+    """Return counts by durable delivery state without exposing report contents."""
+    try:
+        with _connection(path) as connection:
+            rows = connection.execute(
+                "SELECT state, COUNT(*) AS count FROM report_emails GROUP BY state"
+            ).fetchall()
+    except sqlite3.Error as exc:
+        raise EmailOutboxError("Email outbox summary could not be read.") from exc
+    counts = {
+        "pending": 0, "sending": 0, "sent": 0, "uncertain": 0, "failed": 0,
+    }
+    for row in rows:
+        state = str(row["state"]).lower()
+        if state in counts:
+            counts[state] = int(row["count"])
+    return {"total": sum(counts.values()), **counts}
+
+
 def _set_state(
     key: str,
     state: str,
