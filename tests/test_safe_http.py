@@ -76,6 +76,26 @@ class SafeHttpTests(unittest.TestCase):
         self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
                              for handler in opener.handlers))
 
+    def test_https_handler_uses_context_without_private_check_hostname_attribute(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34"),
+        ):
+            opener = safe_https_opener("https://target.example/path")
+        handler = next(
+            item for item in opener.handlers
+            if type(item).__name__ == "_PinnedHTTPSHandler"
+        )
+        self.assertFalse(hasattr(handler, "_check_hostname"))
+        marker = object()
+        with patch.object(handler, "do_open", return_value=marker) as do_open:
+            result = handler.https_open(__import__("urllib.request").request.Request(
+                "https://target.example/path"
+            ))
+        self.assertIs(result, marker)
+        self.assertIs(do_open.call_args.kwargs["context"], handler._context)
+        self.assertNotIn("check_hostname", do_open.call_args.kwargs)
+
     def test_connection_uses_the_pinned_ip_without_resolving_hostname_again(self):
         context = Mock()
         connection = _PinnedHTTPSConnection(
