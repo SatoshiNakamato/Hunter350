@@ -82,7 +82,7 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                         timeout=max(0.1, min(5.0, remaining)),
                     )
                     break
-                except subprocess.TimeoutExpired:
+                except subprocess.TimeoutExpired as exc:
                     first_communicate = False
                     if not authorization_check():
                         process.send_signal(signal.SIGINT)
@@ -91,11 +91,11 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                         except subprocess.TimeoutExpired:
                             process.kill()
                             process.communicate()
-                        raise UpstreamToolError("authorization changed during upstream scan")
+                        raise UpstreamToolError("authorization changed during upstream scan") from exc
                     if remaining <= 0:
                         process.kill()
                         process.communicate()
-                        raise UpstreamToolError(f"{name} timed out")
+                        raise UpstreamToolError(f"{name} timed out") from exc
             if not authorization_check():
                 raise UpstreamToolError("authorization changed after upstream scan")
             returncode = process.returncode
