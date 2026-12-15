@@ -29,7 +29,7 @@ def run_discovery() -> int:
             bounty = f'{program["currency"]} {minimum:g}' if minimum is not None else "not disclosed"
             print(f'{index}. {program["name"]} (@{program["handle"]}) — minimum bounty: {bounty}')
         return 0
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - report a bounded discovery failure
         print(f"Discovery blocked: {type(exc).__name__}: {exc}")
         return 1
 
