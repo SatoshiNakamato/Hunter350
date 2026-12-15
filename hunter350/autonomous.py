@@ -42,6 +42,22 @@ _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
+class _NucleiStageError(RuntimeError):
+    """Sanitized stage marker for Nuclei wrapper failures."""
+
+    def __init__(self, stage: str, cause: Exception):
+        self.stage = str(stage)
+        self.cause_type = type(cause).__name__
+        super().__init__(f"Nuclei stage {self.stage} failed ({self.cause_type}).")
+
+
+def _nuclei_stage(stage: str, operation):
+    try:
+        return operation()
+    except Exception as exc:  # noqa: BLE001 - preserve fail-closed wrapper boundary
+        raise _NucleiStageError(stage, exc) from exc
+
+
 def _discover_program_inventory() -> list[dict]:
     """Cache the public HackerOne program index briefly; refresh policy before expiry."""
     global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
@@ -295,21 +311,23 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
     handle = str(program.get("handle") or "")
-    targets = _nuclei_target_inventory(scan_result)
+    targets = _nuclei_stage("target_inventory", lambda: _nuclei_target_inventory(scan_result))
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
     target_digest = hashlib.sha256("\n".join(
         item["scope_reference"] + "|" + item["url"] for item in targets
     ).encode("utf-8")).hexdigest()
-    template_state = nuclei_template_fingerprint()
-    scope_state = nuclei_scope_fingerprint(program)
-    interactsh = owned_interactsh_url()
+    template_state = _nuclei_stage("template_fingerprint", nuclei_template_fingerprint)
+    scope_state = _nuclei_stage("scope_fingerprint", lambda: nuclei_scope_fingerprint(program))
+    interactsh = _nuclei_stage("interactsh_configuration", owned_interactsh_url)
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
     scan_digest = hashlib.sha256(
         (target_digest + "|" + str(template_state.get("digest") or "")
          + "|" + str(scope_state.get("digest") or "") + "|" + oast_fingerprint).encode("utf-8")
     ).hexdigest()
-    cursor = memory.work_cursor_for(handle, "nuclei_validation")
+    cursor = _nuclei_stage(
+        "persistent_cursor_read", lambda: memory.work_cursor_for(handle, "nuclei_validation")
+    )
     cursor_matches = cursor.get("inventory_digest") == scan_digest
     cursor_complete = cursor.get("cycle_complete") is True
     updated_at = str(cursor.get("updated_at") or "")
@@ -338,10 +356,10 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     start_offset = (
         int(cursor.get("next_offset", 0) or 0) if cursor_matches and not cursor_complete else 0
     )
-    outcome = run_nuclei_batch(
+    outcome = _nuclei_stage("batch_execution", lambda: run_nuclei_batch(
         program, targets, start_offset=start_offset,
         cursor_digest=target_digest, max_targets=max_targets,
-    )
+    ))
     if outcome.get("status") not in {
         "NUCLEI_BINARY_UNAVAILABLE", "NUCLEI_TEMPLATE_DIRECTORY_MISSING",
         "DISABLED_BY_CONFIGURATION", "BLOCKED_POLICY",
@@ -712,15 +730,21 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 delay=delay,
             )
         try:
+            nuclei_candidate_count = len(_nuclei_target_inventory(scan_result))
+        except Exception:  # noqa: BLE001 - diagnostics must never mask the original failure
+            nuclei_candidate_count = 0
+        try:
             nuclei_validation = _run_resumable_nuclei(
                 memory, selected, scan_result,
                 max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
             )
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             nuclei_validation = {
-                "status": "NUCLEI_RUNTIME_ERROR", "error_type": type(exc).__name__,
+                "status": "NUCLEI_RUNTIME_ERROR",
+                "error_type": getattr(exc, "cause_type", type(exc).__name__),
+                "error_stage": getattr(exc, "stage", "unclassified"),
                 "results": [], "checks_run": 0,
-                "candidate_endpoints": len(_nuclei_target_inventory(scan_result)),
+                "candidate_endpoints": nuclei_candidate_count,
                 "processed_endpoints": 0, "cycle_complete": False,
                 "coverage_complete": False,
             }
@@ -729,7 +753,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
             f"{nuclei_validation.get('candidate_endpoints', 0)}; "
             f"matches={nuclei_validation.get('template_matches', 0)}; "
-            f"error_type={nuclei_validation.get('error_type', 'none')}.",
+            f"error_type={nuclei_validation.get('error_type', 'none')}; "
+            f"error_stage={nuclei_validation.get('error_stage', 'none')}.",
             flush=True,
         )
         if memory.work_rate_limited(handle, "ssrf_chain"):
