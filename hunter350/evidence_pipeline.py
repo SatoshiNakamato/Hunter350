@@ -256,6 +256,8 @@ def process_evidence_package(path: str) -> int:
                 render_poc_report(item, result, dup, program_url=program_url),
                 "Evidence record: " + row["provenance"]["relative_path"],
                 "Evidence record SHA-256: " + row["provenance"]["sha256"],
+                "Provenance event: #" + str(row["provenance"]["sequence"]),
+                "Provenance event SHA-256: " + row["provenance"]["event_hash"],
                 "Record type: normalized validator record, not raw HTTP capture.",
                 "", "---", "",
             ])
@@ -452,6 +454,8 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 render_poc_report(package, result, duplicate, program_url=program_url),
                 "Evidence record: " + provenance["relative_path"],
                 "Evidence record SHA-256: " + provenance["sha256"],
+                "Provenance event: #" + str(provenance["sequence"]),
+                "Provenance event SHA-256: " + provenance["event_hash"],
                 "Record type: normalized validator record, not raw HTTP capture.",
                 "", "---", "",
             ])
