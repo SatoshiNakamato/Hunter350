@@ -6,8 +6,8 @@ on:
   pull_request:
     branches: [main]
   schedule:
-    # 09:10 UTC = 14:40 India Standard Time (IST), every day.
-    - cron: "10 9 * * *"
+    # 21:10 UTC = 02:40 India Standard Time (IST), every day.
+    - cron: "10 21 * * *"
   workflow_dispatch:
 
 permissions:
