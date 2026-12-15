@@ -548,7 +548,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     memory, selected, scan_result,
                     max_pages=_positive_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
                 )
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
                                   "pages_rendered": 0, "endpoints_discovered": 0}
         if browser_result.get("rate_limited") is True:
@@ -659,7 +659,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         f"{registration_result.get('status')}; created={registration_result.get('created', 0)}.",
                         flush=True,
                     )
-            except Exception as registration_exc:
+            except Exception as registration_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 registration_result = {"status": "PROVISIONING_ERROR", "error_type": type(registration_exc).__name__}
                 print(f"Target test-account provisioning @{handle} stopped safely: {type(registration_exc).__name__}.", flush=True)
             # Re-check the encrypted vault after provisioning; never infer readiness from an HTTP success alone.
@@ -672,7 +672,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 send_account_setup_request(account_request)
                 memory.record_account_setup_request(account_request)
                 print(f"Researcher test-account credentials requested for @{handle}; unauthenticated research continues.", flush=True)
-            except Exception as account_alert_exc:
+            except Exception as account_alert_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry next cycle.", flush=True)
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
@@ -702,7 +702,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory, selected, scan_result,
                 max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
             )
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             nuclei_validation = {
                 "status": "NUCLEI_RUNTIME_ERROR", "error_type": type(exc).__name__,
                 "results": [], "checks_run": 0, "candidate_endpoints": 0,
@@ -869,7 +869,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                          "observations": adaptive_browser_observations},
                         max_pages=1, phase="adaptive_browser_recon",
                     )
-                except Exception as browser_exc:
+                except Exception as browser_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     adaptive_browser_result = {
                         "status": "BROWSER_ERROR", "error_type": type(browser_exc).__name__,
                         "pages_rendered": 0, "endpoints_discovered": 0,
@@ -1061,7 +1061,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         })
         try:
             evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
-        except Exception as evidence_exc:
+        except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
                                "hackerone_submissions": 0}
@@ -1131,7 +1131,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "signal_summary": "; ".join(summary_parts),
             })
             retained_lead_count += 1
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         previous = memory.checkpoint_for(handle)
         memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
             "error_type": type(exc).__name__,
@@ -1368,7 +1368,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if chain_component_results else
             {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
         )
-    except Exception as chain_evidence_exc:
+    except Exception as chain_evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         chain_evidence_report = {
             "validated": 0, "pending": 0, "email_sent": False,
             "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
@@ -1719,7 +1719,7 @@ def run_autonomous_hunt() -> int:
               "; checked=" + str(learning.get("sources_checked", 0)) +
               "; indexed_records=" + str(learning.get("records", 0)) +
               "; public references guide hypotheses only, never proof.", flush=True)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
               "; existing research continues without external learning context.", flush=True)
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
