@@ -489,7 +489,7 @@ def _retry_after_seconds(exc: HTTPError) -> int | None:
         try:
             when = parsedate_to_datetime(value)
             if when.tzinfo is None:
-                when = when.replace(tzinfo=UTC)
+                when = when.replace(tzinfo=UTC)  # noqa: FURB162 - naive provider dates are interpreted as UTC
             return max(1, min(int((when - datetime.now(UTC)).total_seconds()), 86400))
         except (TypeError, ValueError, OverflowError):
             return None
