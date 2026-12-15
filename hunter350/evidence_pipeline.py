@@ -293,7 +293,11 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         lines.append("Reconfirm the current program policy and scope, inspect the original private evidence, and submit manually if appropriate.")
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
         try:
-            send_detailed_report("\n".join(lines), subject=subject)
+            delivery = send_detailed_report("\n".join(lines), subject=subject)
+            print(
+                "Evidence report email outbox: "
+                + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
+            )
             email_sent = True
         except Exception as exc:
             error_type = type(exc).__name__
