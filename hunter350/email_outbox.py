@@ -71,7 +71,7 @@ def _connection(path: str | os.PathLike[str] | None = None):
     try:
         yield connection
         connection.commit()
-    except Exception:  # noqa: BLE001 - transaction rollback must cover every failure type
+    except Exception:
         connection.rollback()
         raise
     finally:
