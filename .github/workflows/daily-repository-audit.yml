@@ -6,8 +6,8 @@ on:
   push:
     branches: [main]
   schedule:
-    # 21:10 UTC = 02:40 India Standard Time (IST), every day.
-    - cron: "10 21 * * *"
+    # 09:10 UTC = 14:40 India Standard Time (IST), every day.
+    - cron: "10 9 * * *"
   workflow_dispatch:
 
 permissions:
