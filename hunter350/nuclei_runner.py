@@ -12,6 +12,7 @@ import os
 import re
 import shutil
 import subprocess
+import tempfile
 import time
 from pathlib import Path
 
@@ -796,7 +797,9 @@ def run_nuclei_batch(
     state_root.mkdir(parents=True, exist_ok=True)
     target_file = state_root / "targets.txt"
     output_file = state_root / "matches.jsonl"
-    raw_output_file = Path("/tmp") / f"hunter350-nuclei-{state_key}.raw.jsonl"
+    raw_fd, raw_output_name = tempfile.mkstemp(prefix="hunter350-nuclei-", suffix=".raw.jsonl")
+    os.close(raw_fd)
+    raw_output_file = Path(raw_output_name)
     resume_file = state_root / "resume.cfg"
     safe_template_dir = state_root / "scope-safe-templates"
     target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8")
