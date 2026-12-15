@@ -1,0 +1,113 @@
+"""Offline tests for durable, deduplicated report email delivery."""
+from __future__ import annotations
+
+import smtplib
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hunter350.alerts import SMTPDeliveryUncertain
+from hunter350.email_outbox import (
+    deliver_pending,
+    enqueue_report,
+    queue_and_deliver,
+    report_status,
+    _connect,
+)
+
+
+class EmailOutboxTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.database = Path(self.temp.name) / "outbox.sqlite3"
+
+    def tearDown(self):
+        self.temp.cleanup()
+
+    def test_identical_report_is_queued_and_sent_only_once(self):
+        first = enqueue_report("Finding", "redacted evidence body", path=self.database)
+        second = enqueue_report("Finding", "redacted evidence body", path=self.database)
+        self.assertEqual(first, second)
+        sent = []
+
+        def sender(body, subject):
+            sent.append((subject, body))
+
+        result = deliver_pending(path=self.database, sender=sender, now=1000)
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(len(sent), 1)
+        self.assertEqual(report_status(first, path=self.database)["state"], "SENT")
+        second_pass = deliver_pending(path=self.database, sender=sender, now=2000)
+        self.assertEqual(second_pass["attempted"], 0)
+        self.assertEqual(len(sent), 1)
+
+    def test_transient_pre_send_failure_is_retried_after_backoff(self):
+        key = enqueue_report("Finding", "body", path=self.database)
+
+        def fail(_body, _subject):
+            raise OSError("temporary connection failure")
+
+        first = deliver_pending(path=self.database, sender=fail, now=1000)
+        status = report_status(key, path=self.database)
+        self.assertEqual(first["pending"], 1)
+        self.assertEqual(status["state"], "PENDING")
+        self.assertEqual(status["attempts"], 1)
+        self.assertEqual(status["next_attempt_at"], 1060)
+
+        not_due = deliver_pending(path=self.database, sender=lambda *_: None, now=1059)
+        self.assertEqual(not_due["attempted"], 0)
+        delivered = deliver_pending(path=self.database, sender=lambda *_: None, now=1060)
+        self.assertEqual(delivered["sent"], 1)
+        self.assertEqual(report_status(key, path=self.database)["state"], "SENT")
+
+    def test_ambiguous_delivery_is_never_automatically_retried(self):
+        key = enqueue_report("Finding", "body", path=self.database)
+        sent = []
+
+        def ambiguous(_body, _subject):
+            sent.append(True)
+            raise SMTPDeliveryUncertain("outcome unknown")
+
+        first = deliver_pending(path=self.database, sender=ambiguous, now=1000)
+        self.assertEqual(first["uncertain"], 1)
+        self.assertEqual(report_status(key, path=self.database)["state"], "UNCERTAIN")
+        second = deliver_pending(path=self.database, sender=lambda *_: None, now=100000)
+        self.assertEqual(second["attempted"], 0)
+        self.assertEqual(len(sent), 1)
+
+    def test_permanent_authentication_failure_is_not_retried(self):
+        key = enqueue_report("Finding", "body", path=self.database)
+        failure = smtplib.SMTPAuthenticationError(535, b"denied")
+        first = deliver_pending(
+            path=self.database,
+            sender=lambda *_: (_ for _ in ()).throw(failure),
+            now=1000,
+        )
+        self.assertEqual(first["failed"], 1)
+        self.assertEqual(report_status(key, path=self.database)["state"], "FAILED")
+        second = deliver_pending(path=self.database, sender=lambda *_: None, now=100000)
+        self.assertEqual(second["attempted"], 0)
+
+    def test_interrupted_sending_lease_becomes_uncertain(self):
+        key = enqueue_report("Finding", "body", path=self.database)
+        with _connect(self.database) as connection:
+            connection.execute(
+                """UPDATE report_emails
+                   SET state = 'SENDING', attempts = 1, lease_until = 900
+                   WHERE idempotency_key = ?""",
+                (key,),
+            )
+        result = deliver_pending(path=self.database, sender=lambda *_: None, now=1000)
+        self.assertEqual(result["attempted"], 0)
+        self.assertEqual(report_status(key, path=self.database)["state"], "UNCERTAIN")
+
+    def test_queue_and_deliver_persists_before_sending(self):
+        with patch("hunter350.alerts._send_detailed_report_now") as sender:
+            result = queue_and_deliver("Finding", "body", path=self.database)
+        self.assertEqual(result["state"], "SENT")
+        sender.assert_called_once_with("body", "Finding")
+
+
+if __name__ == "__main__":
+    unittest.main()
