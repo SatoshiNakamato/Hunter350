@@ -144,13 +144,14 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
     policy = str(program.get("policy") or "")
     if program.get("research_eligible") is not True:
         return None, None, "PROGRAM_NOT_RESEARCH_ELIGIBLE"
-    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
+    if automation_policy_status(policy) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         return None, None, "PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED"
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
         if (not asset or asset.asset_type == "WILDCARD"
                 or not asset.eligible_for_submission
-                or asset_automation_policy_status(asset.instruction, policy) != "AUTOMATION_ALLOWED"):
+                or asset_automation_policy_status(asset.instruction, policy)
+                   not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
             continue
         try:
             subject = scope_target_url(asset)
@@ -171,7 +172,7 @@ def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = Non
     handle, policy = str(program.get("handle") or ""), str(program.get("policy") or "")
     if program.get("research_eligible") is not True:
         return None, "PROGRAM_NOT_RESEARCH_ELIGIBLE"
-    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
+    if automation_policy_status(policy) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         return None, "PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED"
     if raw_scopes is None:
         try:
@@ -182,7 +183,8 @@ def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = Non
         asset = scope_asset_from_api(raw, handle)
         if (asset and asset.eligible_for_submission
                 and asset.scope_reference == str(row.get("scope_reference") or "")
-                and asset_automation_policy_status(asset.instruction, policy) == "AUTOMATION_ALLOWED"
+                and asset_automation_policy_status(asset.instruction, policy)
+                    in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
                 and url_is_in_scope(str(row.get("target_url") or ""), asset)):
             return asset, ""
     return None, "FIXTURE_NOT_IN_CURRENT_ELIGIBLE_SCOPE"
