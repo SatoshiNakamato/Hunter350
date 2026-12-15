@@ -22,7 +22,8 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
 
     def test_fails_over_to_next_configured_provider(self):
         payload = {"summary": "Safe fallback", "changes": []}
-        with patch("hunter350.ai_analysis._configured_ai_providers",
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "false"}), \
+             patch("hunter350.ai_analysis._configured_ai_providers",
                    return_value=([
                        ("lebrel", "first-secret", "first-model"),
                        ("groq", "second-secret", "second-model"),
@@ -46,6 +47,22 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
                        ("groq", "second-secret", "second-model"),
                    ], "auto")), \
              patch("hunter350.ai_analysis._provider_state_path", return_value=""), \
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \
+             patch("hunter350.ai_analysis._call_provider_with_retry",
+                   return_value=(json.dumps(payload), 1, {})) as call:
+            result = maintenance._ask_configured_ai("repository context")
+        self.assertEqual(result, payload)
+        self.assertEqual(call.call_args.args[0], "groq")
+
+    def test_skips_lebrel_on_ephemeral_github_runner_even_if_path_exists(self):
+        payload = {"summary": "Safe fallback", "changes": []}
+        with patch.dict("os.environ", {"GITHUB_ACTIONS": "true"}, clear=False), \
+             patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([
+                       ("lebrel", "first-secret", "first-model"),
+                       ("groq", "second-secret", "second-model"),
+                   ], "auto")), \
+             patch("hunter350.ai_analysis._provider_state_path", return_value="/tmp/ai-state.json"), \
              patch("hunter350.ai_analysis._provider_available", return_value=True), \
              patch("hunter350.ai_analysis._call_provider_with_retry",
                    return_value=(json.dumps(payload), 1, {})) as call:
