@@ -452,6 +452,9 @@ def _provider_available(name: str, now: float | None = None) -> bool:
     if float(state.get("retry_at", 0) or 0) > (time.time() if now is None else now):
         return False
     if name == "lebrel":
+        # Never consume the daily allowance when its state cannot survive a restart.
+        if not _provider_state_path():
+            return False
         return _lebrel_daily_text_budget_status(now)["remaining"] > 0
     return True
 
