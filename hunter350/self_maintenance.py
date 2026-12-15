@@ -180,7 +180,12 @@ Repository context follows:
     for name, key, model in candidates:
         # Daily quota reservations require state that survives workflow restarts.
         # GitHub-hosted runners have no persistent /data mount by default.
-        if name == "lebrel" and not _provider_state_path():
+        persistent_state = bool(_provider_state_path())
+        ephemeral_github_runner = (
+            os.getenv("GITHUB_ACTIONS", "").strip().lower() == "true"
+            and os.getenv("HUNTER350_AI_STATE_PERSISTENT", "").strip().lower() != "true"
+        )
+        if name == "lebrel" and (not persistent_state or ephemeral_github_runner):
             errors.append("lebrel:quota_state_unavailable_no_persistent_storage")
             continue
         if not _provider_available(name):
