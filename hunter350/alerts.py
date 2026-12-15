@@ -7,7 +7,6 @@ import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
 
-
 DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
 
 
