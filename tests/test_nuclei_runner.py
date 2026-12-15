@@ -1069,6 +1069,7 @@ http:
             self._write_safe_template(template_directory)
             env = {
                 "HOME": home,
+                "HUNTER350_NUCLEI_STATE_DIR": str(Path(home) / "persistent-state"),
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
                 "HUNTER350_NUCLEI_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
@@ -1094,6 +1095,8 @@ http:
 
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["processed_endpoints"], 1)
+        self.assertTrue(Path(home, "persistent-state").is_dir())
+        self.assertFalse(Path(home, ".hunter350", "nuclei-state").exists())
 
 
     def test_template_resource_directory_is_walked_once_for_many_templates(self):
