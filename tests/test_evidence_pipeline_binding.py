@@ -104,6 +104,9 @@ class EvidencePipelineBindingTests(unittest.TestCase):
              patch("hunter350.evidence_pipeline.validate_evidence_package",
                    return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
              patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
+             patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
+                 "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+             }), \
              patch("hunter350.evidence_pipeline.send_detailed_report") as send:
             result = process_live_evidence_results([row], "sample-program", program={
                 "handle": "sample-program", "policy": "automated testing allowed"
@@ -158,6 +161,9 @@ class EvidencePipelineBindingTests(unittest.TestCase):
              patch("hunter350.evidence_pipeline.validate_evidence_package",
                    return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
              patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
+             patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
+                 "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+             }), \
              patch("hunter350.evidence_pipeline.send_detailed_report", side_effect=RuntimeError("smtp unavailable")):
             result = process_live_evidence_results([row], "sample-program", program={
                 "handle": "sample-program", "policy": "automated testing allowed"
@@ -166,6 +172,51 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertFalse(result["email_sent"])
         self.assertEqual(result["error_type"], "RuntimeError")
         self.assertEqual(result["hackerone_submissions"], 0)
+
+    def test_normalized_evidence_record_is_hashed_and_ledgered(self):
+        import json
+        from types import SimpleNamespace
+        from hunter350.evidence_pipeline import _record_validated_evidence
+        from hunter350.evidence_provenance import verify_provenance
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = os.path.join(directory, "evidence")
+            manifest = os.path.join(directory, "provenance.jsonl")
+            package = {
+                "program": "sample-program",
+                "target": "https://app.example/api/item?token=must-not-be-stored",
+                "scope_reference": "scope-a",
+                "title": "Validated SSRF proof",
+                "validator": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "evidence": {
+                    "scope_confirmed": True,
+                    "policy_allows_test": True,
+                    "reproducible": True,
+                    "actual_security_failure": True,
+                    "demonstrated_impact": True,
+                    "researcher_controlled_data": True,
+                    "evidence_artifact": "two requests; token=redacted",
+                    "impact_statement": "Controlled callback observed",
+                    "reproduction_steps": ["Use researcher-owned callback"],
+                },
+            }
+            with patch("hunter350.evidence_pipeline._evidence_storage_paths",
+                       return_value=(Path(root), Path(manifest))):
+                provenance = _record_validated_evidence(
+                    package,
+                    SimpleNamespace(status="REPORTABLE", impact_type="SSRF"),
+                    {"fingerprint": "b" * 64},
+                )
+            artifact = Path(provenance["artifact_path"])
+            stored = json.loads(artifact.read_text(encoding="utf-8"))
+            self.assertEqual(stored["record_type"], "NORMALIZED_EVIDENCE_RECORD_NOT_RAW_CAPTURE")
+            self.assertNotIn("must-not-be-stored", stored["target"])
+            self.assertEqual(artifact.stat().st_mode & 0o777, 0o600)
+            verified = verify_provenance(root, manifest)
+            self.assertEqual(verified["status"], "VERIFIED")
+            self.assertEqual(verified["artifacts_verified"], 1)
 
     def test_policy_narrowed_to_scanner_only_withholds_report_email(self):
         row = {
