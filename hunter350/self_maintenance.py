@@ -11,6 +11,7 @@ import json
 import os
 import re
 import stat
+import traceback
 import subprocess
 import sys
 from pathlib import Path
@@ -171,6 +172,13 @@ Repository context follows:
             return parsed
         except Exception as exc:
             _record_provider_failure(name, type(exc).__name__, exc)
+            diagnostic = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
+            diagnostic = diagnostic.replace(key, "[REDACTED_PROVIDER_KEY]")
+            print(
+                f"Self-maintenance provider {name} failed with {type(exc).__name__}; "
+                f"diagnostic follows (provider key redacted):\\n{diagnostic[-3000:]}",
+                flush=True,
+            )
             errors.append(name + ":" + type(exc).__name__)
     if not attempted:
         raise MaintenanceError("All configured AI providers are cooling down or out of daily quota.")
