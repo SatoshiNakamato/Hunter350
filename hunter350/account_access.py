@@ -79,7 +79,7 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
                     return imported_a, imported_b
             # A malformed key, partial vault record, or incomplete pair fails closed.
             return "", ""
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return "", ""
 
     # Backward-compatible runtime-secret fallback when encrypted vault setup is
@@ -90,7 +90,7 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
         try:
             from .account_vault import load_vault_tokens
             return load_vault_tokens(program_handle)
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return "", ""
     return "", ""
 
