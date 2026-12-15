@@ -12,6 +12,7 @@ from hunter350.nuclei_runner import (
     _policy_rate_limit,
     _prepare_scope_safe_templates,
     _safe_targets,
+    _scope_snapshot_matches,
     _template_is_scope_safe,
     owned_interactsh_url,
     run_nuclei_batch,
@@ -73,6 +74,20 @@ class NucleiRunnerTests(unittest.TestCase):
              patch("hunter350.nuclei_runner.shutil.which", return_value=None):
             result = run_nuclei_batch(self.program, self.targets)
         self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
+
+    def test_scope_snapshot_recheck_does_not_require_global_approval_toggle(self):
+        import hashlib
+
+        material = "|".join((
+            self.asset.scope_reference, self.asset.asset_type, self.asset.identifier,
+            self.asset.instruction, str(self.asset.eligible_for_submission),
+            str(self.asset.eligible_for_bounty),
+        ))
+        expected = hashlib.sha256(material.encode("utf-8")).hexdigest()
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.nuclei_runner._safe_targets",
+                   return_value=(self.targets, [self.asset])):
+            self.assertTrue(_scope_snapshot_matches(self.program, self.targets, expected))
 
     def test_out_of_scope_targets_are_dropped_before_scanner_launch(self):
         with patch("hunter350.nuclei_runner.automation_policy_status",
