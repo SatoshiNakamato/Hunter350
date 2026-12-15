@@ -67,7 +67,8 @@ class UpstreamToolTests(unittest.TestCase):
         output = '{"url":"https://example.com/api","status_code":200,"title":"API","tech":["nginx"]}'
         def fake_run(_name, args, **_kwargs):
             source = args[args.index("-l") + 1]
-            row = json.loads(open(source, encoding="utf-8").read().strip())
+            with open(source, encoding="utf-8") as handle:
+                row = json.loads(handle.read().strip())
             self.assertEqual(row, {"ip": "93.184.216.34", "target": "https://example.com/api"})
             self.assertIn("-no-redirect", args)
             self.assertIn("-no-fallback-scheme", args)
