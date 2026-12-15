@@ -58,25 +58,32 @@ def _nuclei_stage(stage: str, operation):
         raise _NucleiStageError(stage, exc) from exc
 
 
-def _browser_work_cycle_complete(browser_result: dict, adaptive_browser_complete: bool) -> bool:
-    """Finish non-retryable browser capability gaps without claiming full coverage."""
-    result = browser_result if isinstance(browser_result, dict) else {}
-    inventory_complete = (
-        result.get("coverage_complete") is True
-        and not bool(result.get("page_inventory_truncated"))
-        and not bool(result.get("browser_endpoint_inventory_truncated"))
-        and adaptive_browser_complete
-    )
-    terminal_status = str(result.get("status") or "").upper()
+def _browser_work_cycle_complete(
+    browser_result: dict, adaptive_browser_result: dict, adaptive_browser_required: bool,
+) -> bool:
+    """Finish non-retryable browser gaps without claiming full coverage or skipping adaptive work."""
     non_retryable_statuses = {
         "DISABLED", "BLOCKED_POLICY", "SCOPE_RECHECK_INCOMPLETE",
         "BROWSER_ERROR", "BROWSER_UNAVAILABLE",
         "BROWSER_LAUNCH_OR_RUNTIME_FAILED",
         "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS", "NO_ELIGIBLE_PAGES",
     }
-    return inventory_complete or (
-        not bool(result.get("rate_limited"))
-        and terminal_status in non_retryable_statuses
+
+    def phase_complete(result: dict) -> bool:
+        result = result if isinstance(result, dict) else {}
+        inventory_complete = (
+            result.get("coverage_complete") is True
+            and not bool(result.get("page_inventory_truncated"))
+            and not bool(result.get("browser_endpoint_inventory_truncated"))
+        )
+        terminal = (
+            not bool(result.get("rate_limited"))
+            and str(result.get("status") or "").upper() in non_retryable_statuses
+        )
+        return inventory_complete or terminal
+
+    return phase_complete(browser_result) and (
+        not adaptive_browser_required or phase_complete(adaptive_browser_result)
     )
 
 
@@ -1511,7 +1518,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         and adaptive_browser_complete
     )
     browser_work_cycle_complete = _browser_work_cycle_complete(
-        browser_result, adaptive_browser_complete,
+        browser_result, adaptive_browser_result, bool(adaptive_xss_urls),
     )
     candidate_classes = {
         str(row.get("class") or "").lower()
