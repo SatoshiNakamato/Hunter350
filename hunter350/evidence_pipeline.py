@@ -126,12 +126,12 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
             os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0),
             0o600,
         )
-    except FileExistsError:
+    except FileExistsError as exc:
         if target.is_symlink() or not target.is_file():
-            raise EvidencePackageError("Existing evidence record is not a regular file.")
+            raise EvidencePackageError("Existing evidence record is not a regular file.") from exc
         existing = target.read_bytes()
         if hashlib.sha256(existing).hexdigest() != digest:
-            raise EvidencePackageError("Existing evidence record failed its content hash.")
+            raise EvidencePackageError("Existing evidence record failed its content hash.") from exc
     else:
         try:
             os.fchmod(fd, 0o600)
