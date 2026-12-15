@@ -523,8 +523,14 @@ class KnowledgeStore:
         connection = self._connect()
         try:
             counts = {}
-            for table in ("knowledge_documents", "test_ledger", "false_positives", "anomalies"):
-                counts[table] = int(connection.execute("SELECT COUNT(*) FROM " + table).fetchone()[0])
+            count_queries = (
+                ("knowledge_documents", "SELECT COUNT(*) FROM knowledge_documents"),
+                ("test_ledger", "SELECT COUNT(*) FROM test_ledger"),
+                ("false_positives", "SELECT COUNT(*) FROM false_positives"),
+                ("anomalies", "SELECT COUNT(*) FROM anomalies"),
+            )
+            for table, query in count_queries:
+                counts[table] = int(connection.execute(query).fetchone()[0])
             return {"status": "READY", "path": str(self.path), "counts": counts}
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Research knowledge health could not be read.") from exc
