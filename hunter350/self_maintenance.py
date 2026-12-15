@@ -125,8 +125,8 @@ def _safe_provider_error_detail(exc: Exception) -> str:
     for secret in secrets:
         detail = detail.replace(secret, "[redacted]")
     detail = re.sub(
-        r"(?i)(bearer\\s+)[A-Za-z0-9._~+/=-]+",
-        r"\\1[redacted]",
+        r"(?i)(bearer\s+)[A-Za-z0-9._~+/=-]+",
+        r"\1[redacted]",
         detail,
     )
     return detail or "no exception message"
