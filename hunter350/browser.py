@@ -265,9 +265,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route):
+                def route_request(route, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests):
                     nonlocal blocked_requests, allowed_requests, authorization_revoked
-                    if not authorization_guard():
+                    if not guard():
                         authorization_revoked = True
                         blocked_requests += 1
                         route.abort()
@@ -280,25 +280,25 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                             and not parsed.username and not parsed.password
                             and parsed.hostname.lower().rstrip(".") in pinned_hosts
                             and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
-                                    for allowed in assets))
+                                    for allowed in allowed_assets))
                     if not safe:
                         blocked_requests += 1
                         route.abort()
                         return
                     allowed_requests += 1
                     if request.resource_type in {"xhr", "fetch"}:
-                        item = _candidate(request.url, "browser_" + request.resource_type, method, assets)
+                        item = _candidate(request.url, "browser_" + request.resource_type, method, allowed_assets)
                         if item:
-                            requests.append(item)
+                            page_requests.append(item)
                     route.continue_()
 
                 page.route("**/*", route_request)
-                page.on("console", lambda msg: console_errors.append(
+                page.on("console", lambda msg, errors=console_errors: errors.append(
                     hashlib.sha256(msg.text.encode("utf-8", "replace")).hexdigest()
-                ) if msg.type == "error" and len(console_errors) < 20 else None)
-                page.on("pageerror", lambda exc: console_errors.append(
+                ) if msg.type == "error" and len(errors) < 20 else None)
+                page.on("pageerror", lambda exc, errors=console_errors: errors.append(
                     hashlib.sha256(str(exc).encode("utf-8", "replace")).hexdigest()
-                ) if len(console_errors) < 20 else None)
+                ) if len(errors) < 20 else None)
                 try:
                     response = page.goto(seed, wait_until="domcontentloaded",
                                          timeout=NAVIGATION_TIMEOUT_MS)
@@ -455,9 +455,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route):
-                                        if not authorization_guard():
-                                            xss_requests["blocked"] += 1
+                                    def xss_route(route, *, guard=authorization_guard, request_counts=request_counts, proof_page=proof_page, expected_origin=expected_origin, scoped_assets=scoped_assets, allowed_hosts=allowed_hosts):
+                                        if not guard():
+                                            request_counts["blocked"] += 1
                                             route.abort()
                                             return
                                         request = route.request
@@ -468,21 +468,21 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         )
                                         safe_document = (
                                             request.is_navigation_request()
-                                            and request.frame == xss_page.main_frame
+                                            and request.frame == proof_page.main_frame
                                             and request.method.upper() == "GET"
-                                            and request_origin == expected_origin_tuple
+                                            and request_origin == expected_origin
                                             and request_url.username is None
                                             and request_url.password is None
-                                            and request_url.hostname in pinned_hosts
+                                            and request_url.hostname in allowed_hosts
                                             and any(url_is_in_scope(request.url.split("#", 1)[0], current)
-                                                    for current in latest_assets)
-                                            and xss_requests["document"] == 0
+                                                    for current in scoped_assets)
+                                            and request_counts["document"] == 0
                                         )
                                         if safe_document:
-                                            xss_requests["document"] += 1
+                                            request_counts["document"] += 1
                                             route.continue_()
                                         else:
-                                            xss_requests["blocked"] += 1
+                                            request_counts["blocked"] += 1
                                             route.abort()
 
                                     xss_page.route("**/*", xss_route)
