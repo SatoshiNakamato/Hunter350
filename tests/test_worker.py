@@ -108,16 +108,20 @@ class WorkerLifecycleTests(unittest.TestCase):
             "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
         }.issubset(set(seen)))
 
-    def test_entrypoint_repairs_persistent_nuclei_state_ownership_once(self):
+    def test_entrypoint_repairs_persistent_nuclei_runtime_directories_every_start(self):
         entrypoint = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
         source = entrypoint.read_text(encoding="utf-8")
 
-        self.assertIn("NUCLEI_RUNTIME_MARKER=/data/.hunter350-nuclei-runtime-permissions-v1", source)
-        self.assertIn("mkdir -p /data/.hunter350/nuclei-state /data/nuclei-templates", source)
-        self.assertIn("chown -R 10001:10001 /data/.hunter350 /data/nuclei-templates", source)
-        self.assertIn('if [ ! -f "$NUCLEI_RUNTIME_MARKER" ]; then', source)
-        self.assertLess(source.index("chown -R 10001:10001 /data/.hunter350 /data/nuclei-templates"),
-                        source.index('exec gosu 10001:10001 "$@"'))
+        self.assertIn("OWNERSHIP_MARKER=/data/.hunter350-ownership-v1", source)
+        self.assertIn("NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state", source)
+        self.assertIn("NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation", source)
+        self.assertIn('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
+        self.assertIn('chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
+        self.assertIn('[ ! -w "$NUCLEI_STATE_DIR" ]', source)
+        self.assertLess(
+            source.index('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"'),
+            source.index('exec gosu 10001:10001 "$@"'),
+        )
 
     def test_procfile_starts_the_continuous_worker(self):
         procfile = Path(__file__).resolve().parents[1] / "Procfile"

@@ -18,17 +18,26 @@ if [ ! -f "$OWNERSHIP_MARKER" ]; then
     chown 10001:10001 "$OWNERSHIP_MARKER"
     chmod 0600 "$OWNERSHIP_MARKER"
 fi
-# Nuclei stores resumable batch state and its template cache under HOME=/data.
-# Repair these specific trees once without recursively chowning the entire volume
-# on every restart. This also repairs stale root-owned files left by older images.
-NUCLEI_RUNTIME_MARKER=/data/.hunter350-nuclei-runtime-permissions-v1
-if [ ! -f "$NUCLEI_RUNTIME_MARKER" ]; then
-    mkdir -p /data/.hunter350/nuclei-state /data/nuclei-templates
-    chown -R 10001:10001 /data/.hunter350 /data/nuclei-templates
-    : > "$NUCLEI_RUNTIME_MARKER"
-    chown 10001:10001 "$NUCLEI_RUNTIME_MARKER"
-    chmod 0600 "$NUCLEI_RUNTIME_MARKER"
+
+# Runtime state is deliberately repaired on EVERY start. A previous image may
+# have created state-key directories as root before the worker was dropped to
+# UID 10001. A one-time marker cannot detect those stale per-key directories.
+# Limit recursive ownership repair to the small runtime state trees; do not walk
+# the much larger Nuclei template cache on every restart.
+NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state
+NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation
+mkdir -p "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR" /data/nuclei-templates
+chown 10001:10001 /data/.hunter350
+chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
+chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
+
+# Fail deployment startup clearly instead of running a worker that cannot
+# persist resumable Nuclei state.
+if [ ! -w "$NUCLEI_STATE_DIR" ] || [ ! -w "$NUCLEI_VALIDATION_DIR" ]; then
+    echo "FATAL: Nuclei runtime state directories are not writable by the worker." >&2
+    exit 1
 fi
+echo "Nuclei runtime permissions: state_writable=yes; validation_writable=yes; uid=10001"
 
 chmod 0700 /data
 exec gosu 10001:10001 "$@"
