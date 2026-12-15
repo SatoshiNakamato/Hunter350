@@ -160,10 +160,19 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     observations = scan_result.get("observations", [])
     try:
         raw_assets = fetch_structured_scopes(str(program.get("handle") or ""))
-        assets = [scope_asset_from_api(raw, str(program.get("handle") or "")) for raw in raw_assets]
-        assets = [asset for asset in assets if asset and asset.eligible_for_submission
-                  and asset_automation_policy_status(asset.instruction, str(program.get("policy") or ""))
-                  == "AUTOMATION_ALLOWED"]
+        scope_assets = [
+            asset for asset in (
+                scope_asset_from_api(raw, str(program.get("handle") or ""))
+                for raw in raw_assets
+            )
+            if asset and asset.eligible_for_submission
+        ]
+        assets = [
+            asset for asset in scope_assets
+            if asset_automation_policy_status(
+                asset.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+        ]
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
@@ -194,10 +203,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             observation.get("scope_reference") == asset.scope_reference
             and url_is_in_scope(str(observation.get("url") or ""), asset)
             for observation in observations if isinstance(observation, dict)
-            for asset in [
-                scope_asset_from_api(raw, str(program.get("handle") or ""))
-                for raw in raw_assets
-            ] if asset and asset.eligible_for_submission
+            for asset in scope_assets
         ):
             status, policy_status, reason = (
                 "BLOCKED_POLICY", "ASSET_POLICY_BLOCKED",
