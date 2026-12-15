@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from hunter350.ai_analysis import _clean_recommendations, analyze_surface
+from hunter350.ai_analysis import _clean_recommendations, _prompt, analyze_surface
 
 
 class AIPaginationTests(unittest.TestCase):
@@ -74,6 +74,31 @@ class AIPaginationTests(unittest.TestCase):
         self.assertEqual(set(rows[0]["declared_methods"]), {"GET", "POST"})
         self.assertEqual(rows[0]["source"], "merged_inventory")
 
+    def test_ai_researches_public_sources_when_class_knowledge_is_missing(self):
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "url": "https://example.com/",
+            "surface_manifest": {"endpoints": [{
+                "url": "https://example.com/api",
+                "class_hints": ["server_side_request_forgery"],
+            }]},
+        }]}
+        expected = {"status": "COMPLETE", "github_code_references": [], "nvd_cves": []}
+        with patch("hunter350.public_research.search_public_research", return_value=expected) as research, patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "auto")):
+            result = analyze_surface(scan)
+        self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
+        research.assert_called_once()
+        self.assertIn("server side request forgery", research.call_args.args[0][0])
+        self.assertEqual(scan["public_poc_patterns"], [expected])
+
+    def test_prompt_requests_public_poc_research_and_chain_analysis(self):
+        prompt = _prompt([{"url": "https://example.com/api", "scope_reference": "scope-a"}],
+                         public_patterns=[{"source": "NVD", "trust": "reported"}])
+        self.assertIn("public PoCs", prompt)
+        self.assertIn("vulnerability chain", prompt)
+        self.assertIn("bypasses", prompt)
+        self.assertIn("never treat a public PoC as authorization", prompt)
+
     def test_recommendation_must_match_exact_scope_binding(self):
         endpoints = [
             {"url": "https://example.com/api/users", "scope_reference": "scope-a"},
@@ -86,10 +111,14 @@ class AIPaginationTests(unittest.TestCase):
         exact = _clean_recommendations({"recommendations": [{
             "endpoint": "https://example.com/api/users", "scope_reference": "scope-b",
             "class": "idor", "priority": "P1",
+            "research_queries": ["IDOR public PoC research"],
+            "chain_candidates": ["IDOR plus weak authorization"],
         }]}, endpoints)
         self.assertEqual(ambiguous, [])
         self.assertEqual(len(exact), 1)
         self.assertEqual(exact[0]["scope_reference"], "scope-b")
+        self.assertEqual(exact[0]["research_queries"], ["IDOR public PoC research"])
+        self.assertEqual(exact[0]["chain_candidates"], ["IDOR plus weak authorization"])
 
 
 if __name__ == "__main__":

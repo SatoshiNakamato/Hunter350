@@ -16,7 +16,8 @@ class PublicPocPromptTests(unittest.TestCase):
         )
         self.assertIn("https://hackerone.com/reports/806055", prompt)
         self.assertIn("never proof or authorization", prompt)
-        self.assertIn("Never replay disclosed payloads", prompt)
+        self.assertIn("Use public PoCs as technical research", prompt)
+        self.assertIn("Adapt only to the exact in-scope asset", prompt)
         self.assertIn("https://in-scope.example/api", prompt)
 
 if __name__ == "__main__":
