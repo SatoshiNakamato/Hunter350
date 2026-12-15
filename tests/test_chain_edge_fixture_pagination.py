@@ -1,4 +1,5 @@
 """Regression tests for resumable chain edge fixture checks."""
+import os
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,111 @@ from hunter350.chain_fixture_adapter import (
 
 
 class ChainEdgeFixturePaginationTests(unittest.TestCase):
+
+    def setUp(self):
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher.start()
+        self.addCleanup(self.approval_patcher.stop)
+        self.guard_patcher = patch(
+            "hunter350.chain_fixture_adapter.ScopeAuthorizationGuard",
+            side_effect=lambda *args, **kwargs: type("AllowedGuard", (), {
+                "reason": "AUTHORIZED", "__call__": lambda self, **inner: True,
+            })(),
+        )
+        self.guard_patcher.start()
+        self.addCleanup(self.guard_patcher.stop)
+
+    def test_missing_component_proofs_is_not_mislabeled_as_policy_block(self):
+        program = {"handle": "sample-program", "policy": "scanner only",
+                   "research_eligible": True}
+        with patch("hunter350.chain_fixture_adapter.automation_policy_status",
+                   return_value="AUTOMATED_SCANNING_ALLOWED"):
+            result = run_approved_chain_edge_fixtures(program, [], [])
+        self.assertEqual(result["status"], "NO_INDEPENDENT_COMPONENT_PROOFS")
+        self.assertEqual(result["reason"], "NO_COMPONENT_PROOFS_AVAILABLE")
+        self.assertTrue(result["coverage_complete"])
+
+    def test_scanner_only_policy_still_blocks_chain_fixture_when_component_proofs_exist(self):
+        program = {"handle": "sample-program", "policy": "scanner only",
+                   "research_eligible": True}
+        proofs = [{
+            "target_url": "https://example.com/a", "class": "ssrf",
+            "scope_reference": "scope-a", "proof_status": "EVIDENCE_CAPTURED",
+            "evidence_package": {"vulnerability_class": "ssrf",
+                                 "scope_reference": "scope-a"},
+        }]
+        with patch("hunter350.chain_fixture_adapter.automation_policy_status",
+                   return_value="AUTOMATED_SCANNING_ALLOWED"):
+            result = run_approved_chain_edge_fixtures(program, [], proofs)
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
+        self.assertEqual(result["reason"],
+                         "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION")
+        self.assertFalse(result["coverage_complete"])
+
+    def test_global_approval_disabled_blocks_before_scope_or_fixture_requests(self):
+        program = {"handle": "sample-program", "policy": "automated testing allowed",
+                   "research_eligible": True}
+        proofs = [{
+            "target_url": "https://example.com/a", "class": "ssrf",
+            "scope_reference": "scope-a", "proof_status": "EVIDENCE_CAPTURED",
+            "evidence_package": {"vulnerability_class": "ssrf",
+                                 "scope_reference": "scope-a"},
+        }]
+        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
+             patch("hunter350.chain_fixture_adapter.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.chain_fixture_adapter.fetch_structured_scopes") as scopes:
+            result = run_approved_chain_edge_fixtures(program, [], proofs)
+        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+        scopes.assert_not_called()
+
+    def test_current_authorization_revocation_blocks_fixture_post(self):
+        from unittest.mock import MagicMock
+        program = {"handle": "sample-program", "policy": "automated testing allowed",
+                   "research_eligible": True}
+        source_url, target_url = ("https://example.com/api/a",
+                                  "https://example.com/api/b")
+        plan = {"id": "chain-auth", "program": "sample-program", "components": [
+            {"endpoint": source_url, "class": "ssrf", "scope_reference": "scope-a"},
+            {"endpoint": target_url, "class": "open_redirect", "scope_reference": "scope-b"},
+        ]}
+        proofs = [
+            {"target_url": source_url, "class": "ssrf", "scope_reference": "scope-a",
+             "proof_status": "EVIDENCE_CAPTURED",
+             "evidence_package": {"vulnerability_class": "ssrf", "scope_reference": "scope-a"}},
+            {"target_url": target_url, "class": "open_redirect", "scope_reference": "scope-b",
+             "proof_status": "EVIDENCE_CAPTURED",
+             "evidence_package": {"vulnerability_class": "open_redirect", "scope_reference": "scope-b"}},
+        ]
+        scopes = [
+            {"id": "a", "attributes": {"asset_type": "URL",
+             "asset_identifier": source_url, "eligible_for_submission": True,
+             "instruction": "", "reference": "scope-a"}},
+            {"id": "b", "attributes": {"asset_type": "URL",
+             "asset_identifier": target_url, "eligible_for_submission": True,
+             "instruction": "", "reference": "scope-b"}},
+        ]
+        denied = type("DeniedGuard", (), {
+            "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+            "__call__": lambda self, **kwargs: False,
+        })()
+        with patch("hunter350.chain_fixture_adapter.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.chain_fixture_adapter.chain_fixture_readiness",
+                   return_value={"ready": True}), \
+             patch("hunter350.chain_fixture_adapter._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}), \
+             patch("hunter350.chain_fixture_adapter.fetch_structured_scopes",
+                   return_value=scopes), \
+             patch("hunter350.chain_fixture_adapter._public_host", return_value=True), \
+             patch("hunter350.chain_fixture_adapter.ScopeAuthorizationGuard",
+                   return_value=denied), \
+             patch("hunter350.chain_fixture_adapter.safe_https_opener") as opener:
+            result = run_approved_chain_edge_fixtures(program, [plan], proofs, limit=1)
+        self.assertEqual(result["checks_run"], 0)
+        self.assertEqual(result["results"][0]["status"], "BLOCKED_AUTHORIZATION")
+        opener.assert_not_called()
 
     def test_persisted_hash_only_component_proofs_join_to_chain_components(self):
         digest = "a" * 64
@@ -51,7 +157,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         )
 
     def test_all_candidate_edges_resume_across_fixture_pages(self):
-        program = {"handle": "sample-program", "policy": "allowed"}
+        program = {"handle": "sample-program", "policy": "allowed", "research_eligible": True}
         components = [{
             "endpoint": f"https://example.com/api/resource-{index}",
             "scope_reference": "scope-a", "class": "authorization",
@@ -108,7 +214,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
 
     def test_chain_fixture_scope_recheck_accepts_submission_eligible_vdp_assets(self):
         from unittest.mock import MagicMock
-        program = {"handle": "sample-program", "policy": "automated testing allowed"}
+        program = {"handle": "sample-program", "policy": "automated testing allowed", "research_eligible": True}
         source_url = "https://example.com/api/fetch"
         target_url = "https://example.com/api/redirect"
         scopes = [
