@@ -264,7 +264,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         try:
             run_validation_plan_data(plan, token_a_override=account_a, token_b_override=account_b)
             return {"status": "CROSS_ACCOUNT_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
     from .account_access import credential_env_names
@@ -287,7 +287,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
                 from .validation import run_auth_plan
                 run_auth_plan(handle.name)
             return {"status": "ANONYMOUS_ACCESS_FIXTURE_PROCESSED", "proof_status": "EVIDENCE_PIPELINE_DECIDES"}
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
     return None
 
@@ -332,7 +332,7 @@ def _run_owned_ssrf_fixture(program: dict, endpoint: dict, redirector_endpoint: 
             "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "scope_reference": details.get("scope_reference"),
         }
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         if getattr(exc, "rate_limited", False):
             return {
                 "status": "SSRF_RATE_LIMITED",
@@ -366,7 +366,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
 
     try:
         assets = _current_assets(program)
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "checks_run": 0, "results": [],
                 "coverage_complete": False, "cycle_complete": False,
                 "error_type": type(exc).__name__}
