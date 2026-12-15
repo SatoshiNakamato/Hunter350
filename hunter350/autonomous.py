@@ -9,7 +9,7 @@ import time
 from datetime import UTC, datetime
 
 from .account_access import account_request_summary
-from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
+from .adaptive_research import sanitize_validation_feedback
 from .ai_analysis import analyze_surface
 from .alerts import send_account_setup_request
 from .approved_fixture_validators import run_approved_fixture_validators
@@ -1740,14 +1740,22 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
 
 def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
     """Select the full due queue, or resume one incomplete scope page without starvation."""
-    ranked = memory.rank_programs(programs)
-    rotated = rotate_due_programs(ranked, memory.program_queue_cursor())
+    # Deterministic alphabetical queue: do not rank by bounty, prior attempt,
+    # failure history, or a rotating cursor. Resume an incomplete scope page first
+    # so a long program investigation cannot be abandoned mid-pagination.
+    ordered = sorted(
+        (row for row in programs if isinstance(row, dict)),
+        key=lambda row: (
+            str(row.get("name") or row.get("handle") or "").casefold(),
+            str(row.get("handle") or "").casefold(),
+        ),
+    )
     rate_limited = [
-        str(row.get("handle") or "") for row in rotated
+        str(row.get("handle") or "") for row in ordered
         if memory.program_rate_limited(str(row.get("handle") or ""))
     ]
     due = [
-        row for row in rotated
+        row for row in ordered
         if not memory.program_rate_limited(str(row.get("handle") or ""))
     ]
 
@@ -1755,8 +1763,13 @@ def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[
         cursor = memory.scope_cursor_for(str(row.get("handle") or ""))
         return bool(cursor.get("scope_digest") and cursor.get("cycle_complete") is False)
 
-    # Finish an in-progress structured-scope page before starting untouched programs.
-    due.sort(key=lambda row: 0 if scope_page_incomplete(row) else 1)
+    # Resume an existing partial scope investigation before beginning the next
+    # alphabetical program; preserve alphabetical order within each group.
+    due.sort(key=lambda row: (
+        0 if scope_page_incomplete(row) else 1,
+        str(row.get("name") or row.get("handle") or "").casefold(),
+        str(row.get("handle") or "").casefold(),
+    ))
     if not due:
         return [], due, rate_limited
     first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
