@@ -174,6 +174,8 @@ def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> d
     manifest = manifest_input.resolve(strict=True)
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Provenance ledger must be outside the evidence root.")
+    if not manifest.is_file():
+        raise ProvenanceError("Provenance ledger must be a regular file.")
     try:
         lines = manifest.read_text(encoding="utf-8").splitlines()
     except OSError as exc:
