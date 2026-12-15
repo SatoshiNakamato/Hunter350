@@ -993,6 +993,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory.set_surface_cursor(
                     handle, asset_key, digest, next_cursor, complete=False,
                 )
+    # Retain every candidate discovered on every scope page for fixture and chain planning.
+    retained_tasks = (
+        lead_chain_tasks(handle, memory.open_leads(handle))
+        + memory.ai_hypothesis_tasks(handle)
+    )
         # Advanced vulnerability classes run only against explicitly configured,
         # current-scope approved fixture URLs. Never dispatch these payload profiles
         # to the discovered production endpoint in the task.
@@ -1151,12 +1156,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     contextual_dependencies = list(research_inventory.get("contextual_dependencies", []))
     memory.record_contextual_dependencies(handle, contextual_dependencies)
 
-    # Retain every candidate discovered on every scope page. Chain reasoning
-    # must see the program-wide component graph, not only the current asset page.
-    retained_tasks = (
-        lead_chain_tasks(handle, memory.open_leads(handle))
-        + memory.ai_hypothesis_tasks(handle)
-    )
+    # Reuse retained_tasks prepared before approved-fixture validation.
     current_chain_candidates = (
         list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks
     )
