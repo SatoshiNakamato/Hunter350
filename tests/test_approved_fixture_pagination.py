@@ -57,6 +57,10 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                 {"handle": "sample-program"}, [{"class": candidate}], limit=1
             )
         self.assertEqual(result["results"][0]["status"], "BLOCKED_AUTHORIZATION")
+        self.assertEqual(
+            result["authorization_reason_counts"],
+            {"TEST_AUTHORIZATION_REVOKED": 1},
+        )
         request.assert_not_called()
 
     def test_fixture_rate_limit_stops_remaining_class_requests(self):

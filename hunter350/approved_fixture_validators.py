@@ -429,15 +429,20 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     )
     proven = sum(1 for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED")
     reason_counts = {}
+    authorization_reason_counts = {}
     for item in results:
         reason = str(item.get("status") or "UNKNOWN")
         reason_counts[reason] = reason_counts.get(reason, 0) + 1
+        if reason == "BLOCKED_AUTHORIZATION":
+            auth_reason = str(item.get("authorization_reason") or "AUTHORIZATION_REASON_NOT_REPORTED")
+            authorization_reason_counts[auth_reason] = authorization_reason_counts.get(auth_reason, 0) + 1
     return {"status": "COMPLETED" if results else "NO_CONFIGURED_CLASSES",
             "checks_run": fixture_requests, "fixture_requests": fixture_requests,
             "classes_attempted": [item.get("class") for item in results],
             "classes_proven": [item.get("class") for item in results if item.get("proof_status") == "EVIDENCE_CAPTURED"],
             "classes_not_proven": [item.get("class") for item in results if item.get("proof_status") != "EVIDENCE_CAPTURED"],
             "reason_counts": reason_counts,
+            "authorization_reason_counts": authorization_reason_counts,
             "results": results, "readiness": readiness, "proven_count": proven,
             "candidate_classes": len(scheduled), "processed_classes": processed_classes,
             "unconfigured_classes": unconfigured_classes,

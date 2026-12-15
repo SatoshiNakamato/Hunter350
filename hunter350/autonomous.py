@@ -49,6 +49,8 @@ class _NucleiStageError(RuntimeError):
         self.stage = str(stage)
         self.cause_type = getattr(cause, "cause_type", type(cause).__name__)
         self.errno = getattr(cause, "errno", None)
+        self.filename = getattr(cause, "filename", None)
+        self.strerror = getattr(cause, "strerror", None)
         super().__init__(f"Nuclei stage {self.stage} failed ({self.cause_type}).")
 
 
@@ -775,6 +777,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "error_type": getattr(exc, "cause_type", type(exc).__name__),
                 "error_stage": getattr(exc, "stage", "unclassified"),
                 "error_errno": getattr(exc, "errno", None),
+                "error_filename": getattr(exc, "filename", None),
+                "error_strerror": getattr(exc, "strerror", None),
                 "results": [], "checks_run": 0,
                 "candidate_endpoints": nuclei_candidate_count,
                 "processed_endpoints": 0, "cycle_complete": False,
@@ -787,7 +791,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"matches={nuclei_validation.get('template_matches', 0)}; "
             f"error_type={nuclei_validation.get('error_type', 'none')}; "
             f"error_stage={nuclei_validation.get('error_stage', 'none')}; "
-            f"error_errno={nuclei_validation.get('error_errno', 'none')}.",
+            f"error_errno={nuclei_validation.get('error_errno', 'none')}; "
+            f"error_filename={nuclei_validation.get('error_filename', 'none')}; "
+            f"error_detail={nuclei_validation.get('error_strerror', 'none')}.",
             flush=True,
         )
         if memory.work_rate_limited(handle, "ssrf_chain"):
@@ -1108,6 +1114,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"classes_attempted={len(approved_fixture_validation.get('classes_attempted', []))}; "
             f"fixture_requests={approved_fixture_validation.get('fixture_requests', 0)}; "
             f"evidence_captured={approved_fixture_validation.get('proven_count', 0)}; "
+            f"authorization_reasons={approved_fixture_validation.get('authorization_reason_counts', {}) or 'none'}; "
             f"result_statuses={fixture_status_counts or 'none'}; "
             f"blocked_reasons={approved_fixture_validation.get('reason_counts', {}) or 'none'}."
         , flush=True)
@@ -1430,6 +1437,21 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     for edge_row in chain_edge_fixture_validation.get("results", []):
         edge_status = str(edge_row.get("status") or "UNKNOWN")
         chain_fixture_status_counts[edge_status] = chain_fixture_status_counts.get(edge_status, 0) + 1
+    chain_authorization_reasons = {}
+    for edge_row in chain_edge_fixture_validation.get("results", []):
+        if edge_row.get("status") == "BLOCKED_AUTHORIZATION":
+            auth_reason = str(edge_row.get("authorization_reason") or "AUTHORIZATION_REASON_NOT_REPORTED")
+            chain_authorization_reasons[auth_reason] = chain_authorization_reasons.get(auth_reason, 0) + 1
+    print(
+        f"Chain component inventory for @{handle}: "
+        f"plans={len(chain_plans)}; "
+        f"candidate_components={chain_execution.get('candidate_components', 0)}; "
+        f"component_cycle_complete={chain_execution.get('cycle_complete') is True}; "
+        f"component_revalidation={chain_execution.get('status', 'none')}; "
+        f"components_revalidated={chain_execution.get('components_revalidated', 0)}; "
+        f"persisted_independent_proofs={len(persisted_component_proofs)}.",
+        flush=True,
+    )
     print(
         f"Approved chain-edge fixture validation for @{handle}: "
         f"status={chain_edge_fixture_validation.get('status')}; "
@@ -1437,6 +1459,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"policy_status={chain_edge_fixture_validation.get('policy_status', 'none')}; "
         f"ready={chain_edge_fixture_validation.get('readiness', {}).get('ready') is True}; "
         f"fixture_requests={chain_edge_fixture_validation.get('checks_run', 0)}; "
+        f"authorization_reasons={chain_authorization_reasons or 'none'}; "
         f"result_statuses={chain_fixture_status_counts or 'none'}."
     , flush=True)
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))

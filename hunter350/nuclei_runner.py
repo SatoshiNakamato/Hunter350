@@ -1086,7 +1086,11 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": False, "coverage_complete": False,
-                "error_type": type(exc).__name__, "template_update": update}
+                "error_type": type(exc).__name__,
+                "error_errno": getattr(exc, "errno", None),
+                "error_filename": getattr(exc, "filename", None),
+                "error_strerror": getattr(exc, "strerror", None),
+                "template_update": update}
     processed = len(page)
     next_offset = offset + processed
     cycle_complete = next_offset >= total
