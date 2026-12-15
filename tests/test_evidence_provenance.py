@@ -31,6 +31,37 @@ class EvidenceProvenanceTests(unittest.TestCase):
             self.assertEqual(result["events_checked"], 2)
             self.assertEqual(result["artifacts_verified"], 2)
 
+    def test_identical_event_is_idempotent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            original = root / "response.txt"
+            original.write_text("evidence", encoding="utf-8")
+            ledger = Path(tmp) / "provenance.jsonl"
+            first = record_evidence_event(
+                root, ["response.txt"], ledger,
+                event_type="VALIDATION", details={"case": "H350-2"},
+            )
+            repeated = record_evidence_event(
+                root, ["response.txt"], ledger,
+                event_type="VALIDATION", details={"case": "H350-2"},
+            )
+            self.assertEqual(first, repeated)
+            self.assertEqual(len(ledger.read_text(encoding="utf-8").splitlines()), 1)
+
+    def test_symbolic_link_ledger_path_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "response.txt").write_text("evidence", encoding="utf-8")
+            real_ledger = Path(tmp) / "real.jsonl"
+            link_ledger = Path(tmp) / "linked.jsonl"
+            link_ledger.symlink_to(real_ledger)
+            with self.assertRaises(ProvenanceError):
+                record_evidence_event(
+                    root, ["response.txt"], link_ledger, event_type="VALIDATION"
+                )
+
     def test_modified_original_evidence_is_detected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "evidence"
