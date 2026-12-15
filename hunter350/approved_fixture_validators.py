@@ -154,7 +154,7 @@ def _auto_fixture_row(kind: str, service_url: str, program: dict,
             continue
         try:
             subject = scope_target_url(asset)
-        except Exception:
+        except Exception:  # noqa: BLE001 S112 - fail-closed external boundary; caller records status
             continue
         if not url_is_in_scope(subject, asset):
             continue
@@ -175,7 +175,7 @@ def _current_asset(program: dict, row: dict, raw_scopes: list[dict] | None = Non
     if raw_scopes is None:
         try:
             raw_scopes = fetch_structured_scopes(handle)
-        except Exception:
+        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return None, "STRUCTURED_SCOPE_REFRESH_FAILED"
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, handle)
@@ -353,7 +353,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     fixture_requests = 0
     try:
         current_scopes = fetch_structured_scopes(handle)
-    except Exception:
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
                 "results": [{"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}],
                 "readiness": readiness}
