@@ -12,6 +12,7 @@ from hunter350.alerts import SMTPDeliveryUncertain, _send
 class _SMTP:
     def __init__(self):
         self.sent = 0
+        self.message = None
 
     def __enter__(self):
         return self
@@ -30,6 +31,7 @@ class _SMTP:
 
     def send_message(self, message):
         self.sent += 1
+        self.message = message
 
 
 class SMTPDeliveryTests(unittest.TestCase):
@@ -52,6 +54,23 @@ class SMTPDeliveryTests(unittest.TestCase):
         msg["Subject"] = "Hunter350 test"
         msg.set_content("manual review only")
         return msg
+
+    def test_empty_recipient_setting_uses_researcher_default(self):
+        from hunter350.alerts import alert_recipient
+
+        with patch.dict("os.environ", {"ALERT_TO": ""}):
+            self.assertEqual(alert_recipient(), "Ineed2pnaga@gmail.com")
+            smtp = _SMTP()
+            with patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
+                _send(self._message())
+        self.assertEqual(smtp.message["To"], "Ineed2pnaga@gmail.com")
+
+    def test_multiple_or_malformed_recipients_are_rejected_before_connect(self):
+        with patch.dict("os.environ", {"ALERT_TO": "one@example.test, two@example.test"}), \
+             patch("hunter350.alerts.smtplib.SMTP") as connect:
+            with self.assertRaisesRegex(RuntimeError, "exactly one valid email address"):
+                _send(self._message())
+        connect.assert_not_called()
 
     def test_transient_disconnect_retries_and_sends(self):
         smtp = _SMTP()
