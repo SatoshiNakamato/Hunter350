@@ -139,7 +139,7 @@ class RecoveryAndHealthTests(unittest.TestCase):
         self.assertTrue(status["autonomous_research_enabled"])
         self.assertEqual(status["autonomous_research_state"], "ENABLED")
         self.assertEqual(status["worker_mode"], "CONTINUOUS")
-        self.assertEqual(status["cycle_yield_seconds"], 1)
+        self.assertEqual(status["cycle_yield_seconds"], 60)
         self.assertEqual(status["account_vault_status"], "READY")
 
     def test_startup_email_healthcheck_reports_config_without_sending(self):

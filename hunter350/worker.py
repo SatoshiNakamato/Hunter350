@@ -60,6 +60,16 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
         stop_event.wait(30)
 
 
+def _exception_location(exc: Exception) -> str:
+    """Return the deepest source location without logging exception contents."""
+    trace = exc.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    if trace is None:
+        return "unknown"
+    return f"{Path(trace.tb_frame.f_code.co_filename).name}:{trace.tb_lineno}"
+
+
 def _interval_seconds() -> int:
     """Return a bounded idle delay between continuous research cycles.
 
@@ -225,22 +235,28 @@ def _startup_notification_healthcheck() -> None:
     except (TypeError, ValueError):
         valid_port = False
     from .alerts import alert_recipient
-    recipient_ready = bool(alert_recipient())
+    try:
+        recipient = alert_recipient()
+        recipient_ready = True
+    except RuntimeError:
+        recipient = "INVALID"
+        recipient_ready = False
     configured = not missing and valid_port and recipient_ready
     if not configured:
         print("Email configuration: configured=False; missing=" +
               (",".join(missing) if missing else "none") +
               "; port_valid=" + str(valid_port) +
-              "; recipient_configured=" + str(recipient_ready) +
+              "; recipient=" + recipient +
               "; delivery=NOT_TESTED.", flush=True)
         return
     if os.getenv("HUNTER350_SMTP_PROBE", "false").strip().lower() != "true":
-        print("Email configuration: configured=True; transport_probe=DISABLED; "
-              "delivery=NOT_TESTED (no startup email sent).", flush=True)
+        print("Email configuration: configured=True; recipient=" + recipient +
+              "; transport_probe=DISABLED; delivery=NOT_TESTED (no startup email sent).", flush=True)
         return
     try:
         result = smtp_healthcheck()
         print("Email transport: status=" + str(result.get("status")) +
+              "; recipient=" + recipient +
               "; message_sent=false; delivery_receipt=NOT_VERIFIED.", flush=True)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
@@ -313,7 +329,7 @@ def run_worker(
                 print(f"Research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
-                print(f"Research cycle {cycles} failed: {type(exc).__name__}.", flush=True)
+                print(f"Research cycle {cycles} failed: {type(exc).__name__}; error_at={_exception_location(exc)}.", flush=True)
             if max_cycles is not None and cycles >= max_cycles:
                 break
             if quota_limited:

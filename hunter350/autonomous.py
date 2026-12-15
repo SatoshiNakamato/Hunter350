@@ -1798,7 +1798,15 @@ def run_autonomous_hunt() -> int:
               "; indexed_records=" + str(learning.get("records", 0)) +
               "; public references guide hypotheses only, never proof.", flush=True)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        trace = exc.__traceback__
+        while trace is not None and trace.tb_next is not None:
+            trace = trace.tb_next
+        error_at = (
+            f"{trace.tb_frame.f_code.co_filename.rsplit(chr(47), 1)[-1]}:{trace.tb_lineno}"
+            if trace is not None else "unknown"
+        )
         print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
+              "; error_at=" + error_at +
               "; existing research continues without external learning context.", flush=True)
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "").strip().lower() != "true":
         memory.record_run("WAITING_FOR_RESEARCHER_APPROVAL", {"target_requests": 0})

@@ -6,13 +6,22 @@ import smtplib
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
+from email.utils import parseaddr
 
 DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
 
 
 def alert_recipient() -> str:
-    """Use the configured destination, falling back when ALERT_TO is unset or blank."""
-    return os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
+    """Return exactly one validated researcher email destination."""
+    recipient = os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
+    _display_name, parsed = parseaddr(recipient)
+    if (parsed != recipient or recipient.count("@") != 1
+            or any(char.isspace() for char in recipient)
+            or "," in recipient or ";" in recipient
+            or recipient.startswith("@") or recipient.endswith("@")
+            or "." not in recipient.rsplit("@", 1)[-1]):
+        raise RuntimeError("ALERT_TO must contain exactly one valid email address.")
+    return recipient
 
 
 def _smtp_settings():
