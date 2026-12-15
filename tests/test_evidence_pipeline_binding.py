@@ -110,7 +110,6 @@ class EvidencePipelineBindingTests(unittest.TestCase):
              patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
-                 "sequence": 1, "event_hash": "b" * 64,
              }), \
              patch("hunter350.evidence_pipeline.send_detailed_report") as send:
             result = process_live_evidence_results([row], "sample-program", program={
@@ -123,7 +122,6 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         send.assert_called_once()
 
     def test_email_delivery_failure_is_not_reported_as_sent(self):
-        from types import SimpleNamespace
 
         class Memory:
             def record_finding(self, finding):
@@ -180,9 +178,6 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertEqual(result["hackerone_submissions"], 0)
 
     def test_normalized_evidence_record_is_hashed_and_ledgered(self):
-        import json
-        from hunter350.evidence_pipeline import _record_validated_evidence
-        from hunter350.evidence_provenance import verify_provenance
 
         with tempfile.TemporaryDirectory() as directory:
             root = os.path.join(directory, "evidence")
