@@ -171,36 +171,9 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 "checks_run": 0, "results": [], "coverage_complete": True,
                 "cycle_complete": True, "candidate_edges": 0, "next_offset": 0}
 
-    if program.get("research_eligible") is not True:
-        return {"status": "BLOCKED_POLICY", "policy_status": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
-                "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
-                "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": False}
-    policy_status = automation_policy_status(str(program.get("policy") or ""))
-    if policy_status != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "policy_status": policy_status,
-                "reason": "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION",
-                "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": False}
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": False}
-    readiness = chain_fixture_readiness()
-    if not readiness["ready"]:
-        return {"status": readiness["status"], "checks_run": 0, "results": [],
-                "readiness": readiness, "coverage_complete": False,
-                "cycle_complete": True, "candidate_edges": 0,
-                "processed_edges": 0, "next_offset": 0}
     fixture_config = _fixture_map()
     mapping = fixture_config.get("chain_edges", [])
     service_url = str(fixture_config.get("service_url") or "").strip()
-    try:
-        scopes = fetch_structured_scopes(handle)
-    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
-                "results": [], "readiness": readiness, "coverage_complete": False}
 
     candidates, seen = [], set()
     for plan in plans or []:
@@ -241,6 +214,41 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         continue
                     seen.add(key)
                     candidates.append((plan, a, b, fixture))
+
+    if not candidates:
+        return {"status": "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS",
+                "reason": "NO_MATCHING_CHAIN_PLAN_WITH_TWO_INDEPENDENT_COMPONENT_PROOFS",
+                "checks_run": 0, "results": [], "coverage_complete": True,
+                "cycle_complete": True, "candidate_edges": 0,
+                "processed_edges": 0, "next_offset": 0}
+
+    if program.get("research_eligible") is not True:
+        return {"status": "BLOCKED_POLICY", "policy_status": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
+    policy_status = automation_policy_status(str(program.get("policy") or ""))
+    if policy_status != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_POLICY", "policy_status": policy_status,
+                "reason": "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
+    readiness = chain_fixture_readiness()
+    if not readiness["ready"]:
+        return {"status": readiness["status"], "checks_run": 0, "results": [],
+                "readiness": readiness, "coverage_complete": False,
+                "cycle_complete": True, "candidate_edges": len(candidates),
+                "processed_edges": 0, "next_offset": 0}
+    try:
+        scopes = fetch_structured_scopes(handle)
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
+                "results": [], "readiness": readiness, "coverage_complete": False}
 
     inventory_digest = hashlib.sha256(json.dumps([
         [str(plan.get("id") or ""), list(a), list(b),
