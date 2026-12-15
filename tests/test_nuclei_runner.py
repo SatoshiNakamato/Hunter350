@@ -1043,6 +1043,58 @@ http:
         self.assertNotIn("-interactsh-server", command)
 
 
+    def test_permission_guard_reports_operation_without_exposing_path(self):
+        from hunter350.nuclei_runner import NucleiPermissionError, _guard_nuclei_operation
+
+        def denied():
+            raise PermissionError(13, "permission denied", "/data/private-path")
+
+        with self.assertRaises(NucleiPermissionError) as raised:
+            _guard_nuclei_operation("target_inventory_write", denied)
+
+        self.assertEqual(raised.exception.stage, "target_inventory_write")
+        self.assertEqual(raised.exception.errno, 13)
+        self.assertNotIn("/data/private-path", str(raised.exception))
+
+    def test_supplied_template_fingerprint_avoids_second_inventory_walk(self):
+        def fake_popen(command, **kwargs):
+            Path(command[command.index("-output") + 1]).write_text("", encoding="utf-8")
+            return type("Process", (), {
+                "returncode": 0,
+                "communicate": lambda self, timeout=None: ("", ""),
+            })()
+
+        with tempfile.TemporaryDirectory() as template_directory, tempfile.TemporaryDirectory() as home:
+            self._write_safe_template(template_directory)
+            env = {
+                "HOME": home,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
+                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_INTERACTSH_URL": "",
+                "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
+            }
+            supplied = {
+                "status": "READY", "digest": "precomputed-template-digest",
+                "template_update": {"status": "CURRENT"},
+            }
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+                 patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]), \
+                 patch("hunter350.nuclei_runner.shutil.which", return_value="/usr/bin/nuclei"), \
+                 patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
+                       side_effect=AssertionError("duplicate template fingerprint")), \
+                 patch("hunter350.nuclei_runner._validate_scope_safe_templates", return_value=True), \
+                 patch("hunter350.nuclei_runner._scope_snapshot_matches", return_value=True), \
+                 patch("hunter350.nuclei_runner.subprocess.Popen", side_effect=fake_popen):
+                result = run_nuclei_batch(
+                    self.program, self.targets, max_targets=1,
+                    template_fingerprint=supplied,
+                )
+
+        self.assertEqual(result["status"], "COMPLETED")
+        self.assertEqual(result["processed_endpoints"], 1)
+
+
 if __name__ == "__main__":
     unittest.main()
 
