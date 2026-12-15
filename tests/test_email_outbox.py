@@ -13,7 +13,7 @@ from hunter350.email_outbox import (
     enqueue_report,
     queue_and_deliver,
     report_status,
-    _connect,
+    _connection,
 )
 
 
@@ -91,7 +91,7 @@ class EmailOutboxTests(unittest.TestCase):
 
     def test_interrupted_sending_lease_becomes_uncertain(self):
         key = enqueue_report("Finding", "body", path=self.database)
-        with _connect(self.database) as connection:
+        with _connection(self.database) as connection:
             connection.execute(
                 """UPDATE report_emails
                    SET state = 'SENDING', attempts = 1, lease_until = 900
