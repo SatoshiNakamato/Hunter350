@@ -22,13 +22,23 @@ def _health_max_age_seconds(value: str | None = None) -> int:
 MAX_AGE_SECONDS = _health_max_age_seconds()
 
 
+def _worker_cycle_yield_seconds(value: str | None = None) -> int:
+    """Mirror the worker's bounded idle interval for truthful health diagnostics."""
+    raw = os.getenv("HUNTER350_WORKER_INTERVAL_SECONDS", "60") if value is None else value
+    try:
+        configured = int(raw)
+    except (TypeError, ValueError):
+        configured = 60
+    return max(30, min(configured, 300))
+
+
 def health_status() -> dict:
     automation_approved = os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() == "true"
     result = {"status": "UNHEALTHY", "heartbeat": str(HEARTBEAT),
               "heartbeat_age_seconds": None, "persistent_storage_ready": False,
               "autonomous_research_enabled": automation_approved,
               "autonomous_research_state": "ENABLED" if automation_approved else "PAUSED_APPROVAL_REQUIRED",
-              "worker_mode": "CONTINUOUS", "cycle_yield_seconds": 1,
+              "worker_mode": "CONTINUOUS", "cycle_yield_seconds": _worker_cycle_yield_seconds(),
               "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH"}
     try:
         age = max(0.0, time.time() - HEARTBEAT.stat().st_mtime)
