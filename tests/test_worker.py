@@ -115,9 +115,11 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("OWNERSHIP_MARKER=/data/.hunter350-ownership-v1", source)
         self.assertIn("NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state", source)
         self.assertIn("NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation", source)
-        self.assertIn('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
+        self.assertIn('chown -R 10001:10001 /data/.hunter350', source)
         self.assertIn('chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
-        self.assertIn('gosu 10001:10001 test -w "$NUCLEI_STATE_DIR"', source)
+        self.assertIn('probe="$root/.startup-probe-$"', source)
+        self.assertIn('mv "$probe/write-test" "$probe/renamed-test"', source)
+        self.assertIn('state_create_write_rename=yes', source)
         self.assertIn('chown 10001:10001 /data', source)
         self.assertLess(
             source.index('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"'),
