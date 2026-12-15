@@ -128,6 +128,33 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertTrue(guard.reason.startswith("AUTHORIZATION_REFRESH_"))
 
+    def test_transient_authorization_refresh_failure_retries_after_short_cooldown(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with (
+            patch("hunter350.scope_guard.time.monotonic", side_effect=[100.0, 106.0]),
+            patch("hunter350.hackerone.fetch_program_details",
+                  side_effect=[RuntimeError("temporary outage"), self.program]) as details,
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"),
+        ):
+            self.assertFalse(guard(force=True))
+            self.assertTrue(guard())
+            self.assertEqual(guard.reason, "AUTHORIZED")
+            self.assertEqual(details.call_count, 2)
+
+    def test_transient_authorization_failure_is_throttled_during_cooldown(self):
+        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        with (
+            patch("hunter350.scope_guard.time.monotonic", side_effect=[100.0, 102.0]),
+            patch("hunter350.hackerone.fetch_program_details",
+                  side_effect=RuntimeError("temporary outage")) as details,
+        ):
+            self.assertFalse(guard(force=True))
+            self.assertFalse(guard())
+            self.assertEqual(details.call_count, 1)
+
     def test_existing_guard_observes_revocation_refreshed_by_another_guard(self):
         first = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         second = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
