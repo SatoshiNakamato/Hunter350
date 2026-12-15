@@ -25,7 +25,8 @@ def _run(argv: list[str], timeout: int = COMMAND_TIMEOUT) -> tuple[int | None, s
         result = subprocess.run(
             argv, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT, timeout=timeout, check=False, close_fds=True,
-            cwd="/tmp", env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+            cwd=os.path.dirname(os.path.abspath(__file__)),
+            env={"PATH": "/usr/bin:/bin", "LANG": "C"},
         )
         return result.returncode, result.stdout[:OUTPUT_LIMIT].decode("utf-8", "replace")
     except (OSError, subprocess.TimeoutExpired) as exc:
