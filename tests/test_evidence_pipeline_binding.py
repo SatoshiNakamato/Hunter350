@@ -2,6 +2,7 @@
 import os
 import tempfile
 import unittest
+from types import SimpleNamespace
 from pathlib import Path
 from unittest.mock import patch
 
@@ -58,8 +59,6 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         validate.assert_not_called()
 
     def test_registered_adapter_with_matching_origin_can_reach_full_validator(self):
-        from types import SimpleNamespace
-
         class Memory:
             def record_finding(self, finding):
                 return {"fingerprint": "test-fingerprint", "duplicate": False}
@@ -107,6 +106,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
              patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
              patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+                 "sequence": 1, "event_hash": "b" * 64,
              }), \
              patch("hunter350.evidence_pipeline.send_detailed_report") as send:
             result = process_live_evidence_results([row], "sample-program", program={
