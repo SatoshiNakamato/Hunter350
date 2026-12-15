@@ -222,5 +222,37 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         }, [raw])
         self.assertEqual(reason, "")
         self.assertIsNotNone(current)
+    def test_fixture_batch_refreshes_hackerone_authorization_once(self):
+        classes = sorted(SUPPORTED_FIXTURES)[:3]
+        ready = {"configured": True, "ready_classes": classes, "blocked_classes": {}}
+        row = {"url": "https://fixture.example/check", "fixture_id": "fixture",
+               "target_url": "https://example.com/api/resource", "scope_reference": "scope-a"}
+        asset = object()
+        refresh_flags = []
+
+        def guard_factory(*args, **kwargs):
+            def check(*, force=False):
+                refresh_flags.append(force)
+                return True
+            return check
+
+        with patch("hunter350.approved_fixture_validators.fixture_readiness", return_value=ready), \
+             patch("hunter350.approved_fixture_validators._fixture_map",
+                   return_value={"service_url": "https://fixture.example"}), \
+             patch("hunter350.approved_fixture_validators.fetch_structured_scopes", return_value=[]), \
+             patch("hunter350.approved_fixture_validators._auto_fixture_row",
+                   return_value=(row, asset, "")), \
+             patch("hunter350.approved_fixture_validators._current_asset", return_value=(asset, "")), \
+             patch("hunter350.approved_fixture_validators.ScopeAuthorizationGuard",
+                   side_effect=guard_factory), \
+             patch("hunter350.approved_fixture_validators._request_fixture",
+                   return_value={"status": "FIXTURE_REQUEST_FAILED", "proof_status": "NOT_PROVEN"}), \
+             patch("hunter350.approved_fixture_validators.time.sleep"):
+            run_approved_fixture_validators(
+                {"handle": "sample-program"}, [{"class": kind} for kind in classes], limit=3
+            )
+
+        self.assertEqual(refresh_flags, [True, False, False])
+
 if __name__ == "__main__":
     unittest.main()
