@@ -88,7 +88,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(len(identity["source_sha256"]), 64)
         self.assertTrue({
             "scope.py", "scope_guard.py", "nuclei_runner.py",
-            "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py",
+            "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
         }.issubset(set(seen)))
 
     def test_procfile_starts_the_continuous_worker(self):
