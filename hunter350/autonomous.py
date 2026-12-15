@@ -1373,6 +1373,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     print(
         f"Approved chain-edge fixture validation for @{handle}: "
         f"status={chain_edge_fixture_validation.get('status')}; "
+        f"reason={chain_edge_fixture_validation.get('reason', 'none')}; "
+        f"policy_status={chain_edge_fixture_validation.get('policy_status', 'none')}; "
         f"ready={chain_edge_fixture_validation.get('readiness', {}).get('ready') is True}; "
         f"fixture_requests={chain_edge_fixture_validation.get('checks_run', 0)}; "
         f"result_statuses={chain_fixture_status_counts or 'none'}."
