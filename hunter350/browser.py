@@ -188,18 +188,33 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         offset = 0
     pages = eligible_pages[offset:offset + page_limit]
     if not pages:
-        policy_blocked = bool(observations) and not eligible_pages
+        if not observations:
+            status, policy_status, reason = "NO_ELIGIBLE_PAGES", "NO_SCOPE_MATCH", "NO_OBSERVED_PAGES"
+        elif any(
+            observation.get("scope_reference") == asset.scope_reference
+            and url_is_in_scope(str(observation.get("url") or ""), asset)
+            for observation in observations if isinstance(observation, dict)
+            for asset in [
+                scope_asset_from_api(raw, str(program.get("handle") or ""))
+                for raw in raw_assets
+            ] if asset and asset.eligible_for_submission
+        ):
+            status, policy_status, reason = (
+                "BLOCKED_POLICY", "ASSET_POLICY_BLOCKED",
+                "NO_ASSET_WITH_EXPLICIT_AUTOMATION_PERMISSION",
+            )
+        else:
+            status, policy_status, reason = (
+                "SCOPE_RECHECK_INCOMPLETE", "NO_CURRENT_SCOPE_MATCH",
+                "OBSERVED_PAGES_NOT_PRESENT_IN_CURRENT_ELIGIBLE_SCOPE",
+            )
         return {
-            "status": "BLOCKED_POLICY" if policy_blocked else "NO_ELIGIBLE_PAGES",
-            "policy_status": "ASSET_POLICY_BLOCKED" if policy_blocked else "NO_SCOPE_MATCH",
-            "reason": ("NO_ASSET_WITH_EXPLICIT_AUTOMATION_PERMISSION"
-                       if policy_blocked else "NO_OBSERVED_PAGES"),
+            "status": status, "policy_status": policy_status, "reason": reason,
             "pages_rendered": 0, "endpoints_discovered": 0,
-            "coverage_complete": not policy_blocked,
-            "cycle_complete": not policy_blocked,
+            "coverage_complete": not observations,
+            "cycle_complete": not observations,
             "inventory_digest": inventory_digest, "next_offset": 0,
-            "candidate_pages": len(observations) if policy_blocked else 0,
-            "processed_pages": 0,
+            "candidate_pages": len(observations), "processed_pages": 0,
         }
 
     try:
