@@ -67,7 +67,7 @@ def browser_runtime_healthcheck() -> dict:
             version = str(browser.version)
             browser.close()
         return {"status": "READY", "version": version, "sandbox_requested": True}
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {
             "status": "BROWSER_LAUNCH_FAILED",
             "error_type": type(exc).__name__,
@@ -155,7 +155,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         assets = [asset for asset in assets if asset and asset.eligible_for_submission
                   and asset_automation_policy_status(asset.instruction, str(program.get("policy") or ""))
                   == "AUTOMATION_ALLOWED"]
-    except Exception:
+    except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
     eligible_pages = []
@@ -629,7 +629,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         }],
                                     } if confirmed else None),
                                 }
-                        except Exception as exc:
+                        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                             xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
                                           "proof_status": "NOT_PROVEN"}
                     page_xss_result = xss_result
@@ -664,7 +664,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         "form_submissions": 0,
                         "write_requests_allowed": 0,
                     })
-                except Exception as exc:
+                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
                                          "error_type": type(exc).__name__})
                 finally:
@@ -679,7 +679,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         break
             context.close()
             browser.close()
-    except Exception as exc:
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
                 "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
