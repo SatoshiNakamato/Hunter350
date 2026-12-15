@@ -77,6 +77,25 @@ class EmailOutboxTests(unittest.TestCase):
         self.assertEqual(second["attempted"], 0)
         self.assertEqual(len(sent), 1)
 
+    def test_transient_smtp_data_rejection_is_retried_but_permanent_is_not(self):
+        transient_key = enqueue_report("Transient", "body-a", path=self.database)
+        transient = deliver_pending(
+            path=self.database,
+            sender=lambda *_: (_ for _ in ()).throw(smtplib.SMTPDataError(451, b"try later")),
+            now=1000,
+        )
+        self.assertEqual(transient["pending"], 1)
+        self.assertEqual(report_status(transient_key, path=self.database)["state"], "PENDING")
+
+        permanent_key = enqueue_report("Permanent", "body-b", path=self.database)
+        permanent = deliver_pending(
+            path=self.database,
+            sender=lambda *_: (_ for _ in ()).throw(smtplib.SMTPDataError(550, b"rejected")),
+            now=1000,
+        )
+        self.assertEqual(permanent["failed"], 1)
+        self.assertEqual(report_status(permanent_key, path=self.database)["state"], "FAILED")
+
     def test_permanent_authentication_failure_is_not_retried(self):
         key = enqueue_report("Finding", "body", path=self.database)
         failure = smtplib.SMTPAuthenticationError(535, b"denied")
