@@ -903,7 +903,7 @@ def run_nuclei_batch(
         if scope_revoked or timed_out:
             process.send_signal(signal.SIGINT)
             try:
-                stdout, stderr = process.communicate(timeout=30)
+                _stdout, stderr = process.communicate(timeout=30)
             except subprocess.TimeoutExpired:
                 process.kill()
                 _stdout, stderr = process.communicate()
