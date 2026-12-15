@@ -376,8 +376,12 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
             executed.add(kind)
             continue
+        # The fixture POST is sent only to the researcher's configured fixture
+        # service. The in-scope target is metadata/context, not a request destination;
+        # scanner-only permission is sufficient for this scope recheck.
         authorization_check = ScopeAuthorizationGuard(
-            program, asset, str(row.get("target_url") or "")
+            program, asset, str(row.get("target_url") or ""),
+            required_permission="AUTOMATED_SCANNING_ALLOWED",
         )
         if not authorization_check(force=True):
             results.append({"class": kind, "status": "BLOCKED_AUTHORIZATION",
