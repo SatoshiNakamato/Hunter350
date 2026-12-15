@@ -226,18 +226,18 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         return {"status": "BLOCKED_POLICY", "policy_status": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": False}
+                "cycle_complete": True}
     policy_status = automation_policy_status(str(program.get("policy") or ""))
     if policy_status != "AUTOMATION_ALLOWED":
         return {"status": "BLOCKED_POLICY", "policy_status": policy_status,
                 "reason": "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION",
                 "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": False}
+                "cycle_complete": True}
     if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
         return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
                 "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
                 "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": False}
+                "cycle_complete": True}
     readiness = chain_fixture_readiness()
     if not readiness["ready"]:
         return {"status": readiness["status"], "checks_run": 0, "results": [],
@@ -445,9 +445,11 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     if cycle_complete:
         next_offset = 0
     failed_statuses = {
-        "EDGE_FIXTURE_RESPONSE_REJECTED", "EDGE_FIXTURE_BINDING_MISMATCH",
-        "EDGE_PROOF_MISSING", "EDGE_COMPONENT_BINDING_MISMATCH",
-        "EDGE_PROOF_CONTRACT_INCOMPLETE",
+        "FIXTURE_HOST_NOT_PUBLIC", "COMPONENT_SCOPE_RECHECK_FAILED",
+        "BLOCKED_AUTHORIZATION", "EDGE_FIXTURE_REQUEST_FAILED",
+        "EDGE_FIXTURE_RATE_LIMITED", "EDGE_FIXTURE_RESPONSE_REJECTED",
+        "EDGE_FIXTURE_BINDING_MISMATCH", "EDGE_PROOF_MISSING",
+        "EDGE_COMPONENT_BINDING_MISMATCH", "EDGE_PROOF_CONTRACT_INCOMPLETE",
     }
     validator_failed = any(str(row.get("status") or "") in failed_statuses for row in rows)
     return {
