@@ -26,6 +26,7 @@ from .hackerone import fetch_structured_scopes
 from .policy import asset_automation_policy_status, automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 
 ADAPTER_ID = "approved_chain_edge_fixture.v1"
 PROTOCOL = "hunter350.approved-chain-edge.v1"
@@ -152,15 +153,40 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
     """
     import hashlib
 
+    import os
+
     handle = str((program or {}).get("handle") or "")
-    if not handle or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
-                "coverage_complete": False}
+    if not handle:
+        return {"status": "INVALID_PROGRAM_CONTEXT", "reason": "MISSING_PROGRAM_HANDLE",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
+
+    # No fixture edge can be constructed without independently captured component
+    # proofs. Report this before policy gating so an empty proof inventory is not
+    # mislabeled as a policy failure.
     proofs = _component_proofs(component_results)
     if not proofs:
-        return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS", "checks_run": 0,
-                "results": [], "coverage_complete": True, "cycle_complete": True,
-                "candidate_edges": 0, "next_offset": 0}
+        return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS",
+                "reason": "NO_COMPONENT_PROOFS_AVAILABLE",
+                "checks_run": 0, "results": [], "coverage_complete": True,
+                "cycle_complete": True, "candidate_edges": 0, "next_offset": 0}
+
+    if program.get("research_eligible") is not True:
+        return {"status": "BLOCKED_POLICY", "policy_status": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
+    policy_status = automation_policy_status(str(program.get("policy") or ""))
+    if policy_status != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_POLICY", "policy_status": policy_status,
+                "reason": "CHAIN_EDGE_VALIDATION_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
+    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
+        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "reason": "GLOBAL_AUTOMATION_APPROVAL_DISABLED",
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False}
     readiness = chain_fixture_readiness()
     if not readiness["ready"]:
         return {"status": readiness["status"], "checks_run": 0, "results": [],
@@ -272,6 +298,24 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         if len(component_assets) != 2:
             rows.append({"status": "COMPONENT_SCOPE_RECHECK_FAILED",
                          "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
+            processed += 1
+            continue
+
+        # The fixture endpoint is researcher-owned, but both production components
+        # must still pass the shared live authorization guard immediately before the
+        # POST. This rechecks global approval, current program policy and exact scope.
+        authorization_failure = None
+        for (endpoint, _kind, _scope_ref), asset in component_assets.items():
+            guard = ScopeAuthorizationGuard(program, asset, endpoint)
+            if not guard(force=True):
+                authorization_failure = str(guard.reason or "AUTHORIZATION_RECHECK_FAILED")
+                break
+        if authorization_failure:
+            rows.append({
+                "status": "BLOCKED_AUTHORIZATION",
+                "authorization_reason": authorization_failure,
+                "proof_status": "NOT_PROVEN", "plan_id": plan.get("id"),
+            })
             processed += 1
             continue
 
