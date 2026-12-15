@@ -185,7 +185,7 @@ jobs:
           category: "/language:python"
 
   production-docker-build:
-    name: Cached production Docker build
+    name: Production image build and isolated worker startup smoke test
     needs: changed-files
     if: needs.changed-files.outputs.production == 'true'
     runs-on: ubuntu-latest
@@ -201,9 +201,22 @@ jobs:
           context: .
           file: ./Dockerfile
           push: false
+          load: true
           tags: hunter350:ci
           cache-from: type=gha,scope=hunter350-production
           cache-to: type=gha,scope=hunter350-production,mode=max
+      # Exercise the real entrypoint, UID drop, writable /data, module imports,
+      # startup diagnostics, and one worker cycle without contacting any targets.
+      - name: Start production container and complete an isolated worker cycle
+        run: |
+          docker run --rm
+            --tmpfs /data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001
+            -e HUNTER350_SMTP_PROBE=false
+            -e HUNTER350_RESEARCH_STATE=/data/research.json
+            -e HUNTER350_EMAIL_OUTBOX_PATH=/data/email-outbox.sqlite3
+            -e HUNTER350_WORKER_HEARTBEAT=/data/worker.heartbeat
+            hunter350:ci
+            python -c 'from hunter350.worker import run_worker; raise SystemExit(run_worker(max_cycles=1, hunt_fn=lambda: 0))'
 
   fixture-docker-build:
     name: Cached approved fixture Docker build
