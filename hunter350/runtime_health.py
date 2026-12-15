@@ -34,12 +34,11 @@ def _worker_cycle_yield_seconds(value: str | None = None) -> int:
 
 def health_status() -> dict:
     # The removed global HUNTER350_AUTOMATION_APPROVED switch must not appear
-    # in health state: continuous research is enabled, with authorization decided
-    # independently for each program immediately before active work.
+    # in health state: authorization is decided independently per program.
     result = {"status": "UNHEALTHY", "heartbeat": str(HEARTBEAT),
               "heartbeat_age_seconds": None, "persistent_storage_ready": False,
               "autonomous_research_enabled": True,
-              "autonomous_research_state": "CONTINUOUS_WORKER_PROGRAM_POLICY_GATED",
+              "autonomous_research_state": "ENABLED",
               "worker_mode": "CONTINUOUS", "cycle_yield_seconds": _worker_cycle_yield_seconds(),
               "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH"}
     try:
