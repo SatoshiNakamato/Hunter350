@@ -15,6 +15,10 @@ def _smtp_settings():
         raise RuntimeError("SMTP is not configured. Add SMTP_HOST, SMTP_USER and SMTP_APP_PASSWORD as GitHub Actions secrets.")
     return host, port, user, password
 
+class SMTPDeliveryUncertain(RuntimeError):
+    """SMTP disconnected after transmission began; automatic resend could duplicate mail."""
+
+
 def _send(msg: EmailMessage) -> None:
     """Deliver mail with bounded retries for transient connection failures only.
 
@@ -52,6 +56,10 @@ def _send(msg: EmailMessage) -> None:
                 smtplib.SMTPConnectError) as exc:
             # SMTP authentication/recipient exceptions also inherit OSError;
             # the permanent cases above must never enter the retry branch.
+            if send_started:
+                raise SMTPDeliveryUncertain(
+                    "SMTP disconnected after message transmission began; delivery outcome is unknown."
+                ) from exc
             if isinstance(exc, smtplib.SMTPConnectError) and int(exc.smtp_code) >= 500:
                 raise
             last_error = exc
@@ -95,13 +103,28 @@ def send_alert(finding: dict) -> None:
     _send(msg)
     print("Finding alert email sent.")
 
-def send_detailed_report(body: str, subject: str = "[Hunter-350] Validated vulnerability report — manual review") -> None:
-    """Email a complete PoC/evidence report; never submits it to HackerOne."""
+def _send_detailed_report_now(
+    body: str,
+    subject: str = "[Hunter-350] Validated vulnerability report — manual review",
+) -> None:
+    """Send one already-queued, sanitized report email through SMTP."""
     msg = EmailMessage()
     msg["Subject"] = subject[:180]
-    msg.set_content(body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n")
+    msg.set_content(
+        body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n"
+    )
     _send(msg)
     print("Detailed vulnerability report emailed to researcher; nothing submitted to HackerOne.")
+
+
+def send_detailed_report(
+    body: str,
+    subject: str = "[Hunter-350] Validated vulnerability report — manual review",
+) -> dict:
+    """Persist a deduplicated report before attempting SMTP delivery."""
+    from .email_outbox import queue_and_deliver
+
+    return queue_and_deliver(subject, body)
 
 def send_scan_digest(body: str) -> None:
     """Suppress low-confidence posture-only digests; these are not report candidates."""
