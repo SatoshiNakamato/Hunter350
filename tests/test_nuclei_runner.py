@@ -1092,11 +1092,11 @@ http:
                     self.program, self.targets, max_targets=1,
                     template_fingerprint=supplied,
                 )
+            self.assertTrue(Path(home, "persistent-state").is_dir())
+            self.assertFalse(Path(home, ".hunter350", "nuclei-state").exists())
 
         self.assertEqual(result["status"], "COMPLETED")
         self.assertEqual(result["processed_endpoints"], 1)
-        self.assertTrue(Path(home, "persistent-state").is_dir())
-        self.assertFalse(Path(home, ".hunter350", "nuclei-state").exists())
 
 
     def test_template_resource_directory_is_walked_once_for_many_templates(self):
