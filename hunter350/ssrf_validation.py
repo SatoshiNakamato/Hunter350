@@ -150,7 +150,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     events_by_token = {}
     target_url = ""
     delivery_url = ""
-    for repetition in range(2):
+    for _repetition in range(2):
         token = secrets.token_urlsafe(24)
         tokens.append(token)
         callback_url = plan["callback_url_template"].replace("{{token}}", token)
