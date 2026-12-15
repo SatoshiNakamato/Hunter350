@@ -33,6 +33,30 @@ class ClassRegistryIntegrityTests(unittest.TestCase):
         for kind, spec in CLASS_SPECS.items():
             self.assertTrue(set(spec.evidence).issubset(set(contracts[kind])), kind)
 
+    def test_authentication_coverage_uses_session_boundary_fixture_readiness(self):
+        from hunter350.class_validators import CLASS_SPECS, coverage_catalog
+
+        spec = CLASS_SPECS["authentication"]
+        self.assertEqual(spec.mode, "approved_fixture")
+        self.assertEqual(spec.adapter, "approved_class_fixture")
+        with patch(
+            "hunter350.approved_fixture_validators.fixture_readiness",
+            return_value={"ready_classes": ["authentication"], "blocked_classes": {}},
+        ):
+            catalog = coverage_catalog()
+        self.assertTrue(catalog["authentication"]["runtime_ready"])
+        with patch(
+            "hunter350.approved_fixture_validators.fixture_readiness",
+            return_value={"ready_classes": [], "blocked_classes": {
+                "authentication": "FIXTURE_MAPPING_MISSING",
+            }},
+        ):
+            blocked = coverage_catalog()
+        self.assertFalse(blocked["authentication"]["runtime_ready"])
+        self.assertEqual(
+            blocked["authentication"]["runtime_status"], "FIXTURE_MAPPING_MISSING"
+        )
+
     def test_owned_authorization_adapter_uses_program_scoped_vault_readiness(self):
         from hunter350.class_validators import coverage_catalog
 
