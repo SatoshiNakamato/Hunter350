@@ -6,7 +6,7 @@ import unittest
 from email.message import EmailMessage
 from unittest.mock import patch
 
-from hunter350.alerts import _send
+from hunter350.alerts import SMTPDeliveryUncertain, _send
 
 
 class _SMTP:
@@ -79,7 +79,7 @@ class SMTPDeliveryTests(unittest.TestCase):
 
         with patch("hunter350.alerts.smtplib.SMTP", return_value=FailingSend()) as connect, \
              patch("hunter350.alerts.time.sleep") as sleep:
-            with self.assertRaises(smtplib.SMTPServerDisconnected):
+            with self.assertRaises(SMTPDeliveryUncertain):
                 _send(self._message())
         self.assertEqual(connect.call_count, 1)
         sleep.assert_not_called()
