@@ -40,9 +40,6 @@ class NucleiRunnerTests(unittest.TestCase):
             "url": "https://example.com/api/users",
             "scope_reference": "scope-a",
         }]
-        self._approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
-        self._approval_patcher.start()
-        self.addCleanup(self._approval_patcher.stop)
         self._fresh_program_patcher = patch(
             "hunter350.hackerone.fetch_program_details", return_value=self.program
         )
@@ -64,14 +61,13 @@ class NucleiRunnerTests(unittest.TestCase):
             "",
         ]), encoding="utf-8")
 
-    def test_global_approval_disabled_stops_before_scope_or_scanner_access(self):
+    def test_global_approval_env_does_not_block_policy_eligible_nuclei(self):
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.nuclei_runner._safe_targets") as safe_targets, \
-             patch("hunter350.nuclei_runner.subprocess.Popen") as popen:
+             patch("hunter350.nuclei_runner._safe_targets",
+                   return_value=(self.targets, [self.asset])), \
+             patch("hunter350.nuclei_runner.shutil.which", return_value=None):
             result = run_nuclei_batch(self.program, self.targets)
-        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
-        safe_targets.assert_not_called()
-        popen.assert_not_called()
+        self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
 
     def test_out_of_scope_targets_are_dropped_before_scanner_launch(self):
         with patch("hunter350.nuclei_runner.automation_policy_status",
