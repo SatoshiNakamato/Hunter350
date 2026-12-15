@@ -38,6 +38,24 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertEqual(result["candidate_pages"], 1)
         self.assertEqual(result["processed_pages"], 0)
 
+    def test_observed_page_without_current_scope_match_is_incomplete_not_policy_blocked(self):
+        program = {"handle": "sample-program", "policy": "allowed",
+                   "research_eligible": True}
+        observation = {"url": "https://example.com/out-of-scope",
+                       "scope_reference": "old-scope"}
+        current_asset = type("Asset", (), {
+            "eligible_for_submission": True, "scope_reference": "new-scope",
+            "instruction": "",
+        })()
+        with patch("hunter350.browser.automation_policy_status",
+                   return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+             patch("hunter350.browser.scope_asset_from_api", return_value=current_asset):
+            result = run_browser_recon(program, {"observations": [observation]})
+        self.assertEqual(result["status"], "SCOPE_RECHECK_INCOMPLETE")
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["candidate_pages"], 1)
+
     def test_browser_child_environment_excludes_worker_secrets(self):
         import os
 
