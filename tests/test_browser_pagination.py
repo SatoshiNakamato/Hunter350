@@ -30,7 +30,7 @@ class BrowserPaginationTests(unittest.TestCase):
              patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
              patch("hunter350.browser.scope_asset_from_api", return_value=blocked_asset), \
              patch("hunter350.browser.asset_automation_policy_status",
-                   return_value="AUTOMATED_SCANNING_ALLOWED"), \\
+                   return_value="AUTOMATED_SCANNING_ALLOWED"), \
              patch("hunter350.browser.url_is_in_scope", return_value=True):
             result = run_browser_recon(program, {"observations": [observation]})
         self.assertEqual(result["status"], "BLOCKED_POLICY")
