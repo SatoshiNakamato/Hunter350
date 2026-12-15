@@ -1,0 +1,80 @@
+import os
+import unittest
+from unittest.mock import patch
+
+from hunter350 import engineering_agent as agent
+
+
+class EngineeringAgentTests(unittest.TestCase):
+    def test_json_response_accepts_plain_json_and_fenced_json(self):
+        self.assertEqual(agent._json_response('{"files": []}'), {"files": []})
+        self.assertEqual(agent._json_response('```json\n{"files": []}\n```'), {"files": []})
+
+    def test_json_response_rejects_non_object(self):
+        with self.assertRaises(agent.EngineeringError):
+            agent._json_response('["not", "an object"]')
+
+    def test_allowed_path_accepts_nonprotected_source_and_docs(self):
+        self.assertEqual(
+            agent._allowed_path("hunter350/worker.py").name,
+            "worker.py",
+        )
+        self.assertEqual(agent._allowed_path("docs/new-note.md").name, "new-note.md")
+        self.assertEqual(agent._allowed_path("research/new-note.json").name, "new-note.json")
+        self.assertEqual(agent._allowed_path("research/payloads/xss.txt").name, "xss.txt")
+
+    def test_allowed_path_rejects_protected_and_outside_paths(self):
+        for path in (
+            "hunter350/scope.py",
+            "hunter350/ai_analysis.py",
+            "hunter350/public_research.py",
+            "hunter350/engineering_agent.py",
+            "../outside.py",
+            ".github/workflows/unsafe.yml",
+            "requirements.txt",
+            "tests/unsafe.py",
+        ):
+            with self.subTest(path=path), self.assertRaises(agent.EngineeringError):
+                agent._allowed_path(path)
+
+    def test_generated_tests_reject_network_and_process_execution(self):
+        agent._validate_generated_test("import unittest\nclass T(unittest.TestCase):\n    pass\n")
+        for source in ("import socket", "import subprocess", "import urllib.request", "eval(1 + 1)", "import os\nos.system('id')"):
+            with self.subTest(source=source), self.assertRaises(agent.EngineeringError):
+                agent._validate_generated_test(source)
+
+    def test_task_combines_owner_issue_title_and_body(self):
+        with patch.dict(os.environ, {
+            "HUNTER350_ENGINEERING_TASK": "Fix the queue",
+            "HUNTER350_ENGINEERING_ISSUE_BODY": "It currently stalls.",
+        }):
+            task = agent._task()
+        self.assertIn("Fix the queue", task)
+        self.assertIn("It currently stalls.", task)
+
+    def test_provider_context_redacts_common_credentials(self):
+        source = "GEMINI_API_KEY=example-secret-value\nAuthorization: Bearer abc.def.ghi\nsk-abcdefghijklmnopqrstuvwxyz123456"
+        redacted = agent._redact_context(source)
+        self.assertNotIn("example-secret-value", redacted)
+        self.assertNotIn("abc.def.ghi", redacted)
+        self.assertNotIn("sk-abcdefghijklmnopqrstuvwxyz123456", redacted)
+        self.assertIn("[REDACTED]", redacted)
+
+    def test_command_environment_strips_provider_and_github_secrets(self):
+        with patch.dict(os.environ, {
+            "GROQ_API_KEY": "do-not-leak",
+            "GH_TOKEN": "github-secret",
+            "GITHUB_TOKEN": "github-secret-2",
+        }, clear=False), patch("hunter350.engineering_agent.subprocess.run") as run:
+            run.return_value.returncode = 0
+            run.return_value.stdout = ""
+            run.return_value.stderr = ""
+            agent._run(["python", "--version"])
+        child_env = run.call_args.kwargs["env"]
+        self.assertNotIn("GROQ_API_KEY", child_env)
+        self.assertNotIn("GH_TOKEN", child_env)
+        self.assertNotIn("GITHUB_TOKEN", child_env)
+
+
+if __name__ == "__main__":
+    unittest.main()

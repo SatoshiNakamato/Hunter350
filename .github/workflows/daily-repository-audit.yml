@@ -2,7 +2,7 @@ name: Hunter350 full repository audit
 
 on:
   pull_request:
-    branches: [main, production/phase1-hardening-and-full-audit]
+    branches: [main]
   push:
     branches: [main]
   schedule:
@@ -125,11 +125,9 @@ jobs:
           python -m pip install -r requirements.txt pip-audit bandit ruff
       # Existing Ruff debt is reported for review, not silently auto-fixed.
       - name: Run Ruff whole-repository quality report
-        continue-on-error: true
         run: ruff check hunter350 fixture_service tests --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001 --output-format json > ruff-report.json
       - name: Run Bandit whole-application security report
-        continue-on-error: true
-        run: bandit -r hunter350 fixture_service -f json -o bandit-report.json
+        run: bandit -r hunter350 fixture_service -ll -f json -o bandit-report.json
       - name: Audit Python dependencies
         run: pip-audit -r requirements.txt
       - name: Upload quality and security reports
