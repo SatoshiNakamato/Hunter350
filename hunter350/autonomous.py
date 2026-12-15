@@ -458,7 +458,7 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
 
 
 def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
-                                       tasks: list[dict], *, limit: int) -> dict:
+                                       tasks: list[dict] | None, *, limit: int) -> dict:
     """Resume every configured owned-fixture class across worker cycles."""
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, "approved_class_fixtures")
