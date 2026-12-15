@@ -316,7 +316,17 @@ def run_worker(
                 print(f"Research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
-                print(f"Research cycle {cycles} failed: {type(exc).__name__}.", flush=True)
+                trace = exc.__traceback__
+                while trace is not None and trace.tb_next is not None:
+                    trace = trace.tb_next
+                error_at = (
+                    trace.tb_frame.f_code.co_filename.rsplit("/", 1)[-1] + ":" + str(trace.tb_lineno)
+                    if trace is not None else "unknown"
+                )
+                print(
+                    f"Research cycle {cycles} failed: {type(exc).__name__}; error_at={error_at}.",
+                    flush=True,
+                )
             if max_cycles is not None and cycles >= max_cycles:
                 break
             if quota_limited:
