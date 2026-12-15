@@ -211,8 +211,8 @@ def _safe_json_response(response_body: bytes) -> dict:
         raise RegistrationBlocked("Registration response exceeded the 64 KiB safety limit.")
     try:
         value = json.loads(response_body.decode("utf-8"))
-    except (UnicodeDecodeError, json.JSONDecodeError):
-        raise RegistrationBlocked("Registration response was not valid JSON.")
+    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise RegistrationBlocked("Registration response was not valid JSON.") from exc
     if not isinstance(value, dict):
         raise RegistrationBlocked("Registration response must be a JSON object.")
     return value
@@ -256,16 +256,16 @@ class ExplicitRestJsonAdapter:
         field_map_name = f"H350_REG_{handle}_{account_label}_FIELDS_JSON"
         try:
             field_map = json.loads(os.getenv(field_map_name, ""))
-        except json.JSONDecodeError:
-            raise RegistrationBlocked("Registration field map is missing or invalid.")
+        except json.JSONDecodeError as exc:
+            raise RegistrationBlocked("Registration field map is missing or invalid.") from exc
         if not isinstance(field_map, dict) or not field_map or len(field_map) > 20:
             raise RegistrationBlocked("Registration field map must contain 1–20 fields.")
         sibling_label = "B" if account_label == "A" else "A"
         sibling_name = f"H350_REG_{handle}_{sibling_label}_FIELDS_JSON"
         try:
             sibling_map = json.loads(os.getenv(sibling_name, ""))
-        except json.JSONDecodeError:
-            raise RegistrationBlocked("Both Account A and B field maps must be configured.")
+        except json.JSONDecodeError as exc:
+            raise RegistrationBlocked("Both Account A and B field maps must be configured.") from exc
         if not isinstance(sibling_map, dict):
             raise RegistrationBlocked("Both Account A and B field maps must be configured.")
         identity_fields = {"email", "username", "user_name", "phone"}
