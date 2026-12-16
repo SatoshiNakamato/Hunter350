@@ -51,11 +51,13 @@ class HackerOneDiscoveryTests(unittest.TestCase):
         self.assertEqual(hackerone.configured_program_handles(), ["wickr", "stripchat", "shopify"])
 
     def test_seeded_program_can_be_fetched_when_broad_index_fails(self):
-        with patch.object(hackerone, "configured_program_handles", return_value=["wickr"]), \\
-             patch.object(hackerone, "_get_json", side_effect=[
-                 hackerone.HackerOneError("index unavailable"),
-                 {"data": api_program("wickr")},
-             ]):
+        with (
+            patch.object(hackerone, "configured_program_handles", return_value=["wickr"]),
+            patch.object(hackerone, "_get_json", side_effect=[
+                hackerone.HackerOneError("index unavailable"),
+                {"data": api_program("wickr")},
+            ]),
+        ):
             rows = hackerone.discover_programs()
         self.assertEqual([row["handle"] for row in rows], ["wickr"])
         self.assertEqual(rows[0]["discovery_source"], "configured_hackerone_url")
