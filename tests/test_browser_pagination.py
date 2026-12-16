@@ -1,4 +1,5 @@
 """Regression tests for browser research coverage metadata."""
+import tempfile
 import unittest
 from unittest.mock import patch
 
