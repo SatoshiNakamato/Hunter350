@@ -15,8 +15,8 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["candidate_pages"], 0)
 
-    def test_asset_policy_instruction_does_not_block_an_exactly_scoped_page(self):
-        program = {"handle": "sample-program", "policy": "manual testing only",
+    def test_manual_only_asset_blocks_browser_before_dns_resolution(self):
+        program = {"handle": "sample-program", "policy": "automated security testing is permitted",
                    "research_eligible": True}
         observation = {"url": "https://example.com/", "scope_reference": "scope-a"}
         restricted_asset = type("Asset", (), {
@@ -26,12 +26,25 @@ class BrowserPaginationTests(unittest.TestCase):
         with patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
              patch("hunter350.browser.scope_asset_from_api", return_value=restricted_asset), \
              patch("hunter350.browser.url_is_in_scope", return_value=True), \
-             patch("hunter350.browser.socket.getaddrinfo", side_effect=OSError("test DNS stop")):
+             patch("hunter350.browser.socket.getaddrinfo") as resolve:
             result = run_browser_recon(program, {"observations": [observation]})
-        self.assertEqual(result["status"], "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS")
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["candidate_pages"], 1)
-        self.assertEqual(result["processed_pages"], 0)
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["policy_status"], "ASSET_AUTOMATION_RESTRICTED")
+        self.assertEqual(result["pages_rendered"], 0)
+        resolve.assert_not_called()
+
+    def test_scanner_only_program_policy_blocks_browser_before_scope_or_dns(self):
+        program = {"handle": "sample-program", "policy": "automated scanning only",
+                   "research_eligible": True}
+        observation = {"url": "https://example.com/", "scope_reference": "scope-a"}
+        with patch("hunter350.browser.fetch_structured_scopes") as fetch, \
+             patch("hunter350.browser.socket.getaddrinfo") as resolve:
+            result = run_browser_recon(program, {"observations": [observation]})
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
+        self.assertEqual(result["pages_rendered"], 0)
+        fetch.assert_not_called()
+        resolve.assert_not_called()
 
     def test_observed_page_without_current_scope_match_is_incomplete_not_policy_blocked(self):
         program = {"handle": "sample-program", "policy": "allowed",
@@ -73,14 +86,14 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertNotIn("LEBREL_API_KEY", child)
         self.assertNotIn("SMTP_APP_PASSWORD", child)
 
-    def test_scanner_only_policy_never_launches_browser_or_fetches_scope(self):
-        program = {"handle": "sample-program", "policy": "scanner only",
+    def test_scanner_only_policy_never_fetches_scope_or_launches_browser(self):
+        program = {"handle": "sample-program", "policy": "automated scanning only",
                    "research_eligible": True}
-        with patch("hunter350.browser.fetch_structured_scopes", return_value=[] ) as fetch:
+        with patch("hunter350.browser.fetch_structured_scopes") as fetch:
             result = run_browser_recon(program, {"observations": []})
-        self.assertEqual(result["status"], "NO_ELIGIBLE_PAGES")
+        self.assertEqual(result["status"], "BLOCKED_POLICY")
         self.assertEqual(result["pages_rendered"], 0)
-        fetch.assert_called_once()
+        fetch.assert_not_called()
 
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "allowed",
