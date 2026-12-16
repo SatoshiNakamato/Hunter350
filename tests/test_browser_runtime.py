@@ -52,7 +52,6 @@ class BrowserRuntimeTests(unittest.TestCase):
             }),
             patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}),
             patch("hunter350.browser.os.stat", side_effect=FileNotFoundError),
-            patch("hunter350.browser.os.statvfs", side_effect=OSError),
         ):
             result = browser_runtime_healthcheck()
         self.assertEqual(result["status"], "BROWSER_LAUNCH_FAILED")
