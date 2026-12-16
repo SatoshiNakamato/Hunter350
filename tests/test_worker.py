@@ -49,6 +49,42 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("requests=scope-and-authorization-checked", log)
         self.assertNotIn("network_navigation=none", log)
 
+    def test_required_browser_failure_stops_worker_before_research_cycle(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks", return_value=False),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+                "HUNTER350_BROWSER_REQUIRED": "true",
+            }),
+        ):
+            result = worker.run_worker(max_cycles=1, hunt_fn=lambda: self.fail("research must not start"))
+        self.assertEqual(result, 1)
+
+    def test_browser_startup_failure_logs_actionable_error_detail(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        failure = {
+            "status": "BROWSER_LAUNCH_FAILED",
+            "error_type": "TargetClosedError",
+            "error_detail": "Chromium exited during launch: missing shared library",
+            "browser_executable_exists": True,
+            "browser_executable_executable": True,
+            "uid": 10001,
+            "dev_shm_available_bytes": 123456,
+            "sandbox_requested": True,
+        }
+        with patch.object(worker, "browser_runtime_healthcheck", return_value=failure), redirect_stdout(output):
+            ready = worker._startup_browser_healthcheck()
+        log = output.getvalue()
+        self.assertFalse(ready)
+        self.assertIn("missing shared library", log)
+        self.assertIn("executable_exists=True", log)
+        self.assertIn("uid=10001", log)
+
     def test_worker_continues_after_non_quota_cycle_exception(self):
         calls = []
 
