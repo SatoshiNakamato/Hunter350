@@ -12,6 +12,7 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
+from .policy import asset_automation_policy_status, automation_policy_status
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -140,17 +141,27 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
+    observations = scan_result.get("observations", [])
     if program.get("research_eligible") is not True:
         return {
             "status": "BLOCKED_PROGRAM_INELIGIBLE",
             "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
             "pages_rendered": 0, "endpoints_discovered": 0,
-            "candidate_pages": len(scan_result.get("observations", [])),
+            "candidate_pages": len(observations),
             "processed_pages": 0, "coverage_complete": False,
             "cycle_complete": False,
         }
-
-    observations = scan_result.get("observations", [])
+    program_policy_status = automation_policy_status(str(program.get("policy") or ""))
+    if program_policy_status != "AUTOMATION_ALLOWED":
+        return {
+            "status": "BLOCKED_POLICY",
+            "policy_status": program_policy_status,
+            "reason": "BROWSER_REQUIRES_EXPLICIT_AUTOMATED_TESTING_PERMISSION",
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "candidate_pages": len(observations), "processed_pages": 0,
+            "coverage_complete": False, "cycle_complete": False,
+            "active_requests_made": 0,
+        }
     try:
         raw_assets = fetch_structured_scopes(str(program.get("handle") or ""))
         scope_assets = [
@@ -160,7 +171,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             )
             if asset and asset.eligible_for_submission
         ]
-        assets = scope_assets
+        assets = [
+            asset for asset in scope_assets
+            if asset_automation_policy_status(
+                asset.instruction, str(program.get("policy") or "")
+            ) == "AUTOMATION_ALLOWED"
+        ]
+        blocked_asset_policy_count = len(scope_assets) - len(assets)
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
@@ -185,7 +202,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         offset = 0
     pages = eligible_pages[offset:offset + page_limit]
     if not pages:
-        if not observations:
+        if blocked_asset_policy_count and observations:
+            status, policy_status, reason = (
+                "BLOCKED_POLICY", "ASSET_AUTOMATION_RESTRICTED",
+                "CURRENT_ASSET_INSTRUCTIONS_DO_NOT_ALLOW_BROWSER_AUTOMATION",
+            )
+        elif not observations:
             status, policy_status, reason = "NO_ELIGIBLE_PAGES", "NO_SCOPE_MATCH", "NO_OBSERVED_PAGES"
         else:
             status, policy_status, reason = (
@@ -268,7 +290,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 })();
             """)
             for observation, seed, asset in pages:
-                authorization_guard = ScopeAuthorizationGuard(program, asset, seed, required_permission="SCOPE_ONLY")
+                authorization_guard = ScopeAuthorizationGuard(program, asset, seed, required_permission="BROWSER_AUTOMATION_ALLOWED")
                 if not authorization_guard():
                     page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                          "authorization_revoked": True})

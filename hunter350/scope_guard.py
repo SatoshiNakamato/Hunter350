@@ -12,6 +12,7 @@ _PERMISSION_STATUSES = {
     "AUTOMATED_SCANNING_ALLOWED": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
+    "BROWSER_AUTOMATION_ALLOWED": frozenset({"AUTOMATION_ALLOWED"}),
     # Scope-only operations avoid the per-program detail endpoint, but they
     # still honor the discovered program policy and asset-specific restrictions.
     "SCOPE_ONLY": frozenset({
@@ -108,7 +109,7 @@ class ScopeAuthorizationGuard:
 
             # Scope-only and scanner-only operations reuse the authenticated
             # discovery record. Structured scope is still refreshed from HackerOne.
-            if required_permission in {"SCOPE_ONLY", "AUTOMATED_SCANNING_ALLOWED"}:
+            if required_permission in {"SCOPE_ONLY", "AUTOMATED_SCANNING_ALLOWED", "BROWSER_AUTOMATION_ALLOWED"}:
                 # Recon and scanner-only operations use the authenticated program
                 # discovery snapshot. Refresh exact structured scope independently;
                 # avoid a redundant per-program details request in the same cycle.
