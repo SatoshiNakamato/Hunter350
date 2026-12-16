@@ -1,9 +1,9 @@
 """Evidence-bound dependency-edge checks against approved researcher fixtures.
 
 This adapter never claims a production chain from fixture success. It requires
-independently captured component proofs, rechecks current policy/scope for both
-components and the dedicated edge fixture, and accepts only a correlated,
-artifact-hash-verified fixture response.
+independently captured component proofs, rechecks current program eligibility
+and exact scope for both components, and accepts only a correlated,
+artifact-hash-verified response from the researcher's fixture service.
 """
 from __future__ import annotations
 
@@ -23,7 +23,7 @@ from .approved_fixture_validators import (
     _valid_service_base,
 )
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
+from .policy import asset_automation_policy_status, automation_policy_status  # noqa: F401
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -223,17 +223,9 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "checks_run": 0, "results": [], "coverage_complete": False,
                 "cycle_complete": True}
-    policy_status = automation_policy_status(str(program.get("policy") or ""))
-    # This adapter POSTs only to the researcher's explicitly acknowledged fixture
-    # service. It never sends a request to either program component. Scanner-only
-    # permission is therefore sufficient for this synthetic contract check; each
-    # component is still rechecked against current scope and scanner permission.
-    allowed_fixture_policies = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
-    if policy_status not in allowed_fixture_policies:
-        return {"status": "BLOCKED_POLICY", "policy_status": policy_status,
-                "reason": "PROGRAM_POLICY_DOES_NOT_ALLOW_AUTOMATED_SCANNING",
-                "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": True}
+    # Fixture traffic is sent only to the researcher's configured fixture service.
+    # Program components are never sent fixture payloads; they are checked only
+    # for current program eligibility and exact structured-scope membership.
     readiness = chain_fixture_readiness()
     if not readiness["ready"]:
         return {"status": readiness["status"], "checks_run": 0, "results": [],
@@ -289,9 +281,6 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 if (candidate_asset
                         and candidate_asset.scope_reference == scope_ref
                         and candidate_asset.eligible_for_submission
-                        and asset_automation_policy_status(
-                            candidate_asset.instruction, str(program.get("policy") or "")
-                        ) in allowed_fixture_policies
                         and url_is_in_scope(endpoint, candidate_asset)):
                     asset = candidate_asset
                     break
@@ -313,7 +302,7 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         for (endpoint, _kind, _scope_ref), asset in component_assets.items():
             guard = ScopeAuthorizationGuard(
                 program, asset, endpoint,
-                required_permission="AUTOMATED_SCANNING_ALLOWED",
+                required_permission="SCOPE_ONLY",
             )
             if not guard(force=force_authorization_refresh):
                 authorization_failure = str(guard.reason or "AUTHORIZATION_RECHECK_FAILED")

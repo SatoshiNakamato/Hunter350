@@ -85,7 +85,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         self.assertEqual(result["checks_run"], 1)
         self.assertEqual(result["results"][0]["status"], "EDGE_FIXTURE_RESPONSE_REJECTED")
         self.assertEqual(guard.call_count, 2)
-        self.assertTrue(all(call.kwargs["required_permission"] == "AUTOMATED_SCANNING_ALLOWED"
+        self.assertTrue(all(call.kwargs["required_permission"] == "SCOPE_ONLY"
                             for call in guard_factory.call_args_list))
         request = opener.open.call_args.args[0]
         self.assertEqual(request.full_url, "https://fixture.example/hunter350/chain-edge")

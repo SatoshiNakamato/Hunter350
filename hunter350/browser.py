@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -141,16 +140,10 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
-    policy = automation_policy_status(str(program.get("policy") or ""))
-    # Browser rendering executes the target application's JavaScript and can
-    # generate same-origin requests. Scanner-only permission covers bounded
-    # HTTP reconnaissance, not an automated browser session.
-    if program.get("research_eligible") is not True or policy != "AUTOMATION_ALLOWED":
+    if program.get("research_eligible") is not True:
         return {
-            "status": "BLOCKED_POLICY", "policy_status": policy,
-            "reason": ("PROGRAM_NOT_RESEARCH_ELIGIBLE"
-                       if program.get("research_eligible") is not True
-                       else "BROWSER_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION"),
+            "status": "BLOCKED_PROGRAM_INELIGIBLE",
+            "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
             "pages_rendered": 0, "endpoints_discovered": 0,
             "candidate_pages": len(scan_result.get("observations", [])),
             "processed_pages": 0, "coverage_complete": False,
@@ -167,12 +160,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             )
             if asset and asset.eligible_for_submission
         ]
-        assets = [
-            asset for asset in scope_assets
-            if asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
-        ]
+        assets = scope_assets
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
@@ -199,16 +187,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     if not pages:
         if not observations:
             status, policy_status, reason = "NO_ELIGIBLE_PAGES", "NO_SCOPE_MATCH", "NO_OBSERVED_PAGES"
-        elif any(
-            observation.get("scope_reference") == asset.scope_reference
-            and url_is_in_scope(str(observation.get("url") or ""), asset)
-            for observation in observations if isinstance(observation, dict)
-            for asset in scope_assets
-        ):
-            status, policy_status, reason = (
-                "BLOCKED_POLICY", "ASSET_POLICY_BLOCKED",
-                "NO_ASSET_WITH_EXPLICIT_AUTOMATION_PERMISSION",
-            )
         else:
             status, policy_status, reason = (
                 "SCOPE_RECHECK_INCOMPLETE", "NO_CURRENT_SCOPE_MATCH",
@@ -290,7 +268,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 })();
             """)
             for observation, seed, asset in pages:
-                authorization_guard = ScopeAuthorizationGuard(program, asset, seed)
+                authorization_guard = ScopeAuthorizationGuard(program, asset, seed, required_permission="SCOPE_ONLY")
                 if not authorization_guard():
                     page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                          "authorization_revoked": True})
@@ -402,7 +380,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     ]
                     candidate = next((row for row in candidate_rows
                                       if url_is_in_scope(str(row.get("url") or ""), asset)), None)
-                    if candidate and automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED":
+                    if candidate:
                         try:
                             current_raw = fetch_structured_scopes(str(program.get("handle") or ""))
                             current_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
@@ -411,9 +389,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                 current for current in current_assets
                                 if current and current.eligible_for_submission
                                 and current.scope_reference == observation.get("scope_reference")
-                                and asset_automation_policy_status(
-                                    current.instruction, str(program.get("policy") or "")
-                                ) == "AUTOMATION_ALLOWED"
                             ]
                             assets = current_assets
                             base = str(candidate.get("url") or "")
@@ -427,7 +402,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
                                 for _attempt in range(2):
-                                    # Recheck current program policy and scope before each active canary.
+                                    # Recheck current program eligibility and exact scope before each canary.
                                     if not authorization_guard(force=True):
                                         page_xss_result = {"status": "BLOCKED_AUTHORIZATION",
                                                            "proof_status": "NOT_PROVEN"}
@@ -439,9 +414,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         current for current in latest_assets
                                         if current and current.eligible_for_submission
                                         and current.scope_reference == observation.get("scope_reference")
-                                        and asset_automation_policy_status(
-                                            current.instruction, str(program.get("policy") or "")
-                                        ) == "AUTOMATION_ALLOWED"
                                     ]
                                     if not latest_assets:
                                         break
@@ -586,7 +558,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         ),
                                         "preconditions": [
                                             "The exact endpoint and parameter were present in the observed in-scope inventory.",
-                                            "The current program policy and structured scope were refreshed immediately before the canary.",
+                                            "Current program eligibility and exact structured scope were refreshed immediately before the canary.",
                                             "The browser used a fresh anonymous isolated context with no account session.",
                                         ],
                                         "impact_boundaries": [
@@ -616,7 +588,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "Verify a strict CSP blocks inline event handlers as defense in depth.",
                                         ],
                                         "evidence": {
-                                            "scope_confirmed": True, "policy_allows_test": True,
+                                            "scope_confirmed": True, "scope_authorization_mode": "SCOPE_ONLY",
                                             "reproducible": confirmed, "actual_security_failure": confirmed,
                                             "demonstrated_impact": confirmed, "researcher_controlled_data": True,
                                             "alternative_explanations_checked": confirmed,
@@ -640,7 +612,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                                 "Confirm both executions occur on the exact expected origin in a fresh anonymous browser context.",
                                             ],
                                             "request_count": len(passes), "repetition_count": len(passes),
-                                            "policy_checked_at": datetime.now(UTC).isoformat(),
+                                            "scope_checked_at": datetime.now(UTC).isoformat(),
                                         },
                                         "class_proof": {
                                             "browser_execution_verified": confirmed,

@@ -25,11 +25,18 @@ class HackerOneError(RuntimeError):
 
 
 def _credentials():
-    username = os.getenv("HACKERONE_USERNAME", "").strip()
+    username = (
+        os.getenv("HACKERONE_USERNAME", "").strip()
+        or os.getenv("HACKERONE_API_USERNAME", "").strip()
+    )
     token = os.getenv("HACKERONE_API_TOKEN", "").strip()
-    if not username or not token:
+    if not username:
         raise HackerOneError(
-            "Missing HACKERONE_USERNAME or HACKERONE_API_TOKEN GitHub Actions secret."
+            "Missing HackerOne username: set HACKERONE_USERNAME to your HackerOne account username."
+        )
+    if not token:
+        raise HackerOneError(
+            "Missing HackerOne API token: set HACKERONE_API_TOKEN to your personal API token value."
         )
     return username, token
 

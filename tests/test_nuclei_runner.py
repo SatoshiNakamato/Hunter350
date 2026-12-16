@@ -137,6 +137,22 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["processed_endpoints"], 0)
 
+    def test_template_filter_reports_why_templates_were_rejected(self):
+        with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
+            Path(source, "dns.yaml").write_text(chr(10).join([
+                "id: dns-test", "info:", "  name: DNS test", "  severity: info",
+                "dns:", "  - name: \"{{FQDN}}\"",
+            ]) + chr(10), encoding="utf-8")
+            diagnostics = {}
+            accepted = _prepare_scope_safe_templates(
+                Path(source), Path(destination), owned_oast=False,
+                asset=self.asset, diagnostics=diagnostics,
+            )
+        self.assertEqual(accepted, 0)
+        self.assertEqual(diagnostics["templates_discovered"], 1)
+        self.assertEqual(diagnostics["templates_rejected"], 1)
+        self.assertEqual(diagnostics["template_filter"]["non_http_protocol"], 1)
+
     def test_template_preflight_allows_scope_bound_query_dast_and_read_only_graphql(self):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
             self._write_safe_template(source, "safe.yaml", "GET", "intrusive, xss")

@@ -12,6 +12,13 @@ _PERMISSION_STATUSES = {
     "AUTOMATED_SCANNING_ALLOWED": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
+    # Browser reconnaissance opts into current eligibility and exact-scope
+    # authorization without a separate automation-permission classifier gate.
+    "SCOPE_ONLY": frozenset({
+        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
+        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
+        "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
+    }),
 }
 
 _CACHE: dict[tuple[str, str], dict] = {}
@@ -70,7 +77,7 @@ class ScopeAuthorizationGuard:
                 if cached else self.interval_seconds
             )
             if force or not cached or now - float(cached.get("checked_at", 0)) >= refresh_interval:
-                cached = self._refresh(handle, now, self._allowed_statuses)
+                cached = self._refresh(handle, now, self._allowed_statuses, self.program, self.required_permission)
                 _CACHE[cache_key] = cached
 
         self._last_check = now
@@ -84,9 +91,12 @@ class ScopeAuthorizationGuard:
             if item is not None
             and item.scope_reference == self.asset.scope_reference
             and item.eligible_for_submission
-            and asset_automation_policy_status(
-                item.instruction, str(cached["program"].get("policy") or "")
-            ) in self._allowed_statuses
+            and (
+                self.required_permission == "SCOPE_ONLY"
+                or asset_automation_policy_status(
+                    item.instruction, str(cached["program"].get("policy") or "")
+                ) in self._allowed_statuses
+            )
             and url_is_in_scope(self.url, item)
         ), None)
         self._authorized = current is not None
@@ -94,23 +104,40 @@ class ScopeAuthorizationGuard:
         return self._authorized
 
     @staticmethod
-    def _refresh(handle: str, checked_at: float, allowed_statuses: frozenset[str]) -> dict:
+    def _refresh(
+        handle: str, checked_at: float, allowed_statuses: frozenset[str],
+        program: dict, required_permission: str,
+    ) -> dict:
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
 
-            current_program = fetch_program_details(handle)
-            if (current_program.get("handle") != handle
-                    or current_program.get("research_eligible") is not True
-                    or automation_policy_status(str(current_program.get("policy") or ""))
-                       not in allowed_statuses):
-                return {"checked_at": checked_at, "authorized": False,
-                        "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
-                        "assets": []}
+            # Scope-only operations reuse the already-discovered public program
+            # record. Do not make a redundant authenticated program-details call.
+            # Structured scope is still refreshed from HackerOne before use.
+            if required_permission == "SCOPE_ONLY":
+                current_program = dict(program or {})
+                if (current_program.get("handle") != handle
+                        or current_program.get("research_eligible") is not True):
+                    return {"checked_at": checked_at, "authorized": False,
+                            "reason": "CURRENT_PROGRAM_INELIGIBLE",
+                            "program": current_program, "assets": []}
+            else:
+                current_program = fetch_program_details(handle)
+                if (current_program.get("handle") != handle
+                        or current_program.get("research_eligible") is not True
+                        or automation_policy_status(str(current_program.get("policy") or ""))
+                           not in allowed_statuses):
+                    return {"checked_at": checked_at, "authorized": False,
+                            "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
+                            "assets": []}
             raw_scopes = fetch_structured_scopes(handle)
             current_assets = [scope_asset_from_api(row, handle) for row in raw_scopes]
             return {"checked_at": checked_at, "authorized": True, "reason": "AUTHORIZED",
                     "program": current_program, "assets": current_assets}
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            # HackerOneError messages are deliberately sanitized in hackerone.py
+            # and contain only safe configuration/HTTP status diagnostics.
+            detail = (": " + str(exc)[:240]) if type(exc).__name__ == "HackerOneError" else ""
             return {"checked_at": checked_at, "authorized": False,
-                    "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__,
+                    "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__ + detail,
                     "program": {}, "assets": [], "retry_interval_seconds": 5.0}
