@@ -678,6 +678,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 f"provider={ai_result.get('provider', 'none')}; "
                 f"attempts={ai_result.get('provider_attempts', {})}; "
                 f"errors={str(ai_result.get('provider_errors', ai_result.get('errors', [])))[:240]}; "
+                f"cooldown_state={str(ai_result.get('providers_skipped_cooldown', []))[:500]}; "
                 "deterministic validation continues and the AI task is queued for retry.",
                 flush=True,
             )
@@ -876,6 +877,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 f"provider={feedback_ai_result.get('provider', 'none')}; "
                 f"attempts={feedback_ai_result.get('provider_attempts', {})}; "
                 f"errors={str(feedback_ai_result.get('provider_errors', feedback_ai_result.get('errors', [])))[:240]}; "
+                f"cooldown_state={str(feedback_ai_result.get('providers_skipped_cooldown', []))[:500]}; "
                 "evidence processing continues and the task remains queued.",
                 flush=True,
             )
@@ -1122,9 +1124,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
         fixture_status_counts = {}
+        fixture_failures = []
         for fixture_row in approved_fixture_validation.get("results", []):
             fixture_status = str(fixture_row.get("status") or "UNKNOWN")
             fixture_status_counts[fixture_status] = fixture_status_counts.get(fixture_status, 0) + 1
+            if fixture_status != "FIXTURE_PROOF_CAPTURED":
+                fixture_failures.append({
+                    "class": str(fixture_row.get("class") or "unknown")[:80],
+                    "status": fixture_status,
+                    "error_type": str(fixture_row.get("error_type") or "none")[:80],
+                    "http_status": fixture_row.get("http_status", "none"),
+                })
         print(
             f"Approved fixture validation for @{handle}: "
             f"status={approved_fixture_validation.get('status')}; "
@@ -1135,7 +1145,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"evidence_captured={approved_fixture_validation.get('proven_count', 0)}; "
             f"authorization_reasons={approved_fixture_validation.get('authorization_reason_counts', {}) or 'none'}; "
             f"result_statuses={fixture_status_counts or 'none'}; "
-            f"blocked_reasons={approved_fixture_validation.get('reason_counts', {}) or 'none'}."
+            f"blocked_reasons={approved_fixture_validation.get('reason_counts', {}) or 'none'}; "
+            f"failure_details={fixture_failures[:10] or 'none'}."
         , flush=True)
         adaptive_evidence_results = list(adaptive_validation.get("results", []))
         adaptive_evidence_results.extend(browser_evidence_rows[initial_browser_evidence_count:])
@@ -1875,6 +1886,14 @@ def run_autonomous_hunt() -> int:
     selected_batch, due, rate_limited_handles = _select_due_programs(
         memory, researchable_programs,
     )
+    first_due_cursor = memory.scope_cursor_for(
+        str(due[0].get("handle") or "")
+    ) if due else {}
+    selection_reason = (
+        "RESUME_INCOMPLETE_SCOPE_PAGE"
+        if first_due_cursor.get("scope_digest") and first_due_cursor.get("cycle_complete") is False
+        else "ALL_DUE_PROGRAMS"
+    )
     if not due:
         waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
         memory.record_run(waiting_status, {
@@ -1904,6 +1923,7 @@ def run_autonomous_hunt() -> int:
         f"policy_excluded={sum(policy_blocked.values())}; "
         f"rate_limited={len(rate_limited_handles)}; due={len(due)}; "
         f"selected={len(selected_batch)}; remaining_after_selection={max(0, len(due) - len(selected_batch))}; "
+        f"selection_reason={selection_reason}; "
         f"cursor={memory.program_queue_cursor() or 'START'}; "
         f"selected_handles={selected_handles[:10]}"
         + ("..." if len(selected_handles) > 10 else ""),

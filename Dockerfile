@@ -73,6 +73,7 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && nuclei -h 2>&1 | grep -q -- "-include-tags" \
     && nuclei -h 2>&1 | grep -q -- "-fuzz-aggression" \
     && nuclei -h 2>&1 | grep -q -- "-rate-limit-duration" \
+    && nuclei -h 2>&1 | grep -q -- "-update-template-dir" \
     && rm -f /tmp/nuclei.zip /tmp/nuclei_checksums.txt
 
 # Dependency changes invalidate only this layer; BuildKit reuses pip downloads.

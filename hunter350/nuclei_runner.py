@@ -92,8 +92,23 @@ def nuclei_scope_fingerprint(program: dict) -> dict:
 
 
 def _template_update(binary: str, timeout: int = 300) -> dict:
-    """Refresh official templates at most once per day in persistent HOME."""
+    """Refresh official templates daily, but never trust a fresh marker over an empty inventory."""
     home = Path(os.getenv("HOME", "/data"))
+    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
+    template_root = Path(custom_templates or os.getenv(
+        "NUCLEI_TEMPLATES_DIR", str(home / "nuclei-templates")
+    )).expanduser()
+
+    def template_count() -> int:
+        try:
+            return sum(
+                1 for item in template_root.rglob("*")
+                if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
+            ) if template_root.is_dir() else 0
+        except OSError:
+            return 0
+
+    available_before = template_count()
     marker = home / ".hunter350" / "nuclei-template-update.json"
     now = int(time.time())
     try:
@@ -101,18 +116,27 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
         updated_at = int(previous.get("updated_at", 0))
     except (OSError, ValueError, TypeError):
         updated_at = 0
-    if now - updated_at < 86400:
-        return {"status": "CURRENT", "updated_at": updated_at}
+    if now - updated_at < 86400 and available_before:
+        return {"status": "CURRENT", "updated_at": updated_at,
+                "templates_available": available_before}
     try:
+        template_root.mkdir(parents=True, exist_ok=True)
         result = subprocess.run(
-            [binary, "-update-templates"], capture_output=True, text=True,
-            timeout=timeout, check=False,
+            [binary, "-update-templates", "-update-template-dir", str(template_root)],
+            capture_output=True, text=True, timeout=timeout, check=False,
             env={**os.environ, "HOME": str(home)},
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
-        return {"status": "UPDATE_FAILED", "error_type": type(exc).__name__}
+        return {"status": "UPDATE_FAILED", "error_type": type(exc).__name__,
+                "templates_available": template_count()}
     if result.returncode != 0:
-        return {"status": "UPDATE_FAILED", "returncode": result.returncode}
+        return {"status": "UPDATE_FAILED", "returncode": result.returncode,
+                "templates_available": template_count()}
+    available_after = template_count()
+    if available_after == 0:
+        # Never stamp a successful update when the selected directory is still empty:
+        # the next cycle must retry instead of suppressing updates for 24 hours.
+        return {"status": "UPDATE_EMPTY", "templates_available": 0}
     try:
         marker.parent.mkdir(parents=True, exist_ok=True)
         temp = marker.with_suffix(".tmp")
@@ -121,7 +145,8 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
     except OSError:
         # Template update succeeded; a missing marker only causes a later refresh.
         pass
-    return {"status": "UPDATED", "updated_at": now}
+    return {"status": "UPDATED", "updated_at": now,
+            "templates_available": available_after}
 
 
 def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:

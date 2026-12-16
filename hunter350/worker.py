@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .account_vault import AccountVault, AccountVaultError
-from .ai_analysis import configured_ai_provider_status
+from .ai_analysis import provider_runtime_status
 from .alerts import smtp_healthcheck
 from .approved_fixture_validators import fixture_readiness
 from .autonomous import run_autonomous_hunt
@@ -160,14 +160,23 @@ def _startup_ai_healthcheck() -> None:
         f"{name}={'READY' if row.get('available') else 'MISSING'}@{row.get('expected_version')}"
         for name, row in sorted(upstream.items())
     ) + "; all outputs remain signal-only and scope-filtered.", flush=True)
-    status = configured_ai_provider_status()
+    status = provider_runtime_status()
     configured = status.get("configured", [])
     if configured:
+        provider_rows = status.get("providers", {})
+        health = ", ".join(
+            f"{name}=configured:{row.get('configured')};cooldown:{row.get('cooling_down')};"
+            f"retry_in:{row.get('retry_in_seconds', 0)}s;failures:{row.get('consecutive_failures', 0)};"
+            f"last_error:{row.get('last_error') or 'none'}"
+            for name, row in sorted(provider_rows.items()) if row.get("configured")
+        )
+        budget = status.get("lebrel_text_budget", {})
         print("AI provider configuration: mode=" + str(status.get("mode")) +
-              " configured=" + ",".join(configured) +
-              " (no startup inference request sent).", flush=True)
+              " configured=" + ",".join(configured) + "; " + health +
+              f"; lebrel_daily_budget={budget.get('used', 0)}/{budget.get('limit', 0)};"
+              " no startup inference request sent.", flush=True)
     else:
-        print("AI provider configuration: NO_KEYS_CONFIGURED; add LEBREL_API_KEY, GEMINI_API_KEY, or GROQ_API_KEY.", flush=True)
+        print("AI provider configuration: NO_KEYS_CONFIGURED; no startup inference request sent.", flush=True)
 
 
 def _startup_vault_healthcheck() -> None:
