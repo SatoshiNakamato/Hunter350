@@ -23,9 +23,9 @@ from .approved_fixture_validators import (
     _valid_service_base,
 )
 from .hackerone import fetch_structured_scopes
+from .policy import asset_automation_policy_status, automation_policy_status  # noqa: F401
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
-from .policy import asset_automation_policy_status, automation_policy_status  # compatibility for downstream imports
 from .scope_guard import ScopeAuthorizationGuard
 
 ADAPTER_ID = "approved_chain_edge_fixture.v1"
