@@ -282,14 +282,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
+                def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
                     nonlocal blocked_requests, allowed_requests
                     if not guard():
                         page_state["authorization_revoked"] = True
                         blocked_requests += 1
                         route.abort()
                         return
-                    request = route.request
+                    request = request or route.request
                     method = request.method.upper()
                     parsed = urlsplit(request.url)
                     safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
