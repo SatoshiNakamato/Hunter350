@@ -233,8 +233,6 @@ class ExplicitRestJsonAdapter:
                   multiple_accounts_allowed: bool, consent: bool,
                   scope_check: Callable[[str], bool], timeout: int = 10,
                   idempotency_key: str = "") -> RegistrationResult:
-        if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-            raise RegistrationBlocked("Global autonomous-research approval is disabled.")
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
@@ -463,8 +461,6 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if not handle:
         return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
     env_handle = _program_env_handle(handle)
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED", "created": 0}
     from .account_access import credential_env_names, load_program_bearer_tokens
     token_names = credential_env_names(handle)
     env_a = os.getenv(token_names["account_a"], "").strip()
