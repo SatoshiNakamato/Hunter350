@@ -11,7 +11,7 @@ from hunter350.scope_guard import ScopeAuthorizationGuard, clear_scope_guard_cac
 class ScopeAuthorizationGuardTests(unittest.TestCase):
     def setUp(self):
         clear_scope_guard_cache()
-        self.program = {"handle": "sample-program", "policy": "allowed", "research_eligible": True}
+        self.program = {"handle": "sample-program", "policy": "automated testing is permitted", "research_eligible": True}
         self.asset = ScopedAsset(
             identifier="https://example.com/api", asset_type="URL",
             eligible_for_submission=True, eligible_for_bounty=False,
@@ -98,7 +98,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
 
-    def test_scope_only_guard_ignores_program_and_asset_permission_classifiers(self):
+    def test_scope_only_guard_checks_discovered_program_and_asset_policy(self):
         guard = ScopeAuthorizationGuard(
             self.program, self.asset, "https://example.com/api/v1",
             required_permission="SCOPE_ONLY",
@@ -108,14 +108,33 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
             patch("hunter350.scope_guard.automation_policy_status",
-                  side_effect=AssertionError("policy classifier must not run")),
+                  return_value="AUTOMATION_ALLOWED") as program_policy,
             patch("hunter350.scope_guard.asset_automation_policy_status",
-                  side_effect=AssertionError("asset policy classifier must not run")),
+                  return_value="AUTOMATION_ALLOWED") as asset_policy,
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
             details.assert_not_called()
             scopes.assert_called_once_with("sample-program")
+            program_policy.assert_called_once_with("automated testing is permitted")
+            asset_policy.assert_called_once_with(
+                self.asset.instruction, "automated testing is permitted"
+            )
+
+    def test_scope_only_guard_blocks_prohibited_discovered_program_policy(self):
+        guard = ScopeAuthorizationGuard(
+            dict(self.program, policy="manual testing only"),
+            self.asset, "https://example.com/api/v1",
+            required_permission="SCOPE_ONLY",
+        )
+        with (
+            patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
+            patch("hunter350.scope_guard.automation_policy_status",
+                  return_value="AUTOMATION_PROHIBITED"),
+        ):
+            self.assertFalse(guard(force=True))
+            self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+            scopes.assert_not_called()
 
     def test_no_global_environment_toggle_is_needed_for_in_scope_asset(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
