@@ -12,6 +12,13 @@ _PERMISSION_STATUSES = {
     "AUTOMATED_SCANNING_ALLOWED": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
+    # Browser reconnaissance opts into current eligibility and exact-scope
+    # authorization without a separate automation-permission classifier gate.
+    "SCOPE_ONLY": frozenset({
+        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
+        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
+        "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
+    }),
 }
 
 _CACHE: dict[tuple[str, str], dict] = {}
