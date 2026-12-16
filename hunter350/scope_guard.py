@@ -1,4 +1,4 @@
-"""Short-interval, fail-closed authorization checks for active target requests."""
+"""Short-interval, fail-closed authorization checks for scoped operations."""
 from __future__ import annotations
 
 import threading
@@ -12,8 +12,8 @@ _PERMISSION_STATUSES = {
     "AUTOMATED_SCANNING_ALLOWED": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
-    # Scope-only operations do not call program targets, but they still must
-    # honor the program's published policy and asset-specific restrictions.
+    # Scope-only operations avoid the per-program detail endpoint, but they
+    # still honor the discovered program policy and asset-specific restrictions.
     "SCOPE_ONLY": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
@@ -36,7 +36,7 @@ def clear_scope_guard_cache(handle: str | None = None) -> None:
 
 
 class ScopeAuthorizationGuard:
-    """Refresh current program policy and exact scope at least every few seconds."""
+    """Recheck discovered program policy and refresh exact structured scope."""
 
     def __init__(
         self, program: dict, asset, url: str, *,
