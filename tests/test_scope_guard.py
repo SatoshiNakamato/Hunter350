@@ -103,17 +103,18 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="SCOPE_ONLY",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details",
-                  return_value=dict(self.program, policy="manual testing only")),
-            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.hackerone.fetch_program_details") as details,
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
             patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATION_PROHIBITED"),
+                  side_effect=AssertionError("policy classifier must not run")),
             patch("hunter350.scope_guard.asset_automation_policy_status",
-                  return_value="AUTOMATION_PROHIBITED"),
+                  side_effect=AssertionError("asset policy classifier must not run")),
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
+            details.assert_not_called()
+            scopes.assert_called_once_with("sample-program")
 
     def test_no_global_environment_toggle_is_needed_for_in_scope_asset(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
