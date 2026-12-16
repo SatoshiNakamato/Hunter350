@@ -1886,6 +1886,14 @@ def run_autonomous_hunt() -> int:
     selected_batch, due, rate_limited_handles = _select_due_programs(
         memory, researchable_programs,
     )
+    first_due_cursor = memory.scope_cursor_for(
+        str(due[0].get("handle") or "")
+    ) if due else {}
+    selection_reason = (
+        "RESUME_INCOMPLETE_SCOPE_PAGE"
+        if first_due_cursor.get("scope_digest") and first_due_cursor.get("cycle_complete") is False
+        else "ALL_DUE_PROGRAMS"
+    )
     if not due:
         waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
         memory.record_run(waiting_status, {
@@ -1915,6 +1923,7 @@ def run_autonomous_hunt() -> int:
         f"policy_excluded={sum(policy_blocked.values())}; "
         f"rate_limited={len(rate_limited_handles)}; due={len(due)}; "
         f"selected={len(selected_batch)}; remaining_after_selection={max(0, len(due) - len(selected_batch))}; "
+        f"selection_reason={selection_reason}; "
         f"cursor={memory.program_queue_cursor() or 'START'}; "
         f"selected_handles={selected_handles[:10]}"
         + ("..." if len(selected_handles) > 10 else ""),
