@@ -137,10 +137,10 @@ class NucleiRunnerTests(unittest.TestCase):
 
     def test_template_filter_reports_why_templates_were_rejected(self):
         with tempfile.TemporaryDirectory() as source, tempfile.TemporaryDirectory() as destination:
-            Path(source, "dns.yaml").write_text("\\n".join([
+            Path(source, "dns.yaml").write_text(chr(10).join([
                 "id: dns-test", "info:", "  name: DNS test", "  severity: info",
                 "dns:", "  - name: \"{{FQDN}}\"",
-            ]) + "\\n", encoding="utf-8")
+            ]) + chr(10), encoding="utf-8")
             diagnostics = {}
             accepted = _prepare_scope_safe_templates(
                 Path(source), Path(destination), owned_oast=False,
