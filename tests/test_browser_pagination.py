@@ -34,7 +34,7 @@ class BrowserPaginationTests(unittest.TestCase):
         resolve.assert_not_called()
 
     def test_scanner_only_program_policy_blocks_browser_before_scope_or_dns(self):
-        program = {"handle": "sample-program", "policy": "automated scanning only",
+        program = {"handle": "sample-program", "policy": "automated scanning is permitted",
                    "research_eligible": True}
         observation = {"url": "https://example.com/", "scope_reference": "scope-a"}
         with patch("hunter350.browser.fetch_structured_scopes") as fetch, \
