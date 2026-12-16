@@ -11,7 +11,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .account_vault import AccountVault, AccountVaultError
-from .ai_analysis import configured_ai_provider_status, provider_runtime_status
+from .ai_analysis import provider_runtime_status
 from .alerts import smtp_healthcheck
 from .approved_fixture_validators import fixture_readiness
 from .autonomous import run_autonomous_hunt
