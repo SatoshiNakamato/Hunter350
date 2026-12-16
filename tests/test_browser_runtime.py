@@ -39,7 +39,7 @@ class BrowserRuntimeTests(unittest.TestCase):
         chromium = SimpleNamespace(
             executable_path="/ms-playwright/chromium/chrome-linux/chrome",
             launch=MagicMock(side_effect=RuntimeError(
-                "TargetClosedError: browser closed; executable missing dependency"
+                "TargetClosedError: browser closed\\n- <launching> /ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell\\nexecutable missing dependency"
             )),
         )
         playwright = SimpleNamespace(chromium=chromium)
@@ -59,6 +59,10 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertEqual(result["error_type"], "RuntimeError")
         self.assertIn("TargetClosedError", result["error_detail"])
         self.assertTrue(result["sandbox_requested"])
+        self.assertEqual(
+            result["browser_executable"],
+            "/ms-playwright/chromium_headless_shell-1194/chrome-linux/headless_shell",
+        )
         self.assertFalse(result["browser_executable_exists"])
         self.assertFalse(result["browser_executable_executable"])
         self.assertLessEqual(len(result["error_detail"]), 1600)
