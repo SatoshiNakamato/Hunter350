@@ -229,8 +229,10 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                "target_url": "https://example.com/api/resource", "scope_reference": "scope-a"}
         asset = object()
         refresh_flags = []
+        permission_levels = []
 
         def guard_factory(*args, **kwargs):
+            permission_levels.append(kwargs.get("required_permission"))
             def check(*, force=False):
                 refresh_flags.append(force)
                 return True
@@ -253,6 +255,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
             )
 
         self.assertEqual(refresh_flags, [True, False, False])
+        self.assertEqual(permission_levels, ["SCOPE_ONLY"] * len(classes))
 
 if __name__ == "__main__":
     unittest.main()
