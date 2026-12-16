@@ -64,6 +64,7 @@ class BrowserPaginationTests(unittest.TestCase):
 
     def test_browser_child_environment_excludes_worker_secrets(self):
         import os
+        from pathlib import Path
 
         from hunter350.browser import _browser_process_env
 
@@ -77,7 +78,9 @@ class BrowserPaginationTests(unittest.TestCase):
         }, clear=True):
             child = _browser_process_env()
         self.assertEqual(child["PATH"], "/usr/bin")
-        self.assertTrue(child["HOME"].startswith("/tmp/hunter350-browser-"))
+        private_root = Path.home() / ".cache" / "hunter350"
+        self.assertEqual(Path(child["HOME"]).parent, private_root)
+        self.assertEqual(os.stat(private_root).st_mode & 0o777, 0o700)
         self.assertEqual(os.stat(child["HOME"]).st_mode & 0o777, 0o700)
         self.assertEqual(child["TMPDIR"], child["HOME"])
         self.assertTrue(child["XDG_CACHE_HOME"].startswith(child["HOME"] + "/"))
