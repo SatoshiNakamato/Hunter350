@@ -29,11 +29,14 @@ class ChromiumSeccompProfileTests(unittest.TestCase):
         self.assertNotIn("bpf", allowed)
 
     def test_sensitive_syscalls_remain_capability_gated(self):
-        for syscall, capability in (
-            ("ptrace", "CAP_SYS_PTRACE"),
-            ("bpf", "CAP_BPF"),
-            ("mount", "CAP_SYS_ADMIN"),
-        ):
+        allowed_capabilities = {
+            "ptrace": {"CAP_SYS_PTRACE"},
+            # CAP_SYS_ADMIN is retained by the upstream Docker profile as
+            # a compatibility fallback on kernels without CAP_BPF.
+            "bpf": {"CAP_BPF", "CAP_SYS_ADMIN"},
+            "mount": {"CAP_SYS_ADMIN"},
+        }
+        for syscall, capabilities in allowed_capabilities.items():
             rules = [
                 rule for rule in self.profile["syscalls"]
                 if syscall in rule.get("names", [])
@@ -41,8 +44,11 @@ class ChromiumSeccompProfileTests(unittest.TestCase):
             ]
             self.assertTrue(rules, syscall)
             self.assertTrue(
-                all(capability in rule.get("includes", {}).get("caps", []) for rule in rules),
-                f"{syscall} has an allow rule without {capability}",
+                all(
+                    capabilities.intersection(rule.get("includes", {}).get("caps", []))
+                    for rule in rules
+                ),
+                f"{syscall} has an allow rule without an accepted capability",
             )
 
     def test_user_namespace_syscalls_do_not_require_sys_admin(self):
