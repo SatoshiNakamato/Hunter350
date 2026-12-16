@@ -1,9 +1,9 @@
 """Evidence-bound dependency-edge checks against approved researcher fixtures.
 
 This adapter never claims a production chain from fixture success. It requires
-independently captured component proofs, rechecks current policy/scope for both
-components and the dedicated edge fixture, and accepts only a correlated,
-artifact-hash-verified fixture response.
+independently captured component proofs, rechecks current program eligibility
+and exact scope for both components, and accepts only a correlated,
+artifact-hash-verified response from the researcher's fixture service.
 """
 from __future__ import annotations
 
