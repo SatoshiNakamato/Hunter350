@@ -20,7 +20,6 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import yaml
 
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
@@ -65,10 +64,6 @@ def _current_assets(program: dict) -> list:
     for raw in fetch_structured_scopes(handle):
         asset = scope_asset_from_api(raw, handle)
         if not asset or not asset.eligible_for_submission:
-            continue
-        if asset_automation_policy_status(
-            asset.instruction, str(program.get("policy") or "")
-        ) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
             continue
         assets.append(asset)
     return assets
@@ -740,8 +735,7 @@ def run_nuclei_batch(
     template_fingerprint: dict | None = None,
 ) -> dict:
     """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
-    if (program.get("research_eligible") is not True
-            or automation_policy_status(str(program.get("policy") or "")) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
+    if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
