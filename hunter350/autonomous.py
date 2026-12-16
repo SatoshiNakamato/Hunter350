@@ -877,6 +877,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 f"provider={feedback_ai_result.get('provider', 'none')}; "
                 f"attempts={feedback_ai_result.get('provider_attempts', {})}; "
                 f"errors={str(feedback_ai_result.get('provider_errors', feedback_ai_result.get('errors', [])))[:240]}; "
+                f"cooldown_state={str(feedback_ai_result.get('providers_skipped_cooldown', []))[:500]}; "
                 "evidence processing continues and the task remains queued.",
                 flush=True,
             )
