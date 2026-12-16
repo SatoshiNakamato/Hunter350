@@ -7,7 +7,7 @@ from hunter350.browser import run_browser_recon
 
 class BrowserPaginationTests(unittest.TestCase):
     def test_empty_eligible_page_inventory_is_complete(self):
-        program = {"handle": "sample-program", "policy": "allowed",
+        program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}
         with patch("hunter350.browser.fetch_structured_scopes", return_value=[]):
             result = run_browser_recon(program, {"observations": []})
@@ -47,7 +47,7 @@ class BrowserPaginationTests(unittest.TestCase):
         resolve.assert_not_called()
 
     def test_observed_page_without_current_scope_match_is_incomplete_not_policy_blocked(self):
-        program = {"handle": "sample-program", "policy": "allowed",
+        program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}
         observation = {"url": "https://example.com/out-of-scope",
                        "scope_reference": "old-scope"}
@@ -96,7 +96,7 @@ class BrowserPaginationTests(unittest.TestCase):
         fetch.assert_not_called()
 
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
-        program = {"handle": "sample-program", "policy": "allowed",
+        program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}
         with patch("hunter350.browser.fetch_structured_scopes",
                    side_effect=RuntimeError("scope unavailable")):
