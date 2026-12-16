@@ -1,1 +1,2 @@
 https://hackerone.com/wickr?type=team
+https://hackerone.com/stripchat?type=team
