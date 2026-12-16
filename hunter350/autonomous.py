@@ -1726,7 +1726,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     print(
         f"Processed program {sequence_number}/{discovered_count} @{handle}; "
         f"scan={final_status}; browser={browser_result.get('status')} "
-        f"({browser_result.get('pages_rendered', 0)} pages); terminal assets="
+        f"({browser_result.get('pages_rendered', 0)} pages; error_type={browser_result.get('error_type', 'none')}; "
+        f"error={str(browser_result.get('error', ''))[:180]}); terminal assets="
         f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
         f"validation tasks={len(tasks)}; live checks={live_requests}; "
         f"chain hypotheses={len(chain_plans)}; disposition={research_disposition}; "
