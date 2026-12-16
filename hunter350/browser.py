@@ -117,7 +117,7 @@ def browser_runtime_healthcheck() -> dict:
             from playwright.sync_api import sync_playwright
             with sync_playwright() as playwright:
                 diagnostics = _browser_launch_diagnostics(playwright, exc)
-        except Exception:
+        except Exception:  # noqa: BLE001 - diagnostics must not mask the original launch failure
             diagnostics = {
                 "error_type": type(exc).__name__,
                 "error_detail": " ".join(str(exc).split())[:1600] or "no exception detail supplied",
