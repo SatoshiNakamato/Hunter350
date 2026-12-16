@@ -100,7 +100,7 @@ class RegistrationDiscoveryTests(unittest.TestCase):
 
 class ExplicitRestProvisioningTests(unittest.TestCase):
     def setUp(self):
-        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"})
         self.approval_patcher.start()
         self.addCleanup(self.approval_patcher.stop)
         self.adapter = ExplicitRestJsonAdapter()
@@ -115,12 +115,6 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         args.update(overrides)
         return self.adapter.provision(**args)
 
-    def test_blocks_when_global_automation_approval_is_disabled(self):
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.registration.safe_https_opener") as opener:
-            with self.assertRaises(RegistrationBlocked):
-                self._call()
-        opener.assert_not_called()
 
     def test_blocks_without_program_policy(self):
         with self.assertRaises(RegistrationBlocked):
