@@ -678,6 +678,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 f"provider={ai_result.get('provider', 'none')}; "
                 f"attempts={ai_result.get('provider_attempts', {})}; "
                 f"errors={str(ai_result.get('provider_errors', ai_result.get('errors', [])))[:240]}; "
+                f"cooldown_state={str(ai_result.get('providers_skipped_cooldown', []))[:500]}; "
                 "deterministic validation continues and the AI task is queued for retry.",
                 flush=True,
             )
@@ -1122,9 +1123,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
         fixture_status_counts = {}
+        fixture_failures = []
         for fixture_row in approved_fixture_validation.get("results", []):
             fixture_status = str(fixture_row.get("status") or "UNKNOWN")
             fixture_status_counts[fixture_status] = fixture_status_counts.get(fixture_status, 0) + 1
+            if fixture_status != "FIXTURE_PROOF_CAPTURED":
+                fixture_failures.append({
+                    "class": str(fixture_row.get("class") or "unknown")[:80],
+                    "status": fixture_status,
+                    "error_type": str(fixture_row.get("error_type") or "none")[:80],
+                    "http_status": fixture_row.get("http_status", "none"),
+                })
         print(
             f"Approved fixture validation for @{handle}: "
             f"status={approved_fixture_validation.get('status')}; "
@@ -1135,7 +1144,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"evidence_captured={approved_fixture_validation.get('proven_count', 0)}; "
             f"authorization_reasons={approved_fixture_validation.get('authorization_reason_counts', {}) or 'none'}; "
             f"result_statuses={fixture_status_counts or 'none'}; "
-            f"blocked_reasons={approved_fixture_validation.get('reason_counts', {}) or 'none'}."
+            f"blocked_reasons={approved_fixture_validation.get('reason_counts', {}) or 'none'}; "
+            f"failure_details={fixture_failures[:10] or 'none'}."
         , flush=True)
         adaptive_evidence_results = list(adaptive_validation.get("results", []))
         adaptive_evidence_results.extend(browser_evidence_rows[initial_browser_evidence_count:])
