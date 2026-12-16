@@ -187,16 +187,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     if not pages:
         if not observations:
             status, policy_status, reason = "NO_ELIGIBLE_PAGES", "NO_SCOPE_MATCH", "NO_OBSERVED_PAGES"
-        elif any(
-            observation.get("scope_reference") == asset.scope_reference
-            and url_is_in_scope(str(observation.get("url") or ""), asset)
-            for observation in observations if isinstance(observation, dict)
-            for asset in scope_assets
-        ):
-            status, policy_status, reason = (
-                "BLOCKED_POLICY", "ASSET_POLICY_BLOCKED",
-                "NO_ASSET_WITH_EXPLICIT_AUTOMATION_PERMISSION",
-            )
         else:
             status, policy_status, reason = (
                 "SCOPE_RECHECK_INCOMPLETE", "NO_CURRENT_SCOPE_MATCH",
