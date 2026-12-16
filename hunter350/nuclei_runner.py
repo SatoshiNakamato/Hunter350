@@ -91,13 +91,19 @@ def nuclei_scope_fingerprint(program: dict) -> dict:
     }
 
 
+def _nuclei_template_root() -> Path:
+    """Resolve one canonical template directory for updating, fingerprinting and scanning."""
+    home = Path(os.getenv("HOME", "/data"))
+    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
+    return Path(custom_templates or os.getenv(
+        "NUCLEI_TEMPLATES_DIR", str(home / "nuclei-templates")
+    )).expanduser()
+
+
 def _template_update(binary: str, timeout: int = 300) -> dict:
     """Refresh official templates daily, but never trust a fresh marker over an empty inventory."""
     home = Path(os.getenv("HOME", "/data"))
-    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
-    template_root = Path(custom_templates or os.getenv(
-        "NUCLEI_TEMPLATES_DIR", str(home / "nuclei-templates")
-    )).expanduser()
+    template_root = _nuclei_template_root()
 
     def template_count() -> int:
         try:
@@ -639,11 +645,7 @@ def nuclei_template_fingerprint(*, cache_ttl_seconds: int = TEMPLATE_FINGERPRINT
     if not binary:
         return {"status": "NUCLEI_BINARY_UNAVAILABLE", "digest": ""}
     update = _template_update(binary)
-    home = Path(os.getenv("HOME", "/data"))
-    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
-    template_root = Path(custom_templates or os.getenv(
-        "NUCLEI_TEMPLATES_DIR", str(home / "nuclei-templates")
-    ))
+    template_root = _nuclei_template_root()
     if not template_root.is_dir():
         return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "digest": "",
                 "template_update": update}
@@ -889,10 +891,7 @@ def run_nuclei_batch(
     fingerprint = template_fingerprint if isinstance(template_fingerprint, dict) else nuclei_template_fingerprint()
     update = fingerprint.get("template_update", {"status": fingerprint.get("status", "UNKNOWN")})
     home = os.getenv("HOME", "/data")
-    custom_templates = os.getenv("HUNTER350_NUCLEI_TEMPLATE_DIR", "").strip()
-    template_root = Path(custom_templates or os.getenv(
-        "NUCLEI_TEMPLATES_DIR", str(Path(home) / "nuclei-templates")
-    ))
+    template_root = _nuclei_template_root()
     if not template_root.is_dir():
         return {"status": "NUCLEI_TEMPLATE_DIRECTORY_MISSING", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
