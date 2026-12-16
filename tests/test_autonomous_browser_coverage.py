@@ -1,11 +1,33 @@
 """Tests for non-retryable browser coverage gaps and queue progress."""
 
+import ast
 import unittest
+from pathlib import Path
+
+import hunter350.browser as browser
 
 from hunter350.autonomous import _browser_work_cycle_complete
 
 
 class BrowserWorkCycleCoverageTests(unittest.TestCase):
+
+    def test_playwright_route_callbacks_accept_route_and_request_arguments(self):
+        source = Path(browser.__file__).read_text(encoding="utf-8")
+        module = ast.parse(source)
+        handlers = {
+            node.name: node
+            for node in ast.walk(module)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+            and node.name in {"route_request", "xss_route"}
+        }
+        self.assertEqual(set(handlers), {"route_request", "xss_route"})
+        for name, handler in handlers.items():
+            positional = [arg.arg for arg in handler.args.args]
+            self.assertGreaterEqual(len(positional), 2, name)
+            self.assertEqual(positional[:2], ["route", "request"], name)
+            self.assertEqual(len(handler.args.defaults), 1, name)
+            self.assertIsNone(handler.args.defaults[0].value, name)
+
     def test_policy_block_advances_work_cycle_without_claiming_coverage(self):
         result = {"status": "BLOCKED_POLICY", "coverage_complete": False}
         self.assertTrue(_browser_work_cycle_complete(result, {}, False))
