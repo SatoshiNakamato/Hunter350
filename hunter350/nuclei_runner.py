@@ -938,6 +938,10 @@ def run_nuclei_batch(
             and item.suffix.lower() in {".yaml", ".yml"}
         )
     if safe_template_count == 0:
+        # Do not persist an empty "ready" stage: a later worker cycle must
+        # re-evaluate the source inventory and retain fresh rejection counts.
+        shutil.rmtree(safe_template_dir, ignore_errors=True)
+        ready_marker.unlink(missing_ok=True)
         return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
                 "checks_run": 0, "candidate_endpoints": total,
                 "processed_endpoints": 0, "next_offset": offset,
