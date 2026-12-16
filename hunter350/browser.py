@@ -679,7 +679,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     })
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
-                                         "error_type": type(exc).__name__})
+                                         "error_type": type(exc).__name__,
+                                         "error": str(exc)[:180]})
                 finally:
                     page.close()
                 if page_results:
@@ -694,6 +695,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             browser.close()
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
+                "error": str(exc)[:180],
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
                 "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
                 "pages": page_results, "coverage_complete": False,

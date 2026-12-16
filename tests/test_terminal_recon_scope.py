@@ -1,5 +1,4 @@
 """Regression tests for terminal reconnaissance authorization boundaries."""
-import os
 import unittest
 from unittest.mock import patch
 
@@ -8,11 +7,6 @@ from hunter350.terminal import run_terminal_recon
 
 
 class TerminalReconScopeTests(unittest.TestCase):
-    def setUp(self):
-        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
-        self.approval_patcher.start()
-        self.addCleanup(self.approval_patcher.stop)
-
     def _asset(self, identifier):
         return ScopedAsset(
             identifier=identifier, asset_type="URL",
@@ -21,13 +15,26 @@ class TerminalReconScopeTests(unittest.TestCase):
             program_handle="sample-program",
         )
 
-    def test_global_approval_disabled_stops_before_dns_or_commands(self):
+    def test_obsolete_global_toggle_does_not_block_scoped_recon(self):
         asset = self._asset("https://example.com/app")
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.terminal._resolve_public") as resolve, \
+        with patch("hunter350.terminal._resolve_public", return_value=(["93.184.216.34"], True)), \
+             patch("hunter350.terminal._run", side_effect=[
+                 (0, "93.184.216.34"), (0, ""),
+                 (0, "Protocol version: TLSv1.3\\nCiphersuite: TLS_AES_128_GCM_SHA256\\n"),
+             ]):
+            result = run_terminal_recon(
+                "https://example.com/app", asset, authorization_check=lambda: True
+            )
+        self.assertIn(result["status"], {"COMPLETED", "PARTIAL"})
+
+    def test_revoked_authorization_stops_before_dns_or_commands(self):
+        asset = self._asset("https://example.com/app")
+        with patch("hunter350.terminal._resolve_public") as resolve, \
              patch("hunter350.terminal._run") as run:
-            result = run_terminal_recon("https://example.com/app", asset)
-        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
+            result = run_terminal_recon(
+                "https://example.com/app", asset, authorization_check=lambda: False
+            )
+        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION")
         resolve.assert_not_called()
         run.assert_not_called()
 

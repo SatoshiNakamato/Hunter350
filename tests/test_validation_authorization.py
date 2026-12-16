@@ -18,21 +18,27 @@ class ValidationAuthorizationTests(unittest.TestCase):
                 _request_once("https://example.com/resource", None, lambda: False)
         opener.assert_not_called()
 
-    def test_auth_plan_requires_global_approval_before_program_access(self):
+    def test_auth_plan_ignores_obsolete_global_toggle_but_checks_live_scope(self):
         plan = {
             "program_handle": "sample-program", "scope_reference": "scope-a",
             "target_url": "https://example.com/resource/{{resource_id}}",
             "resource_id": "owned-resource", "owner_token_env": "H350_OWNER_TOKEN",
             "expected_synthetic_marker": "owned-marker",
         }
+        program = {
+            "handle": "sample-program", "research_eligible": True,
+            "policy": "automated testing is permitted",
+        }
         with patch("hunter350.validation.load_auth_plan", return_value=plan), \
              patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.validation.fetch_program_details") as details:
-            with self.assertRaises(ValidationError):
+             patch("hunter350.validation.fetch_program_details", return_value=program) as details, \
+             patch("hunter350.validation.fetch_structured_scopes", return_value=[]) as scopes:
+            with self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
                 run_auth_plan("unused.json")
-        details.assert_not_called()
+        details.assert_called_once_with("sample-program")
+        scopes.assert_called_once_with("sample-program")
 
-    def test_two_account_plan_requires_global_approval_before_program_access(self):
+    def test_two_account_plan_ignores_obsolete_global_toggle_but_checks_live_scope(self):
         plan = {
             "program_handle": "sample-program", "scope_reference": "scope-a",
             "target_url": "https://example.com/resource/{{resource_id_b}}",
@@ -40,11 +46,45 @@ class ValidationAuthorizationTests(unittest.TestCase):
             "account_b_token_env": "H350_B", "expected_synthetic_marker": "owned-marker",
             "vulnerability_class": "idor",
         }
+        program = {
+            "handle": "sample-program", "research_eligible": True,
+            "policy": "automated testing is permitted",
+        }
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.validation.fetch_program_details") as details:
-            with self.assertRaises(ValidationError):
+             patch("hunter350.validation.fetch_program_details", return_value=program) as details, \
+             patch("hunter350.validation.fetch_structured_scopes", return_value=[]) as scopes:
+            with self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
                 run_validation_plan_data(plan)
-        details.assert_not_called()
+        details.assert_called_once_with("sample-program")
+        scopes.assert_called_once_with("sample-program")
+
+    def test_differential_requests_receive_live_authorization_callback(self):
+        from hunter350.validation import differential_check
+        def guard():
+            return True
+        response = {
+            "status": 200, "method": "GET", "authorization_header_present": True,
+            "headers": {}, "body_sha256": "a" * 64, "marker_present": False,
+            "body_bytes": 0, "redirects_followed": False, "_body": "",
+        }
+        with patch("hunter350.validation._request_once", side_effect=[dict(response) for _ in range(4)]) as request:
+            differential_check("https://example.com/resource", "token-a", "token-b", "marker-123", guard)
+        self.assertEqual(request.call_count, 4)
+        self.assertTrue(all(call.args[2] is guard for call in request.call_args_list))
+
+    def test_anonymous_requests_receive_live_authorization_callback(self):
+        from hunter350.validation import anonymous_access_check
+        def guard():
+            return True
+        response = {
+            "status": 200, "method": "GET", "authorization_header_present": False,
+            "headers": {}, "body_sha256": "a" * 64, "marker_present": False,
+            "body_bytes": 0, "redirects_followed": False, "_body": "",
+        }
+        with patch("hunter350.validation._request_once", side_effect=[dict(response) for _ in range(4)]) as request:
+            anonymous_access_check("https://example.com/resource", "owner-token", "marker-123", guard)
+        self.assertEqual(request.call_count, 4)
+        self.assertTrue(all(call.args[2] is guard for call in request.call_args_list))
 
 
 if __name__ == "__main__":

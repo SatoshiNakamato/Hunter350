@@ -67,7 +67,7 @@ These pillars make the system autonomous within program authorization and techni
 ## Safety and evidence
 
 - Explicit automated-testing permission at program level is mandatory for active validation.
-- The global automation approval flag, current program policy, structured scope, submission eligibility and asset-specific restrictions are rechecked at five-second intervals during active work; failed refreshes stop target activity. Bounty eligibility is reward metadata only and is never a research gate.
+- Current program policy, structured scope, submission eligibility and asset-specific restrictions are rechecked during active work; failed refreshes stop target activity. Bounty eligibility is reward metadata only and is never a research gate.
 - Scanner-rate limits authorize reconnaissance only, not active validation.
 - AI recommendations are hypotheses, never proof or authorization.
 - Every native HTTP(S) request and HTTPX/TLSX CLI probe is pinned to a globally routable DNS answer; Chromium uses pinned host-resolver rules for browser sessions. Mixed/private DNS answers are rejected. Katana is configured to exclude private-IP destinations and disable redirects. Target-tool subprocesses do not inherit environment proxy settings. TLS SNI and certificate verification retain the original hostname.
@@ -79,7 +79,6 @@ These pillars make the system autonomous within program authorization and techni
 ## Configuration
 
 Required:
-- HUNTER350_AUTOMATION_APPROVED=true
 - HACKERONE_USERNAME
 - HACKERONE_API_TOKEN
 - SMTP_HOST

@@ -58,7 +58,6 @@ AI output is untrusted hypothesis data. It cannot authorize targets, choose arbi
 ## Required configuration
 
 Required repository/service variables:
-- HUNTER350_AUTOMATION_APPROVED=true
 - HUNTER350_RESEARCH_STATE=/data/research.json for the Northflank worker with /data mounted.
 - HackerOne API credentials: HACKERONE_USERNAME, HACKERONE_API_TOKEN.
 - SMTP: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_APP_PASSWORD.

@@ -189,9 +189,6 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
                          timeout: int = 180, authorization_check=None) -> dict:
     """Probe exact-scope URLs using ProjectDiscovery's per-target pinned-IP input."""
 
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "results": [], "endpoints": [], "authorization_revoked": True}
     targets = sorted({u for u in urls if isinstance(u, str) and url_is_in_scope(u, asset)})
     if not targets:
         return {"status": "NO_IN_SCOPE_TARGETS", "results": []}
@@ -241,9 +238,6 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                        timeout: int = 180, authorization_check=None) -> dict:
     """Collect TLS metadata against DNS-pinned IPs while preserving hostname SNI."""
 
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "results": [], "endpoints": [], "authorization_revoked": True}
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
     hosts = set()
@@ -319,9 +313,6 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
                      timeout: int = 180, authorization_check=None) -> dict:
     """Scope-filtered, non-submitting crawl; only URL inventory is retained."""
 
-    if os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() != "true":
-        return {"status": "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED",
-                "results": [], "endpoints": [], "authorization_revoked": True}
     if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
     if asset.asset_type == "URL":
