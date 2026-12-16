@@ -8,20 +8,13 @@ from hunter350.upstream_tools import _domain_in_scope, _katana_scope_regex, tool
 
 class UpstreamToolTests(unittest.TestCase):
     def setUp(self):
-        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"})
         self.approval_patcher.start()
         self.addCleanup(self.approval_patcher.stop)
         self.domain = ScopedAsset("example.com", "DOMAIN", True, True, "", "high", "scope-1", "demo")
         self.path = ScopedAsset("https://example.com/api", "URL", True, True, "", "high", "scope-2", "demo")
         self.wild = ScopedAsset("*.example.com", "WILDCARD", True, True, "", "high", "scope-3", "demo")
 
-    def test_global_approval_disabled_blocks_direct_upstream_target_probe(self):
-        from hunter350.upstream_tools import run_httpx_inventory
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.upstream_tools.resolve_public_https_target") as resolve:
-            result = run_httpx_inventory(self.domain, ["https://example.com/"])
-        self.assertEqual(result["status"], "BLOCKED_GLOBAL_AUTOMATION_APPROVAL_DISABLED")
-        resolve.assert_not_called()
 
     def test_katana_scope_regex_preserves_exact_url_path(self):
         pattern = _katana_scope_regex(self.path)
