@@ -12,9 +12,9 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
+from .policy import asset_automation_policy_status, automation_policy_status
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
-from .policy import asset_automation_policy_status, automation_policy_status
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
 
