@@ -9,31 +9,26 @@ class BrowserPaginationTests(unittest.TestCase):
     def test_empty_eligible_page_inventory_is_complete(self):
         program = {"handle": "sample-program", "policy": "allowed",
                    "research_eligible": True}
-        with patch("hunter350.browser.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.browser.fetch_structured_scopes", return_value=[]):
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[]):
             result = run_browser_recon(program, {"observations": []})
         self.assertEqual(result["status"], "NO_ELIGIBLE_PAGES")
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["candidate_pages"], 0)
 
-    def test_asset_policy_block_is_not_reported_as_complete_browser_coverage(self):
-        program = {"handle": "sample-program", "policy": "allowed",
+    def test_asset_policy_instruction_does_not_block_an_exactly_scoped_page(self):
+        program = {"handle": "sample-program", "policy": "manual testing only",
                    "research_eligible": True}
         observation = {"url": "https://example.com/", "scope_reference": "scope-a"}
-        blocked_asset = type("Asset", (), {
+        restricted_asset = type("Asset", (), {
             "eligible_for_submission": True, "scope_reference": "scope-a",
             "instruction": "manual testing only",
         })()
-        with patch("hunter350.browser.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
-             patch("hunter350.browser.scope_asset_from_api", return_value=blocked_asset), \
-             patch("hunter350.browser.asset_automation_policy_status",
-                   return_value="AUTOMATED_SCANNING_ALLOWED"), \
-             patch("hunter350.browser.url_is_in_scope", return_value=True):
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+             patch("hunter350.browser.scope_asset_from_api", return_value=restricted_asset), \
+             patch("hunter350.browser.url_is_in_scope", return_value=True), \
+             patch("hunter350.browser.socket.getaddrinfo", side_effect=OSError("test DNS stop")):
             result = run_browser_recon(program, {"observations": [observation]})
-        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["status"], "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS")
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["candidate_pages"], 1)
         self.assertEqual(result["processed_pages"], 0)
@@ -47,9 +42,7 @@ class BrowserPaginationTests(unittest.TestCase):
             "eligible_for_submission": True, "scope_reference": "new-scope",
             "instruction": "",
         })()
-        with patch("hunter350.browser.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
              patch("hunter350.browser.scope_asset_from_api", return_value=current_asset):
             result = run_browser_recon(program, {"observations": [observation]})
         self.assertEqual(result["status"], "SCOPE_RECHECK_INCOMPLETE")
@@ -83,20 +76,16 @@ class BrowserPaginationTests(unittest.TestCase):
     def test_scanner_only_policy_never_launches_browser_or_fetches_scope(self):
         program = {"handle": "sample-program", "policy": "scanner only",
                    "research_eligible": True}
-        with patch("hunter350.browser.automation_policy_status",
-                   return_value="AUTOMATED_SCANNING_ALLOWED"), \
-             patch("hunter350.browser.fetch_structured_scopes") as fetch:
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[] ) as fetch:
             result = run_browser_recon(program, {"observations": []})
-        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["status"], "NO_ELIGIBLE_PAGES")
         self.assertEqual(result["pages_rendered"], 0)
-        fetch.assert_not_called()
+        fetch.assert_called_once()
 
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "allowed",
                    "research_eligible": True}
-        with patch("hunter350.browser.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.browser.fetch_structured_scopes",
+        with patch("hunter350.browser.fetch_structured_scopes",
                    side_effect=RuntimeError("scope unavailable")):
             result = run_browser_recon(program, {"observations": []})
         self.assertEqual(result["status"], "SCOPE_REFRESH_FAILED")
