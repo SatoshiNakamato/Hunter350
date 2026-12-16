@@ -9,12 +9,12 @@ from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
     _current_assets,
+    _nuclei_template_root,
     _policy_rate_limit,
     _prepare_scope_safe_templates,
     _safe_targets,
     _template_is_scope_safe,
     _template_update,
-    _nuclei_template_root,
     owned_interactsh_url,
     run_nuclei_batch,
 )
