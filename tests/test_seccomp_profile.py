@@ -5,10 +5,13 @@ from pathlib import Path
 
 
 class ChromiumSeccompProfileTests(unittest.TestCase):
-    def test_profile_keeps_default_deny_and_only_adds_namespace_syscalls(self):
+    @classmethod
+    def setUpClass(cls):
         path = Path(__file__).resolve().parents[1] / ".github" / "seccomp" / "chromium-userns.json"
-        profile = json.loads(path.read_text(encoding="utf-8"))
+        cls.profile = json.loads(path.read_text(encoding="utf-8"))
 
+    def test_profile_keeps_default_deny_and_only_adds_namespace_syscalls(self):
+        profile = self.profile
         self.assertEqual(profile["defaultAction"], "SCMP_ACT_ERRNO")
         self.assertEqual(profile["defaultErrnoRet"], 1)
         allowed = {
@@ -25,12 +28,27 @@ class ChromiumSeccompProfileTests(unittest.TestCase):
         self.assertNotIn("ptrace", allowed)
         self.assertNotIn("bpf", allowed)
 
+    def test_sensitive_syscalls_remain_capability_gated(self):
+        for syscall, capability in (
+            ("ptrace", "CAP_SYS_PTRACE"),
+            ("bpf", "CAP_BPF"),
+            ("mount", "CAP_SYS_ADMIN"),
+        ):
+            rules = [
+                rule for rule in self.profile["syscalls"]
+                if syscall in rule.get("names", [])
+                and rule.get("action") == "SCMP_ACT_ALLOW"
+            ]
+            self.assertTrue(rules, syscall)
+            self.assertTrue(
+                all(capability in rule.get("includes", {}).get("caps", []) for rule in rules),
+                f"{syscall} has an allow rule without {capability}",
+            )
+
     def test_user_namespace_syscalls_do_not_require_sys_admin(self):
-        path = Path(__file__).resolve().parents[1] / ".github" / "seccomp" / "chromium-userns.json"
-        profile = json.loads(path.read_text(encoding="utf-8"))
         for syscall in ("setns", "unshare"):
             rules = [
-                rule for rule in profile["syscalls"]
+                rule for rule in self.profile["syscalls"]
                 if syscall in rule.get("names", [])
                 and rule.get("action") == "SCMP_ACT_ALLOW"
             ]
