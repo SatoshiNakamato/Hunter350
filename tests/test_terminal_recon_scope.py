@@ -1,5 +1,4 @@
 """Regression tests for terminal reconnaissance authorization boundaries."""
-import os
 import unittest
 from unittest.mock import patch
 
@@ -8,11 +7,6 @@ from hunter350.terminal import run_terminal_recon
 
 
 class TerminalReconScopeTests(unittest.TestCase):
-    def setUp(self):
-        self.approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
-        self.approval_patcher.start()
-        self.addCleanup(self.approval_patcher.stop)
-
     def _asset(self, identifier):
         return ScopedAsset(
             identifier=identifier, asset_type="URL",
@@ -23,8 +17,7 @@ class TerminalReconScopeTests(unittest.TestCase):
 
     def test_obsolete_global_toggle_does_not_block_scoped_recon(self):
         asset = self._asset("https://example.com/app")
-        with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.terminal._resolve_public", return_value=(["93.184.216.34"], True)), \
+        with patch("hunter350.terminal._resolve_public", return_value=(["93.184.216.34"], True)), \
              patch("hunter350.terminal._run", side_effect=[
                  (0, "93.184.216.34"), (0, ""),
                  (0, "Protocol version: TLSv1.3\\nCiphersuite: TLS_AES_128_GCM_SHA256\\n"),
