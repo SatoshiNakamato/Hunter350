@@ -14,6 +14,7 @@ from hunter350.nuclei_runner import (
     _safe_targets,
     _template_is_scope_safe,
     _template_update,
+    _nuclei_template_root,
     owned_interactsh_url,
     run_nuclei_batch,
 )
@@ -109,6 +110,18 @@ class NucleiRunnerTests(unittest.TestCase):
                 {**self.program, "policy": "automated scanning only"}, self.targets,
             )
         self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
+
+    def test_template_root_expands_home_and_uses_one_configured_directory(self):
+        with tempfile.TemporaryDirectory() as home:
+            with patch.dict(os.environ, {
+                "HOME": home,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": "~/custom-nuclei-templates",
+                "NUCLEI_TEMPLATES_DIR": "/unused/default-templates",
+            }):
+                self.assertEqual(
+                    _nuclei_template_root(),
+                    Path(home) / "custom-nuclei-templates",
+                )
 
     def test_template_update_repairs_empty_inventory_even_with_fresh_marker(self):
         from types import SimpleNamespace
