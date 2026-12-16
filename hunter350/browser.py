@@ -282,8 +282,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
+                def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
                     nonlocal blocked_requests, allowed_requests
+                    request = request or route.request
                     if not guard():
                         page_state["authorization_revoked"] = True
                         blocked_requests += 1
@@ -466,7 +467,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route, *, guard=authorization_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
+                                    def xss_route(route, request=None, *, guard=authorization_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
+                                        request = request or route.request
                                         if not guard():
                                             request_counts["blocked"] += 1
                                             route.abort()

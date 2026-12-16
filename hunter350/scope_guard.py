@@ -1,4 +1,4 @@
-"""Short-interval, fail-closed authorization checks for active target requests."""
+"""Short-interval, fail-closed authorization checks for scoped operations."""
 from __future__ import annotations
 
 import threading
@@ -12,12 +12,10 @@ _PERMISSION_STATUSES = {
     "AUTOMATED_SCANNING_ALLOWED": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
-    # Browser reconnaissance opts into current eligibility and exact-scope
-    # authorization without a separate automation-permission classifier gate.
+    # Scope-only operations avoid the per-program detail endpoint, but they
+    # still honor the discovered program policy and asset-specific restrictions.
     "SCOPE_ONLY": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
-        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-        "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
     }),
 }
 
@@ -38,7 +36,7 @@ def clear_scope_guard_cache(handle: str | None = None) -> None:
 
 
 class ScopeAuthorizationGuard:
-    """Refresh current program policy and exact scope at least every few seconds."""
+    """Recheck discovered program policy and refresh exact structured scope."""
 
     def __init__(
         self, program: dict, asset, url: str, *,
@@ -91,12 +89,9 @@ class ScopeAuthorizationGuard:
             if item is not None
             and item.scope_reference == self.asset.scope_reference
             and item.eligible_for_submission
-            and (
-                self.required_permission == "SCOPE_ONLY"
-                or asset_automation_policy_status(
-                    item.instruction, str(cached["program"].get("policy") or "")
-                ) in self._allowed_statuses
-            )
+            and asset_automation_policy_status(
+                item.instruction, str(cached["program"].get("policy") or "")
+            ) in self._allowed_statuses
             and url_is_in_scope(self.url, item)
         ), None)
         self._authorized = current is not None
@@ -115,11 +110,21 @@ class ScopeAuthorizationGuard:
             # record. Do not make a redundant authenticated program-details call.
             # Structured scope is still refreshed from HackerOne before use.
             if required_permission == "SCOPE_ONLY":
+                # This mode avoids the redundant per-program detail endpoint,
+                # but it must never bypass the policy included in the current
+                # authenticated discovery record.
                 current_program = dict(program or {})
+                policy_status = automation_policy_status(
+                    str(current_program.get("policy") or "")
+                )
                 if (current_program.get("handle") != handle
                         or current_program.get("research_eligible") is not True):
                     return {"checked_at": checked_at, "authorized": False,
                             "reason": "CURRENT_PROGRAM_INELIGIBLE",
+                            "program": current_program, "assets": []}
+                if policy_status not in allowed_statuses:
+                    return {"checked_at": checked_at, "authorized": False,
+                            "reason": "CURRENT_PROGRAM_POLICY_BLOCKED",
                             "program": current_program, "assets": []}
             else:
                 current_program = fetch_program_details(handle)
