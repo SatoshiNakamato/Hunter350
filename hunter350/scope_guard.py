@@ -135,6 +135,9 @@ class ScopeAuthorizationGuard:
             return {"checked_at": checked_at, "authorized": True, "reason": "AUTHORIZED",
                     "program": current_program, "assets": current_assets}
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            # HackerOneError messages are deliberately sanitized in hackerone.py
+            # and contain only safe configuration/HTTP status diagnostics.
+            detail = (": " + str(exc)[:240]) if type(exc).__name__ == "HackerOneError" else ""
             return {"checked_at": checked_at, "authorized": False,
-                    "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__,
+                    "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__ + detail,
                     "program": {}, "assets": [], "retry_interval_seconds": 5.0}
