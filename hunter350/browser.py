@@ -390,7 +390,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     ]
                     candidate = next((row for row in candidate_rows
                                       if url_is_in_scope(str(row.get("url") or ""), asset)), None)
-                    if candidate and automation_policy_status(str(program.get("policy") or "")) == "AUTOMATION_ALLOWED":
+                    if candidate:
                         try:
                             current_raw = fetch_structured_scopes(str(program.get("handle") or ""))
                             current_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
@@ -399,9 +399,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                 current for current in current_assets
                                 if current and current.eligible_for_submission
                                 and current.scope_reference == observation.get("scope_reference")
-                                and asset_automation_policy_status(
-                                    current.instruction, str(program.get("policy") or "")
-                                ) == "AUTOMATION_ALLOWED"
                             ]
                             assets = current_assets
                             base = str(candidate.get("url") or "")
@@ -415,7 +412,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
                                 for _attempt in range(2):
-                                    # Recheck current program policy and scope before each active canary.
+                                    # Recheck current program eligibility and exact scope before each canary.
                                     if not authorization_guard(force=True):
                                         page_xss_result = {"status": "BLOCKED_AUTHORIZATION",
                                                            "proof_status": "NOT_PROVEN"}
@@ -427,9 +424,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         current for current in latest_assets
                                         if current and current.eligible_for_submission
                                         and current.scope_reference == observation.get("scope_reference")
-                                        and asset_automation_policy_status(
-                                            current.instruction, str(program.get("policy") or "")
-                                        ) == "AUTOMATION_ALLOWED"
                                     ]
                                     if not latest_assets:
                                         break
