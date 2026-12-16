@@ -61,6 +61,15 @@
   "syscalls": [
     {
       "names": [
+        "clone"
+      ],
+      "action": "SCMP_ACT_ALLOW",
+      "args": [],
+      "includes": {},
+      "excludes": {}
+    },
+    {
+      "names": [
         "accept",
         "accept4",
         "access",
