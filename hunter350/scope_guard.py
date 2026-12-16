@@ -111,6 +111,15 @@ class ScopeAuthorizationGuard:
             return {"checked_at": checked_at, "authorized": True, "reason": "AUTHORIZED",
                     "program": current_program, "assets": current_assets}
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            # Preserve the provider's safe, sanitized error summary. HackerOneError
+            # deliberately contains only status/category text, never credentials,
+            # request headers, response bodies, or authorization tokens. Without
+            # this detail the worker collapses 401/403/404/429/network failures
+            # into the same opaque AUTHORIZATION_REFRESH_HackerOneError label.
+            detail = " ".join(str(exc).split())[:240]
+            reason = "AUTHORIZATION_REFRESH_" + type(exc).__name__
+            if detail:
+                reason += ":" + detail
             return {"checked_at": checked_at, "authorized": False,
-                    "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__,
+                    "reason": reason,
                     "program": {}, "assets": [], "retry_interval_seconds": 5.0}
