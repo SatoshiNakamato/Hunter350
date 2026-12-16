@@ -66,7 +66,9 @@ def _launch_chromium(playwright, *, resolver_rules: str):
 
 def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
     """Return bounded, non-secret diagnostics for a failed local browser launch."""
-    executable = str(playwright.chromium.executable_path)
+    error_text = str(exc)
+    launch_match = re.search(r"- <launching>\\s+(\\S+)", error_text)
+    executable = launch_match.group(1) if launch_match else str(playwright.chromium.executable_path)
     try:
         stat = os.stat(executable)
         executable_exists = True
@@ -81,7 +83,26 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
         shm_available_bytes = shm.f_bavail * shm.f_frsize
     except OSError:
         shm_available_bytes = None
-    detail = " ".join(str(exc).replace("\\r", " ").replace("\\n", " ").split())[:1600]
+
+    def read_runtime_setting(path: str) -> str | None:
+        try:
+            with open(path, encoding="utf-8") as handle:
+                return handle.read().strip()[:128]
+        except OSError:
+            return None
+
+    seccomp_mode = None
+    effective_capabilities = None
+    try:
+        with open("/proc/self/status", encoding="utf-8") as handle:
+            for line in handle:
+                if line.startswith("Seccomp:"):
+                    seccomp_mode = line.partition(":")[2].strip()
+                elif line.startswith("CapEff:"):
+                    effective_capabilities = line.partition(":")[2].strip()
+    except OSError:
+        pass
+    detail = " ".join(error_text.replace("\\r", " ").replace("\\n", " ").split())[:1600]
     return {
         "error_type": type(exc).__name__,
         "error_detail": detail or "no exception detail supplied",
@@ -91,6 +112,10 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
         "browser_executable_mode": executable_mode,
         "uid": getattr(os, "getuid", lambda: None)(),
         "dev_shm_available_bytes": shm_available_bytes,
+        "user_namespace_max": read_runtime_setting("/proc/sys/user/max_user_namespaces"),
+        "unprivileged_userns_clone": read_runtime_setting("/proc/sys/kernel/unprivileged_userns_clone"),
+        "seccomp_mode": seccomp_mode,
+        "effective_capabilities": effective_capabilities,
         "sandbox_requested": True,
     }
 
