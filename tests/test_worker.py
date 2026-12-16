@@ -74,7 +74,6 @@ class WorkerLifecycleTests(unittest.TestCase):
             "browser_executable_exists": True,
             "browser_executable_executable": True,
             "uid": 10001,
-            "dev_shm_available_bytes": 123456,
             "sandbox_requested": True,
         }
         with patch.object(worker, "browser_runtime_healthcheck", return_value=failure), redirect_stdout(output):
