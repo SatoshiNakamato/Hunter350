@@ -877,11 +877,19 @@ def run_nuclei_batch(
             and item.suffix.lower() in {".yaml", ".yml"}
         )
     if safe_template_count == 0:
+        discovered_template_count = sum(
+            1 for item in template_root.rglob("*")
+            if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
+        )
         return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
                 "checks_run": 0, "candidate_endpoints": total,
                 "processed_endpoints": 0, "next_offset": offset,
                 "inventory_digest": digest, "cycle_complete": True,
-                "coverage_complete": False, "template_update": update}
+                "coverage_complete": False, "template_update": update,
+                "templates_discovered": discovered_template_count,
+                "templates_accepted": 0,
+                "template_rejection_count": discovered_template_count,
+                "template_filter": "SCOPE_SAFE_HTTP_PREFLIGHT"}
     staged_material = [template_digest_value, oast_fingerprint, scope_digest]
     for staged in sorted(safe_template_dir.rglob("*")):
         if staged.is_file() and staged.suffix.lower() in {".yaml", ".yml"}:
