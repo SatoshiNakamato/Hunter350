@@ -67,7 +67,7 @@ def _launch_chromium(playwright, *, resolver_rules: str):
 def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
     """Return bounded, non-secret diagnostics for a failed local browser launch."""
     error_text = str(exc)
-    launch_match = re.search(r"- <launching>\\s+(\\S+)", error_text)
+    launch_match = re.search(r"- <launching>\s+(\S+)", error_text)
     executable = launch_match.group(1) if launch_match else str(playwright.chromium.executable_path)
     try:
         stat = os.stat(executable)
@@ -102,7 +102,7 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
                     effective_capabilities = line.partition(":")[2].strip()
     except OSError:
         pass
-    detail = " ".join(error_text.replace("\\r", " ").replace("\\n", " ").split())[:1600]
+    detail = " ".join(error_text.replace("\r", " ").replace("\n", " ").split())[:1600]
     return {
         "error_type": type(exc).__name__,
         "error_detail": detail or "no exception detail supplied",
