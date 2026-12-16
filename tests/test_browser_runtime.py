@@ -1,8 +1,8 @@
 """Tests for the hardened Chromium launch path and failure diagnostics."""
-from contextlib import nullcontext
-from types import SimpleNamespace
 import sys
 import unittest
+from contextlib import nullcontext
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hunter350.browser import _chromium_launch_options, _launch_chromium, browser_runtime_healthcheck
