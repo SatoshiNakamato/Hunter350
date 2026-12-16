@@ -1,4 +1,4 @@
-"""Container liveness/readiness checks for the Northflank worker."""
+"""Container liveness/readiness checks for the Hunter350 worker."""
 from __future__ import annotations
 
 import json
@@ -33,11 +33,12 @@ def _worker_cycle_yield_seconds(value: str | None = None) -> int:
 
 
 def health_status() -> dict:
-    automation_approved = os.getenv("HUNTER350_AUTOMATION_APPROVED", "false").strip().lower() == "true"
+    # The removed global HUNTER350_AUTOMATION_APPROVED switch must not appear
+    # in health state: authorization is decided independently per program.
     result = {"status": "UNHEALTHY", "heartbeat": str(HEARTBEAT),
               "heartbeat_age_seconds": None, "persistent_storage_ready": False,
-              "autonomous_research_enabled": automation_approved,
-              "autonomous_research_state": "ENABLED" if automation_approved else "PAUSED_APPROVAL_REQUIRED",
+              "autonomous_research_enabled": True,
+              "autonomous_research_state": "ENABLED",
               "worker_mode": "CONTINUOUS", "cycle_yield_seconds": _worker_cycle_yield_seconds(),
               "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH"}
     try:
