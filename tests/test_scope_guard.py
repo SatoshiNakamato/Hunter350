@@ -50,9 +50,8 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="AUTOMATED_SCANNING_ALLOWED",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details",
-                  return_value=dict(self.program, policy="automated scanning only")),
-            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.hackerone.fetch_program_details") as details,
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
             patch("hunter350.scope_guard.automation_policy_status",
                   return_value="AUTOMATED_SCANNING_ALLOWED"),
@@ -61,6 +60,25 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
+            details.assert_not_called()
+            scopes.assert_called_once_with("sample-program")
+
+    def test_scanner_only_guard_blocks_prohibited_discovered_policy(self):
+        guard = ScopeAuthorizationGuard(
+            dict(self.program, policy="manual testing only"),
+            self.asset, "https://example.com/api/v1",
+            required_permission="AUTOMATED_SCANNING_ALLOWED",
+        )
+        with (
+            patch("hunter350.hackerone.fetch_program_details") as details,
+            patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
+            patch("hunter350.scope_guard.automation_policy_status",
+                  return_value="AUTOMATION_PROHIBITED"),
+        ):
+            self.assertFalse(guard(force=True))
+            self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+            details.assert_not_called()
+            scopes.assert_not_called()
 
     def test_active_and_scanner_guard_caches_do_not_share_permission(self):
         scan_guard = ScopeAuthorizationGuard(
