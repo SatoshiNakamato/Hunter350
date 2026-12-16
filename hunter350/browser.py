@@ -43,6 +43,58 @@ def _browser_process_env() -> dict[str, str]:
     return result
 
 
+def _chromium_launch_options(*, resolver_rules: str) -> dict:
+    """Return the single hardened Chromium launch configuration used by all callers."""
+    return {
+        "headless": True,
+        "chromium_sandbox": True,
+        "env": _browser_process_env(),
+        "args": [
+            "--disable-dev-shm-usage", "--disable-gpu",
+            "--disable-background-networking", "--disable-extensions",
+            "--disable-sync", "--disable-default-apps",
+            "--no-first-run", "--no-default-browser-check",
+            f"--host-resolver-rules={resolver_rules}",
+        ],
+    }
+
+
+def _launch_chromium(playwright, *, resolver_rules: str):
+    """Launch Chromium with the same sandbox and process environment everywhere."""
+    return playwright.chromium.launch(**_chromium_launch_options(resolver_rules=resolver_rules))
+
+
+def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
+    """Return bounded, non-secret diagnostics for a failed local browser launch."""
+    executable = str(playwright.chromium.executable_path)
+    try:
+        stat = os.stat(executable)
+        executable_exists = True
+        executable_executable = os.access(executable, os.X_OK)
+        executable_mode = oct(stat.st_mode & 0o777)
+    except OSError:
+        executable_exists = False
+        executable_executable = False
+        executable_mode = None
+    try:
+        shm = os.statvfs("/dev/shm")
+        shm_available_bytes = shm.f_bavail * shm.f_frsize
+    except OSError:
+        shm_available_bytes = None
+    detail = " ".join(str(exc).replace("\\r", " ").replace("\\n", " ").split())[:1600]
+    return {
+        "error_type": type(exc).__name__,
+        "error_detail": detail or "no exception detail supplied",
+        "browser_executable": executable,
+        "browser_executable_exists": executable_exists,
+        "browser_executable_executable": executable_executable,
+        "browser_executable_mode": executable_mode,
+        "uid": getattr(os, "getuid", lambda: None)(),
+        "dev_shm_available_bytes": shm_available_bytes,
+        "sandbox_requested": True,
+    }
+
+
 def browser_runtime_healthcheck() -> dict:
     """Launch and close an isolated Chromium instance without navigating anywhere.
 
@@ -54,25 +106,24 @@ def browser_runtime_healthcheck() -> dict:
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True, chromium_sandbox=True, env=_browser_process_env(),
-                args=[
-                    "--disable-dev-shm-usage", "--disable-gpu",
-                    "--disable-background-networking", "--disable-extensions",
-                    "--disable-sync", "--disable-default-apps",
-                    "--no-first-run", "--no-default-browser-check",
-                    "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE localhost",
-                ],
+            browser = _launch_chromium(
+                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
             )
             version = str(browser.version)
             browser.close()
         return {"status": "READY", "version": version, "sandbox_requested": True}
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        return {
-            "status": "BROWSER_LAUNCH_FAILED",
-            "error_type": type(exc).__name__,
-            "sandbox_requested": True,
-        }
+        try:
+            from playwright.sync_api import sync_playwright
+            with sync_playwright() as playwright:
+                diagnostics = _browser_launch_diagnostics(playwright, exc)
+        except Exception:
+            diagnostics = {
+                "error_type": type(exc).__name__,
+                "error_detail": " ".join(str(exc).split())[:1600] or "no exception detail supplied",
+                "sandbox_requested": True,
+            }
+        return {"status": "BROWSER_LAUNCH_FAILED", **diagnostics}
 
 
 def _public_host(host: str) -> bool:
@@ -268,14 +319,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     resolver_rules += ",EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
-            browser = playwright.chromium.launch(
-                headless=True, chromium_sandbox=True, env=_browser_process_env(), args=[
-                "--disable-dev-shm-usage", "--disable-gpu",
-                "--disable-background-networking",
-                "--disable-extensions", "--disable-sync", "--disable-default-apps",
-                "--no-first-run", "--no-default-browser-check",
-                f"--host-resolver-rules={resolver_rules}",
-            ])
+            browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
             context = browser.new_context(
                 accept_downloads=False, service_workers="block",
                 ignore_https_errors=False, java_script_enabled=True,
