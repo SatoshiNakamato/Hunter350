@@ -106,9 +106,8 @@ class ScopeAuthorizationGuard:
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
 
-            # Scope-only operations reuse the already-discovered public program
-            # record. Do not make a redundant authenticated program-details call.
-            # Structured scope is still refreshed from HackerOne before use.
+            # Scope-only and scanner-only operations reuse the authenticated
+            # discovery record. Structured scope is still refreshed from HackerOne.
             if required_permission in {"SCOPE_ONLY", "AUTOMATED_SCANNING_ALLOWED"}:
                 # Recon and scanner-only operations use the authenticated program
                 # discovery snapshot. Refresh exact structured scope independently;
