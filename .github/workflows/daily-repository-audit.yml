@@ -212,6 +212,7 @@ jobs:
           docker run --rm \
             --tmpfs /data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001 \
             -e HUNTER350_SMTP_PROBE=false \
+            -e HUNTER350_BROWSER_REQUIRED=true \
             -e HUNTER350_RESEARCH_STATE=/data/research.json \
             -e HUNTER350_EMAIL_OUTBOX_PATH=/data/email-outbox.sqlite3 \
             -e HUNTER350_WORKER_HEARTBEAT=/data/worker.heartbeat \
