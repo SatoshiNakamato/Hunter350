@@ -200,10 +200,11 @@ def _startup_vault_healthcheck() -> None:
               "Credential values and encryption key are never logged.", flush=True)
 
 
-def _startup_browser_healthcheck() -> None:
+def _startup_browser_healthcheck() -> bool:
     """Verify Chromium can launch with sandbox requested, without network navigation."""
     result = browser_runtime_healthcheck()
     status = str(result.get("status") or "UNKNOWN")
+    browser_ready = status == "READY"
     if status == "READY":
         print(
             f"Browser runtime: status=READY; chromium_version={result.get('version')}; "
@@ -226,6 +227,7 @@ def _startup_browser_healthcheck() -> None:
             "browser research will remain incomplete until runtime is healthy.",
             flush=True,
         )
+    return browser_ready
 
 
 def _startup_notification_healthcheck() -> None:
@@ -277,7 +279,7 @@ def _startup_notification_healthcheck() -> None:
               "; message_sent=false.", flush=True)
 
 
-def _run_startup_checks() -> None:
+def _run_startup_checks() -> bool:
     """Run each diagnostic independently; a broken optional probe must not stop research."""
     checks = (
         ("AI/capability", _startup_ai_healthcheck),
@@ -285,15 +287,21 @@ def _run_startup_checks() -> None:
         ("browser", _startup_browser_healthcheck),
         ("notifications", _startup_notification_healthcheck),
     )
+    browser_ready = False
     for name, check in checks:
         try:
-            check()
+            check_result = check()
+            if name == "browser":
+                browser_ready = check_result is True
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            if name == "browser":
+                browser_ready = False
             print(
                 f"Startup diagnostic unavailable: component={name}; "
                 f"error_type={type(exc).__name__}; worker_startup=CONTINUES.",
                 flush=True,
             )
+    return browser_ready
 
 
 def run_worker(
@@ -333,7 +341,15 @@ def run_worker(
             flush=True,
         )
         print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
-        _run_startup_checks()
+        browser_ready = _run_startup_checks()
+        if (os.getenv("HUNTER350_BROWSER_REQUIRED", "false").strip().lower() == "true"
+                and not browser_ready):
+            print(
+                "Worker readiness gate failed: required_browser=NOT_READY; "
+                "worker_cycle=NOT_STARTED.",
+                flush=True,
+            )
+            return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
             print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
