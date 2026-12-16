@@ -209,7 +209,8 @@ jobs:
       # startup diagnostics, and one worker cycle without contacting any targets.
       - name: Start production container and complete an isolated worker cycle
         run: |
-          docker run --rm \
+          docker run --rm --init \
+            --security-opt seccomp=.github/seccomp/chromium-userns.json \
             --tmpfs /data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001 \
             -e HUNTER350_SMTP_PROBE=false \
             -e HUNTER350_BROWSER_REQUIRED=true \
