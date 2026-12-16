@@ -21,6 +21,21 @@ def api_program(handle, state="public_mode", submission="open", bounty=True):
 
 
 class HackerOneDiscoveryTests(unittest.TestCase):
+    def test_personal_api_token_uses_hackerone_username_and_accepts_username_alias(self):
+        with patch.dict("os.environ", {
+            "HACKERONE_USERNAME": "", "HACKERONE_API_USERNAME": "researcher-handle",
+            "HACKERONE_API_TOKEN": "token-value",
+        }, clear=False):
+            self.assertEqual(hackerone._credentials(), ("researcher-handle", "token-value"))
+
+    def test_missing_api_username_is_reported_separately_from_missing_token(self):
+        with patch.dict("os.environ", {
+            "HACKERONE_USERNAME": "", "HACKERONE_API_USERNAME": "",
+            "HACKERONE_API_TOKEN": "token-value",
+        }, clear=False):
+            with self.assertRaisesRegex(hackerone.HackerOneError, "HackerOne username"):
+                hackerone._credentials()
+
     def test_inventory_keeps_closed_non_bounty_and_accessible_private_programs(self):
         rows = [
             hackerone._program(api_program("open-bounty")),
