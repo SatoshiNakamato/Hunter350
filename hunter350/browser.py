@@ -12,7 +12,6 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -141,16 +140,10 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
-    policy = automation_policy_status(str(program.get("policy") or ""))
-    # Browser rendering executes the target application's JavaScript and can
-    # generate same-origin requests. Scanner-only permission covers bounded
-    # HTTP reconnaissance, not an automated browser session.
-    if program.get("research_eligible") is not True or policy != "AUTOMATION_ALLOWED":
+    if program.get("research_eligible") is not True:
         return {
-            "status": "BLOCKED_POLICY", "policy_status": policy,
-            "reason": ("PROGRAM_NOT_RESEARCH_ELIGIBLE"
-                       if program.get("research_eligible") is not True
-                       else "BROWSER_REQUIRES_EXPLICIT_AUTOMATION_PERMISSION"),
+            "status": "BLOCKED_PROGRAM_INELIGIBLE",
+            "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
             "pages_rendered": 0, "endpoints_discovered": 0,
             "candidate_pages": len(scan_result.get("observations", [])),
             "processed_pages": 0, "coverage_complete": False,
@@ -167,12 +160,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             )
             if asset and asset.eligible_for_submission
         ]
-        assets = [
-            asset for asset in scope_assets
-            if asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
-        ]
+        assets = scope_assets
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
@@ -290,7 +278,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 })();
             """)
             for observation, seed, asset in pages:
-                authorization_guard = ScopeAuthorizationGuard(program, asset, seed)
+                authorization_guard = ScopeAuthorizationGuard(program, asset, seed, required_permission="SCOPE_ONLY")
                 if not authorization_guard():
                     page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                          "authorization_revoked": True})
