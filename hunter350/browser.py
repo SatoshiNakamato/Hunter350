@@ -11,7 +11,6 @@ import shutil
 import socket
 import tempfile
 from datetime import UTC, datetime
-from pathlib import Path
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
@@ -37,10 +36,9 @@ def _browser_process_env() -> dict[str, str]:
     # Give Chromium a private, mode-0700 temporary home instead of shared /tmp.
     global _BROWSER_TEMP_DIR
     if _BROWSER_TEMP_DIR is None:
-        private_root = Path.home() / ".cache" / "hunter350"
-        private_root.mkdir(parents=True, exist_ok=True, mode=0o700)
-        private_root.chmod(0o700)
-        _BROWSER_TEMP_DIR = tempfile.mkdtemp(prefix="browser-", dir=str(private_root))
+        # Use a unique mode-0700 directory in the configured temporary
+        # filesystem; the service UID may not have a writable passwd home.
+        _BROWSER_TEMP_DIR = tempfile.mkdtemp(prefix="hunter350-browser-")
         atexit.register(shutil.rmtree, _BROWSER_TEMP_DIR, ignore_errors=True)
     cache_dir = os.path.join(_BROWSER_TEMP_DIR, "cache")
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)
