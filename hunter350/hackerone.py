@@ -5,8 +5,8 @@ import json
 import os
 import re
 import time
-from urllib.error import HTTPError, URLError
 from pathlib import Path
+from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
