@@ -29,6 +29,7 @@ class SSRFPlanAuthorizationTests(unittest.TestCase):
         with patch("hunter350.ssrf_validation.load_ssrf_plan", return_value=plan), \
              patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
              patch("hunter350.ssrf_validation.fetch_program_details", return_value=program) as details, \
+             patch("hunter350.ssrf_validation._public_origin", return_value="https://callback.example"), \
              patch("hunter350.ssrf_validation.fetch_structured_scopes", return_value=[]) as scopes:
             with self.assertRaisesRegex(ValidationError, "current eligible structured scope"):
                 run_ssrf_plan("unused.json")
