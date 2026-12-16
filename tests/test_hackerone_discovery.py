@@ -70,7 +70,8 @@ class HackerOneDiscoveryTests(unittest.TestCase):
                         "links": {"next": "next-page"}}
             return {"data": [], "links": {}}
 
-        with patch.object(hackerone, "_get_json", side_effect=page_payload), \
+        with patch.object(hackerone, "configured_program_handles", return_value=[]), \\
+             patch.object(hackerone, "_get_json", side_effect=page_payload), \
              patch.object(hackerone.time, "sleep"):
             rows = hackerone.discover_programs(page_size=1)
         self.assertEqual(len(rows), 12)
