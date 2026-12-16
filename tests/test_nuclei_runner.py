@@ -138,7 +138,8 @@ class NucleiRunnerTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
             marker = Path(home, ".hunter350", "nuclei-template-update.json")
             marker.parent.mkdir(parents=True)
-            marker.write_text(json.dumps({"updated_at": int(__import__("time").time())}), encoding="utf-8")
+            previous_updated_at = int(__import__("time").time())
+            marker.write_text(json.dumps({"updated_at": previous_updated_at}), encoding="utf-8")
             with patch.dict(os.environ, {
                 "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
@@ -148,7 +149,8 @@ class NucleiRunnerTests(unittest.TestCase):
             self.assertEqual(result["status"], "UPDATE_EMPTY")
             self.assertEqual(result["templates_available"], 0)
             run.assert_called_once()
-            self.assertFalse(marker.exists())
+            self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["updated_at"],
+                             previous_updated_at)
 
     def test_policy_rate_limit_honors_per_n_seconds_and_per_minute(self):
         from hunter350.nuclei_runner import _policy_rate_limit
