@@ -615,6 +615,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 )
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
+                                  "error": str(exc)[:180],
                                   "pages_rendered": 0, "endpoints_discovered": 0}
         if browser_result.get("rate_limited") is True:
             memory.set_work_rate_limit(
@@ -672,7 +673,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "next_offset": ai_result.get("next_offset", 0),
                 "candidate_endpoints": ai_result.get("candidate_endpoints", 0),
             })
-            print(f"AI analysis for @{handle} deferred; deterministic validation continues and the AI task is queued for retry.")
+            print(
+                f"AI analysis for @{handle} deferred; status={ai_result.get('status')}; "
+                f"provider={ai_result.get('provider', 'none')}; "
+                f"attempts={ai_result.get('provider_attempts', {})}; "
+                f"errors={str(ai_result.get('provider_errors', ai_result.get('errors', [])))[:240]}; "
+                "deterministic validation continues and the AI task is queued for retry.",
+                flush=True,
+            )
         memory.record_checkpoint(handle, "PRIMARY_AI_TRIAGE_COMPLETED", {
             "status": str((ai_result or {}).get("status") or "UNKNOWN"),
             "provider": str((ai_result or {}).get("provider") or "none"),
@@ -793,7 +801,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"error_stage={nuclei_validation.get('error_stage', 'none')}; "
             f"error_errno={nuclei_validation.get('error_errno', 'none')}; "
             f"error_filename={nuclei_validation.get('error_filename', 'none')}; "
-            f"error_detail={nuclei_validation.get('error_strerror', 'none')}.",
+            f"error_detail={nuclei_validation.get('error_strerror', 'none')}; "
+            f"templates={nuclei_validation.get('templates_accepted', 'unknown')}/"
+            f"{nuclei_validation.get('templates_discovered', 'unknown')}; "
+            f"template_rejections={nuclei_validation.get('template_rejection_count', 'unknown')}; "
+            f"template_filter={nuclei_validation.get('template_filter', {})}.",
             flush=True,
         )
         if memory.work_rate_limited(handle, "ssrf_chain"):
@@ -859,7 +871,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "next_offset": feedback_ai_result.get("next_offset", 0),
                 "candidate_endpoints": feedback_ai_result.get("candidate_endpoints", 0),
             })
-            print(f"AI feedback analysis for @{handle} deferred; evidence processing continues and the task remains queued.")
+            print(
+                f"AI feedback analysis for @{handle} deferred; status={feedback_ai_result.get('status')}; "
+                f"provider={feedback_ai_result.get('provider', 'none')}; "
+                f"attempts={feedback_ai_result.get('provider_attempts', {})}; "
+                f"errors={str(feedback_ai_result.get('provider_errors', feedback_ai_result.get('errors', [])))[:240]}; "
+                "evidence processing continues and the task remains queued.",
+                flush=True,
+            )
         memory.record_checkpoint(handle, "FEEDBACK_AI_TRIAGE_COMPLETED", {
             "status": str((feedback_ai_result or {}).get("status") or "UNKNOWN"),
             "provider": str((feedback_ai_result or {}).get("provider") or "none"),
