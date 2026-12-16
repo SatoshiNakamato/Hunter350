@@ -13,6 +13,7 @@ from hunter350.nuclei_runner import (
     _prepare_scope_safe_templates,
     _safe_targets,
     _template_is_scope_safe,
+    _template_update,
     owned_interactsh_url,
     run_nuclei_batch,
 )
@@ -108,6 +109,46 @@ class NucleiRunnerTests(unittest.TestCase):
                 {**self.program, "policy": "automated scanning only"}, self.targets,
             )
         self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
+
+    def test_template_update_repairs_empty_inventory_even_with_fresh_marker(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
+            marker = Path(home, ".hunter350", "nuclei-template-update.json")
+            marker.parent.mkdir(parents=True)
+            marker.write_text(json.dumps({"updated_at": int(__import__("time").time())}), encoding="utf-8")
+
+            def update(command, **_kwargs):
+                self.assertIn("-update-template-dir", command)
+                destination = Path(command[command.index("-update-template-dir") + 1])
+                destination.mkdir(parents=True, exist_ok=True)
+                Path(destination, "safe.yaml").write_text("id: safe", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            with patch.dict(os.environ, {
+                "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
+            }), patch("hunter350.nuclei_runner.subprocess.run", side_effect=update) as run:
+                result = _template_update("/usr/bin/nuclei")
+            self.assertEqual(result["status"], "UPDATED")
+            self.assertEqual(result["templates_available"], 1)
+            run.assert_called_once()
+
+    def test_template_update_does_not_mark_empty_inventory_current(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
+            marker = Path(home, ".hunter350", "nuclei-template-update.json")
+            marker.parent.mkdir(parents=True)
+            marker.write_text(json.dumps({"updated_at": int(__import__("time").time())}), encoding="utf-8")
+            with patch.dict(os.environ, {
+                "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
+            }), patch("hunter350.nuclei_runner.subprocess.run",
+                     return_value=SimpleNamespace(returncode=0)) as run:
+                result = _template_update("/usr/bin/nuclei")
+            self.assertEqual(result["status"], "UPDATE_EMPTY")
+            self.assertEqual(result["templates_available"], 0)
+            run.assert_called_once()
+            self.assertFalse(marker.exists())
 
     def test_policy_rate_limit_honors_per_n_seconds_and_per_minute(self):
         from hunter350.nuclei_runner import _policy_rate_limit
