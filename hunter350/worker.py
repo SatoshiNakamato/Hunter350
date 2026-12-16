@@ -218,6 +218,11 @@ def _startup_browser_healthcheck() -> None:
             f"Browser runtime: status={status}; "
             f"sandbox_requested={result.get('sandbox_requested') is True}; "
             f"error_type={result.get('error_type', 'none')}; "
+            f"error_detail={result.get('error_detail', 'unavailable')}; "
+            f"executable_exists={result.get('browser_executable_exists', 'unknown')}; "
+            f"executable_executable={result.get('browser_executable_executable', 'unknown')}; "
+            f"uid={result.get('uid', 'unknown')}; "
+            f"dev_shm_available_bytes={result.get('dev_shm_available_bytes', 'unknown')}; "
             "browser research will remain incomplete until runtime is healthy.",
             flush=True,
         )
