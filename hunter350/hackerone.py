@@ -5,8 +5,9 @@ import json
 import os
 import re
 import time
+from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlencode
+from urllib.parse import parse_qs, quote, urlencode, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
@@ -136,17 +137,64 @@ def fetch_program_details(handle: str) -> dict:
     return program
 
 
+def configured_program_handles(path: str | Path | None = None) -> list[str]:
+    """Read explicit HackerOne program URL seeds; accept only canonical team URLs."""
+    source = Path(path) if path is not None else (
+        Path(__file__).resolve().parent.parent / "config" / "hackerone_program_urls.txt"
+    )
+    if not source.exists():
+        return []
+    handles = []
+    for line_number, raw in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
+        value = raw.strip()
+        if not value or value.startswith("#"):
+            continue
+        parsed = urlsplit(value)
+        match = re.fullmatch(r"/([A-Za-z0-9_-]{1,120})/?", parsed.path)
+        query = parse_qs(parsed.query, keep_blank_values=True)
+        if (
+            parsed.scheme != "https"
+            or parsed.netloc.lower() != "hackerone.com"
+            or parsed.fragment
+            or not match
+            or (query and query != {"type": ["team"]})
+        ):
+            raise HackerOneError(
+                f"Invalid HackerOne program URL seed at {source.name}:{line_number}."
+            )
+        handles.append(match.group(1))
+    return list(dict.fromkeys(handles))
+
+
 def discover_programs(max_pages: int | None = None, page_size: int = 100) -> list[dict]:
     """Enumerate every API-visible program page; never tests target assets."""
     if max_pages is not None:
         max_pages = max(1, int(max_pages))
     page_size = max(1, min(int(page_size), 100))
     programs = {}
+    seeded_handles = configured_program_handles()
     page = 1
     seen_page_signatures = set()
     while max_pages is None or page <= max_pages:
         query = urlencode({"page[number]": page, "page[size]": page_size})
-        payload = _get_json(f"{API}?{query}")
+        try:
+            payload = _get_json(f"{API}?{query}")
+        except HackerOneError as exc:
+            # A configured URL is a targeted discovery seed, not authorization.
+            # If the broad index is unavailable, try only its explicit handles
+            # through the authenticated per-program API endpoint.
+            if page == 1 and seeded_handles:
+                seeded = []
+                for handle in seeded_handles:
+                    try:
+                        program = fetch_program_details(handle)
+                    except HackerOneError:
+                        continue
+                    program["discovery_source"] = "configured_hackerone_url"
+                    seeded.append(program)
+                if seeded:
+                    return sorted(seeded, key=lambda item: item["name"].casefold())
+            raise exc
         rows = payload.get("data", [])
         if not isinstance(rows, list):
             raise HackerOneError("Unexpected program list format.")
@@ -168,6 +216,14 @@ def discover_programs(max_pages: int | None = None, page_size: int = 100) -> lis
             break
         page += 1
         time.sleep(1.0)
+    # Ensure explicitly configured programs are considered even when the broad
+    # account-visible listing omits them. Details still come from the authenticated
+    # HackerOne API; the public URL itself never grants eligibility or scope.
+    for handle in seeded_handles:
+        if handle not in programs:
+            program = fetch_program_details(handle)
+            program["discovery_source"] = "configured_hackerone_url"
+            programs[handle] = program
     results = list(programs.values())
     results.sort(key=lambda p: p["name"].casefold())
     return results
