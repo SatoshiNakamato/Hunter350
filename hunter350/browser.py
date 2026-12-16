@@ -558,7 +558,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         ),
                                         "preconditions": [
                                             "The exact endpoint and parameter were present in the observed in-scope inventory.",
-                                            "The current program policy and structured scope were refreshed immediately before the canary.",
+                                            "Current program eligibility and exact structured scope were refreshed immediately before the canary.",
                                             "The browser used a fresh anonymous isolated context with no account session.",
                                         ],
                                         "impact_boundaries": [
@@ -588,7 +588,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "Verify a strict CSP blocks inline event handlers as defense in depth.",
                                         ],
                                         "evidence": {
-                                            "scope_confirmed": True, "policy_allows_test": True,
+                                            "scope_confirmed": True, "scope_authorization_mode": "SCOPE_ONLY",
                                             "reproducible": confirmed, "actual_security_failure": confirmed,
                                             "demonstrated_impact": confirmed, "researcher_controlled_data": True,
                                             "alternative_explanations_checked": confirmed,
@@ -612,7 +612,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                                 "Confirm both executions occur on the exact expected origin in a fresh anonymous browser context.",
                                             ],
                                             "request_count": len(passes), "repetition_count": len(passes),
-                                            "policy_checked_at": datetime.now(UTC).isoformat(),
+                                            "scope_checked_at": datetime.now(UTC).isoformat(),
                                         },
                                         "class_proof": {
                                             "browser_execution_verified": confirmed,
