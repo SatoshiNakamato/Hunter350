@@ -109,10 +109,10 @@ class ScopeAuthorizationGuard:
             # Scope-only operations reuse the already-discovered public program
             # record. Do not make a redundant authenticated program-details call.
             # Structured scope is still refreshed from HackerOne before use.
-            if required_permission == "SCOPE_ONLY":
-                # This mode avoids the redundant per-program detail endpoint,
-                # but it must never bypass the policy included in the current
-                # authenticated discovery record.
+            if required_permission in {"SCOPE_ONLY", "AUTOMATED_SCANNING_ALLOWED"}:
+                # Recon and scanner-only operations use the authenticated program
+                # discovery snapshot. Refresh exact structured scope independently;
+                # avoid a redundant per-program details request in the same cycle.
                 current_program = dict(program or {})
                 policy_status = automation_policy_status(
                     str(current_program.get("policy") or "")
