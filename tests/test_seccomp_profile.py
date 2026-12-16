@@ -22,6 +22,7 @@ class ChromiumSeccompProfileTests(unittest.TestCase):
             and not rule.get("excludes")
             for name in rule.get("names", [])
         }
+        self.assertIn("clone", allowed)
         self.assertIn("setns", allowed)
         self.assertIn("unshare", allowed)
         self.assertNotIn("mount", allowed)
