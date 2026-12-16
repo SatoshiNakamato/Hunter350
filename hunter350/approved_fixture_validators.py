@@ -378,12 +378,13 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             executed.add(kind)
             continue
         # The fixture POST is sent only to the researcher's configured fixture
-        # service. The in-scope target is metadata/context, not a request destination;
-        # scanner-only permission is sufficient for this scope recheck.
+        # service. The in-scope target is metadata/context, not a request destination.
+        # Require current program eligibility and exact scope, but do not require
+        # target-side scanner permission for a request that never reaches that target.
         authorization_check = ScopeAuthorizationGuard(
             program, asset, str(row.get("target_url") or ""),
             interval_seconds=30.0,
-            required_permission="AUTOMATED_SCANNING_ALLOWED",
+            required_permission="SCOPE_ONLY",
         )
         # Force one current program+scope refresh for this batch. The guard cache
         # contains the complete current scope inventory, so each later class can
