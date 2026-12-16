@@ -85,12 +85,6 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
         executable_exists = False
         executable_executable = False
         executable_mode = None
-    try:
-        shm = os.statvfs("/dev/shm")
-        shm_available_bytes = shm.f_bavail * shm.f_frsize
-    except OSError:
-        shm_available_bytes = None
-
     def read_runtime_setting(path: str) -> str | None:
         try:
             with open(path, encoding="utf-8") as handle:
@@ -118,7 +112,6 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
         "browser_executable_executable": executable_executable,
         "browser_executable_mode": executable_mode,
         "uid": getattr(os, "getuid", lambda: None)(),
-        "dev_shm_available_bytes": shm_available_bytes,
         "user_namespace_max": read_runtime_setting("/proc/sys/user/max_user_namespaces"),
         "unprivileged_userns_clone": read_runtime_setting("/proc/sys/kernel/unprivileged_userns_clone"),
         "seccomp_mode": seccomp_mode,
