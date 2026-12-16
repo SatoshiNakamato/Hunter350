@@ -491,14 +491,77 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     return False
     return True
 
-def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned_oast: bool, asset=None) -> int:
+def _template_filter_bucket(path: Path, *, owned_oast: bool, asset=None) -> str:
+    """Return a safe, coarse reason for excluding a Nuclei template."""
+    try:
+        documents = [item for item in yaml.safe_load_all(
+            path.read_text(encoding="utf-8", errors="replace")
+        ) if item is not None]
+    except (OSError, yaml.YAMLError, TypeError, ValueError):
+        return "yaml_parse_error"
+    if not documents:
+        return "empty_template"
+    for document in documents:
+        if not isinstance(document, dict):
+            return "invalid_document"
+        if any(key in document for key in {
+            "headless", "dns", "tcp", "file", "code", "javascript", "ssl",
+            "websocket", "whois", "workflows", "workflow",
+        }):
+            return "non_http_protocol"
+        if document.get("self-contained") is True or document.get("unsafe") is True:
+            return "explicitly_unsafe"
+        info = document.get("info")
+        if isinstance(info, dict):
+            raw_tags = info.get("tags", [])
+            tags = ({part.strip().lower() for part in raw_tags.split(",") if part.strip()}
+                    if isinstance(raw_tags, str) else
+                    {str(part).strip().lower() for part in raw_tags}
+                    if isinstance(raw_tags, list) else set())
+            if tags.intersection({"dos", "denial-of-service", "stress", "flood",
+                                  "load-test", "bruteforce", "brute-force",
+                                  "password-spray", "destructive",
+                                  "credential-stuffing", "unsafe"}):
+                return "unsafe_tags"
+            if "oast" in tags and not owned_oast:
+                return "unowned_oast"
+        requests = document.get("http")
+        if not isinstance(requests, (dict, list)) or not requests:
+            return "no_http_request"
+        request_rows = requests if isinstance(requests, list) else [requests]
+        for request in request_rows:
+            if isinstance(request, dict):
+                method = str(request.get("method") or "GET").upper()
+                if method not in {"GET", "HEAD", "OPTIONS", "POST"}:
+                    return "unsafe_http_method"
+                if method == "POST":
+                    return "post_not_proven_read_only"
+                if request.get("redirects") is True:
+                    return "redirects_enabled"
+                if request.get("body") not in (None, ""):
+                    return "request_body_not_proven_read_only"
+    return "scope_or_payload_or_request_filter"
+
+
+def _prepare_scope_safe_templates(
+    source_root: Path, destination: Path, *, owned_oast: bool, asset=None,
+    diagnostics: dict | None = None,
+) -> int:
     """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
     accepted = 0
     copied_sibling_dirs: set[Path] = set()
+    stats = diagnostics if diagnostics is not None else {}
+    stats.setdefault("templates_discovered", 0)
+    stats.setdefault("templates_rejected", 0)
+    reasons = stats.setdefault("template_filter", {})
     for template in source_root.rglob("*"):
         if not template.is_file() or template.suffix.lower() not in {".yaml", ".yml"}:
             continue
+        stats["templates_discovered"] += 1
         if not _template_is_scope_safe(template, owned_oast=owned_oast, asset=asset):
+            stats["templates_rejected"] += 1
+            reason = _template_filter_bucket(template, owned_oast=owned_oast, asset=asset)
+            reasons[reason] = int(reasons.get(reason, 0)) + 1
             continue
         relative = template.relative_to(source_root)
         target = destination / relative
@@ -522,6 +585,7 @@ def _prepare_scope_safe_templates(source_root: Path, destination: Path, *, owned
                         except OSError:
                             shutil.copy2(sibling, sibling_target)
         accepted += 1
+    stats["templates_accepted"] = accepted
     return accepted
 
 
@@ -854,11 +918,13 @@ def run_nuclei_batch(
     ready_marker = state_root / "scope-safe-templates.ready"
     if safe_template_dir.exists() and not ready_marker.is_file():
         _guard_nuclei_operation("incomplete_template_stage_remove", lambda: shutil.rmtree(safe_template_dir))
+    template_diagnostics = {}
     if not safe_template_dir.exists():
         safe_template_count = _guard_nuclei_operation(
             "scope_safe_template_staging",
             lambda: _prepare_scope_safe_templates(
-                template_root, safe_template_dir, owned_oast=bool(interactsh), asset=page_asset
+                template_root, safe_template_dir, owned_oast=bool(interactsh),
+                asset=page_asset, diagnostics=template_diagnostics,
             ),
         )
         _guard_nuclei_operation(
@@ -876,7 +942,11 @@ def run_nuclei_batch(
                 "checks_run": 0, "candidate_endpoints": total,
                 "processed_endpoints": 0, "next_offset": offset,
                 "inventory_digest": digest, "cycle_complete": True,
-                "coverage_complete": False, "template_update": update}
+                "coverage_complete": False, "template_update": update,
+                "templates_discovered": int(template_diagnostics.get("templates_discovered", 0)),
+                "templates_accepted": 0,
+                "template_rejection_count": int(template_diagnostics.get("templates_rejected", 0)),
+                "template_filter": dict(template_diagnostics.get("template_filter", {}))}
     staged_material = [template_digest_value, oast_fingerprint, scope_digest]
     for staged in sorted(safe_template_dir.rglob("*")):
         if staged.is_file() and staged.suffix.lower() in {".yaml", ".yml"}:
