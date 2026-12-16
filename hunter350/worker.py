@@ -220,10 +220,15 @@ def _startup_browser_healthcheck() -> bool:
             f"sandbox_requested={result.get('sandbox_requested') is True}; "
             f"error_type={result.get('error_type', 'none')}; "
             f"error_detail={result.get('error_detail', 'unavailable')}; "
+            f"browser_executable={result.get('browser_executable', 'unknown')}; "
             f"executable_exists={result.get('browser_executable_exists', 'unknown')}; "
             f"executable_executable={result.get('browser_executable_executable', 'unknown')}; "
             f"uid={result.get('uid', 'unknown')}; "
             f"dev_shm_available_bytes={result.get('dev_shm_available_bytes', 'unknown')}; "
+            f"user_namespace_max={result.get('user_namespace_max', 'unknown')}; "
+            f"unprivileged_userns_clone={result.get('unprivileged_userns_clone', 'unknown')}; "
+            f"seccomp_mode={result.get('seccomp_mode', 'unknown')}; "
+            f"effective_capabilities={result.get('effective_capabilities', 'unknown')}; "
             "browser research will remain incomplete until runtime is healthy.",
             flush=True,
         )
