@@ -60,7 +60,8 @@ class ValidationAuthorizationTests(unittest.TestCase):
 
     def test_differential_requests_receive_live_authorization_callback(self):
         from hunter350.validation import differential_check
-        guard = lambda: True
+        def guard():
+            return True
         response = {
             "status": 200, "method": "GET", "authorization_header_present": True,
             "headers": {}, "body_sha256": "a" * 64, "marker_present": False,
