@@ -98,7 +98,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(scan_guard(force=True))
             self.assertFalse(active_guard(force=True))
-            self.assertEqual(details.call_count, 2)
+            self.assertEqual(details.call_count, 1)
             self.assertEqual(active_guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
 
     def test_asset_scanner_only_instruction_narrows_broad_program_permission(self):
