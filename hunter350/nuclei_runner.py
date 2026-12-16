@@ -20,6 +20,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import yaml
 
 from .hackerone import fetch_structured_scopes
+from .policy import asset_automation_policy_status, automation_policy_status  # retained for compatibility with policy-rate tests
 from .scope import scope_asset_from_api, url_is_in_scope
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
