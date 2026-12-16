@@ -86,15 +86,17 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_ELIGIBLE_TARGETS")
         self.assertTrue(result["coverage_complete"])
 
-    def test_scope_eligible_asset_is_not_filtered_by_automation_policy_text(self):
+    def test_scanner_only_program_permission_keeps_scanner_assets_eligible(self):
         with (
             patch("hunter350.nuclei_runner.fetch_structured_scopes", return_value=[{"asset": "fixture"}]),
             patch("hunter350.nuclei_runner.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.nuclei_runner.asset_automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
         ):
-            assets = _current_assets({**self.program, "policy": "manual testing only"})
+            assets = _current_assets({**self.program, "policy": "automated scanning only"})
         self.assertEqual(assets, [self.asset])
 
-    def test_policy_text_does_not_block_nuclei_preflight(self):
+    def test_scanner_only_policy_reaches_nuclei_preflight(self):
         with (
             patch("hunter350.nuclei_runner.automation_policy_status",
                   return_value="AUTOMATED_SCANNING_ALLOWED"),
