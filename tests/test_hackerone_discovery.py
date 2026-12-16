@@ -48,7 +48,7 @@ class HackerOneDiscoveryTests(unittest.TestCase):
         self.assertEqual(eligible, {"open-bounty", "no-bounty", "private"})
 
     def test_configured_wickr_url_is_normalized_to_program_handle(self):
-        self.assertEqual(hackerone.configured_program_handles(), ["wickr"])
+        self.assertEqual(hackerone.configured_program_handles(), ["wickr", "stripchat"])
 
     def test_seeded_program_can_be_fetched_when_broad_index_fails(self):
         with patch.object(hackerone, "configured_program_handles", return_value=["wickr"]), \\
