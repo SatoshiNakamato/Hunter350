@@ -122,11 +122,13 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
 
-    def test_authorization_refresh_failure_fails_closed(self):
+    def test_authorization_refresh_failure_fails_closed_with_safe_diagnostic(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
-        with patch("hunter350.hackerone.fetch_program_details", side_effect=RuntimeError("offline")):
+        with patch("hunter350.hackerone.fetch_program_details",
+                   side_effect=RuntimeError("HTTP 429: temporary outage")):
             self.assertFalse(guard(force=True))
-            self.assertTrue(guard.reason.startswith("AUTHORIZATION_REFRESH_"))
+            self.assertTrue(guard.reason.startswith("AUTHORIZATION_REFRESH_RuntimeError:"))
+            self.assertIn("HTTP 429: temporary outage", guard.reason)
 
     def test_transient_authorization_refresh_failure_retries_after_short_cooldown(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
