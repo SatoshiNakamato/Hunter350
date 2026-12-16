@@ -4,8 +4,7 @@ import ast
 import unittest
 from pathlib import Path
 
-import hunter350.browser as browser
-
+from hunter350 import browser
 from hunter350.autonomous import _browser_work_cycle_complete
 
 
