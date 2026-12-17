@@ -88,6 +88,21 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         self.assertEqual(result["checks_run"], 0)
         self.assertFalse(result["results"][0].get("fixture_request_attempted", False))
 
+    def test_missing_fixture_mapping_is_reported_and_cursor_advances(self):
+        candidate = min(SUPPORTED_FIXTURES)
+        ready = {"configured": True, "ready_classes": [candidate], "blocked_classes": {}}
+        with patch("hunter350.approved_fixture_validators.fixture_readiness", return_value=ready), \
+             patch("hunter350.approved_fixture_validators._fixture_map", return_value={}), \
+             patch("hunter350.approved_fixture_validators.fetch_structured_scopes", return_value=[]):
+            result = run_approved_fixture_validators(
+                {"handle": "sample-program"}, [{"class": candidate}], limit=1,
+            )
+        self.assertEqual(result["results"][0]["status"], "FIXTURE_MAPPING_MISSING")
+        self.assertEqual(result["processed_classes"], 1)
+        self.assertTrue(result["cycle_complete"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["checks_run"], 0)
+
     def test_fixture_classes_execute_concurrently_and_rate_limit_is_recorded(self):
         from threading import Barrier, Lock
 
