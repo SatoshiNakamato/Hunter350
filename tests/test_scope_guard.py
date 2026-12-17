@@ -158,7 +158,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="SCOPE_ONLY",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details") as details,
+            patch("hunter350.hackerone.fetch_program_details", return_value=self.program) as details,
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
             patch("hunter350.scope_guard.automation_policy_status",
