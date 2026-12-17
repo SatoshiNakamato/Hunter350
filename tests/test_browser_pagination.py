@@ -44,6 +44,23 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertEqual(result["pages_rendered"], 0)
         fetch.assert_called_once_with("sample-program")
 
+    def test_unclear_program_policy_does_not_block_passive_browser_recon(self):
+        program = {"handle": "sample-program", "policy": "",
+                   "research_eligible": True}
+        observation = {"url": "https://example.com/", "scope_reference": "scope-a"}
+        asset = type("Asset", (), {
+            "eligible_for_submission": True, "scope_reference": "scope-a",
+            "instruction": "",
+        })()
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[{"asset": "x"}]), \
+             patch("hunter350.browser.scope_asset_from_api", return_value=asset), \
+             patch("hunter350.browser.url_is_in_scope", return_value=True), \
+             patch("hunter350.browser.ScopeAuthorizationGuard", return_value=lambda: True), \
+             patch("hunter350.browser.socket.getaddrinfo", return_value=[(2, 1, 6, "", ("93.184.216.34", 443))]), \
+             patch("hunter350.browser._render_page", return_value={"status": 200, "links": [], "forms": []}):
+            result = run_browser_recon(program, {"observations": [observation]})
+        self.assertNotEqual(result["status"], "BLOCKED_POLICY")
+
     def test_observed_page_without_current_scope_match_is_incomplete_not_policy_blocked(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}
