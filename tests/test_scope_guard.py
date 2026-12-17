@@ -60,7 +60,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
-            details.assert_called_once_with("sample-program")
+            details.assert_not_called()
             scopes.assert_called_once_with("sample-program")
 
     def test_scanner_only_guard_blocks_prohibited_discovered_policy(self):
@@ -70,15 +70,14 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="AUTOMATED_SCANNING_ALLOWED",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details",
-                  return_value=dict(self.program, policy="manual testing only")) as details,
+            patch("hunter350.hackerone.fetch_program_details") as details,
             patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
             patch("hunter350.scope_guard.automation_policy_status",
                   return_value="AUTOMATION_PROHIBITED"),
         ):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
-            details.assert_called_once_with("sample-program")
+            details.assert_not_called()
             scopes.assert_not_called()
 
     def test_active_and_scanner_guard_caches_do_not_share_permission(self):
@@ -124,15 +123,14 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="BROWSER_AUTOMATION_ALLOWED",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details",
-                  return_value=dict(self.program, policy="automated scanning only")) as details,
+            patch("hunter350.hackerone.fetch_program_details") as details,
             patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
             patch("hunter350.scope_guard.automation_policy_status",
                   return_value="AUTOMATED_SCANNING_ALLOWED"),
         ):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
-            details.assert_called_once_with("sample-program")
+            details.assert_not_called()
             scopes.assert_not_called()
 
     def test_browser_guard_reuses_discovery_snapshot_but_requires_full_permission(self):
@@ -141,7 +139,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="BROWSER_AUTOMATION_ALLOWED",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details", return_value=self.program) as details,
+            patch("hunter350.hackerone.fetch_program_details") as details,
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
             patch("hunter350.scope_guard.automation_policy_status",
@@ -151,7 +149,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
-            details.assert_called_once_with("sample-program")
+            details.assert_not_called()
             scopes.assert_called_once_with("sample-program")
 
     def test_scope_only_guard_checks_discovered_program_and_asset_policy(self):
@@ -160,7 +158,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="SCOPE_ONLY",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details", return_value=self.program) as details,
+            patch("hunter350.hackerone.fetch_program_details") as details,
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
             patch("hunter350.scope_guard.automation_policy_status",
@@ -195,17 +193,17 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             details.assert_called_once_with("sample-program")
             scopes.assert_not_called()
 
-    def test_scope_only_rechecks_fresh_policy_not_discovery_snapshot(self):
+    def test_scope_only_guard_uses_fresh_policy_not_stale_discovery_snapshot(self):
+        stale = dict(self.program, policy="automated testing is permitted")
         guard = ScopeAuthorizationGuard(
-            self.program, self.asset, "https://example.com/api/v1",
+            stale, self.asset, "https://example.com/api/v1",
             required_permission="SCOPE_ONLY",
         )
         current = dict(self.program, policy="manual testing only")
         with (
             patch("hunter350.hackerone.fetch_program_details", return_value=current) as details,
             patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
-            patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATION_PROHIBITED"),
+            patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_PROHIBITED"),
         ):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
@@ -248,8 +246,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.program, self.asset, "https://example.com/api/v1",
             required_permission="SCOPE_ONLY",
         )
-        with patch("hunter350.hackerone.fetch_program_details", return_value=self.program), \
-             patch("hunter350.hackerone.fetch_structured_scopes",
+        with patch("hunter350.hackerone.fetch_structured_scopes",
                    side_effect=HackerOneError("Missing HackerOne username: set HACKERONE_USERNAME")):
             self.assertFalse(guard(force=True))
             self.assertIn("Missing HackerOne username", guard.reason)
