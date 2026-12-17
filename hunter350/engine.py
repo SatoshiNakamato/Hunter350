@@ -16,11 +16,7 @@ from urllib.request import HTTPRedirectHandler, Request
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
-from .policy import (
-    activity_policy_allows,
-    asset_automation_policy_status,
-    automation_policy_status,
-)
+from .policy import activity_policy_allows
 from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import (
@@ -39,9 +35,6 @@ from .upstream_tools import (
 )
 from .wildcard_discovery import discover_wildcard_hosts
 
-
-__all__ = ["asset_automation_policy_status", "automation_policy_status",
-           "observe_url", "probe_cors", "scan_program"]
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
