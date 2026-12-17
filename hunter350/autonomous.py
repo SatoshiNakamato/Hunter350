@@ -61,6 +61,27 @@ def _nuclei_stage(stage: str, operation):
         raise _NucleiStageError(getattr(exc, "stage", stage), exc) from exc
 
 
+def _ai_work_cycle_complete(*outcomes: dict) -> bool:
+    """Do not advance a scope page while provider-backed AI work is deferred or failed.
+
+    A cooldown is temporary, not a completed work item. Keeping the scope cursor
+    on this page guarantees the same endpoint inventory is offered again after
+    provider retry_at expires, instead of moving to a new page and invalidating
+    the AI inventory digest/cursor.
+    """
+    terminal_without_provider_work = {
+        "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
+        "SKIPPED_NO_ENDPOINTS",
+    }
+    return all(
+        isinstance(outcome, dict) and (
+            outcome.get("coverage_complete") is True
+            or str(outcome.get("status") or "").upper() in terminal_without_provider_work
+        )
+        for outcome in outcomes
+    )
+
+
 def _browser_work_cycle_complete(
     browser_result: dict, adaptive_browser_result: dict, adaptive_browser_required: bool,
 ) -> bool:
@@ -1526,14 +1547,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         ai_result.get("coverage_complete") is True
         and feedback_ai_result.get("coverage_complete") is True
     )
-    ai_work_cycle_complete = all(
-        outcome.get("coverage_complete") is True
-        or str(outcome.get("status") or "").upper() in {
-            "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
-            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
-        }
-        for outcome in (ai_result, feedback_ai_result)
-    )
+    ai_work_cycle_complete = _ai_work_cycle_complete(ai_result, feedback_ai_result)
     evidence_gate_complete = (
         not bool(evidence_report.get("error_type"))
         and not bool(chain_evidence_report.get("error_type"))
