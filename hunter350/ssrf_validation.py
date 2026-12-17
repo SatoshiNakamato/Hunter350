@@ -16,7 +16,7 @@ from urllib.parse import quote, urlparse, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .hackerone import fetch_program_details, fetch_structured_scopes
-from .policy import automation_policy_status
+from .policy import activity_policy_allows
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -96,9 +96,12 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         program = fetch_program_details(plan["program_handle"])
     except Exception as exc:
         raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
-    if (program.get("research_eligible") is not True
-            or automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED"):
-        raise ValidationError("Current program policy does not explicitly permit automated testing; no target contacted.")
+    if program.get("research_eligible") is not True:
+        raise ValidationError("Program is not currently research eligible; no target contacted.")
+    if not activity_policy_allows(
+        str(program.get("policy") or ""), activity="active_validation",
+    ):
+        raise ValidationError("This active validation activity is not explicitly permitted by the current program policy; no target contacted.")
 
     callback_origin = _public_origin(plan["callback_url_template"].replace("{{token}}", "placeholder"))
     verifier_origin = _public_origin(plan["verifier_url_template"].replace("{{token}}", "placeholder"))
