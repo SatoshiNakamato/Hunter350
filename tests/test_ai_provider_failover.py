@@ -269,6 +269,30 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(persisted["provider_pool_version"], "freepi-groq-only-v1")
         self.assertEqual(set(persisted["providers"]), {"groq", "freepi"})
 
+    def test_auth_error_blocks_only_the_unchanged_key_and_is_not_a_cooldown(self):
+        error = HTTPError("https://provider.test", 403, "access denied", {}, None)
+        delay = ai_analysis._record_provider_failure(
+            "groq", "HTTP_403", error, key="bad-key", model="model-a"
+        )
+        self.assertEqual(delay, 0)
+        self.assertFalse(ai_analysis._provider_available(
+            "groq", key="bad-key", model="model-a"
+        ))
+        self.assertTrue(ai_analysis._provider_available(
+            "groq", key="corrected-key", model="model-a"
+        ))
+
+    def test_invalid_model_output_does_not_create_provider_cooldown(self):
+        with patch.object(
+            ai_analysis, "_configured_ai_providers",
+            return_value=([("freepi", "test-freepi", "deepseek-v4.1-flash")], "freepi"),
+        ), patch.object(ai_analysis, "_provider_available", return_value=True), patch.object(
+            ai_analysis, "_call_provider_with_retry", return_value=("not-json", 1, {})
+        ):
+            result = ai_analysis.analyze_surface(SCAN, provider="freepi")
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(ai_analysis._AI_STATE_CACHE["providers"], {})
+
     def test_missing_active_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {
             "FREEPI_API_KEY": "",
