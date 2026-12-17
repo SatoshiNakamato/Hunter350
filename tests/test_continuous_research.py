@@ -687,8 +687,8 @@ class ContinuousResearchTests(unittest.TestCase):
 
     def test_policy_labels_are_diagnostic_not_queue_filters(self):
         from hunter350.autonomous import (
-            _research_eligible_programs,
             _program_policy_status,
+            _research_eligible_programs,
         )
         programs = [
             {"handle": "allowed", "research_eligible": True,
