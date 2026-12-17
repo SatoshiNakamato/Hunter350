@@ -688,10 +688,10 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
         freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
         freepi_terms_accepted = os.getenv("HUNTER350_FREEPI_TERMS_ACCEPTED", "").strip().lower() == "true"
-        if groq_key:
-            candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()))
         if freepi_key and freepi_terms_accepted:
             candidates.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
+        if groq_key:
+            candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()))
         return candidates, "auto"
     if mode == "groq":
         key = (groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "")).strip()
