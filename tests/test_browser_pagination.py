@@ -104,9 +104,11 @@ class BrowserPaginationTests(unittest.TestCase):
 
         source = inspect.getsource(run_browser_recon)
         self.assertLess(source.index("rate_limited = False"),
-                        source.index("for observation, seed, asset in pages:"))
+                        source.index("observations = scan_result.get"))
         self.assertLess(source.index("retry_after_seconds = None"),
-                        source.index("for observation, seed, asset in pages:"))
+                        source.index("observations = scan_result.get"))
+        self.assertLess(source.index("rate_limited = False"),
+                        source.index('"rate_limited": rate_limited'))
 
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
