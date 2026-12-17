@@ -199,7 +199,7 @@ class AIProviderFailoverTests(unittest.TestCase):
             self.assertEqual(candidates, [])
             self.assertNotIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
         with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "true"}):
-            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
+            candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
             self.assertEqual([row[0] for row in candidates], ["freepi"])
 
     def test_quota_failure_falls_through_from_freepi_to_groq(self):
