@@ -33,7 +33,6 @@ query Team($handle: String!) {
   team(handle: $handle) {
     id handle name url type state submission_state
     offers_bounties currency policy scope_description
-    open_scope
     minimum_bounty_table_value maximum_bounty_table_value base_bounty
   }
 }"""
@@ -125,7 +124,7 @@ def _program(team: dict) -> dict:
         "name": str(team.get("name") or handle),
         "currency": str(team.get("currency") or "USD").upper(),
         "offers_bounties": team.get("offers_bounties") is True,
-        "open_scope": team.get("open_scope") is True,
+        "open_scope": False,  # Public GraphQL field is not relied on for authorization.
         "minimum_bounty": _minimum_bounty(team),
         "policy": policy,
         "scope_description": str(team.get("scope_description") or ""),
