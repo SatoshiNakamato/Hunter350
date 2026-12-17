@@ -23,12 +23,12 @@ class AIPaginationTests(unittest.TestCase):
             }],
         }
 
-    def test_ai_triage_resumes_after_thirty_endpoint_provider_page(self):
+    def test_ai_triage_resumes_after_twelve_endpoint_provider_page(self):
         def provider(_name, _prompt, _key, _model):
             return json.dumps({"recommendations": []}), 1, {}
 
         with patch("hunter350.ai_analysis._configured_ai_providers",
-                   return_value=([("gemini", "not-a-real-key", "model")], "auto")), \
+                   return_value=([("freepi", "test-freepi-key", "deepseek-v4.1-flash")], "auto")), \
              patch("hunter350.ai_analysis._provider_available", return_value=True), \
              patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=provider), \
              patch("hunter350.ai_analysis._clear_provider_failure"):
@@ -72,7 +72,7 @@ class AIPaginationTests(unittest.TestCase):
             return json.dumps({"recommendations": []}), 1, {}
 
         with patch("hunter350.ai_analysis._configured_ai_providers",
-                   return_value=([("gemini", "not-a-real-key", "model")], "auto")), \
+                   return_value=([("freepi", "test-freepi-key", "deepseek-v4.1-flash")], "auto")), \
              patch("hunter350.ai_analysis._provider_available", return_value=True), \
              patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=provider), \
              patch("hunter350.ai_analysis._clear_provider_failure"):
