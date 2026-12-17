@@ -377,7 +377,7 @@ class AIProviderFailoverTests(unittest.TestCase):
             ),
             (
                 lambda: ai_analysis._call_groq("prompt", "groq-secret", "model"),
-                {"choices": [{"message": {"content": "ok"}}]},
+                {"output": [{"type": "message", "content": [{"type": "output_text", "text": "ok"}]}]},
                 "Authorization", "Bearer groq-secret",
             ),
             (
