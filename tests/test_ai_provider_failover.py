@@ -1,4 +1,4 @@
-"""Offline tests for the multi-provider AI router."""
+"""Offline tests for the FreePI-only AI provider router."""
 import json
 import os
 import tempfile
