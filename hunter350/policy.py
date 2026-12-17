@@ -108,8 +108,12 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
         return program_status
     asset_status = automation_policy_status(text)
 
-    # Program-level prohibition, approval requirement, or ambiguity cannot be
-    # overridden by an asset note that sounds more permissive.
+    # An explicit asset-level prohibition always narrows the activity,
+    # including when the program-level policy text is missing or ambiguous.
+    if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
+        return asset_status
+
+    # An asset note that sounds permissive cannot broaden an unclear program.
     if program_status in {
         "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
         "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
