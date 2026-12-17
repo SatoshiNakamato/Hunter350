@@ -37,6 +37,42 @@ class AIProviderFailoverTests(unittest.TestCase):
         ai_analysis._AI_STATE_CACHE["providers"] = {}
         ai_analysis._AI_STATE_CACHE["daily_usage"] = {}
 
+    def test_ai_inventory_strips_query_values_fragments_and_code_snippets(self):
+        scan = {"observations": [{
+            "url": "https://example.test/home?session=private-session#private-fragment",
+            "scope_reference": "approved-program",
+            "surface_manifest": {
+                "endpoints": [{
+                    "url": "https://example.test/api?access_token=private-token&email=person@example.test#frag",
+                    "query_parameter_names": ["access_token", "email"],
+                }],
+                "code_signals": [{
+                    "type": "secret_like", "line": 12, "key_name": "API_TOKEN",
+                    "value_sha256": "a" * 64, "snippet": "private source excerpt",
+                }],
+            },
+        }]}
+
+        endpoint_rows = ai_analysis._endpoint_rows(scan)
+        environment_rows = ai_analysis._environment_rows(scan)
+        serialized = json.dumps({"endpoints": endpoint_rows, "environment": environment_rows})
+
+        self.assertEqual(endpoint_rows[0]["url"], "https://example.test/api")
+        self.assertEqual(environment_rows[0]["url"], "https://example.test/home")
+        for private_value in (
+            "private-token", "person@example.test", "private-session",
+            "private-fragment", "private source excerpt",
+        ):
+            self.assertNotIn(private_value, serialized)
+        self.assertEqual(endpoint_rows[0]["query_parameter_names"], ["access_token", "email"])
+        self.assertNotIn("snippet", endpoint_rows[0]["static_code_signals"][0])
+
+    def test_ai_inventory_rejects_urls_with_embedded_credentials(self):
+        self.assertEqual(
+            ai_analysis._sanitize_ai_url("https://user:password@example.test/api"),
+            "",
+        )
+
     def test_quota_failure_falls_through_to_next_provider(self):
         calls = []
 
