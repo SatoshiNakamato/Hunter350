@@ -7,6 +7,7 @@ from datetime import UTC
 from pathlib import Path
 from unittest.mock import patch
 
+import hunter350.nuclei_runner as runner
 from hunter350.nuclei_runner import (
     _current_assets,
     _nuclei_template_root,
@@ -1291,11 +1292,6 @@ http:
 
 class TemplateValidationStorageTests(unittest.TestCase):
     def test_validation_does_not_write_persistent_home_marker(self):
-        import tempfile
-        from pathlib import Path
-        from unittest.mock import patch
-        import hunter350.nuclei_runner as runner
-
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory, "templates")
             root.mkdir()
