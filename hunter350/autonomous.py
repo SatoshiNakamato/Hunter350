@@ -1896,9 +1896,6 @@ def run_autonomous_hunt() -> int:
     selected_batch, due, rate_limited_handles = _select_due_programs(
         memory, researchable_programs,
     )
-    first_due_cursor = memory.scope_cursor_for(
-        str(due[0].get("handle") or "")
-    ) if due else {}
     selection_reason = "FAIR_ROTATING_DUE_QUEUE"
     if not due:
         waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
