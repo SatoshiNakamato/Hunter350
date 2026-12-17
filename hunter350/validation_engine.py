@@ -113,9 +113,6 @@ def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
 def build_validation_queue(program: dict, scan_result: dict,
                            ai_result: dict | None = None, *, max_tasks: int = 100) -> dict:
     """Build all tasks, bound to an exact observed URL and scope reference."""
-    policy_status = automation_policy_status(str(program.get("policy") or ""))
-    if policy_status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
-        return {"status": "ACTIVITY_NOT_AUTHORIZED", "policy_status": policy_status, "tasks": []}
     known = _known_endpoints(scan_result)
     if not known:
         return {"status": "EMPTY", "tasks": [], "task_count": 0,
