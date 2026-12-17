@@ -799,7 +799,7 @@ def _selective_freepi_required(endpoints: list[dict], feedback: list[dict] | Non
             "external_location", "callback_observed",
         )):
             return True
-    return score >= 3
+    return score >= 2
 
 
 def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | None = None,
