@@ -44,10 +44,10 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "status": "REDIRECT_SIGNAL_OWNED_CALLBACK",
         }
         patches = [
-            patch("hunter350.autonomous_validation.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
-            patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets",
+                  return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._safe_endpoints",
+                  return_value=[]),
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
             patch("hunter350.autonomous_validation._safe_endpoints",
@@ -109,10 +109,10 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "latest_status": "REDIRECT_SIGNAL_OWNED_CALLBACK",
         }
         patches = [
-            patch("hunter350.autonomous_validation.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
-            patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets",
+                  return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._safe_endpoints",
+                  return_value=[]),
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
             patch("hunter350.autonomous_validation._safe_endpoints",
@@ -143,8 +143,8 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "asset": self.asset,
         }]
         with (
-            patch("hunter350.autonomous_validation.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets",
+                  return_value=[self.asset]),
             patch("hunter350.autonomous_validation._current_assets", return_value=[]),
             patch("hunter350.autonomous_validation._safe_endpoints", return_value=fetchers),
             patch.dict("os.environ", {
@@ -177,10 +177,10 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "status": "REDIRECT_SIGNAL",
         }
         patches = [
-            patch("hunter350.autonomous_validation.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
-            patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets",
+                  return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._safe_endpoints",
+                  return_value=[]),
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
             patch("hunter350.autonomous_validation._safe_endpoints",

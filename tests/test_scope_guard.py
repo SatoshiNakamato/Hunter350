@@ -116,7 +116,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
 
-    def test_browser_guard_requires_full_automation_permission(self):
+    def test_browser_guard_allows_scanner_only_read_only_recon(self):
         guard = ScopeAuthorizationGuard(
             dict(self.program, policy="automated scanning only"),
             self.asset, "https://example.com/api/v1",
@@ -124,16 +124,18 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         )
         with (
             patch("hunter350.hackerone.fetch_program_details") as details,
-            patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
             patch("hunter350.scope_guard.automation_policy_status",
                   return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+            patch("hunter350.scope_guard.asset_automation_policy_status",
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
         ):
-            self.assertFalse(guard(force=True))
-            self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
             details.assert_not_called()
-            scopes.assert_not_called()
 
-    def test_browser_guard_reuses_discovery_snapshot_but_requires_full_permission(self):
+    def test_browser_guard_reuses_discovery_snapshot_but_allows_scanner_permission(self):
         guard = ScopeAuthorizationGuard(
             self.program, self.asset, "https://example.com/api/v1",
             required_permission="BROWSER_AUTOMATION_ALLOWED",
@@ -143,9 +145,9 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
             patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
             patch("hunter350.scope_guard.asset_automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
+                  return_value="AUTOMATED_SCANNING_ALLOWED"),
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")

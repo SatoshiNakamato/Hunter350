@@ -40,10 +40,11 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def _patches(self):
         return (
-            patch("hunter350.autonomous_validation.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
-            patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
+            patch("hunter350.autonomous_validation._current_assets",
+                  return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request",
+                  return_value={"status": 200, "headers": {}, "body": "",
+                                "has_set_cookie": False}),
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
             patch("hunter350.autonomous_validation._request",
@@ -70,9 +71,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 "reference": "vdp-scope-ref",
             },
         }
-        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
-             patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"):
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]):
             assets = _current_assets({
                 "handle": "sample-program",
                 "policy": "automated testing is permitted",
@@ -81,6 +80,13 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(len(assets), 1)
         self.assertEqual(assets[0].scope_reference, "vdp-scope-ref")
         self.assertFalse(assets[0].eligible_for_bounty)
+
+    def test_scanner_only_policy_reaches_live_validation_inventory(self):
+        patches = self._patches()
+        program = dict(self.program, policy="automated scanning only")
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(program, self.scan, max_checks=1, delay=0)
+        self.assertNotEqual(result["status"], "BLOCKED_POLICY")
 
     def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
         patches = self._patches()
@@ -206,13 +212,9 @@ class LiveValidationPaginationTests(unittest.TestCase):
         }]}
         response = {"status": 200, "headers": {}, "body": "", "body_bytes": 0,
                     "body_truncated": False, "has_set_cookie": False}
-        with patch("hunter350.autonomous_validation.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
              patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
                    side_effect=lambda *args, **kwargs: (lambda: True)), \
-             patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.autonomous_validation._request", return_value=response) as request, \
              patch("hunter350.autonomous_validation.time.sleep"):
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
@@ -231,9 +233,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["start_offset"], 0)
 
     def test_complete_empty_surface_is_not_mistaken_for_pending_work(self):
-        with patch("hunter350.autonomous_validation.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"):
-            result = run_autonomous_live_checks(
+        result = run_autonomous_live_checks(
                 self.program,
                 {"observations": [{
                     "url": "https://example.com/",
@@ -247,12 +247,10 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
 
     def test_empty_completed_scope_page_can_rotate_but_is_not_clean(self):
-        with patch("hunter350.autonomous_validation.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"):
-            result = run_autonomous_live_checks(
-                self.program, {"status": "COMPLETED", "observations": []},
-                max_checks=1, delay=0,
-            )
+        result = run_autonomous_live_checks(
+            self.program, {"status": "COMPLETED", "observations": []},
+            max_checks=1, delay=0,
+        )
         self.assertTrue(result["cycle_complete"])
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["candidate_endpoints"], 0)

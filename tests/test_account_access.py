@@ -135,23 +135,19 @@ class PolicyGateTests(unittest.TestCase):
             "AUTOMATED_SCANNING_ALLOWED",
         )
 
-    def test_current_assets_rejects_unclear_asset_policy_even_without_local_instruction(self):
+    def test_current_assets_keeps_scope_inventory_when_policy_is_unclear(self):
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 instruction="", scope_reference="scope-a")
         with patch.object(autonomous_validation, "fetch_structured_scopes", return_value=[{}]), \
-             patch.object(autonomous_validation, "scope_asset_from_api", return_value=asset), \
-             patch.object(autonomous_validation, "asset_automation_policy_status",
-                          return_value="POLICY_PERMISSION_UNCLEAR"):
+             patch.object(autonomous_validation, "scope_asset_from_api", return_value=asset):
             self.assertEqual(autonomous_validation._current_assets(
-                {"handle": "sample-program", "policy": "", "research_eligible": True}), [])
+                {"handle": "sample-program", "policy": "", "research_eligible": True}), [asset])
 
     def test_current_assets_keeps_explicitly_authorized_asset(self):
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 instruction="", scope_reference="scope-a")
         with patch.object(autonomous_validation, "fetch_structured_scopes", return_value=[{}]), \
-             patch.object(autonomous_validation, "scope_asset_from_api", return_value=asset), \
-             patch.object(autonomous_validation, "asset_automation_policy_status",
-                          return_value="AUTOMATION_ALLOWED"):
+             patch.object(autonomous_validation, "scope_asset_from_api", return_value=asset):
             self.assertEqual(autonomous_validation._current_assets(
                 {"handle": "sample-program", "policy": "allowed", "research_eligible": True}), [asset])
 

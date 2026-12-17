@@ -24,7 +24,6 @@ from urllib.request import HTTPRedirectHandler, Request
 from .class_validators import coverage_catalog
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
 from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -73,13 +72,8 @@ def _current_assets(program: dict) -> list:
         asset = scope_asset_from_api(raw, handle)
         if not asset or not asset.eligible_for_submission:
             continue
-        instruction = str(asset.instruction or "").strip()
-        status = asset_automation_policy_status(instruction, str(program.get("policy") or ""))
-        # The program must explicitly allow automated testing. Asset instructions
-        # may narrow that permission, never broaden it.
-        # An empty asset note inherits the program policy; it never grants permission.
-        if status != "AUTOMATION_ALLOWED":
-            continue
+        # Scope inventory is independent of an activity permission label.
+        # The per-request ScopeAuthorizationGuard makes the actual decision.
         assets.append(asset)
     return assets
 
@@ -358,9 +352,6 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     import hashlib
     import json
 
-    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
-                "coverage_complete": False, "cycle_complete": False}
     callback = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
     verifier = os.getenv("H350_SSRF_VERIFIER_URL_TEMPLATE", "").strip()
 
@@ -535,13 +526,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
-    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
-                "reportable_findings": 0, "coverage_complete": False,
-                "cycle_complete": False, "candidate_endpoints": 0,
-                "processed_endpoints": 0, "deferred_endpoints": 0,
-                "next_offset": 0, "inventory_digest": ""}
-
     limit = max(1, int(max_checks))
     has_inventory = any(
         isinstance((observation.get("surface_manifest") or {}).get("endpoints"), list)

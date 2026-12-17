@@ -113,9 +113,6 @@ def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
 def build_validation_queue(program: dict, scan_result: dict,
                            ai_result: dict | None = None, *, max_tasks: int = 100) -> dict:
     """Build all tasks, bound to an exact observed URL and scope reference."""
-    policy_status = automation_policy_status(str(program.get("policy") or ""))
-    if policy_status != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "policy_status": policy_status, "tasks": []}
     known = _known_endpoints(scan_result)
     if not known:
         return {"status": "EMPTY", "tasks": [], "task_count": 0,
@@ -226,14 +223,18 @@ def validate_task_binding(task: dict, program: dict, raw_scopes: list[dict]) -> 
         return False
     if program.get("research_eligible") is not True:
         return False
-    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
+    if automation_policy_status(str(program.get("policy") or "")) not in {
+        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
+    }:
         return False
     target = str(task.get("endpoint") or "")
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
         if (asset and asset.eligible_for_submission
                 and asset_automation_policy_status(str(asset.instruction or ""),
-                                                  str(program.get("policy") or "")) == "AUTOMATION_ALLOWED"
+                                                  str(program.get("policy") or "")) in {
+                    "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
+                }
                 and asset.scope_reference == str(task.get("scope_reference") or "")
                 and url_is_in_scope(target, asset)):
             return True

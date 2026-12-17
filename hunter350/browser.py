@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -225,17 +224,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "processed_pages": 0, "coverage_complete": False,
             "cycle_complete": False,
         }
-    program_policy_status = automation_policy_status(str(program.get("policy") or ""))
-    if program_policy_status != "AUTOMATION_ALLOWED":
-        return {
-            "status": "BLOCKED_POLICY",
-            "policy_status": program_policy_status,
-            "reason": "BROWSER_REQUIRES_EXPLICIT_AUTOMATED_TESTING_PERMISSION",
-            "pages_rendered": 0, "endpoints_discovered": 0,
-            "candidate_pages": len(observations), "processed_pages": 0,
-            "coverage_complete": False, "cycle_complete": False,
-            "active_requests_made": 0,
-        }
     try:
         raw_assets = fetch_structured_scopes(str(program.get("handle") or ""))
         scope_assets = [
@@ -245,13 +233,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             )
             if asset and asset.eligible_for_submission
         ]
-        assets = [
-            asset for asset in scope_assets
-            if asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
-        ]
-        blocked_asset_policy_count = len(scope_assets) - len(assets)
+        # Retain every currently in-scope asset for inventory. Browser navigation
+        # is authorized independently by the per-request scope guard.
+        assets = list(scope_assets)
+        blocked_asset_policy_count = 0
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
@@ -275,6 +260,24 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     else:
         offset = 0
     pages = eligible_pages[offset:offset + page_limit]
+    authorized_pages = []
+    for observation, seed, asset in pages:
+        guard = ScopeAuthorizationGuard(
+            program, asset, seed, required_permission="BROWSER_AUTOMATION_ALLOWED",
+        )
+        if guard():
+            authorized_pages.append((observation, seed, asset))
+    blocked_page_count = len(pages) - len(authorized_pages)
+    pages = authorized_pages
+    if not pages and blocked_page_count:
+        return {
+            "status": "BLOCKED_POLICY",
+            "policy_status": "ASSET_AUTOMATION_RESTRICTED",
+            "reason": "CURRENT_ASSET_INSTRUCTIONS_DO_NOT_ALLOW_BROWSER_AUTOMATION",
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "candidate_pages": len(observations), "processed_pages": 0,
+            "coverage_complete": False, "cycle_complete": False,
+        }
     if not pages:
         if blocked_asset_policy_count and observations:
             status, policy_status, reason = (

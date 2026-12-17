@@ -12,7 +12,11 @@ _PERMISSION_STATUSES = {
     "AUTOMATED_SCANNING_ALLOWED": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
-    "BROWSER_AUTOMATION_ALLOWED": frozenset({"AUTOMATION_ALLOWED"}),
+    # Browser research is constrained to scoped GET/HEAD/OPTIONS requests;
+    # scanner-only program permission therefore authorizes this read-only lane.
+    "BROWSER_AUTOMATION_ALLOWED": frozenset({
+        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
+    }),
     # Scope-only operations avoid the per-program detail endpoint, but they
     # still honor the discovered program policy and asset-specific restrictions.
     "SCOPE_ONLY": frozenset({
