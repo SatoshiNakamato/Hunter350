@@ -201,6 +201,16 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, phase)
     analysis_inventory = dict(inventory)
+    analysis_inventory["ai_usage_policy"] = "selective"
+    pending_phase = (
+        "PRIMARY_ANALYSIS_PENDING" if phase.startswith("ai_triage_")
+        else "FEEDBACK_ANALYSIS_PENDING"
+    )
+    analysis_inventory["force_ai_analysis"] = any(
+        row.get("program") == handle and row.get("phase") == pending_phase
+        for row in memory.pending_ai_tasks()
+        if isinstance(row, dict)
+    )
     existing_feedback = analysis_inventory.get("validation_feedback", [])
     if not isinstance(existing_feedback, list):
         existing_feedback = []

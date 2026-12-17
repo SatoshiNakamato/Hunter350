@@ -739,6 +739,69 @@ def _call_provider_with_adaptive_page(
     raise IncompleteProviderResponse("Provider page could not be reduced to a valid response.")
 
 
+def _selective_freepi_required(endpoints: list[dict], feedback: list[dict] | None = None) -> bool:
+    """Spend FreePI only on complex/high-impact hypotheses or meaningful evidence review."""
+    high_impact_classes = {
+        "idor", "bola", "ssrf", "server_side_request_forgery", "sql_injection",
+        "command_injection", "rce", "remote_code_execution", "xxe", "ssti",
+        "deserialization", "auth_bypass", "authorization", "access_control",
+        "file_upload", "business_logic", "account_takeover", "privilege_escalation",
+    }
+    sensitive_routes = {
+        "admin", "account", "accounts", "users", "user", "payments", "billing",
+        "orders", "files", "upload", "oauth", "auth", "session", "token",
+        "graphql", "tenant", "organization", "organizations",
+    }
+    sensitive_parameters = {
+        "id", "user_id", "account_id", "tenant_id", "org_id", "role",
+        "redirect", "redirect_uri", "return", "return_url", "next", "url",
+        "callback", "file", "path", "resource",
+    }
+    score = 0
+    all_classes = set()
+    for row in endpoints:
+        hints = {
+            str(value).strip().lower().replace("-", "_").replace(" ", "_")
+            for value in row.get("class_hints", []) if str(value).strip()
+        }
+        all_classes.update(hints)
+        if hints & high_impact_classes:
+            return True
+        if row.get("static_code_signals"):
+            return True
+        if row.get("file_upload") is True:
+            return True
+        route = {
+            part.lower() for part in urlsplit(str(row.get("url") or "")).path.split("/")
+            if part
+        }
+        if route & sensitive_routes:
+            score += 1
+        parameters = {
+            str(value).strip().lower() for value in row.get("query_parameter_names", [])
+        }
+        if parameters & sensitive_parameters:
+            score += 1
+        methods = {str(value).upper() for value in row.get("declared_methods", [])}
+        if methods & {"POST", "PUT", "PATCH", "DELETE"} and (
+            row.get("form_field_names") or row.get("file_upload") is True
+        ):
+            score += 2
+    if len(all_classes) >= 2:
+        score += 2
+    for row in feedback or []:
+        if not isinstance(row, dict):
+            continue
+        if row.get("proof_status") in {"EVIDENCE_CAPTURED", "PROVEN", "VALIDATED", "CONFIRMED"}:
+            return True
+        if any(row.get(key) is True for key in (
+            "marker_reflected", "database_error_signal", "arithmetic_result_observed",
+            "external_location", "callback_observed",
+        )):
+            return True
+    return score >= 3
+
+
 def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | None = None,
                     groq_api_key: str | None = None, provider: str | None = None, *,
                     start_offset: int = 0, cursor_digest: str = "") -> dict:
@@ -797,6 +860,20 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     if not endpoints:
         return {"status": "SKIPPED_NO_ENDPOINTS", "recommendations": [],
                 "endpoint_count": 0, **base_meta}
+
+    if (scan_result.get("ai_usage_policy") == "selective"
+            and scan_result.get("force_ai_analysis") is not True
+            and not _selective_freepi_required(
+                endpoints,
+                scan_result.get("validation_feedback", [])
+                if isinstance(scan_result.get("validation_feedback"), list) else [],
+            )):
+        return {
+            "status": "SKIPPED_LOW_VALUE_DETERMINISTIC_RESEARCH",
+            "recommendations": [], "provider": "none", "providers_attempted": [],
+            "endpoint_count": 0, "processed_endpoints": 0,
+            "network_actions_from_model": 0, **base_meta,
+        }
 
     candidates, mode = _configured_ai_providers(api_key, model, groq_api_key, provider)
     if not candidates:
