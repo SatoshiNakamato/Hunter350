@@ -1832,14 +1832,15 @@ def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[
         cursor = memory.scope_cursor_for(str(row.get("handle") or ""))
         return bool(cursor.get("scope_digest") and cursor.get("cycle_complete") is False)
 
-    # Finish an in-progress structured-scope page before starting untouched programs.
-    due.sort(key=lambda row: 0 if scope_page_incomplete(row) else 1)
     if not due:
         return [], due, rate_limited
-    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
-    selected = due[:1] if (
-        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
-    ) else due
+
+    # When any program has resumable work, process one program per scheduler
+    # cycle in the already-rotated fair order. Never promote an incomplete
+    # cursor ahead of older/untouched programs: an AI outage must not monopolize
+    # every cycle. Each program's scope/AI cursors remain persisted independently.
+    has_incomplete_page = any(scope_page_incomplete(row) for row in due)
+    selected = due[:1] if has_incomplete_page else due
     return selected, due, rate_limited
 
 

@@ -13,8 +13,7 @@ _PERMISSION_STATUSES = {
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
     "BROWSER_AUTOMATION_ALLOWED": frozenset({"AUTOMATION_ALLOWED"}),
-    # Scope-only operations avoid the per-program detail endpoint, but they
-    # still honor the discovered program policy and asset-specific restrictions.
+    # Permission levels differ, but all require a fresh program-policy record.
     "SCOPE_ONLY": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
@@ -107,34 +106,19 @@ class ScopeAuthorizationGuard:
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
 
-            # Scope-only and scanner-only operations reuse the authenticated
-            # discovery record. Structured scope is still refreshed from HackerOne.
-            if required_permission in {"SCOPE_ONLY", "AUTOMATED_SCANNING_ALLOWED", "BROWSER_AUTOMATION_ALLOWED"}:
-                # Recon and scanner-only operations use the authenticated program
-                # discovery snapshot. Refresh exact structured scope independently;
-                # avoid a redundant per-program details request in the same cycle.
-                current_program = dict(program or {})
-                policy_status = automation_policy_status(
-                    str(current_program.get("policy") or "")
-                )
-                if (current_program.get("handle") != handle
-                        or current_program.get("research_eligible") is not True):
-                    return {"checked_at": checked_at, "authorized": False,
-                            "reason": "CURRENT_PROGRAM_INELIGIBLE",
-                            "program": current_program, "assets": []}
-                if policy_status not in allowed_statuses:
-                    return {"checked_at": checked_at, "authorized": False,
-                            "reason": "CURRENT_PROGRAM_POLICY_BLOCKED",
-                            "program": current_program, "assets": []}
-            else:
-                current_program = fetch_program_details(handle)
-                if (current_program.get("handle") != handle
-                        or current_program.get("research_eligible") is not True
-                        or automation_policy_status(str(current_program.get("policy") or ""))
-                           not in allowed_statuses):
-                    return {"checked_at": checked_at, "authorized": False,
-                            "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
-                            "assets": []}
+            # Always refresh the current program record as well as structured
+            # scope. A discovery snapshot can become stale during a research or
+            # fixture batch; no permission mode may authorize from old policy.
+            current_program = fetch_program_details(handle)
+            if (current_program.get("handle") != handle
+                    or current_program.get("research_eligible") is not True):
+                return {"checked_at": checked_at, "authorized": False,
+                        "reason": "CURRENT_PROGRAM_INELIGIBLE",
+                        "program": current_program, "assets": []}
+            if automation_policy_status(str(current_program.get("policy") or "")) not in allowed_statuses:
+                return {"checked_at": checked_at, "authorized": False,
+                        "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
+                        "assets": []}
             raw_scopes = fetch_structured_scopes(handle)
             current_assets = [scope_asset_from_api(row, handle) for row in raw_scopes]
             return {"checked_at": checked_at, "authorized": True, "reason": "AUTHORIZED",

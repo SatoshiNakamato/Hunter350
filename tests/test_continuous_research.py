@@ -111,6 +111,36 @@ class ContinuousResearchTests(unittest.TestCase):
             restarted = ResearchMemory(path)
             self.assertEqual(restarted.program_queue_cursor(), "policy-skipped-program")
 
+    def test_incomplete_ai_page_does_not_starve_other_due_programs(self):
+        from hunter350.autonomous import _select_due_programs
+
+        class Memory:
+            def __init__(self):
+                self.cursor = "a"
+
+            def rank_programs(self, programs):
+                return list(programs)
+
+            def program_queue_cursor(self):
+                return self.cursor
+
+            def program_rate_limited(self, _handle):
+                return False
+
+            def scope_cursor_for(self, handle):
+                if handle == "a":
+                    return {"scope_digest": "stable-digest", "cycle_complete": False}
+                return {}
+
+        memory = Memory()
+        programs = [{"handle": name} for name in ("a", "b", "c")]
+        selected, due, _ = _select_due_programs(memory, programs)
+        self.assertEqual([row["handle"] for row in due], ["b", "c", "a"])
+        self.assertEqual([row["handle"] for row in selected], ["b"])
+        memory.cursor = "b"
+        selected, _, _ = _select_due_programs(memory, programs)
+        self.assertEqual([row["handle"] for row in selected], ["c"])
+
     def test_queue_rotation_advances_past_policy_skipped_programs(self):
         from hunter350.adaptive_research import rotate_due_programs
         due = [{"handle": name} for name in ("a", "b", "c", "d", "e", "f")]

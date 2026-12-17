@@ -9,12 +9,13 @@ import hashlib
 import json
 import os
 import random
+import re
 import threading
 import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, urlsplit, urlunsplit
+from urllib.parse import quote, unquote, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .class_validators import CLASS_SPECS
@@ -28,8 +29,40 @@ PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
 
+def _sanitize_ai_path(path: str) -> str:
+    """Redact common secret and personal-identifier values embedded in path segments."""
+    segments = str(path or "/").split("/")
+    output = []
+    redact_next_after = {
+        "account", "accounts", "customer", "customers", "member", "members",
+        "profile", "profiles", "user", "users", "token", "secret", "password",
+        "session", "auth", "reset", "verify", "invite", "email", "phone",
+        "key", "api-key", "access-key", "signature", "sig", "code",
+    }
+    sensitive_value = re.compile(
+        r"(?:^[^/@\s]+@[^/@\s]+$|"
+        r"^[0-9a-f]{8}-[0-9a-f-]{27,}$|"
+        r"^[0-9]{8,}$|"
+        r"^[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,}$|"
+        r"^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9_-]{28,}$)",
+        re.IGNORECASE,
+    )
+    redact_next = False
+    for segment in segments:
+        decoded = unquote(segment)
+        lowered = decoded.lower().strip()
+        if not decoded:
+            output.append(segment)
+        elif redact_next or sensitive_value.fullmatch(decoded):
+            output.append("{redacted}")
+        else:
+            output.append(segment)
+        redact_next = lowered in redact_next_after
+    return "/".join(output)
+
+
 def _sanitize_ai_url(value: str) -> str:
-    """Keep the endpoint identity while withholding query values, fragments and credentials."""
+    """Withhold credentials, query/fragment values and common sensitive path values."""
     try:
         parsed = urlsplit(str(value or "").strip())
         scheme = parsed.scheme.lower()
@@ -42,7 +75,8 @@ def _sanitize_ai_url(value: str) -> str:
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
         netloc = host if port in (None, default_port) else f"{host}:{port}"
-        return urlunsplit((scheme, netloc, parsed.path or "/", "", ""))[:500]
+        safe_path = _sanitize_ai_path(parsed.path or "/")
+        return urlunsplit((scheme, netloc, safe_path, "", ""))[:500]
     except (TypeError, ValueError):
         return ""
 

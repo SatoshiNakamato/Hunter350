@@ -67,6 +67,28 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(endpoint_rows[0]["query_parameter_names"], ["access_token", "email"])
         self.assertNotIn("snippet", endpoint_rows[0]["static_code_signals"][0])
 
+    def test_ai_inventory_redacts_sensitive_path_segments(self):
+        urls = [
+            "https://example.test/reset/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.signature",
+            "https://example.test/users/123456789",
+            "https://example.test/accounts/alice%40example.test",
+            "https://example.test/api/token/secret-value",
+            "https://example.test/api/0123456789abcdef0123456789abcdef",
+        ]
+        scan = {"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {"endpoints": [{"url": value} for value in urls]},
+        }]}
+        rows = ai_analysis._endpoint_rows(scan)
+        serialized = ai_analysis._prompt(rows, [])
+        for private_value in (
+            "eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhbGljZSJ9",
+            "123456789", "alice%40example.test", "secret-value",
+            "0123456789abcdef0123456789abcdef",
+        ):
+            self.assertNotIn(private_value, serialized)
+        self.assertIn("{redacted}", serialized)
+
     def test_ai_recommendations_restore_exact_raw_url_for_unique_sanitized_route(self):
         raw_url = "https://example.test/api?access_token=private-token"
         endpoints = ai_analysis._endpoint_rows({"observations": [{
