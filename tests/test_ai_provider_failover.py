@@ -166,7 +166,7 @@ class AIProviderFailoverTests(unittest.TestCase):
 
     def test_auto_mode_uses_freepi_only_even_when_groq_key_exists(self):
         candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
-        self.assertEqual(mode, "auto")
+        self.assertEqual(mode, "freepi")
         self.assertEqual([row[0] for row in candidates], ["freepi"])
         self.assertEqual(
             ai_analysis.configured_ai_provider_status()["configured"],
@@ -336,7 +336,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         for provider in ("gemini", "lebrel"):
             candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, provider)
             self.assertEqual([row[0] for row in candidates], ["freepi"])
-            self.assertEqual(_mode, "auto")
+            self.assertEqual(_mode, "freepi")
 
 
 if __name__ == "__main__":
