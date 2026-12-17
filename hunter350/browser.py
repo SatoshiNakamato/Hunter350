@@ -307,6 +307,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "coverage_complete": False, "inventory_digest": inventory_digest,
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
 
+    # These values must exist on the normal-success path as well as the 429/503 path.
+    # Without defaults, an ordinary page response raises UnboundLocalError at return.
+    rate_limited = False
+    retry_after_seconds = None
     rendered = 0
     discovered = 0
     blocked_requests = 0
