@@ -246,7 +246,8 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.program, self.asset, "https://example.com/api/v1",
             required_permission="SCOPE_ONLY",
         )
-        with patch("hunter350.hackerone.fetch_structured_scopes",
+        with patch("hunter350.hackerone.fetch_program_details", return_value=self.program), \
+             patch("hunter350.hackerone.fetch_structured_scopes",
                    side_effect=HackerOneError("Missing HackerOne username: set HACKERONE_USERNAME")):
             self.assertFalse(guard(force=True))
             self.assertIn("Missing HackerOne username", guard.reason)
