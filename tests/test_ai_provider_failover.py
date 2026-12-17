@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError, URLError
+from urllib.error import HTTPError
 
 from hunter350 import ai_analysis
 
@@ -280,7 +280,7 @@ class AIProviderFailoverTests(unittest.TestCase):
 
     def test_stale_retired_provider_selection_falls_back_to_active_pool(self):
         for provider in ("gemini", "lebrel"):
-            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, provider)
+            candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, provider)
             self.assertEqual([row[0] for row in candidates], ["freepi", "groq"])
             self.assertEqual(mode, "auto")
 
