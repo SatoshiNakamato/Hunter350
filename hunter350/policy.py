@@ -76,6 +76,30 @@ def automation_policy_status(policy: str) -> str:
     return "POLICY_PERMISSION_UNCLEAR"
 
 
+
+def activity_policy_allows(
+    program_policy: str, asset_instruction: str = "", *, activity: str,
+) -> bool:
+    """Evaluate one operation without turning policy labels into research-wide gates.
+
+    Passive scope-bound recon continues unless automation is explicitly prohibited
+    or prior approval is required. Scanner and active-validation lanes require
+    their respective explicit permissions. Scope inventory and researcher-owned
+    fixtures do not send requests to program assets.
+    """
+    selected = str(activity or "").strip().lower()
+    if selected in {"scope_inventory", "owned_fixture"}:
+        return True
+    status = asset_automation_policy_status(asset_instruction, program_policy)
+    if selected == "passive_recon":
+        return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
+    if selected == "scanner":
+        return status in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+    if selected == "active_validation":
+        return status == "AUTOMATION_ALLOWED"
+    raise ValueError(f"Unsupported policy activity: {selected}")
+
+
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
     """Apply asset restrictions without ever broadening the program permission."""
     program_status = automation_policy_status(program_policy)
