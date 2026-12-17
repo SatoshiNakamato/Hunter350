@@ -62,8 +62,8 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && curl -fsSL "https://github.com/projectdiscovery/nuclei/releases/download/v${NUCLEI_VERSION}/nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}.zip" -o /tmp/nuclei.zip \
     && CHECKSUM_LINE="$(grep -E "^[0-9a-fA-F]{64}[[:space:]]+nuclei_${NUCLEI_VERSION}_linux_${NUCLEI_ARCH}\\.zip$" /tmp/nuclei_checksums.txt)" \
     && test -n "$CHECKSUM_LINE" \
-    && CHECKSUM="$(printf '%s\\n' "$CHECKSUM_LINE" | awk '{print $1}')" \
-    && printf '%s  /tmp/nuclei.zip\\n' "$CHECKSUM" | sha256sum -c - \
+    && CHECKSUM="$(printf '%s\n' "$CHECKSUM_LINE" | awk '{print $1}')" \
+    && printf '%s  /tmp/nuclei.zip\n' "$CHECKSUM" | sha256sum -c - \
     && unzip -p /tmp/nuclei.zip nuclei > /usr/local/bin/nuclei \
     && chmod 0755 /usr/local/bin/nuclei \
     && nuclei -version 2>&1 | grep -q "v${NUCLEI_VERSION}" \
