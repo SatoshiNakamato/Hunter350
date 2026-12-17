@@ -31,6 +31,17 @@ class GroqSDKTests(unittest.TestCase):
             max_output_tokens=32,
         )
 
+    def test_incomplete_responses_api_result_is_not_accepted_as_text(self):
+        fake = SimpleNamespace(
+            status="incomplete",
+            incomplete_details=SimpleNamespace(reason="max_output_tokens"),
+            output_text='{"recommendations":',
+        )
+        with patch("hunter350.ai_analysis.OpenAI") as sdk:
+            sdk.return_value.responses.create.return_value = fake
+            with self.assertRaises(ai_analysis.IncompleteProviderResponse):
+                ai_analysis._call_groq("prompt", "secret", "openai/gpt-oss-20b")
+
     def test_operator_preflight_fails_clearly_when_key_missing(self):
         with patch.dict(os.environ, {}, clear=True):
             with self.assertRaisesRegex(RuntimeError, "GROQ_API_KEY is not set"):
