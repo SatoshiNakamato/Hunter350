@@ -296,8 +296,7 @@ class ContinuousResearchTests(unittest.TestCase):
         def targets(asset):
             return [asset.url]
 
-        with patch.object(engine, "automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
-             patch.object(engine, "fetch_structured_scopes", return_value=raw), \
+        with patch.object(engine, "fetch_structured_scopes", return_value=raw), \
              patch.object(engine, "scope_asset_from_api", side_effect=make_asset), \
              patch.object(engine, "_automation_prohibited", return_value=False), \
              patch.object(engine, "observation_targets", side_effect=targets), \
