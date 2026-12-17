@@ -224,8 +224,10 @@ class AIProviderFailoverTests(unittest.TestCase):
         candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
         self.assertEqual(mode, "freepi")
         self.assertEqual(candidates, [])
+        self.assertNotIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
         with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "true"}):
             candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
+            self.assertIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
         self.assertEqual(candidates, [("freepi", "test-freepi", "deepseek-v4.1-flash")])
 
     def test_all_providers_are_tried_once_when_each_fails(self):
