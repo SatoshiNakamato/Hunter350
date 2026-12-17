@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from hunter350 import ai_analysis
 
@@ -72,13 +72,57 @@ class AIProviderFailoverTests(unittest.TestCase):
     def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
         retry_at = time.time() + 3600
         ai_analysis._AI_STATE_CACHE["providers"] = {
-            name: {"retry_at": retry_at} for name in ("gemini", "groq", "lebrel")
+            name: {"retry_at": retry_at, "last_error": "HTTP_429"}
+            for name in ("gemini", "groq", "lebrel")
         }
         with patch.object(ai_analysis, "_provider_available", return_value=False):
             result = ai_analysis.analyze_surface(SCAN)
         self.assertEqual(result["status"], "ALL_PROVIDERS_COOLDOWN")
         self.assertEqual(result["providers_attempted"], [])
         self.assertEqual(len(result["providers_skipped_cooldown"]), 3)
+        self.assertTrue(all(
+            row.get("last_error") == "HTTP_429"
+            for row in result["providers_skipped_cooldown"]
+        ))
+
+    def test_provider_is_retried_and_recovers_after_persisted_cooldown_expires(self):
+        failure = HTTPError(
+            "https://provider.test", 429, "quota", {"Retry-After": "60"}, None
+        )
+        with patch.object(
+            ai_analysis, "_call_provider_with_retry", side_effect=failure
+        ):
+            first = ai_analysis.analyze_surface(SCAN, provider="gemini")
+        self.assertEqual(first["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(first["providers_attempted"], ["gemini"])
+
+        # Simulate the persisted retry deadline having elapsed, as it would
+        # between worker cycles; do not clear the provider failure manually.
+        state = ai_analysis._load_provider_state()["providers"]["gemini"]
+        state["retry_at"] = time.time() - 1
+        self.assertTrue(ai_analysis._save_provider_state())
+
+        with patch.object(
+            ai_analysis, "_call_provider_with_retry",
+            return_value=(VALID_RESPONSE, 1, {}),
+        ) as call:
+            recovered = ai_analysis.analyze_surface(SCAN, provider="gemini")
+
+        call.assert_called_once()
+        self.assertEqual(recovered["status"], "ANALYZED")
+        self.assertEqual(recovered["provider"], "gemini")
+        self.assertNotIn("gemini", ai_analysis._load_provider_state()["providers"])
+
+    def test_transport_failure_records_diagnostic_instead_of_claiming_http_quota(self):
+        failure = URLError("DNS lookup failed before HTTP dispatch")
+        with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=failure):
+            result = ai_analysis.analyze_surface(SCAN, provider="gemini")
+        state = ai_analysis._load_provider_state()["providers"]["gemini"]
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(state["last_error"], "TRANSPORT_ERROR")
+        self.assertEqual(state["last_error_type"], "URLError")
+        self.assertIn("DNS lookup failed", state["last_error_detail"])
+        self.assertNotEqual(state["last_error"], "HTTP_429")
 
     def test_missing_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "auto"}, clear=True), \
