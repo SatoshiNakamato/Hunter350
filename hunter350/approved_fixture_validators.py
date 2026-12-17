@@ -13,6 +13,7 @@ import os
 import secrets
 import socket
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
@@ -358,6 +359,9 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
                 "results": [{"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "proof_status": "NOT_PROVEN"}],
                 "readiness": readiness}
     service_url = str(mapping.get("service_url") or "").strip()
+    prepared = []
+    # Resolve every class and refresh exact scope/authorization serially before
+    # starting network work. This keeps authorization decisions deterministic.
     for task in page:
         kind = task["class"]
         if kind in executed or task["program"] != handle:
@@ -378,18 +382,13 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             results.append({"class": kind, "status": reason, "proof_status": "NOT_PROVEN"})
             executed.add(kind)
             continue
-        # The fixture POST is sent only to the researcher's configured fixture
-        # service. The in-scope target is metadata/context, not a request destination.
-        # Require current program eligibility and exact scope, but do not require
-        # target-side scanner permission for a request that never reaches that target.
+        # Fixture POSTs go only to the researcher's configured fixture service;
+        # target_url is metadata and is never contacted by this adapter.
         authorization_check = ScopeAuthorizationGuard(
             program, asset, str(row.get("target_url") or ""),
             interval_seconds=30.0,
             required_permission="SCOPE_ONLY",
         )
-        # Force one current program+scope refresh for this batch. The guard cache
-        # contains the complete current scope inventory, so each later class can
-        # re-check its exact asset without issuing another API refresh.
         force_refresh = not authorization_snapshot_refreshed
         authorization_snapshot_refreshed = True
         if not authorization_check(force=force_refresh):
@@ -398,25 +397,49 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
                             "proof_status": "NOT_PROVEN"})
             executed.add(kind)
             continue
-        fixture_result = _request_fixture(
-            kind, row, program, asset, authorization_check=authorization_check
-        )
-        # Count outbound fixture POST attempts even when the service times out,
-        # returns invalid JSON, or rejects the protocol. DNS/private-host blocks
-        # are not counted as network requests.
-        if fixture_result.get("status") != "FIXTURE_HOST_NOT_PUBLIC":
-            fixture_requests += 1
-            fixture_result["fixture_request_attempted"] = True
-        else:
-            fixture_result["fixture_request_attempted"] = False
-        results.append(fixture_result)
+        prepared.append((kind, row, asset, authorization_check))
         executed.add(kind)
-        if fixture_result.get("rate_limited") is True:
-            break
-        if fixture_requests >= max_checks:
-            break
-        time.sleep(2.0)
-    rate_limited = any(
+
+    # Different vulnerability classes are independent fixture jobs. Execute them
+    # concurrently with a conservative bound; each job rechecks its own live
+    # authorization immediately before its fixture POST. No target is contacted.
+    try:
+        configured_workers = int(os.getenv("HUNTER350_FIXTURE_CONCURRENCY", "4"))
+    except (TypeError, ValueError):
+        configured_workers = 4
+    max_workers = max(1, min(configured_workers, 8, len(prepared) or 1, max_checks))
+    completed_results = []
+    if prepared:
+        with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="h350-fixture") as pool:
+            futures = {
+                pool.submit(
+                    _request_fixture, kind, row, program, asset,
+                    authorization_check=authorization_check,
+                ): kind
+                for kind, row, asset, authorization_check in prepared
+            }
+            for future in as_completed(futures):
+                kind = futures[future]
+                try:
+                    fixture_result = future.result()
+                except Exception as exc:  # noqa: BLE001 - isolate one class adapter failure
+                    fixture_result = {
+                        "class": kind, "status": "FIXTURE_VALIDATOR_ERROR",
+                        "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
+                    }
+                if fixture_result.get("status") != "FIXTURE_HOST_NOT_PUBLIC":
+                    fixture_requests += int(fixture_result.get("fixture_request_attempted") is not False)
+                    fixture_result["fixture_request_attempted"] = True
+                else:
+                    fixture_result["fixture_request_attempted"] = False
+                completed_results.append(fixture_result)
+                if fixture_result.get("rate_limited") is True:
+                    rate_limited = True
+        # Stable output ordering makes reports and cursor behavior reproducible.
+        order = {kind: index for index, (kind, _, _, _) in enumerate(prepared)}
+        completed_results.sort(key=lambda item: order.get(str(item.get("class") or ""), len(order)))
+        results.extend(completed_results)
+    rate_limited = rate_limited or any(
         isinstance(row, dict) and row.get("rate_limited") is True for row in results
     )
     retry_after_seconds = max((
