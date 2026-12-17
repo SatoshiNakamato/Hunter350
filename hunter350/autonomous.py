@@ -1816,7 +1816,11 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
     return eligible, blocked
 
 def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
-    """Select the full due queue, or resume one incomplete scope page without starvation."""
+    """Select every due program in the persisted rotating order.
+
+    Incomplete scope/AI cursors are per-program state, not a queue priority.
+    Retaining one program's cursor must never let it monopolize every cycle.
+    """
     ranked = memory.rank_programs(programs)
     rotated = rotate_due_programs(ranked, memory.program_queue_cursor())
     rate_limited = [
@@ -1827,20 +1831,9 @@ def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[
         row for row in rotated
         if not memory.program_rate_limited(str(row.get("handle") or ""))
     ]
-
-    def scope_page_incomplete(row: dict) -> bool:
-        cursor = memory.scope_cursor_for(str(row.get("handle") or ""))
-        return bool(cursor.get("scope_digest") and cursor.get("cycle_complete") is False)
-
-    # Finish an in-progress structured-scope page before starting untouched programs.
-    due.sort(key=lambda row: 0 if scope_page_incomplete(row) else 1)
-    if not due:
-        return [], due, rate_limited
-    first_cursor = memory.scope_cursor_for(str(due[0].get("handle") or ""))
-    selected = due[:1] if (
-        first_cursor.get("scope_digest") and first_cursor.get("cycle_complete") is False
-    ) else due
-    return selected, due, rate_limited
+    # Each selected program persists its own scope and phase cursors. Processing
+    # the full rotated due set preserves resumability without starvation.
+    return due, due, rate_limited
 
 
 def run_autonomous_hunt() -> int:
@@ -1906,11 +1899,7 @@ def run_autonomous_hunt() -> int:
     first_due_cursor = memory.scope_cursor_for(
         str(due[0].get("handle") or "")
     ) if due else {}
-    selection_reason = (
-        "RESUME_INCOMPLETE_SCOPE_PAGE"
-        if first_due_cursor.get("scope_digest") and first_due_cursor.get("cycle_complete") is False
-        else "ALL_DUE_PROGRAMS"
-    )
+    selection_reason = "FAIR_ROTATING_DUE_QUEUE"
     if not due:
         waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
         memory.record_run(waiting_status, {
