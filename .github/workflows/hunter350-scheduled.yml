@@ -12,7 +12,6 @@ on:
           - discover
           - hunt
           - test-email
-          - test-ai
 
 permissions:
   contents: read
@@ -28,13 +27,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      LEBREL_API_KEY: ${{ secrets.LEBREL_API_KEY }}
-      LEBREL_MODEL: lebrel/deepseek-v4.1-flash-uncensored
-      HUNTER350_LEBREL_MAX_TOKENS: "32768"
       HUNTER350_AI_PROVIDER: auto
       HUNTER350_AI_STATE_PATH: .hunter350-state/ai_provider_state.json
-      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
       GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
+      GROQ_MODEL: ${{ vars.GROQ_MODEL || 'openai/gpt-oss-20b' }}
+      FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
+      FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
+      HUNTER350_FREEPI_TERMS_ACCEPTED: ${{ vars.HUNTER350_FREEPI_TERMS_ACCEPTED || 'false' }}
       H350_OWNER_TOKEN: ${{ secrets.H350_OWNER_TOKEN }}
       H350_ACCOUNT_A_TOKEN: ${{ secrets.H350_ACCOUNT_A_TOKEN }}
       H350_ACCOUNT_B_TOKEN: ${{ secrets.H350_ACCOUNT_B_TOKEN }}
@@ -43,7 +42,6 @@ jobs:
       H350_AUTH_TARGET_TEMPLATE: ${{ secrets.H350_AUTH_TARGET_TEMPLATE }}
       H350_SSRF_CALLBACK_URL_TEMPLATE: ${{ secrets.H350_SSRF_CALLBACK_URL_TEMPLATE }}
       H350_SSRF_VERIFIER_URL_TEMPLATE: ${{ secrets.H350_SSRF_VERIFIER_URL_TEMPLATE }}
-      GEMINI_MODEL: ${{ vars.GEMINI_MODEL || 'gemini-3.8-flash' }}
       SMTP_HOST: ${{ secrets.SMTP_HOST }}
       SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
       SMTP_USER: ${{ secrets.SMTP_USER }}
@@ -66,9 +64,6 @@ jobs:
           key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
           restore-keys: |
             hunter350-research-
-      - name: Test Lebrel gateway once (explicit; may be billed)
-        if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-ai' }}
-        run: python -m hunter350 --test-ai
       - name: Test SMTP configuration
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
         run: python -m hunter350 --test-email
