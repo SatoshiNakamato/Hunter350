@@ -368,6 +368,8 @@ def provider_runtime_status(now: float | None = None) -> dict:
             "retry_in_seconds": max(0, int(retry_at - current)) if retry_at > current else 0,
             "consecutive_failures": max(0, int(row.get("failures", 0) or 0)),
             "last_error": str(row.get("last_error") or "")[:80],
+            "last_error_type": str(row.get("last_error_type") or "")[:40],
+            "last_error_detail": str(row.get("last_error_detail") or "")[:160],
         }
     return {
         "mode": configured["mode"],
