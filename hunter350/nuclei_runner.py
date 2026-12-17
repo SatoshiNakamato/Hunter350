@@ -103,8 +103,12 @@ def _nuclei_template_root() -> Path:
 def _nuclei_process_env(home: str | Path) -> dict[str, str]:
     """Pin Go's XDG config/cache roots to writable persistent runtime storage."""
     home_path = Path(home).expanduser()
-    config_home = Path(os.getenv("XDG_CONFIG_HOME", str(home_path / ".config"))).expanduser()
-    cache_home = Path(os.getenv("XDG_CACHE_HOME", str(home_path / ".cache"))).expanduser()
+    config_home = Path(
+        os.getenv("XDG_CONFIG_HOME", str(home_path / ".config"))
+    ).expanduser()
+    cache_home = Path(
+        os.getenv("XDG_CACHE_HOME", str(home_path / ".cache"))
+    ).expanduser()
     return {
         **os.environ,
         "HOME": str(home_path),
