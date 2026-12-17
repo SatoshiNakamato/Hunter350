@@ -540,25 +540,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
     handle = str(selected.get("handle") or "")
+    # Policy labels are metadata for activity-level decisions, never a reason
+    # to discard an otherwise research-eligible program from the research cycle.
     status = _program_policy_status(selected)
-    if status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
-        memory.record_run("PROGRAM_SKIPPED_POLICY", {
-            "discovered_programs": discovered_count, "sequence_number": sequence_number,
-            "selected_program": handle, "policy_status": status, "target_requests": 0,
-        })
-        memory.record_program(selected, "PROGRAM_SKIPPED_POLICY", 0)
-        memory.record_checkpoint(handle, "PROGRAM_SKIPPED_POLICY", {
-            "sequence_number": sequence_number, "discovered_programs": discovered_count,
-            "policy_status": status, "target_requests": 0,
-        })
-        print(f"Skipped program {sequence_number}/{discovered_count} @{handle}: policy={status}; no target contacted.")
-        print(
-            f"Approved fixture validation for @{handle}: "
-            f"skipped=PROGRAM_POLICY_NOT_EXPLICITLY_ALLOWED; "
-            "fixture_requests=0; no fixture endpoint contacted.",
-            flush=True,
-        )
-        return {"status": "SKIPPED_POLICY", "target_requests": 0}
+    print(f"Researching @{handle}; policy_classification={status}; activity decisions are evaluated at their execution boundary.", flush=True)
 
     delay = _program_request_delay(selected)
     try:
@@ -1802,22 +1787,16 @@ def _program_policy_status(program: dict) -> str:
 
 
 def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[str, int]]:
-    """Keep policy-unclear/prohibited programs out of the active queue.
+    """Queue every open, research-eligible program; policy is activity-scoped.
 
-    The execution gate uses the same interpreter, preventing queue/gate drift.
+    A classification must not suppress passive intelligence, scope inventory,
+    or research planning for an otherwise eligible program.
     """
-    allowed = {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
-    eligible = []
-    blocked: dict[str, int] = {}
-    for program in programs or []:
-        if not isinstance(program, dict) or program.get("research_eligible") is not True:
-            continue
-        status = _program_policy_status(program)
-        if status in allowed:
-            eligible.append(program)
-        else:
-            blocked[status] = blocked.get(status, 0) + 1
-    return eligible, blocked
+    eligible = [
+        program for program in (programs or [])
+        if isinstance(program, dict) and program.get("research_eligible") is True
+    ]
+    return eligible, {}
 
 def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
     """Select every due program in the persisted rotating order.
