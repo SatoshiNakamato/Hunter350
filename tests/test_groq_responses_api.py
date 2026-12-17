@@ -32,7 +32,7 @@ class GroqResponsesApiTests(unittest.TestCase):
         with patch("hunter350.ai_analysis.safe_https_opener") as opener:
             opener.return_value.open.return_value = response
             result = _call_groq("return JSON", "test-key", "openai/gpt-oss-20b")
-        request = opener.call_args.args[0]
+        request = opener.return_value.open.call_args.args[0]
         self.assertEqual(request.full_url, "https://api.groq.com/openai/v1/responses")
         body = json.loads(request.data.decode("utf-8"))
         self.assertEqual(body["model"], "openai/gpt-oss-20b")
