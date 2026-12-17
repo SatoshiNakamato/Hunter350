@@ -126,7 +126,14 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
         return {"status": "CURRENT", "updated_at": updated_at,
                 "templates_available": available_before}
     try:
-        template_root.mkdir(parents=True, exist_ok=True)
+        # Nuclei's installer uses directory existence to distinguish a fresh
+        # install from an update. Pre-creating an empty directory here makes
+        # FreshInstallIfNotExists() incorrectly treat templates as installed.
+        # Remove it only when it is genuinely empty; never delete operator data.
+        try:
+            template_root.rmdir()
+        except OSError:
+            pass
         result = subprocess.run(
             [binary, "-update-templates", "-update-template-dir", str(template_root)],
             capture_output=True, text=True, timeout=timeout, check=False,
