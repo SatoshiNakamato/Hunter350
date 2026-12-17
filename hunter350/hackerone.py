@@ -124,7 +124,7 @@ def _program(team: dict) -> dict:
         "name": str(team.get("name") or handle),
         "currency": str(team.get("currency") or "USD").upper(),
         "offers_bounties": team.get("offers_bounties") is True,
-        "open_scope": False,  # Public GraphQL field is not relied on for authorization.
+        "open_scope": None,  # Public GraphQL does not expose this; never infer open scope.
         "minimum_bounty": _minimum_bounty(team),
         "policy": policy,
         "scope_description": str(team.get("scope_description") or ""),
@@ -220,7 +220,7 @@ def format_digest(programs: list[dict]) -> str:
             f'{index}. {program["name"]} (@{program["handle"]})',
             f"   Minimum bounty: {bounty_text}",
             f'   Offers bounty: {"yes" if program["offers_bounties"] else "not confirmed"}',
-            f'   Scope mode: {"open scope" if program["open_scope"] else "defined structured scope"}',
+            f'   Scope mode: {"open scope" if program["open_scope"] is True else "structured scope; open-scope status not inferred"}',
             f'   Program: {program["url"]}',
             f'   Policy: {program["policy"][:1200]}',
             "",
