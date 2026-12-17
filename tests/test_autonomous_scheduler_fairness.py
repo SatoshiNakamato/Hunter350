@@ -2,10 +2,21 @@
 import unittest
 from unittest.mock import Mock, patch
 
-from hunter350.autonomous import _select_due_programs
+from hunter350.autonomous import _policy_eligible_programs, _select_due_programs
 
 
 class AutonomousSchedulerFairnessTests(unittest.TestCase):
+    def test_policy_classification_never_removes_open_program_from_research_queue(self):
+        programs = [
+            {"handle": "unclear", "research_eligible": True, "policy": ""},
+            {"handle": "scanner", "research_eligible": True, "policy": "automated scanning only"},
+            {"handle": "manual", "research_eligible": True, "policy": "manual testing only"},
+            {"handle": "closed", "research_eligible": False, "policy": ""},
+        ]
+        eligible, excluded = _policy_eligible_programs(programs)
+        self.assertEqual([row["handle"] for row in eligible], ["unclear", "scanner", "manual"])
+        self.assertEqual(excluded, {})
+
     def test_incomplete_ai_program_does_not_monopolize_due_queue(self):
         programs = [
             {"handle": "alpha"},
