@@ -4,7 +4,7 @@ on:
   workflow_dispatch:
     inputs:
       mode:
-        description: "Discover programs, run an autonomous hunt, or test SMTP"
+        description: "Discover configured public programs, run a manual hunt, or test SMTP"
         required: true
         default: "discover"
         type: choice
@@ -28,8 +28,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      HACKERONE_USERNAME: ${{ secrets.HACKERONE_USERNAME }}
-      HACKERONE_API_TOKEN: ${{ secrets.HACKERONE_API_TOKEN }}
       LEBREL_API_KEY: ${{ secrets.LEBREL_API_KEY }}
       LEBREL_MODEL: lebrel/deepseek-v4.1-flash-uncensored
       HUNTER350_LEBREL_MAX_TOKENS: "32768"
