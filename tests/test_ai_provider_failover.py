@@ -55,7 +55,7 @@ class AIProviderFailoverTests(unittest.TestCase):
 
         endpoint_rows = ai_analysis._endpoint_rows(scan)
         environment_rows = ai_analysis._environment_rows(scan)
-        serialized = json.dumps({"endpoints": endpoint_rows, "environment": environment_rows})
+        serialized = ai_analysis._prompt(endpoint_rows, environment_rows)
 
         self.assertEqual(endpoint_rows[0]["url"], "https://example.test/api")
         self.assertEqual(environment_rows[0]["url"], "https://example.test/home")
@@ -66,6 +66,41 @@ class AIProviderFailoverTests(unittest.TestCase):
             self.assertNotIn(private_value, serialized)
         self.assertEqual(endpoint_rows[0]["query_parameter_names"], ["access_token", "email"])
         self.assertNotIn("snippet", endpoint_rows[0]["static_code_signals"][0])
+
+    def test_ai_recommendations_restore_exact_raw_url_for_unique_sanitized_route(self):
+        raw_url = "https://example.test/api?access_token=private-token"
+        endpoints = ai_analysis._endpoint_rows({"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {"endpoints": [{"url": raw_url}]},
+        }]})
+        cleaned = ai_analysis._clean_recommendations({
+            "recommendations": [{
+                "endpoint": "https://example.test/api",
+                "scope_reference": "approved-program",
+                "class": "xss",
+                "priority": "P1",
+            }],
+        }, endpoints)
+        self.assertEqual(len(cleaned), 1)
+        self.assertEqual(cleaned[0]["endpoint"], raw_url)
+
+    def test_ai_recommendations_drop_ambiguous_query_variants(self):
+        endpoints = ai_analysis._endpoint_rows({"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://example.test/api?item=one"},
+                {"url": "https://example.test/api?item=two"},
+            ]},
+        }]})
+        cleaned = ai_analysis._clean_recommendations({
+            "recommendations": [{
+                "endpoint": "https://example.test/api",
+                "scope_reference": "approved-program",
+                "class": "xss",
+                "priority": "P1",
+            }],
+        }, endpoints)
+        self.assertEqual(cleaned, [])
 
     def test_ai_inventory_rejects_urls_with_embedded_credentials(self):
         self.assertEqual(
