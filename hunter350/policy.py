@@ -31,8 +31,8 @@ SCANNING_PERMISSION = (
     r"automated scanners? (?:are )?(?:permitted|allowed)",
 )
 # A broad permission sentence can be narrowed by a later qualifier. These
-# clauses reduce automation to passive/scanner-only work; they never authorize
-# exploit validation merely because a broad phrase appeared elsewhere.
+# clauses narrow active validation only when the program explicitly says
+# active or intrusive testing is restricted.
 SCANNER_ONLY_RESTRICTIONS = (
     r"\b(?:automated )?scanning only\b",
     r"\bonly automated scanning\b",
@@ -105,6 +105,8 @@ def activity_policy_allows(
             "AUTOMATED_SCANNING_ALLOWED",
         }
     raise ValueError(f"Unsupported policy activity: {selected}")
+
+
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
     """Apply explicit asset restrictions without requiring positive permission."""
     program_status = automation_policy_status(program_policy)
