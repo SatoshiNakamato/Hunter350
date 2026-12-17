@@ -761,11 +761,20 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
         handle = str(program.get("handle") or "").strip()
         fresh_program = fetch_program_details(handle)
         if (fresh_program.get("handle") != handle
-                or fresh_program.get("research_eligible") is not True
-                or automation_policy_status(str(fresh_program.get("policy") or ""))
-                   not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
+                or fresh_program.get("research_eligible") is not True):
             return False
         fresh_rows, fresh_assets = _safe_targets(fresh_program, page)
+        page_scope_refs = {str(row.get("scope_reference") or "") for row in page}
+        if not any(
+            asset.scope_reference in page_scope_refs
+            and activity_policy_allows(
+                str(fresh_program.get("policy") or ""),
+                asset.instruction,
+                activity="scanner",
+            )
+            for asset in fresh_assets
+        ):
+            return False
         material = "\n".join(sorted(
             "|".join((str(asset.scope_reference), str(asset.asset_type),
                       str(asset.identifier), str(asset.instruction),
