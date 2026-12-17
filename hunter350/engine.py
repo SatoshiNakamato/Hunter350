@@ -36,8 +36,8 @@ from .upstream_tools import (
 from .wildcard_discovery import discover_wildcard_hosts
 
 
-__all__ = ["scan_program", "observe_url", "probe_cors",
-           "asset_automation_policy_status", "automation_policy_status"]
+__all__ = ["asset_automation_policy_status", "automation_policy_status",
+           "observe_url", "probe_cors", "scan_program"]
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
