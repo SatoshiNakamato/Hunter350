@@ -15,7 +15,7 @@ import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote, unquote, urlsplit, urlunsplit
+from urllib.parse import quote, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .class_validators import CLASS_SPECS
@@ -29,40 +29,34 @@ PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
 
+_AI_SAFE_PATH_SEGMENTS = frozenset({
+    "api", "v1", "v2", "v3", "graphql", "rest", "oauth", "auth",
+    "login", "logout", "health", "status", "docs", "openapi", "swagger",
+    "static", "assets", "admin", "users", "user", "accounts", "account",
+    "projects", "project", "files", "file", "search", "items", "item",
+    "products", "product", "orders", "order", "payments", "payment",
+    "sessions", "session", "tokens", "token", "callbacks", "webhooks", "webhook",
+})
+
+
 def _sanitize_ai_path(path: str) -> str:
-    """Redact common secret and personal-identifier values embedded in path segments."""
-    segments = str(path or "/").split("/")
-    output = []
-    redact_next_after = {
-        "account", "accounts", "customer", "customers", "member", "members",
-        "profile", "profiles", "user", "users", "token", "secret", "password",
-        "session", "auth", "reset", "verify", "invite", "email", "phone",
-        "key", "api-key", "access-key", "signature", "sig", "code",
-    }
-    sensitive_value = re.compile(
-        r"(?:^[^/@\s]+@[^/@\s]+$|"
-        r"^[0-9a-f]{8}-[0-9a-f-]{27,}$|"
-        r"^[0-9]{8,}$|"
-        r"^[A-Za-z0-9_-]{24,}\.[A-Za-z0-9_-]{12,}\.[A-Za-z0-9_-]{8,}$|"
-        r"^(?=.*[A-Za-z])(?=.*[0-9])[A-Za-z0-9_-]{28,}$)",
-        re.IGNORECASE,
-    )
-    redact_next = False
+    """Retain only generic route labels; redact all unrecognized path data."""
+    segments = path.split("/")
+    safe = []
     for segment in segments:
-        decoded = unquote(segment)
-        lowered = decoded.lower().strip()
-        if not decoded:
-            output.append(segment)
-        elif redact_next or sensitive_value.fullmatch(decoded):
-            output.append("{redacted}")
+        if not segment:
+            safe.append("")
+            continue
+        normalized = segment.lower()
+        if normalized in _AI_SAFE_PATH_SEGMENTS or re.fullmatch(r"v[0-9]{1,3}", normalized):
+            safe.append(normalized)
         else:
-            output.append(segment)
-        redact_next = lowered in redact_next_after
-    return "/".join(output)
+            safe.append("{redacted}")
+    return "/".join(safe) or "/"
 
 
 def _sanitize_ai_url(value: str) -> str:
-    """Withhold credentials, query/fragment values and common sensitive path values."""
+    """Withhold query, fragment, credentials and unrecognized path-segment values."""
     try:
         parsed = urlsplit(str(value or "").strip())
         scheme = parsed.scheme.lower()
