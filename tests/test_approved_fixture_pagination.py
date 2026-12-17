@@ -85,18 +85,51 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
             {"TEST_AUTHORIZATION_REVOKED": 1},
         )
         request.assert_not_called()
+        self.assertEqual(result["checks_run"], 0)
+        self.assertFalse(result["results"][0].get("fixture_request_attempted", False))
 
-    def test_fixture_rate_limit_stops_remaining_class_requests(self):
+    def test_missing_fixture_mapping_is_reported_and_cursor_advances(self):
+        candidate = min(SUPPORTED_FIXTURES)
+        ready = {"configured": True, "ready_classes": [candidate], "blocked_classes": {}}
+        with patch("hunter350.approved_fixture_validators.fixture_readiness", return_value=ready), \
+             patch("hunter350.approved_fixture_validators._fixture_map", return_value={}), \
+             patch("hunter350.approved_fixture_validators.fetch_structured_scopes", return_value=[]):
+            result = run_approved_fixture_validators(
+                {"handle": "sample-program"}, [{"class": candidate}], limit=1,
+            )
+        self.assertEqual(result["results"][0]["status"], "FIXTURE_MAPPING_MISSING")
+        self.assertEqual(result["processed_classes"], 1)
+        self.assertTrue(result["cycle_complete"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["checks_run"], 0)
+
+    def test_fixture_classes_execute_concurrently_and_rate_limit_is_recorded(self):
+        from threading import Barrier, Lock
+
         classes = sorted(SUPPORTED_FIXTURES)[:3]
-        ready = {
-            "configured": True,
-            "ready_classes": classes,
-            "blocked_classes": {},
-        }
+        ready = {"configured": True, "ready_classes": classes, "blocked_classes": {}}
         row = {"url": "https://fixture.example/check", "fixture_id": "fixture",
                "target_url": "https://example.com/api/resource",
                "scope_reference": "scope-a"}
         asset = object()
+        barrier = Barrier(3, timeout=3)
+        active = 0
+        peak_active = 0
+        lock = Lock()
+
+        def concurrent_request(kind, *args, **kwargs):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            try:
+                barrier.wait()
+                return {"class": kind, "status": "FIXTURE_RATE_LIMITED",
+                        "rate_limited": True, "retry_after_seconds": 90}
+            finally:
+                with lock:
+                    active -= 1
+
         with patch("hunter350.approved_fixture_validators.fixture_readiness",
                    return_value=ready), \
              patch("hunter350.approved_fixture_validators._fixture_map",
@@ -108,18 +141,23 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
              patch("hunter350.approved_fixture_validators._current_asset",
                    return_value=(asset, "")), \
              patch("hunter350.approved_fixture_validators._request_fixture",
-                   return_value={"class": classes[0], "status": "FIXTURE_RATE_LIMITED",
-                                 "rate_limited": True, "retry_after_seconds": 90}), \
-             patch("hunter350.approved_fixture_validators.time.sleep") as sleep:
+                   side_effect=concurrent_request), \
+             patch.dict(os.environ, {"HUNTER350_FIXTURE_CONCURRENCY": "3"}):
             result = run_approved_fixture_validators(
                 {"handle": "sample-program"},
                 [{"class": kind} for kind in classes], limit=3,
             )
+
+        self.assertEqual(peak_active, 3)
+        self.assertEqual(result["execution_mode"], "BOUNDED_PARALLEL_CLASS_VALIDATION")
+        self.assertEqual(result["max_workers"], 3)
+        self.assertEqual(result["fixture_classes_scheduled"], classes)
+        self.assertEqual(result["checks_run"], 3)
         self.assertTrue(result["rate_limited"])
         self.assertEqual(result["retry_after_seconds"], 90)
         self.assertFalse(result["cycle_complete"])
         self.assertEqual(result["processed_classes"], 0)
-        sleep.assert_not_called()
+        self.assertEqual(result["next_offset"], 0)
 
     def test_unrelated_unconfigured_fixture_classes_do_not_block_candidate_class(self):
         candidate = min(SUPPORTED_FIXTURES)
@@ -146,8 +184,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                    return_value=(asset, "")), \
              patch("hunter350.approved_fixture_validators._request_fixture",
                    return_value={"status": "FIXTURE_PROOF_CAPTURED",
-                                 "proof_status": "EVIDENCE_CAPTURED"}), \
-             patch("hunter350.approved_fixture_validators.time.sleep"):
+                                 "proof_status": "EVIDENCE_CAPTURED"}):
             result = run_approved_fixture_validators(
                 {"handle": "sample-program"},
                 [{"class": candidate}], limit=4,
@@ -182,9 +219,8 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
             patch("hunter350.approved_fixture_validators._request_fixture",
                   return_value={"status": "FIXTURE_PROOF_CAPTURED",
                                 "proof_status": "EVIDENCE_CAPTURED"}),
-            patch("hunter350.approved_fixture_validators.time.sleep"),
         ]
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
             first = run_approved_fixture_validators(
                 {"handle": "sample-program"}, limit=10,
             )
@@ -271,8 +307,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
              patch("hunter350.approved_fixture_validators.ScopeAuthorizationGuard",
                    side_effect=guard_factory), \
              patch("hunter350.approved_fixture_validators._request_fixture",
-                   return_value={"status": "FIXTURE_REQUEST_FAILED", "proof_status": "NOT_PROVEN"}), \
-             patch("hunter350.approved_fixture_validators.time.sleep"):
+                   return_value={"status": "FIXTURE_REQUEST_FAILED", "proof_status": "NOT_PROVEN"}):
             run_approved_fixture_validators(
                 {"handle": "sample-program"}, [{"class": kind} for kind in classes], limit=3
             )

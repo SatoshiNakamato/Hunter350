@@ -15,6 +15,7 @@ from .ai_analysis import provider_runtime_status
 from .alerts import smtp_healthcheck
 from .approved_fixture_validators import fixture_readiness
 from .autonomous import run_autonomous_hunt
+from .branding import AGENT_NAME
 from .browser import browser_runtime_healthcheck
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
@@ -339,7 +340,7 @@ def run_worker(
         heartbeat_thread.start()
         identity = _runtime_build_identity()
         print(
-            "Hunter350 runtime identity: "
+            "Hotd0g (Hunter350) runtime identity: "
             f"revision={identity['revision']}; source_sha256={identity['source_sha256']}; "
             f"python={identity['python']}.",
             flush=True,
@@ -356,14 +357,14 @@ def run_worker(
             return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
-            print(f"Research cycle {cycles} starting; autonomous queue enabled.", flush=True)
+            print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             try:
                 result = hunt_fn()
-                print(f"Research cycle {cycles} finished with status {result}.", flush=True)
+                print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
-                print(f"Research cycle {cycles} failed: {type(exc).__name__}; error_at={_exception_location(exc)}.", flush=True)
+                print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; error_at={_exception_location(exc)}.", flush=True)
             if max_cycles is not None and cycles >= max_cycles:
                 break
             if quota_limited:
@@ -374,7 +375,7 @@ def run_worker(
                 quota_delay = _quota_backoff(quota_delay)
                 wait_for = quota_delay
                 print(
-                    f"Research cycle quota-limited; retry_in_seconds={wait_for}; "
+                    f"{AGENT_NAME} quota-limited; retry_in_seconds={wait_for}; "
                     "worker remains running.",
                     flush=True,
                 )

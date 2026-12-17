@@ -63,7 +63,7 @@ Required repository/service variables:
 - SMTP: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_APP_PASSWORD.
 
 Runtime throughput and recovery settings (all work cursors are resumable; per-cycle page sizes are not permanent coverage ceilings):
-- Worker scheduler yield is fixed at 1 second in `hunter350/worker.py`; `HUNTER350_WORKER_INTERVAL_SECONDS` is not read by the current worker.
+- `HUNTER350_WORKER_INTERVAL_SECONDS` controls the idle interval between cycles (default 60 seconds; bounded to 30–300 seconds).
 - `HUNTER350_MAX_ASSETS` (default 100 per program pass) and `HUNTER350_MAX_LIVE_CHECKS` (default 100 per pass) control resumable batches, not total research coverage.
 - `HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE` (default 250) controls a resumable Nuclei batch.
 - `HUNTER350_BROWSER_ENABLED` (default true) and `HUNTER350_BROWSER_MAX_PAGES` (default 10) control resumable browser batches.
