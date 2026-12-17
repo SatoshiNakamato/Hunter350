@@ -85,6 +85,8 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
             {"TEST_AUTHORIZATION_REVOKED": 1},
         )
         request.assert_not_called()
+        self.assertEqual(result["checks_run"], 0)
+        self.assertFalse(result["results"][0].get("fixture_request_attempted", False))
 
     def test_fixture_classes_execute_concurrently_and_rate_limit_is_recorded(self):
         from threading import Barrier, Lock
