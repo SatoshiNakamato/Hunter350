@@ -58,7 +58,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         serialized = ai_analysis._prompt(endpoint_rows, environment_rows)
 
         self.assertEqual(endpoint_rows[0]["url"], "https://example.test/api")
-        self.assertEqual(environment_rows[0]["url"], "https://example.test/home")
+        self.assertEqual(environment_rows[0]["url"], "https://example.test/{redacted}")
         for private_value in (
             "private-token", "person@example.test", "private-session",
             "private-fragment", "private source excerpt",
@@ -66,28 +66,6 @@ class AIProviderFailoverTests(unittest.TestCase):
             self.assertNotIn(private_value, serialized)
         self.assertEqual(endpoint_rows[0]["query_parameter_names"], ["access_token", "email"])
         self.assertNotIn("snippet", endpoint_rows[0]["static_code_signals"][0])
-
-    def test_ai_inventory_redacts_sensitive_path_segments(self):
-        urls = [
-            "https://example.test/reset/eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiJhbGljZSJ9.signature",
-            "https://example.test/users/123456789",
-            "https://example.test/accounts/alice%40example.test",
-            "https://example.test/api/token/secret-value",
-            "https://example.test/api/0123456789abcdef0123456789abcdef",
-        ]
-        scan = {"observations": [{
-            "scope_reference": "approved-program",
-            "surface_manifest": {"endpoints": [{"url": value} for value in urls]},
-        }]}
-        rows = ai_analysis._endpoint_rows(scan)
-        serialized = ai_analysis._prompt(rows, [])
-        for private_value in (
-            "eyJhbGciOiJIUzI1NiJ9", "eyJzdWIiOiJhbGljZSJ9",
-            "123456789", "alice%40example.test", "secret-value",
-            "0123456789abcdef0123456789abcdef",
-        ):
-            self.assertNotIn(private_value, serialized)
-        self.assertIn("{redacted}", serialized)
 
     def test_ai_recommendations_restore_exact_raw_url_for_unique_sanitized_route(self):
         raw_url = "https://example.test/api?access_token=private-token"
@@ -122,6 +100,41 @@ class AIProviderFailoverTests(unittest.TestCase):
                 "priority": "P1",
             }],
         }, endpoints)
+        self.assertEqual(cleaned, [])
+
+    def test_ai_inventory_redacts_unrecognized_path_segments(self):
+        raw_url = (
+            "https://example.test/api/v1/reset/"
+            "private-reset-token/john.smith@example.test/123456789"
+        )
+        rows = ai_analysis._endpoint_rows({"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {"endpoints": [{"url": raw_url}]},
+        }]})
+        serialized = ai_analysis._prompt(rows)
+        self.assertEqual(
+            rows[0]["url"],
+            "https://example.test/api/v1/{redacted}/{redacted}/{redacted}",
+        )
+        for private_value in ("private-reset-token", "john.smith", "123456789"):
+            self.assertNotIn(private_value, serialized)
+
+    def test_ai_recommendations_drop_colliding_redacted_paths(self):
+        rows = ai_analysis._endpoint_rows({"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://example.test/api/users/alice"},
+                {"url": "https://example.test/api/users/bob"},
+            ]},
+        }]})
+        cleaned = ai_analysis._clean_recommendations({
+            "recommendations": [{
+                "endpoint": "https://example.test/api/users/{redacted}",
+                "scope_reference": "approved-program",
+                "class": "xss",
+                "priority": "P1",
+            }],
+        }, rows)
         self.assertEqual(cleaned, [])
 
     def test_ai_inventory_rejects_urls_with_embedded_credentials(self):
