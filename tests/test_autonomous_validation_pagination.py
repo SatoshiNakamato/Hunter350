@@ -40,10 +40,6 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def _patches(self):
         return (
-            patch("hunter350.autonomous_validation.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
-            patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
             patch("hunter350.autonomous_validation._request",
@@ -70,9 +66,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 "reference": "vdp-scope-ref",
             },
         }
-        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
-             patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"):
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]):
             assets = _current_assets({
                 "handle": "sample-program",
                 "policy": "automated testing is permitted",
@@ -84,16 +78,13 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def test_scanner_only_policy_reaches_live_validation_inventory(self):
         patches = self._patches()
-        with patch(
-            "hunter350.autonomous_validation.automation_policy_status",
-            return_value="AUTOMATED_SCANNING_ALLOWED",
-        ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[1], patches[2]:
             result = run_autonomous_live_checks(self.program, self.scan, max_checks=1, delay=0)
         self.assertNotEqual(result["status"], "BLOCKED_POLICY")
 
     def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[1], patches[2], patches[3], patches[4]:
             first = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=2, delay=0,
             )
@@ -125,8 +116,8 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }, "body": "", "has_set_cookie": False},
         ]
         patches = list(self._patches())
-        patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        patches[1] = patch("hunter350.autonomous_validation._request", side_effect=responses)
+        with patches[0], patches[1], patches[2], patches[1], patches[2], patches[3], patches[4]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -155,8 +146,8 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }, "body": "", "has_set_cookie": False},
         ]
         patches = list(self._patches())
-        patches[3] = patch("hunter350.autonomous_validation._request", side_effect=responses)
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        patches[1] = patch("hunter350.autonomous_validation._request", side_effect=responses)
+        with patches[0], patches[1], patches[2], patches[1], patches[2], patches[3], patches[4]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -180,7 +171,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }]},
         }]}
         patches = list(self._patches())
-        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[1] as request, patches[2], patches[3], patches[4]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -215,13 +206,9 @@ class LiveValidationPaginationTests(unittest.TestCase):
         }]}
         response = {"status": 200, "headers": {}, "body": "", "body_bytes": 0,
                     "body_truncated": False, "has_set_cookie": False}
-        with patch("hunter350.autonomous_validation.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
+        with patch("hunter350.autonomous_validation.fetch_structured_scopes", return_value=[raw]), \
              patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
                    side_effect=lambda *args, **kwargs: (lambda: True)), \
-             patch("hunter350.autonomous_validation.asset_automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.autonomous_validation._request", return_value=response) as request, \
              patch("hunter350.autonomous_validation.time.sleep"):
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
@@ -232,7 +219,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def test_changed_inventory_resets_stale_cursor(self):
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[1], patches[2], patches[3], patches[4]:
             result = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=1, delay=0,
                 start_offset=2, cursor_digest="old-inventory",
@@ -240,8 +227,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["start_offset"], 0)
 
     def test_complete_empty_surface_is_not_mistaken_for_pending_work(self):
-        with patch("hunter350.autonomous_validation.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"):
+        with patch("hunter350.autonomous_validation.time.sleep"):
             result = run_autonomous_live_checks(
                 self.program,
                 {"observations": [{
@@ -278,7 +264,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }],
         }
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6], \
+        with patches[0], patches[1], patches[2], patches[1], patches[2], patches[3], patches[4], \
              patch("hunter350.autonomous_validation._has_auth_fixture_hint", return_value=True), \
              patch("hunter350.autonomous_validation._run_owned_auth_fixture", return_value=None):
             result = run_autonomous_live_checks(
@@ -302,7 +288,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }]},
         }]}
         patches = self._patches()
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[1], patches[2], patches[3], patches[4]:
             result = run_autonomous_live_checks(
                 self.program, scan, max_checks=1, delay=0,
             )
@@ -312,13 +298,13 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def test_truncated_http_response_cannot_count_as_complete(self):
         patches = list(self._patches())
-        patches[3] = patch(
+        patches[1] = patch(
             "hunter350.autonomous_validation._request",
             return_value={"status": 200, "headers": {}, "body": "x" * 10,
                           "body_bytes": 10, "body_truncated": True,
                           "has_set_cookie": False},
         )
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[1], patches[2], patches[3], patches[4]:
             result = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=1, delay=0,
             )
@@ -327,13 +313,13 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
     def test_http_429_stops_all_further_probes_and_preserves_retry_after(self):
         patches = list(self._patches())
-        patches[3] = patch(
+        patches[1] = patch(
             "hunter350.autonomous_validation._request",
             return_value={"status": 429, "headers": {"Retry-After": "120"},
                           "body": "", "body_bytes": 0, "body_truncated": False,
                           "has_set_cookie": False},
         )
-        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[1] as request, patches[2], patches[3], patches[4]:
             result = run_autonomous_live_checks(
                 self.program, self.scan, max_checks=3, delay=0,
             )
