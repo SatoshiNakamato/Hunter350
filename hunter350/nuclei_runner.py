@@ -20,7 +20,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import yaml
 
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
+from .policy import activity_policy_allows
 from .scope import scope_asset_from_api, url_is_in_scope
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
@@ -65,10 +65,6 @@ def _current_assets(program: dict) -> list:
     for raw in fetch_structured_scopes(handle):
         asset = scope_asset_from_api(raw, handle)
         if not asset or not asset.eligible_for_submission:
-            continue
-        if asset_automation_policy_status(
-            asset.instruction, str(program.get("policy") or "")
-        ) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
             continue
         assets.append(asset)
     return assets
