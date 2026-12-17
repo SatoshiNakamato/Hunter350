@@ -133,6 +133,7 @@ class NucleiRunnerTests(unittest.TestCase):
             def update(command, **_kwargs):
                 self.assertIn("-update-template-dir", command)
                 destination = Path(command[command.index("-update-template-dir") + 1])
+                self.assertFalse(destination.exists(), "empty bootstrap directory must be removed before Nuclei installs templates")
                 destination.mkdir(parents=True, exist_ok=True)
                 Path(destination, "safe.yaml").write_text("id: safe", encoding="utf-8")
                 return SimpleNamespace(returncode=0)
