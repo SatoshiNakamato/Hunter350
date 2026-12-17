@@ -90,6 +90,11 @@ def activity_policy_allows(
     selected = str(activity or "").strip().lower()
     if selected in {"scope_inventory", "owned_fixture"}:
         return True
+    if selected == "account_creation":
+        from .account_access import signup_permission_status
+        return signup_permission_status(
+            program_policy, asset_instruction,
+        ) == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
     status = asset_automation_policy_status(asset_instruction, program_policy)
     if selected == "passive_recon":
         return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
