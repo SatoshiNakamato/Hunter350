@@ -106,8 +106,13 @@ def _sanitize_template_update_diagnostic(*parts: object) -> str:
     raw = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw)
     raw = re.sub(r"https?://[^\s\"'<>]+", "[URL_REDACTED]", raw, flags=re.IGNORECASE)
     raw = re.sub(
-        r"(?i)\b(authorization|api[_-]?key|token|password|secret)(\s*[:=]\s*)[^\s,;]+",
-        r"\1\2[REDACTED]", raw,
+        r"(?i)\\b(authorization|proxy-authorization)\\s*[:=]\\s*(?:(?:bearer|basic)\\s+)?[^\\s,;]+(?:\\s+[^\\s,;]+)?",
+        r"\\1: [REDACTED]", raw,
+    )
+    raw = re.sub(r"(?i)\\b(bearer|basic)\\s+[A-Za-z0-9._~+/=-]+", r"\\1 [REDACTED]", raw)
+    raw = re.sub(
+        r"(?i)\\b(api[_-]?key|token|password|secret)\\s*[:=]\\s*[^\\s,;]+",
+        r"\\1=[REDACTED]", raw,
     )
     raw = " ".join("".join(ch if ch >= " " else " " for ch in raw).split())
     return raw[:600]
