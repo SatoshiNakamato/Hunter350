@@ -112,17 +112,23 @@ class NucleiRunnerTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
 
-    def test_validation_marker_cache_uses_persistent_home_directory(self):
-        from hunter350.nuclei_runner import _validate_scope_safe_templates
-
+    def test_validation_cache_is_process_local_and_does_not_write_home(self):
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
+            binary = Path(home, "nuclei")
+            binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+            binary.chmod(0o755)
+            runner._TEMPLATE_VALIDATION_CACHE.clear()
             with patch("hunter350.nuclei_runner.subprocess.run",
-                       return_value=type("Result", (), {"returncode": 0})()):
-                self.assertTrue(_validate_scope_safe_templates(
-                    "/usr/bin/nuclei", Path(templates), "validation-digest", home
+                       return_value=type("Result", (), {"returncode": 0})()) as validate:
+                self.assertTrue(runner._validate_scope_safe_templates(
+                    str(binary), Path(templates), "validation-digest", home
                 ))
-            marker = Path(home, ".hunter350", "nuclei-template-validation", "validation-digest.ok")
-            self.assertTrue(marker.is_file())
+                self.assertTrue(runner._validate_scope_safe_templates(
+                    str(binary), Path(templates), "validation-digest", home
+                ))
+            validate.assert_called_once()
+            self.assertEqual(list(Path(home).glob(".hunter350*")), [])
+            self.assertFalse(Path(home, ".hunter350").exists())
 
     def test_container_entrypoint_sets_writable_home_for_nuclei_validation_cache(self):
         entrypoint = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
@@ -1295,31 +1301,32 @@ class TemplateValidationStorageTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory, "templates")
             root.mkdir()
+            binary = Path(directory, "nuclei")
+            binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+            binary.chmod(0o755)
             home = Path(directory, "unwritable-home-that-must-not-be-created")
             runner._TEMPLATE_VALIDATION_CACHE.clear()
             with patch("hunter350.nuclei_runner.subprocess.run", return_value=type(
                 "Completed", (), {"returncode": 0}
             )()) as run:
                 self.assertTrue(runner._validate_scope_safe_templates(
-                    "/usr/bin/nuclei", root, "digest-a", str(home),
+                    str(binary), root, "digest-a", str(home),
                 ))
             run.assert_called_once()
             self.assertFalse(home.exists())
 
     def test_permission_error_during_validator_launch_is_a_validation_failure(self):
-        import tempfile
-        from pathlib import Path
-        from unittest.mock import patch
-        import hunter350.nuclei_runner as runner
-
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory, "templates")
             root.mkdir()
+            binary = Path(directory, "nuclei")
+            binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+            binary.chmod(0o755)
             runner._TEMPLATE_VALIDATION_CACHE.clear()
             with patch("hunter350.nuclei_runner.subprocess.run",
                        side_effect=PermissionError(13, "permission denied")):
                 self.assertFalse(runner._validate_scope_safe_templates(
-                    "/usr/bin/nuclei", root, "digest-b", directory,
+                    str(binary), root, "digest-b", directory,
                 ))
 
 
