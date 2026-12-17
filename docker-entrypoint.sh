@@ -26,8 +26,14 @@ fi
 # the much larger Nuclei template cache on every restart.
 NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state
 NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation
+NUCLEI_CONFIG_DIR=/data/.config
+NUCLEI_CACHE_DIR=/data/.cache
 export HUNTER350_NUCLEI_STATE_DIR="$NUCLEI_STATE_DIR"
-mkdir -p "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR" /data/nuclei-templates
+export XDG_CONFIG_HOME="$NUCLEI_CONFIG_DIR"
+export XDG_CACHE_HOME="$NUCLEI_CACHE_DIR"
+mkdir -p "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR" "$NUCLEI_CONFIG_DIR/nuclei" "$NUCLEI_CONFIG_DIR/uncover" "$NUCLEI_CACHE_DIR" /data/nuclei-templates
+chown -R 10001:10001 "$NUCLEI_CONFIG_DIR" "$NUCLEI_CACHE_DIR"
+chmod 0700 "$NUCLEI_CONFIG_DIR" "$NUCLEI_CACHE_DIR"
 chown 10001:10001 /data/.hunter350
 chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
 chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
@@ -41,11 +47,15 @@ chmod 0700 /data
 # when the unprivileged process cannot create its resumable state directories.
 if ! gosu 10001:10001 test -w "$NUCLEI_STATE_DIR" \
         || ! gosu 10001:10001 test -w "$NUCLEI_VALIDATION_DIR" \
+        || ! gosu 10001:10001 test -w "$NUCLEI_CONFIG_DIR" \
+        || ! gosu 10001:10001 test -w "$NUCLEI_CACHE_DIR" \
         || ! gosu 10001:10001 sh -c 'probe=$(mktemp "$1/.hunter350-write-test.XXXXXX") && rm -f "$probe"' sh "$NUCLEI_STATE_DIR" \
-        || ! gosu 10001:10001 sh -c 'probe=$(mktemp "$1/.hunter350-write-test.XXXXXX") && rm -f "$probe"' sh "$NUCLEI_VALIDATION_DIR"; then
+        || ! gosu 10001:10001 sh -c 'probe=$(mktemp "$1/.hunter350-write-test.XXXXXX") && rm -f "$probe"' sh "$NUCLEI_VALIDATION_DIR" \
+        || ! gosu 10001:10001 sh -c 'probe=$(mktemp "$1/.hunter350-write-test.XXXXXX") && rm -f "$probe"' sh "$NUCLEI_CONFIG_DIR" \
+        || ! gosu 10001:10001 sh -c 'probe=$(mktemp "$1/.hunter350-write-test.XXXXXX") && rm -f "$probe"' sh "$NUCLEI_CACHE_DIR"; then
     echo "FATAL: Nuclei runtime state directories failed the UID 10001 create/write/delete probe." >&2
     exit 1
 fi
-echo "Nuclei runtime storage: state_create_write_delete=yes; validation_create_write_delete=yes; state_root=$HUNTER350_NUCLEI_STATE_DIR; data_root_owner=10001"
+echo "Nuclei runtime storage: state_create_write_delete=yes; validation_create_write_delete=yes; config_create_write_delete=yes; config_root=$NUCLEI_CONFIG_DIR; state_root=$HUNTER350_NUCLEI_STATE_DIR; data_root_owner=10001"
 
 exec gosu 10001:10001 "$@"
