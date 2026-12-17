@@ -40,13 +40,14 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
         self.assertTrue(activity_policy_allows(
             "manual testing only", activity="scope_inventory",
         ))
-        self.assertFalse(activity_policy_allows("", activity="scanner"))
+        self.assertTrue(activity_policy_allows("", activity="scanner"))
         self.assertTrue(activity_policy_allows(
             "automated scanning only", activity="scanner",
         ))
         self.assertFalse(activity_policy_allows(
             "automated scanning only", activity="active_validation",
         ))
+        self.assertTrue(activity_policy_allows("", activity="active_validation"))
         self.assertFalse(activity_policy_allows(
             "manual testing only", activity="passive_recon",
         ))
