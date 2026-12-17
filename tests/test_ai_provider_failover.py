@@ -167,7 +167,7 @@ class AIProviderFailoverTests(unittest.TestCase):
     def test_auto_mode_uses_only_freepi_then_groq(self):
         candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
         self.assertEqual(mode, "auto")
-        self.assertEqual([row[0] for row in candidates], ["groq", "freepi"])
+        self.assertEqual([row[0] for row in candidates], ["freepi", "groq"])
         self.assertEqual(
             ai_analysis.configured_ai_provider_status()["configured"],
             ["freepi", "groq"],
