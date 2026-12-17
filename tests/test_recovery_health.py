@@ -17,9 +17,9 @@ class RecoveryAndHealthTests(unittest.TestCase):
         self.env = patch.dict(os.environ, {
             "HUNTER350_AI_STATE_PATH": self.state_path,
             "HUNTER350_AI_PROVIDER": "auto",
-            "GEMINI_API_KEY": "test-gemini",
+            "FREEPI_API_KEY": "test-freepi",
             "GROQ_API_KEY": "test-groq",
-            "LEBREL_API_KEY": "test-lebrel",
+            "HUNTER350_FREEPI_TERMS_ACCEPTED": "true",
             "HUNTER350_AI_SHARE_CODE_SNIPPETS": "false",
         }, clear=True)
         self.env.start()
@@ -56,11 +56,12 @@ class RecoveryAndHealthTests(unittest.TestCase):
 
     def test_provider_health_is_read_only_and_reports_quota_without_keys(self):
         status = ai_analysis.provider_runtime_status(now=1_800_000_000)
-        self.assertEqual(status["configured"], ["lebrel", "gemini", "groq"])
+        self.assertEqual(status["configured"], ["freepi", "groq"])
+        self.assertEqual(set(status["providers"]), {"freepi", "groq"})
         self.assertEqual(status["healthcheck_network_requests"], 0)
-        self.assertEqual(status["lebrel_text_budget"]["limit"], 20)
         self.assertNotIn("api_key", json.dumps(status).lower())
-        self.assertNotIn("test-gemini", json.dumps(status))
+        self.assertNotIn("test-freepi", json.dumps(status))
+        self.assertNotIn("test-groq", json.dumps(status))
 
     def test_ai_inventory_withholds_source_snippets_by_default(self):
         scan = {"observations": [{
