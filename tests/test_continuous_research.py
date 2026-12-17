@@ -684,8 +684,8 @@ class ContinuousResearchTests(unittest.TestCase):
             [row["handle"] for row in eligible],
             ["allowed", "scanner-only", "unclear", "manual"],
         )
-        
-    def test_policy_queue_and_execution_gate_share_one_policy_interpreter(self):
+
+    def test_policy_labels_are_diagnostic_not_queue_filters(self):
         from hunter350.autonomous import (
             _research_eligible_programs,
             _program_policy_status,
@@ -696,7 +696,7 @@ class ContinuousResearchTests(unittest.TestCase):
             {"handle": "unclear", "research_eligible": True, "policy": "Be respectful."},
             {"handle": "missing", "research_eligible": True, "policy": ""},
         ]
-        eligible, blocked = _research_eligible_programs(programs)
+        eligible = _research_eligible_programs(programs)
         self.assertEqual([row["handle"] for row in eligible], ["allowed", "unclear", "missing"])
         self.assertEqual(_program_policy_status(eligible[0]), "AUTOMATION_ALLOWED")
         self.assertEqual(blocked, {})
@@ -721,7 +721,6 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(len(due), 15)
             self.assertEqual(len(selected), 15)
             self.assertEqual(rate_limited, [])
-            self.assertEqual(blocked, {})
             self.assertEqual(
                 {row["handle"] for row in selected},
                 {row["handle"] for row in programs},
@@ -747,6 +746,6 @@ class ContinuousResearchTests(unittest.TestCase):
         program = {"handle": "unclear-program", "research_eligible": True, "policy": ""}
         eligible = _research_eligible_programs([program])
         self.assertEqual(eligible, [program])
-        
+
 if __name__ == "__main__":
     unittest.main()
