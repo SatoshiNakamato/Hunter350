@@ -67,6 +67,19 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(endpoint_rows[0]["query_parameter_names"], ["access_token", "email"])
         self.assertNotIn("snippet", endpoint_rows[0]["static_code_signals"][0])
 
+    def test_ai_prompt_redacts_sensitive_paths_in_validation_feedback(self):
+        feedback = [{
+            "endpoint": "https://example.test/api/users/alice%40example.test?access_token=private-token",
+            "check": "xss",
+            "status": "COMPLETED",
+            "proof_status": "NOT_PROVEN",
+            "signal_count": 1,
+        }]
+        serialized = ai_analysis._prompt([], [], feedback=feedback)
+        self.assertNotIn("alice%40example.test", serialized)
+        self.assertNotIn("private-token", serialized)
+        self.assertIn("{redacted}", serialized)
+
     def test_ai_recommendations_restore_exact_raw_url_for_unique_sanitized_route(self):
         raw_url = "https://example.test/api?access_token=private-token"
         endpoints = ai_analysis._endpoint_rows({"observations": [{
