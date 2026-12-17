@@ -141,11 +141,19 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(first["status"], "ALL_PROVIDERS_FAILED")
         self.assertEqual(first["providers_attempted"], ["gemini"])
 
-        # Simulate the persisted retry deadline having elapsed, as it would
-        # between worker cycles; do not clear the provider failure manually.
+        # Simulate a process restart: cooldown state must be restored from disk.
+        ai_analysis._AI_STATE_CACHE = {"providers": {}, "daily_usage": {}}
         state = ai_analysis._load_provider_state()["providers"]["gemini"]
+        self.assertGreater(state["retry_at"], time.time())
+
+        # Expire the persisted deadline, then reload once more before retrying.
         state["retry_at"] = time.time() - 1
         self.assertTrue(ai_analysis._save_provider_state())
+        ai_analysis._AI_STATE_CACHE = {"providers": {}, "daily_usage": {}}
+        self.assertLess(
+            ai_analysis._load_provider_state()["providers"]["gemini"]["retry_at"],
+            time.time(),
+        )
 
         with patch.object(
             ai_analysis, "_call_provider_with_retry",
