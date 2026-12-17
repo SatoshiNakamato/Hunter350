@@ -23,13 +23,23 @@ def public_team(handle, state="public_mode", submission="open"):
 
 
 class HackerOnePublicDiscoveryTests(unittest.TestCase):
+    def test_repository_config_activates_only_wickr_and_keeps_other_seeds_paused(self):
+        config = (
+            Path(__file__).resolve().parent.parent
+            / "config" / "hackerone_program_urls.txt"
+        )
+        self.assertEqual(hackerone.configured_program_handles(config), ["wickr"])
+        content = config.read_text(encoding="utf-8")
+        self.assertIn("# https://hackerone.com/stripchat?type=team", content)
+        self.assertIn("# https://hackerone.com/shopify?type=team", content)
+
     def test_configured_urls_are_deduplicated_and_sorted(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "programs.txt"
             path.write_text(
-                "https://hackerone.com/shopify?type=team\n"
-                "https://hackerone.com/wickr?type=team\n"
-                "https://hackerone.com/shopify\n",
+                "https://hackerone.com/shopify?type=team\\n"
+                "https://hackerone.com/wickr?type=team\\n"
+                "https://hackerone.com/shopify\\n",
                 encoding="utf-8",
             )
             self.assertEqual(
@@ -96,7 +106,7 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "programs.txt"
             path.write_text(
-                "https://hackerone.com.evil.example/wickr\n",
+                "https://hackerone.com.evil.example/wickr\\n",
                 encoding="utf-8",
             )
             with self.assertRaises(hackerone.HackerOneError):
