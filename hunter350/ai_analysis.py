@@ -25,8 +25,8 @@ from .safe_http import safe_https_opener
 
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
-MAX_ENDPOINTS = 30
-MAX_RECOMMENDATIONS = 30
+MAX_ENDPOINTS = 12
+MAX_RECOMMENDATIONS = 12
 PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
@@ -120,6 +120,10 @@ def _sanitize_ai_url(value: str) -> str:
         return urlunsplit((scheme, netloc, safe_path, "", ""))[:500]
     except (TypeError, ValueError):
         return ""
+
+
+class IncompleteProviderResponse(ValueError):
+    """A provider stopped generation before returning a complete response."""
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -352,6 +356,10 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
         envelope = json.loads(response.read(1_000_000).decode())
     choices = envelope.get("choices") if isinstance(envelope, dict) else None
     choice = choices[0] if isinstance(choices, list) and choices else None
+    if isinstance(choice, dict) and choice.get("finish_reason") == "length":
+        raise IncompleteProviderResponse(
+            f"{provider_name} stopped at its completion-token limit."
+        )
     message = choice.get("message") if isinstance(choice, dict) else None
     content = message.get("content") if isinstance(message, dict) else None
     if not isinstance(content, str) or not content.strip():
@@ -438,9 +446,15 @@ def _call_groq(prompt: str, key: str, model: str) -> str:
         ) from exc
     except (APIConnectionError, APITimeoutError) as exc:
         raise URLError(str(exc)[:200]) from exc
+    if getattr(response, "status", None) == "incomplete" or getattr(response, "incomplete_details", None):
+        details = getattr(response, "incomplete_details", None)
+        reason = getattr(details, "reason", None) if details is not None else None
+        raise IncompleteProviderResponse(
+            f"Groq Responses API returned an incomplete response ({reason or 'unknown reason'})."
+        )
     output = response.output_text
     if not isinstance(output, str) or not output.strip():
-        raise ValueError("Groq Responses API returned no output text.")
+        raise IncompleteProviderResponse("Groq Responses API returned no completed output text.")
     return output
 
 
@@ -543,7 +557,6 @@ def configured_ai_provider_status() -> dict:
                 ("freepi", "FREEPI_API_KEY"),
                 ("groq", "GROQ_API_KEY"),
             ) if os.getenv(env_name, "").strip()
-            and (name != "freepi" or os.getenv("HUNTER350_FREEPI_TERMS_ACCEPTED", "").strip().lower() == "true")
         ],
     }
 
@@ -712,8 +725,7 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         candidates = []
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
         freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
-        freepi_terms_accepted = os.getenv("HUNTER350_FREEPI_TERMS_ACCEPTED", "").strip().lower() == "true"
-        if freepi_key and freepi_terms_accepted:
+        if freepi_key:
             candidates.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
         if groq_key:
             candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip()))
@@ -725,8 +737,7 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         return [], mode
     if mode == "freepi":
         key = os.getenv("FREEPI_API_KEY", "").strip()
-        terms_accepted = os.getenv("HUNTER350_FREEPI_TERMS_ACCEPTED", "").strip().lower() == "true"
-        if key and terms_accepted:
+        if key:
             return [("freepi", key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip())], mode
         return [], mode
     return [], mode
