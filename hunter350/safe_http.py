@@ -38,7 +38,11 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
             raise ValueError("hostname resolves to a non-public or mixed address set")
         return host, addresses[0], port
     except (OSError, ValueError, TypeError) as exc:
-        raise URLError("Blocked unsafe or unresolved HTTP(S) destination") from exc
+        # Preserve the safe, non-secret resolver/validation reason. Provider
+        # callers use this to distinguish a local preflight block (no HTTP
+        # request was sent) from an HTTP response returned by the provider.
+        detail = f"{type(exc).__name__}: {exc!s}"[:180]
+        raise URLError(f"Blocked unsafe or unresolved HTTP(S) destination ({detail})") from exc
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
