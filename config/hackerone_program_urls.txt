@@ -1,3 +1,6 @@
+# ACTIVE: only Wickr is currently scheduled for research.
 https://hackerone.com/wickr?type=team
-https://hackerone.com/stripchat?type=team
-https://hackerone.com/shopify?type=team
+
+# PAUSED: re-enable manually by uncommenting when ready.
+# https://hackerone.com/stripchat?type=team
+# https://hackerone.com/shopify?type=team
