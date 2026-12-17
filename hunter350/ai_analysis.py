@@ -14,7 +14,7 @@ import time
 from datetime import UTC, datetime
 from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .class_validators import CLASS_SPECS
@@ -28,6 +28,25 @@ PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
 
+def _sanitize_ai_url(value: str) -> str:
+    """Keep the endpoint identity while withholding query values, fragments and credentials."""
+    try:
+        parsed = urlsplit(str(value or "").strip())
+        scheme = parsed.scheme.lower()
+        if (scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username or parsed.password):
+            return ""
+        port = parsed.port
+        default_port = 443 if scheme == "https" else 80
+        host = parsed.hostname.lower()
+        if ":" in host and not host.startswith("["):
+            host = f"[{host}]"
+        netloc = host if port in (None, default_port) else f"{host}:{port}"
+        return urlunsplit((scheme, netloc, parsed.path or "/", "", ""))[:500]
+    except (TypeError, ValueError):
+        return ""
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -39,7 +58,7 @@ def _endpoint_rows(scan_result: dict) -> list[dict]:
         manifest = target.get("surface_manifest") or {}
         for endpoint in manifest.get("endpoints", []):
             rows.append({
-                "url": str(endpoint.get("url") or "")[:500],
+                "url": _sanitize_ai_url(endpoint.get("url") or ""),
                 "scope_reference": str(target.get("scope_reference") or "")[:120],
                 "source": str(endpoint.get("source") or "")[:40],
                 "query_parameter_names": [str(x)[:80] for x in endpoint.get("query_parameter_names", [])[:20]],
@@ -120,7 +139,7 @@ def _environment_rows(scan_result: dict) -> list[dict]:
             if isinstance(row, dict) and row.get("tls_version")
         })[:10]
         rows.append({
-            "url": str(target.get("url") or "")[:500],
+            "url": _sanitize_ai_url(target.get("url") or ""),
             "terminal_status": str(terminal.get("status") or "NOT_RUN"),
             "public_dns_address_count": len(terminal.get("resolved_addresses", [])),
             "tls_protocol": str(tls.get("protocol") or "")[:40],
