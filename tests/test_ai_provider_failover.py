@@ -30,6 +30,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.env.start()
         ai_analysis._AI_STATE_CACHE["providers"] = {}
         ai_analysis._AI_STATE_CACHE["daily_usage"] = {}
+        ai_analysis._AI_PATH_REDACTION_KEY = None
 
     def tearDown(self):
         self.env.stop()
