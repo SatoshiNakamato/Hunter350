@@ -699,7 +699,6 @@ class ContinuousResearchTests(unittest.TestCase):
         eligible = _research_eligible_programs(programs)
         self.assertEqual([row["handle"] for row in eligible], ["allowed", "unclear", "missing"])
         self.assertEqual(_program_policy_status(eligible[0]), "AUTOMATION_ALLOWED")
-        self.assertEqual(blocked, {})
         self.assertEqual(_program_policy_status(eligible[1]), "POLICY_PERMISSION_UNCLEAR")
         self.assertEqual(_program_policy_status(eligible[2]), "POLICY_MISSING")
 
@@ -716,7 +715,7 @@ class ContinuousResearchTests(unittest.TestCase):
                 {"handle": f"unclear-{index}", "research_eligible": True, "policy": "Be respectful."}
                 for index in range(3)
             ])
-            eligible, blocked = _research_eligible_programs(programs)
+            eligible = _research_eligible_programs(programs)
             selected, due, rate_limited = _select_due_programs(memory, eligible)
             self.assertEqual(len(due), 15)
             self.assertEqual(len(selected), 15)
