@@ -4,13 +4,13 @@ from __future__ import annotations
 import argparse
 import os
 
+from .ai_analysis import test_groq_connection
 from .alerts import send_detailed_report, send_test_email
 from .autonomous import run_autonomous_hunt
 from .branding import AGENT_NAME
 from .engine import run_scan
 from .evidence_pipeline import process_evidence_package
 from .hackerone import discover_programs
-from .ai_analysis import test_groq_connection
 from .operations import send_run_failure
 from .reporting import build_report
 from .runtime_health import main as run_healthcheck
@@ -67,7 +67,7 @@ def main() -> None:
     elif args.test_groq:
         try:
             print(test_groq_connection())
-        except Exception as exc:  # noqa: BLE001
+        except Exception as exc:
             raise SystemExit(f"Groq API test failed: {type(exc).__name__}: {exc}") from exc
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
