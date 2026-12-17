@@ -226,7 +226,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "cycle_complete": False,
         }
     program_policy_status = automation_policy_status(str(program.get("policy") or ""))
-    if program_policy_status != "AUTOMATION_ALLOWED":
+    if program_policy_status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
         return {
             "status": "BLOCKED_POLICY",
             "policy_status": program_policy_status,
@@ -249,7 +249,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             asset for asset in scope_assets
             if asset_automation_policy_status(
                 asset.instruction, str(program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
+            ) in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
         ]
         blocked_asset_policy_count = len(scope_assets) - len(assets)
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
