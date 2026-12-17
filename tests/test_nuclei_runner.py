@@ -111,6 +111,24 @@ class NucleiRunnerTests(unittest.TestCase):
             )
         self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
 
+    def test_validation_marker_cache_uses_persistent_home_directory(self):
+        from hunter350.nuclei_runner import _validate_scope_safe_templates
+
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
+            with patch("hunter350.nuclei_runner.subprocess.run",
+                       return_value=type("Result", (), {"returncode": 0})()):
+                self.assertTrue(_validate_scope_safe_templates(
+                    "/usr/bin/nuclei", Path(templates), "validation-digest", home
+                ))
+            marker = Path(home, ".hunter350", "nuclei-template-validation", "validation-digest.ok")
+            self.assertTrue(marker.is_file())
+
+    def test_container_entrypoint_sets_writable_home_for_nuclei_validation_cache(self):
+        entrypoint = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
+        content = entrypoint.read_text(encoding="utf-8")
+        self.assertIn("export HOME=/data", content)
+        self.assertIn('NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation', content)
+
     def test_nuclei_subprocess_environment_pins_writable_xdg_roots(self):
         from hunter350.nuclei_runner import _nuclei_process_env
         with (

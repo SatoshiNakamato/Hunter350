@@ -99,6 +99,17 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertEqual(result["pages_rendered"], 0)
         fetch.assert_called_once_with("sample-program")
 
+    def test_rate_limit_state_is_initialized_for_normal_browser_responses(self):
+        import inspect
+
+        source = inspect.getsource(run_browser_recon)
+        self.assertLess(source.index("rate_limited = False"),
+                        source.index("observations = scan_result.get"))
+        self.assertLess(source.index("retry_after_seconds = None"),
+                        source.index("observations = scan_result.get"))
+        self.assertLess(source.index("rate_limited = False"),
+                        source.index('"rate_limited": rate_limited'))
+
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
                    "research_eligible": True}
