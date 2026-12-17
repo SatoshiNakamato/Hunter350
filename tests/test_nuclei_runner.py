@@ -1258,6 +1258,21 @@ http:
         self.assertEqual(marker_observations, [(True, True)])
         self.assertEqual(result["status"], "COMPLETED")
 
+class DiagnosticSanitizationTests(unittest.TestCase):
+    def test_authorization_bearer_and_basic_credentials_are_fully_redacted(self):
+        from hunter350.nuclei_runner import _sanitize_template_update_diagnostic
+
+        diagnostic = _sanitize_template_update_diagnostic(
+            "Authorization: Bearer abc.def.ghi",
+            "Proxy-Authorization: Basic dXNlcjpwYXNz",
+            "Bearer standalone-token",
+            "api_key=private-key",
+        )
+        for secret in ("abc.def.ghi", "dXNlcjpwYXNz", "standalone-token", "private-key"):
+            self.assertNotIn(secret, diagnostic)
+        self.assertIn("[REDACTED]", diagnostic)
+
+
 if __name__ == "__main__":
     unittest.main()
 
