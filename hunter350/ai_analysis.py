@@ -1055,7 +1055,8 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             if delay:
                 errors.append(f"{name}:{reason}:retry_in_{delay}s")
             else:
-                errors.append(f"{name}:{reason}:configuration_error:{str(exc.reason)[:180]}")
+                safe_reason = str(exc.reason).replace(key, "[REDACTED]")[:180]
+                errors.append(f"{name}:{reason}:configuration_error:{safe_reason}")
         except (URLError, TimeoutError, OSError) as exc:
             detail = str(getattr(exc, "reason", exc))[:160]
             delay = _record_provider_failure(
