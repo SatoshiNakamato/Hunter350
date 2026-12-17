@@ -113,7 +113,11 @@ class NucleiRunnerTests(unittest.TestCase):
 
     def test_nuclei_subprocess_environment_pins_writable_xdg_roots(self):
         from hunter350.nuclei_runner import _nuclei_process_env
-        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as config, tempfile.TemporaryDirectory() as cache:
+        with (
+            tempfile.TemporaryDirectory() as home,
+            tempfile.TemporaryDirectory() as config,
+            tempfile.TemporaryDirectory() as cache,
+        ):
             with patch.dict(os.environ, {"XDG_CONFIG_HOME": config, "XDG_CACHE_HOME": cache}):
                 env = _nuclei_process_env(home)
         self.assertEqual(env["HOME"], home)
