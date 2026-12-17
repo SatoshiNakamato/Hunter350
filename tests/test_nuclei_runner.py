@@ -1306,20 +1306,25 @@ class TemplateValidationStorageTests(unittest.TestCase):
             binary.chmod(0o755)
             home = Path(directory, "unwritable-home-that-must-not-be-created")
             runner._TEMPLATE_VALIDATION_CACHE.clear()
-            with patch("hunter350.nuclei_runner.subprocess.run", return_value=type(
-                "Completed", (), {"returncode": 0}
-            )()) as run:
+            observed = {}
+
+            def fake_validation(_command, **kwargs):
+                env = kwargs["env"]
+                observed.update({
+                    "isolated_home": env["HOME"] != str(home),
+                    "home_writable": os.access(env["HOME"], os.W_OK),
+                    "config_writable": os.access(env["XDG_CONFIG_HOME"], os.W_OK),
+                    "cache_writable": os.access(env["XDG_CACHE_HOME"], os.W_OK),
+                    "cwd_is_home": kwargs["cwd"] == env["HOME"],
+                })
+                return type("Completed", (), {"returncode": 0})()
+
+            with patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_validation) as run:
                 self.assertTrue(runner._validate_scope_safe_templates(
                     str(binary), root, "digest-a", str(home),
                 ))
             run.assert_called_once()
-            kwargs = run.call_args.kwargs
-            env = kwargs["env"]
-            self.assertNotEqual(env["HOME"], str(home))
-            self.assertTrue(Path(env["HOME"]).is_dir())
-            self.assertTrue(Path(env["XDG_CONFIG_HOME"]).is_dir())
-            self.assertTrue(Path(env["XDG_CACHE_HOME"]).is_dir())
-            self.assertEqual(kwargs["cwd"], env["HOME"])
+            self.assertTrue(all(observed.values()))
             self.assertFalse(home.exists())
 
     def test_permission_error_during_validator_launch_is_a_validation_failure(self):
