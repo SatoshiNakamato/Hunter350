@@ -11,9 +11,9 @@ from collections.abc import Callable
 from pathlib import Path
 
 from .account_vault import AccountVault, AccountVaultError
-from .branding import AGENT_NAME
 from .ai_analysis import provider_runtime_status
 from .alerts import smtp_healthcheck
+from .branding import AGENT_NAME
 from .approved_fixture_validators import fixture_readiness
 from .autonomous import run_autonomous_hunt
 from .browser import browser_runtime_healthcheck
