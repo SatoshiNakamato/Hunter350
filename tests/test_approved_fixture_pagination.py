@@ -114,17 +114,17 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                     active -= 1
 
         with patch("hunter350.approved_fixture_validators.fixture_readiness",
-                   return_value=ready), \\
+                   return_value=ready), \
              patch("hunter350.approved_fixture_validators._fixture_map",
-                   return_value={"service_url": "https://fixture.example"}), \\
+                   return_value={"service_url": "https://fixture.example"}), \
              patch("hunter350.approved_fixture_validators.fetch_structured_scopes",
-                   return_value=[]), \\
+                   return_value=[]), \
              patch("hunter350.approved_fixture_validators._auto_fixture_row",
-                   return_value=(row, asset, "")), \\
+                   return_value=(row, asset, "")), \
              patch("hunter350.approved_fixture_validators._current_asset",
-                   return_value=(asset, "")), \\
+                   return_value=(asset, "")), \
              patch("hunter350.approved_fixture_validators._request_fixture",
-                   side_effect=concurrent_request), \\
+                   side_effect=concurrent_request), \
              patch.dict(os.environ, {"HUNTER350_FIXTURE_CONCURRENCY": "3"}):
             result = run_approved_fixture_validators(
                 {"handle": "sample-program"},
