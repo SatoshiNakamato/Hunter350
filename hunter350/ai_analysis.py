@@ -30,7 +30,42 @@ PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
 
-_AI_PATH_REDACTION_KEY = os.urandom(32)
+_AI_PATH_REDACTION_KEY = None
+_AI_PATH_KEY_LOCK = threading.Lock()
+
+
+def _ai_path_redaction_key() -> bytes:
+    """Load a persistent private HMAC key so redacted routes remain stable across restarts."""
+    global _AI_PATH_REDACTION_KEY
+    with _AI_PATH_KEY_LOCK:
+        if _AI_PATH_REDACTION_KEY is not None:
+            return _AI_PATH_REDACTION_KEY
+        state_path = _provider_state_path()
+        if not state_path:
+            _AI_PATH_REDACTION_KEY = os.urandom(32)
+            return _AI_PATH_REDACTION_KEY
+        key_path = state_path + ".path-redaction-key"
+        parent = os.path.dirname(key_path)
+        if parent:
+            os.makedirs(parent, exist_ok=True)
+        try:
+            descriptor = os.open(
+                key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
+                0o600,
+            )
+        except FileExistsError:
+            with open(key_path, "rb") as stream:
+                key = stream.read(33)
+        else:
+            key = os.urandom(32)
+            with os.fdopen(descriptor, "wb") as stream:
+                stream.write(key)
+                stream.flush()
+                os.fsync(stream.fileno())
+        if len(key) != 32:
+            raise OSError("AI path-redaction key has invalid length.")
+        _AI_PATH_REDACTION_KEY = key
+        return key
 
 
 _AI_SAFE_PATH_SEGMENTS = frozenset({
@@ -59,7 +94,7 @@ def _sanitize_ai_path(path: str) -> str:
             # model without disclosing the original path value or enabling offline
             # dictionary matching across worker restarts.
             digest = hmac.new(
-                _AI_PATH_REDACTION_KEY, segment.encode("utf-8", "replace"),
+                _ai_path_redaction_key(), segment.encode("utf-8", "replace"),
                 hashlib.sha256,
             ).hexdigest()[:12]
             safe.append("{redacted:" + digest + "}")
