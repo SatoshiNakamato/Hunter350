@@ -844,6 +844,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         attempted.append(name)
         try:
             raw, attempts, usage = _call_provider_with_retry(name, prompt, key, model_name)
+            attempts_by_provider[name] = attempts
             parsed = json.loads(raw)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
                 raise TypeError("response schema invalid")
@@ -857,23 +858,24 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                 "cycle_complete": cycle_complete, "coverage_complete": cycle_complete,
                 "processed_endpoints": len(endpoints),
             }
-            return {"status": "ANALYZED", "recommendations": _clean_recommendations(parsed, endpoints),
-                    "endpoint_count": len(endpoints), "provider": name, "model": model_name,
-                    "base_url": (
-                        else FREEPI_BASE_URL if name == "freepi" else None
-                    ),
-                    "providers_attempted": attempted, "provider_attempts": {**attempts_by_provider, name: attempts},
-                    "provider_errors": errors, "providers_skipped_cooldown": cooling,
-                    "usage": usage, "network_actions_from_model": 0, **page_meta}
-            if name in attempted:
-                attempted.remove(name)
-                            "used": budget["used"], "limit": budget["limit"],
-                            "retry_in_seconds": budget["retry_in_seconds"]})
-            continue
-            if name in attempted:
-                attempted.remove(name)
-                            "retry_in_seconds": 300})
-            continue
+            return {
+                "status": "ANALYZED",
+                "recommendations": _clean_recommendations(parsed, endpoints),
+                "endpoint_count": len(endpoints),
+                "provider": name,
+                "model": model_name,
+                "base_url": (
+                    "https://api.groq.com/openai/v1/responses"
+                    if name == "groq" else FREEPI_BASE_URL
+                ),
+                "providers_attempted": attempted,
+                "provider_attempts": attempts_by_provider,
+                "provider_errors": errors,
+                "providers_skipped_cooldown": cooling,
+                "usage": usage,
+                "network_actions_from_model": 0,
+                **page_meta,
+            }
         except HTTPError as exc:
             reason = f"HTTP_{exc.code}"
             delay = _record_provider_failure(name, reason, exc)
@@ -883,7 +885,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             delay = _record_provider_failure(name, "TRANSPORT_ERROR", exc)
             errors.append(f"{name}:TRANSPORT_ERROR:{detail}:cooldown_{delay}s")
         except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
-            attempts_by_provider[name] = 1
+            attempts_by_provider[name] = attempts_by_provider.get(name, 1)
             delay = _record_provider_failure(name, "INVALID_RESPONSE", exc)
             errors.append(
                 f"{name}:INVALID_RESPONSE:{type(exc).__name__}:{str(exc)[:120]}:cooldown_{delay}s"
