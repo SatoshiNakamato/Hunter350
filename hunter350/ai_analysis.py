@@ -695,8 +695,11 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             state = _load_provider_state()["providers"].get(candidate[0], {})
             retry_at = float(state.get("retry_at", 0) or 0)
             if retry_at > now:
-                cooling.append({"provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
-                                "retry_in_seconds": max(1, int(retry_at - now))})
+                cooling.append({
+                    "provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
+                    "retry_in_seconds": max(1, int(retry_at - now)),
+                    "last_error": str(state.get("last_error") or "UNKNOWN")[:80],
+                })
             elif candidate[0] == "lebrel":
                 budget = _lebrel_daily_text_budget_status(now)
                 cooling.append({"provider": "lebrel", "reason": "DAILY_TEXT_LIMIT",
