@@ -1,7 +1,8 @@
-"""Tests for current public HackerOne program policy and structured scope."""
+"""Tests for the anonymous HackerOne GraphQL public-program contract."""
 import unittest
 from unittest.mock import patch
 
+from hunter350 import hackerone
 from hunter350.hackerone import (
     HackerOneError,
     fetch_program_details,
@@ -11,18 +12,57 @@ from hunter350.hackerone import (
 
 def public_team(handle="sample-program"):
     return {
-        "id": "team-123",
         "handle": handle,
         "name": "Sample",
         "state": "public_mode",
         "submission_state": "open",
         "policy": "Automated security testing is permitted within defined scope.",
         "offers_bounties": True,
-        "currency": "USD",
+    }
+
+
+def scope(identifier, asset_id="scope-1", eligible=True):
+    return {
+        "id": asset_id,
+        "identifier": identifier,
+        "asset_type": "URL",
+        "eligible_for_submission": eligible,
+        "eligible_for_bounty": eligible,
+        "instruction": "",
+    }
+
+
+def scope_page(nodes, has_next, total):
+    return {
+        "team": {
+            "structured_scopes_search": {
+                "nodes": nodes,
+                "pageInfo": {"hasNextPage": has_next, "endCursor": None},
+                "total_count": total,
+            }
+        }
     }
 
 
 class HackerOnePublicProgramDetailsTests(unittest.TestCase):
+    def test_queries_only_confirmed_public_team_fields(self):
+        query = hackerone.TEAM_QUERY
+        for field in ("handle", "name", "state", "submission_state", "offers_bounties", "policy"):
+            self.assertIn(field, query)
+        for unsupported_guess in (
+            "minimum_bounty_table_value", "maximum_bounty_table_value",
+            "base_bounty", "scope_description", "currency",
+        ):
+            self.assertNotIn(unsupported_guess, query)
+
+    def test_scope_query_uses_public_search_union_and_offset_pagination(self):
+        query = hackerone.SCOPES_QUERY
+        self.assertIn("structured_scopes_search", query)
+        self.assertIn("... on StructuredScopeDocument", query)
+        self.assertIn("identifier", query)
+        self.assertNotIn("structured_scopes(first:", query)
+        self.assertNotIn("asset_identifier", query)
+
     def test_fetches_current_policy_without_account_credentials(self):
         with (
             patch("hunter350.hackerone._graphql", return_value={
@@ -36,14 +76,13 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         ):
             program = fetch_program_details("sample-program")
         graphql.assert_called_once()
-        self.assertEqual(
-            graphql.call_args.args[1], {"handle": "sample-program"}
-        )
+        self.assertEqual(graphql.call_args.args[1], {"handle": "sample-program"})
         self.assertEqual(
             program["policy"],
             "Automated security testing is permitted within defined scope.",
         )
         self.assertTrue(program["research_eligible"])
+        self.assertIsNone(program["minimum_bounty"])
 
     def test_invalid_handle_is_rejected_before_graphql_request(self):
         with patch("hunter350.hackerone._graphql") as graphql:
@@ -58,64 +97,62 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
             with self.assertRaises(HackerOneError):
                 fetch_program_details("sample-program")
 
-    def test_structured_scopes_are_paginated_and_deduplicated(self):
-        first = {
-            "team": {"structured_scopes": {
-                "nodes": [{
-                    "id": "scope-1", "asset_type": "DOMAIN",
-                    "asset_identifier": "example.com",
-                    "eligible_for_submission": True,
-                    "eligible_for_bounty": True,
-                    "instruction": "", "max_severity": "high",
-                }],
-                "pageInfo": {"hasNextPage": True, "endCursor": "cursor-1"},
-            }}
-        }
-        second = {
-            "team": {"structured_scopes": {
-                "nodes": [{
-                    "id": "scope-1", "asset_type": "DOMAIN",
-                    "asset_identifier": "example.com",
-                    "eligible_for_submission": True,
-                    "eligible_for_bounty": True,
-                    "instruction": "", "max_severity": "high",
-                }, {
-                    "id": "scope-2", "asset_type": "URL",
-                    "asset_identifier": "https://example.com/app",
-                    "eligible_for_submission": False,
-                    "eligible_for_bounty": False,
-                    "instruction": "Do not test",
-                    "max_severity": "none",
-                }],
-                "pageInfo": {"hasNextPage": False, "endCursor": None},
-            }}
-        }
+    def test_structured_scopes_are_offset_paginated(self):
+        first = scope_page([scope("https://example.com")], True, 2)
+        second = scope_page(
+            [scope("https://example.com/app", "scope-2", False)], False, 2
+        )
         with patch(
             "hunter350.hackerone._graphql", side_effect=[first, second]
         ) as graphql, patch("hunter350.hackerone.time.sleep"):
             rows = fetch_structured_scopes("sample-program")
         self.assertEqual(len(rows), 2)
         self.assertEqual(graphql.call_count, 2)
+        self.assertEqual(graphql.call_args_list[0].args[1]["from"], 0)
+        self.assertEqual(graphql.call_args_list[1].args[1]["from"], 100)
         self.assertEqual(
-            rows[0]["attributes"]["reference"], "scope-1"
+            rows[0]["attributes"]["asset_identifier"], "https://example.com"
         )
-        self.assertFalse(
-            rows[1]["attributes"]["eligible_for_submission"]
-        )
+        self.assertFalse(rows[1]["attributes"]["eligible_for_submission"])
 
-    def test_repeated_cursor_fails_closed(self):
-        page = {
-            "team": {"structured_scopes": {
-                "nodes": [],
-                "pageInfo": {"hasNextPage": True, "endCursor": "same"},
-            }}
-        }
+    def test_identical_duplicate_scope_ids_are_deduplicated(self):
+        page = scope_page(
+            [scope("https://example.com"), scope("https://example.com")],
+            False, 1,
+        )
+        with patch("hunter350.hackerone._graphql", return_value=page):
+            rows = fetch_structured_scopes("sample-program")
+        self.assertEqual(len(rows), 1)
+
+    def test_conflicting_duplicate_scope_ids_fail_closed(self):
+        page = scope_page(
+            [scope("https://example.com"), scope("https://evil.example")],
+            False, 1,
+        )
+        with patch("hunter350.hackerone._graphql", return_value=page):
+            with self.assertRaisesRegex(HackerOneError, "conflicting duplicate"):
+                fetch_structured_scopes("sample-program")
+
+    def test_empty_page_with_more_results_fails_closed(self):
+        page = scope_page([], True, 1)
+        with patch("hunter350.hackerone._graphql", return_value=page):
+            with self.assertRaisesRegex(HackerOneError, "made no progress"):
+                fetch_structured_scopes("sample-program")
+
+    def test_page_limit_cannot_silently_truncate_scope(self):
+        page = scope_page([scope("https://example.com")], True, 2)
+        with patch("hunter350.hackerone._graphql", return_value=page):
+            with self.assertRaisesRegex(HackerOneError, "page limit reached"):
+                fetch_structured_scopes("sample-program", max_pages=1)
+
+    def test_missing_scope_eligibility_fails_closed(self):
+        malformed = scope("https://example.com")
+        malformed.pop("eligible_for_submission")
         with patch(
-            "hunter350.hackerone._graphql", side_effect=[page, page]
-        ), patch("hunter350.hackerone.time.sleep"):
-            with self.assertRaisesRegex(
-                HackerOneError, "pagination is incomplete"
-            ):
+            "hunter350.hackerone._graphql",
+            return_value=scope_page([malformed], False, 1),
+        ):
+            with self.assertRaisesRegex(HackerOneError, "missing required fields"):
                 fetch_structured_scopes("sample-program")
 
 
