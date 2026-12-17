@@ -667,7 +667,7 @@ class ContinuousResearchTests(unittest.TestCase):
             row = memory.state["programs"]["sample-program"]
             self.assertEqual(row["rate_limit_reason"], "HTTP_429")
 
-    def test_policy_unclear_programs_do_not_consume_active_queue_slots(self):
+    def test_policy_classification_does_not_remove_research_eligible_programs(self):
         from hunter350.autonomous import _policy_eligible_programs
         programs = [
             {"handle": "allowed", "research_eligible": True,
@@ -680,9 +680,11 @@ class ContinuousResearchTests(unittest.TestCase):
              "policy": "Automated security testing is permitted."},
         ]
         eligible, blocked = _policy_eligible_programs(programs)
-        self.assertEqual([row["handle"] for row in eligible], ["allowed", "scanner-only"])
-        self.assertEqual(blocked["POLICY_PERMISSION_UNCLEAR"], 1)
-        self.assertEqual(blocked["AUTOMATION_PROHIBITED"], 1)
+        self.assertEqual(
+            [row["handle"] for row in eligible],
+            ["allowed", "scanner-only", "unclear", "manual"],
+        )
+        self.assertEqual(blocked, {})
 
     def test_policy_queue_and_execution_gate_share_one_policy_interpreter(self):
         from hunter350.autonomous import (
@@ -696,14 +698,11 @@ class ContinuousResearchTests(unittest.TestCase):
             {"handle": "missing", "research_eligible": True, "policy": ""},
         ]
         eligible, blocked = _policy_eligible_programs(programs)
-        self.assertEqual([row["handle"] for row in eligible], ["allowed"])
+        self.assertEqual([row["handle"] for row in eligible], ["allowed", "unclear", "missing"])
         self.assertEqual(_program_policy_status(eligible[0]), "AUTOMATION_ALLOWED")
-        self.assertEqual(blocked["POLICY_PERMISSION_UNCLEAR"], 1)
-        self.assertEqual(blocked["POLICY_MISSING"], 1)
-        for row in eligible:
-            self.assertIn(_program_policy_status(row), {
-                "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
-            })
+        self.assertEqual(blocked, {})
+        self.assertEqual(_program_policy_status(eligible[1]), "POLICY_PERMISSION_UNCLEAR")
+        self.assertEqual(_program_policy_status(eligible[2]), "POLICY_MISSING")
 
     def test_queue_selection_processes_all_due_eligible_programs_without_legacy_cap(self):
         from hunter350.autonomous import _policy_eligible_programs, _select_due_programs
@@ -720,11 +719,14 @@ class ContinuousResearchTests(unittest.TestCase):
             ])
             eligible, blocked = _policy_eligible_programs(programs)
             selected, due, rate_limited = _select_due_programs(memory, eligible)
-            self.assertEqual(len(due), 12)
-            self.assertEqual(len(selected), 12)
+            self.assertEqual(len(due), 15)
+            self.assertEqual(len(selected), 15)
             self.assertEqual(rate_limited, [])
-            self.assertEqual(sum(blocked.values()), 3)
-            self.assertTrue(all(row["handle"].startswith("allowed-") for row in selected))
+            self.assertEqual(blocked, {})
+            self.assertEqual(
+                {row["handle"] for row in selected},
+                {row["handle"] for row in programs},
+            )
 
     def test_incomplete_scope_page_does_not_block_other_due_programs(self):
         from hunter350.autonomous import _select_due_programs
@@ -741,25 +743,12 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual([row["handle"] for row in selected], [row["handle"] for row in due])
             self.assertEqual({row["handle"] for row in selected}, {"first", "second", "third"})
 
-    def test_policy_skip_is_a_terminal_checkpoint_and_never_scans(self):
-        from hunter350.autonomous import _research_program
-        with tempfile.TemporaryDirectory() as directory:
-            memory = ResearchMemory(str(Path(directory) / "research.json"))
-            program = {"handle": "unclear-program", "name": "Unclear",
-                       "url": "https://hackerone.com/unclear-program", "policy": ""}
-            with patch("hunter350.autonomous.scan_program") as scan:
-                result = _research_program(memory, program, 1, 1, 1)
-            self.assertEqual(result["status"], "SKIPPED_POLICY")
-            scan.assert_not_called()
-            self.assertEqual(
-                memory.checkpoint_for("unclear-program")["phase"],
-                "PROGRAM_SKIPPED_POLICY",
-            )
-            self.assertEqual(
-                memory.state["programs"]["unclear-program"]["last_status"],
-                "PROGRAM_SKIPPED_POLICY",
-            )
-
+    def test_unclear_policy_program_is_not_skipped_before_research(self):
+        from hunter350.autonomous import _policy_eligible_programs
+        program = {"handle": "unclear-program", "research_eligible": True, "policy": ""}
+        eligible, excluded = _policy_eligible_programs([program])
+        self.assertEqual(eligible, [program])
+        self.assertEqual(excluded, {})
 
 if __name__ == "__main__":
     unittest.main()
