@@ -537,6 +537,7 @@ def configured_ai_provider_status() -> dict:
                 ("groq", "GROQ_API_KEY"),
                 ("freepi", "FREEPI_API_KEY"),
             ) if os.getenv(env_name, "").strip()
+            and (name != "freepi" or os.getenv("HUNTER350_FREEPI_TERMS_ACCEPTED", "").strip().lower() == "true")
         ],
     }
 
@@ -747,13 +748,14 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         gemini_key = os.getenv("GEMINI_API_KEY", "").strip()
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
         freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
+        freepi_terms_accepted = os.getenv("HUNTER350_FREEPI_TERMS_ACCEPTED", "").strip().lower() == "true"
         if lebrel_key:
             candidates.append(("lebrel", lebrel_key, os.getenv("LEBREL_MODEL", LEBREL_MODEL).strip()))
         if gemini_key:
             candidates.append(("gemini", gemini_key, (model or os.getenv("GEMINI_MODEL", "gemini-3.8-flash")).strip()))
         if groq_key:
             candidates.append(("groq", groq_key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip()))
-        if freepi_key:
+        if freepi_key and freepi_terms_accepted:
             candidates.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
         return candidates, "auto"
     if mode == "lebrel":
@@ -773,7 +775,8 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         return [], mode
     if mode == "freepi":
         key = os.getenv("FREEPI_API_KEY", "").strip()
-        if key:
+        terms_accepted = os.getenv("HUNTER350_FREEPI_TERMS_ACCEPTED", "").strip().lower() == "true"
+        if key and terms_accepted:
             return [("freepi", key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip())], mode
         return [], mode
     return [], mode
