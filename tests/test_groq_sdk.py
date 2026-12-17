@@ -31,6 +31,28 @@ class GroqSDKTests(unittest.TestCase):
             max_output_tokens=32,
         )
 
+    def test_combined_preflight_calls_both_configured_providers(self):
+        with patch.dict(os.environ, {
+            "FREEPI_API_KEY": "freepi-test-key",
+            "GROQ_API_KEY": "groq-test-key",
+            "FREEPI_MODEL": "deepseek-v4.1-flash",
+            "GROQ_MODEL": "openai/gpt-oss-20b",
+        }, clear=True), patch("hunter350.ai_analysis._call_freepi", return_value='{"recommendations":[]}') as freepi, patch(
+            "hunter350.ai_analysis._call_groq", return_value='{"recommendations":[]}'
+        ) as groq:
+            result = ai_analysis.test_ai_provider_connections()
+        self.assertIn("freepi=PASS", result)
+        self.assertIn("groq=PASS", result)
+        freepi.assert_called_once()
+        groq.assert_called_once()
+
+    def test_combined_preflight_reports_missing_provider_key(self):
+        with patch.dict(os.environ, {"GROQ_API_KEY": "groq-test-key"}, clear=True), patch(
+            "hunter350.ai_analysis._call_groq", return_value='{"recommendations":[]}'
+        ):
+            with self.assertRaisesRegex(RuntimeError, "freepi=NOT_CONFIGURED"):
+                ai_analysis.test_ai_provider_connections()
+
     def test_incomplete_responses_api_result_is_not_accepted_as_text(self):
         fake = SimpleNamespace(
             status="incomplete",
