@@ -626,7 +626,11 @@ def provider_runtime_status(now: float | None = None) -> dict:
 
 
 _AI_STATE_LOCK = threading.RLock()
-_AI_STATE_CACHE = {"providers": {}, "daily_usage": {}}
+_GROQ_TRANSPORT_STATE_VERSION = "responses-json-schema-v1"
+_AI_STATE_CACHE = {
+    "providers": {}, "daily_usage": {},
+    "groq_transport_version": _GROQ_TRANSPORT_STATE_VERSION,
+}
 
 
 def _provider_state_path() -> str:
@@ -648,6 +652,14 @@ def _load_provider_state() -> dict:
                     usage = data.get("daily_usage")
                     if isinstance(usage, dict):
                         _AI_STATE_CACHE["daily_usage"] = usage
+                    if data.get("groq_transport_version") != _GROQ_TRANSPORT_STATE_VERSION:
+                        # Old persisted Groq failures came from the Chat Completions
+                        # integration. They must not suppress the first request using
+                        # the new Responses + JSON Schema transport.
+                        _AI_STATE_CACHE["providers"].pop("groq", None)
+                    _AI_STATE_CACHE["groq_transport_version"] = _GROQ_TRANSPORT_STATE_VERSION
+                    if data.get("groq_transport_version") != _GROQ_TRANSPORT_STATE_VERSION:
+                        _save_provider_state()
             except (OSError, ValueError, TypeError):
                 pass
         return _AI_STATE_CACHE

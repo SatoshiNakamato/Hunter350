@@ -405,5 +405,27 @@ class AIProviderFailoverTests(unittest.TestCase):
 
 
 
+    def test_old_persisted_groq_cooldown_is_cleared_once_after_transport_upgrade(self):
+        state_path = os.environ["HUNTER350_AI_STATE_PATH"]
+        with open(state_path, "w", encoding="utf-8") as handle:
+            json.dump({
+                "providers": {
+                    "groq": {"failures": 2, "retry_at": time.time() + 20000, "last_error": "HTTP_403"},
+                    "gemini": {"failures": 1, "retry_at": time.time() + 1000, "last_error": "HTTP_429"},
+                },
+                "daily_usage": {},
+            }, handle)
+        ai_analysis._AI_STATE_CACHE["providers"] = {}
+        state = ai_analysis._load_provider_state()
+        self.assertNotIn("groq", state["providers"])
+        self.assertIn("gemini", state["providers"])
+        with open(state_path, encoding="utf-8") as handle:
+            persisted = json.load(handle)
+        self.assertEqual(
+            persisted["groq_transport_version"],
+            ai_analysis._GROQ_TRANSPORT_STATE_VERSION,
+        )
+        self.assertNotIn("groq", persisted["providers"])
+
 if __name__ == "__main__":
     unittest.main()
