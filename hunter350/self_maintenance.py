@@ -18,7 +18,6 @@ from pathlib import Path
 from urllib.request import HTTPRedirectHandler
 
 ROOT = Path(__file__).resolve().parents[1]
-MODEL = os.getenv("GEMINI_MODEL", "gemini-3.8-flash")
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
     "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
@@ -169,7 +168,6 @@ Repository context follows:
         _clear_provider_failure,
         _configured_ai_providers,
         _provider_available,
-        _provider_state_path,
         _record_provider_failure,
     )
     candidates, _mode = _configured_ai_providers(None, None, None, None)
@@ -178,16 +176,6 @@ Repository context follows:
     errors = []
     attempted = False
     for name, key, model in candidates:
-        # Daily quota reservations require state that survives workflow restarts.
-        # GitHub-hosted runners have no persistent /data mount by default.
-        persistent_state = bool(_provider_state_path())
-        ephemeral_github_runner = (
-            os.getenv("GITHUB_ACTIONS", "").strip().lower() == "true"
-            and os.getenv("HUNTER350_AI_STATE_PERSISTENT", "").strip().lower() != "true"
-        )
-        if name == "lebrel" and (not persistent_state or ephemeral_github_runner):
-            errors.append("lebrel:quota_state_unavailable_no_persistent_storage")
-            continue
         if not _provider_available(name):
             continue
         attempted = True
