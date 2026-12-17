@@ -344,7 +344,6 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
         ],
         "temperature": 0.1,
         "max_tokens": 4096,
-        "response_format": {"type": "json_object"},
     }
     req = Request(
         base_url.rstrip("/") + "/chat/completions",
@@ -481,10 +480,12 @@ def test_groq_connection() -> str:
         raise RuntimeError(f"Groq API rejected the test request (HTTP {exc.status_code}): {detail}") from exc
     except (APIConnectionError, APITimeoutError) as exc:
         raise RuntimeError(f"Groq API connection failed: {type(exc).__name__}: {exc}") from exc
+    if getattr(response, "status", None) != "completed" or getattr(response, "incomplete_details", None):
+        raise IncompleteProviderResponse("Groq API test returned an incomplete response.")
     output = response.output_text
-    if not isinstance(output, str) or not output.strip():
-        raise RuntimeError("Groq API returned HTTP success but no output text.")
-    return f"Groq API test passed; model={model}; response={output.strip()[:80]}"
+    if output.strip() != "HOTD0G_GROQ_OK":
+        raise RuntimeError("Groq API returned an unexpected test response.")
+    return f"Groq API test passed; model={model}; response={output.strip()}"
 
 
 def test_ai_provider_connections() -> str:
