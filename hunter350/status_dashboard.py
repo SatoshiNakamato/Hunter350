@@ -7,6 +7,7 @@ from collections import Counter
 from pathlib import Path
 
 from .ai_analysis import provider_runtime_status
+from .branding import AGENT_NAME
 from .approved_fixture_validators import fixture_readiness
 from .capability_audit import build_capability_snapshot
 from .class_validators import coverage_catalog
@@ -74,6 +75,7 @@ def build_status_snapshot(path: str | None = None) -> dict:
     )
     return {
         "status": "READY",
+        "agent_name": AGENT_NAME,
         "capability_audit": build_capability_snapshot(),
         "validator_coverage": {
             "classes": len(coverage),
