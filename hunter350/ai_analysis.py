@@ -832,8 +832,6 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                     "last_error_type": str(state.get("last_error_type") or "Unknown")[:40],
                     "last_error_detail": str(state.get("last_error_detail") or "")[:160],
                 })
-                                "used": budget["used"], "limit": budget["limit"],
-                                "retry_in_seconds": budget["retry_in_seconds"]})
     if not eligible and cooling:
         # Do not hammer exhausted keys. Return a clear deferred status; the next
         # worker cycle automatically retries after the persisted cooldown expires.
