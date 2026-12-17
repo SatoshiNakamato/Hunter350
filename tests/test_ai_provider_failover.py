@@ -291,7 +291,6 @@ class AIProviderFailoverTests(unittest.TestCase):
                     "freepi": {"failures": 0, "retry_at": 0},
                 },
                 "daily_usage": {},
-                "groq_transport_version": ai_analysis._GROQ_TRANSPORT_STATE_VERSION,
             }, handle)
         ai_analysis._AI_STATE_CACHE["providers"] = {}
         state = ai_analysis._load_provider_state()
