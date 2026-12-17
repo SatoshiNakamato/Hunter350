@@ -197,7 +197,7 @@ def discover_programs(
     for handle in handles:
         try:
             program = fetch_program_details(handle)
-        except HackerOneError as exc:
+        except HackerOneError:
             # A transient failure for one public seed must not starve the others.
             # Never substitute cached policy/scope for a failed current retrieval.
             failures.append(handle)
