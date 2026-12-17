@@ -6,6 +6,7 @@ import json
 import os
 
 from .ai_analysis import test_lebrel_connection
+from .branding import AGENT_NAME
 from .alerts import send_detailed_report, send_test_email
 from .autonomous import run_autonomous_hunt
 from .engine import run_scan
@@ -35,7 +36,7 @@ def run_discovery() -> int:
         return 1
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="Hunter-350 autonomous HackerOne research and manual-only reporting")
+    parser = argparse.ArgumentParser(description=f"{AGENT_NAME} (Hunter350): autonomous HackerOne research and manual-only reporting")
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
                       help="Discover and list open public HackerOne programs in logs only")
