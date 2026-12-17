@@ -1,6 +1,6 @@
 # Hunter-350
 
-Hunter350 autonomously discovers public HackerOne bounty programs, processes them through persistent fair scheduling, reads current policy and structured scope, performs continuous, resumable reconnaissance and iterative vulnerability validation, and emails evidence-backed PoCs for manual review.
+Hunter350 processes explicitly configured public HackerOne programs through persistent fair scheduling, reads current policy and structured scope without HackerOne account credentials, performs continuous, resumable reconnaissance and iterative vulnerability validation, and emails evidence-backed PoCs for manual review.
 
 It never submits reports to HackerOne.
 
@@ -79,8 +79,6 @@ These pillars make the system autonomous within program authorization and techni
 ## Configuration
 
 Required:
-- HACKERONE_USERNAME
-- HACKERONE_API_TOKEN
 - SMTP_HOST
 - SMTP_PORT
 - SMTP_USER
@@ -88,7 +86,7 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- Add one canonical HackerOne program URL per line to `config/hackerone_program_urls.txt` to seed targeted discovery (Wickr, Stripchat and Shopify are preconfigured). The worker normalizes the URL to its program handle and queries the authenticated HackerOne API for current program details; if broad program listing fails, it tries only these explicit handles. URL seeds do not replace current structured-scope retrieval or account eligibility checks and do not authorize testing by themselves.
+- Add one canonical public HackerOne program URL per line to `config/hackerone_program_urls.txt` to seed targeted discovery (Wickr, Stripchat and Shopify are preconfigured). The worker reads each public program's current policy and paginated structured scope through HackerOne's unauthenticated public GraphQL interface. No HackerOne username, personal API token, cookie, or account session is required or used. Private programs are not supported by this public-only path. A URL seed is discovery input, not authorization: current public program state, policy, exact structured scope, asset eligibility, and asset-level restrictions must still pass the worker's fail-closed checks.
 - All currently due, policy-eligible programs are processed each worker cycle; there is no program-count batch ceiling. Per-program asset, endpoint, browser, Nuclei and chain cursors resume unfinished pages.
 - Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling.
 - Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
