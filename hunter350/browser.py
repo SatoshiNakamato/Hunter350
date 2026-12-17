@@ -214,6 +214,10 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
+    # Initialize before every early/normal branch; ordinary page responses do not
+    # enter the HTTP 429/503 handler but still reach the result summary below.
+    rate_limited = False
+    retry_after_seconds = None
     observations = scan_result.get("observations", [])
     if program.get("research_eligible") is not True:
         return {
@@ -307,10 +311,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "coverage_complete": False, "inventory_digest": inventory_digest,
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
 
-    # These values must exist on the normal-success path as well as the 429/503 path.
-    # Without defaults, an ordinary page response raises UnboundLocalError at return.
-    rate_limited = False
-    retry_after_seconds = None
     rendered = 0
     discovered = 0
     blocked_requests = 0
