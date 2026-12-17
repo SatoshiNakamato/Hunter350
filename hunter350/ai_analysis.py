@@ -18,7 +18,6 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-
 from .class_validators import CLASS_SPECS
 from .safe_http import safe_https_opener
 
@@ -391,7 +390,7 @@ def test_ai_provider_connections() -> str:
             parsed.get("recommendations"), list
         ):
             raise ValueError("provider returned an invalid structured response")
-    except Exception as exc:  # noqa: BLE001 - surface actionable provider diagnostics
+    except Exception as exc:  # surface actionable provider diagnostics
         detail = str(exc).replace(key, "[REDACTED]")[:180]
         raise RuntimeError(
             f"AI provider preflight failed: freepi=FAIL ({type(exc).__name__}: {detail})"
