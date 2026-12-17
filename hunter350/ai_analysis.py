@@ -572,6 +572,7 @@ def provider_runtime_status(now: float | None = None) -> dict:
         providers[name] = {
             "configured": name in configured["configured"],
             "cooling_down": retry_at > current,
+            "configuration_blocked": bool(row.get("configuration_blocked")),
             "retry_in_seconds": max(0, int(retry_at - current)) if retry_at > current else 0,
             "consecutive_failures": max(0, int(row.get("failures", 0) or 0)),
             "last_error": str(row.get("last_error") or "")[:80],
@@ -588,10 +589,12 @@ def provider_runtime_status(now: float | None = None) -> dict:
 
 _AI_STATE_LOCK = threading.RLock()
 _GROQ_TRANSPORT_STATE_VERSION = "responses-json-schema-v1"
+_PROVIDER_FAILURE_POLICY_VERSION = "configuration-errors-not-cooldowns-v1"
 _AI_STATE_CACHE = {
     "providers": {}, "daily_usage": {},
     "provider_pool_version": "freepi-groq-only-v1",
     "groq_transport_version": _GROQ_TRANSPORT_STATE_VERSION,
+    "provider_failure_policy_version": _PROVIDER_FAILURE_POLICY_VERSION,
 }
 
 
@@ -621,9 +624,26 @@ def _load_provider_state() -> dict:
                     groq_changed = data.get("groq_transport_version") != _GROQ_TRANSPORT_STATE_VERSION
                     if groq_changed:
                         _AI_STATE_CACHE["providers"].pop("groq", None)
+                    policy_changed = (
+                        data.get("provider_failure_policy_version")
+                        != _PROVIDER_FAILURE_POLICY_VERSION
+                    )
+                    if policy_changed:
+                        obsolete_errors = {
+                            "HTTP_400", "HTTP_401", "HTTP_402", "HTTP_403",
+                            "HTTP_404", "HTTP_405", "HTTP_422", "INVALID_RESPONSE",
+                        }
+                        for provider_name, provider_state in list(
+                            _AI_STATE_CACHE["providers"].items()
+                        ):
+                            if provider_state.get("last_error") in obsolete_errors:
+                                _AI_STATE_CACHE["providers"].pop(provider_name, None)
                     _AI_STATE_CACHE["provider_pool_version"] = "freepi-groq-only-v1"
                     _AI_STATE_CACHE["groq_transport_version"] = _GROQ_TRANSPORT_STATE_VERSION
-                    if pool_changed or groq_changed:
+                    _AI_STATE_CACHE["provider_failure_policy_version"] = (
+                        _PROVIDER_FAILURE_POLICY_VERSION
+                    )
+                    if pool_changed or groq_changed or policy_changed:
                         _save_provider_state()
             except (OSError, ValueError, TypeError):
                 pass
@@ -648,10 +668,22 @@ def _save_provider_state() -> bool:
             return False
 
 
-def _provider_available(name: str, now: float | None = None) -> bool:
+def _provider_config_fingerprint(key: str, model: str) -> str:
+    return hashlib.sha256((key + "\0" + model).encode("utf-8")).hexdigest()
+
+
+def _provider_available(
+    name: str, now: float | None = None, *, key: str = "", model: str = ""
+) -> bool:
     if name not in {"freepi", "groq"}:
         return False
     state = _load_provider_state()["providers"].get(name, {})
+    if state.get("configuration_blocked"):
+        fingerprint = _provider_config_fingerprint(key, model)
+        if fingerprint == state.get("configuration_fingerprint"):
+            return False
+        _clear_provider_failure(name)
+        return True
     return float(state.get("retry_at", 0) or 0) <= (time.time() if now is None else now)
 
 
@@ -671,34 +703,51 @@ def _retry_after_seconds(exc: HTTPError) -> int | None:
             return None
 
 
-def _record_provider_failure(name: str, reason: str, exc: Exception | None = None) -> int:
+def _record_provider_failure(
+    name: str, reason: str, exc: Exception | None = None, *,
+    key: str = "", model: str = "",
+) -> int:
     with _AI_STATE_LOCK:
         providers = _load_provider_state()["providers"]
         previous = providers.get(name, {})
         failures = min(10, int(previous.get("failures", 0) or 0) + 1)
-        if isinstance(exc, HTTPError) and exc.code == 429:
-            delay = _retry_after_seconds(exc) or min(86400, 900 * (2 ** min(failures - 1, 6)))
-        elif isinstance(exc, HTTPError) and exc.code in {400, 401, 402, 403, 404, 405, 422}:
-            # Authentication, access, billing, model, and request errors are not
-            # rate limits. Do not suppress a working provider behind a long cooldown.
+        configuration_error = (
+            isinstance(exc, HTTPError)
+            and exc.code in {400, 401, 402, 403, 404, 405, 422}
+        )
+        if configuration_error:
             delay = 0
+        elif isinstance(exc, HTTPError) and exc.code == 429:
+            delay = _retry_after_seconds(exc) or min(86400, 900 * (2 ** min(failures - 1, 6)))
         elif isinstance(exc, HTTPError) and exc.code >= 500:
             delay = min(1800, 60 * (2 ** min(failures - 1, 5)))
         elif isinstance(exc, (URLError, TimeoutError, OSError)):
             delay = min(900, 120 * (2 ** min(failures - 1, 3)))
         else:
             delay = min(900, 300 * (2 ** min(failures - 1, 2)))
-        retry_at = time.time() + delay
         detail = ""
         if exc is not None:
             if isinstance(exc, HTTPError):
-                detail = f"HTTP {exc.code} {exc.reason!s}"[:160]
+                detail = f"HTTP {exc.code} {exc.reason!s}"
+                try:
+                    body = exc.read(2048).decode("utf-8", "replace")
+                    if body:
+                        detail += f" | {body}"
+                except (AttributeError, OSError, ValueError):
+                    pass
             elif isinstance(exc, URLError):
-                detail = f"URLError: {exc.reason!s}"[:160]
+                detail = f"URLError: {exc.reason!s}"
             else:
-                detail = f"{type(exc).__name__}: {exc!s}"[:160]
+                detail = f"{type(exc).__name__}: {exc!s}"
+        if key:
+            detail = detail.replace(key, "[REDACTED]")
+        detail = detail[:240]
         providers[name] = {
-            "failures": failures, "retry_at": retry_at,
+            "failures": failures, "retry_at": time.time() + delay,
+            "configuration_blocked": configuration_error,
+            "configuration_fingerprint": (
+                _provider_config_fingerprint(key, model) if configuration_error else ""
+            ),
             "last_error": reason[:80],
             "last_error_type": type(exc).__name__ if exc is not None else "Unknown",
             "last_error_detail": detail,
@@ -848,27 +897,39 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         candidates = sorted(candidates, key=lambda item: order.get(item[0], 99))
 
     now = time.time()
-    eligible, cooling = [], []
+    eligible, cooling, blocked = [], [], []
     for candidate in candidates:
-        if _provider_available(candidate[0], now):
+        name, key, model_name = candidate
+        if _provider_available(name, now, key=key, model=model_name):
             eligible.append(candidate)
+            continue
+        state = _load_provider_state()["providers"].get(name, {})
+        detail = {
+            "provider": name,
+            "last_error": str(state.get("last_error") or "UNKNOWN")[:80],
+            "last_error_type": str(state.get("last_error_type") or "Unknown")[:40],
+            "last_error_detail": str(state.get("last_error_detail") or "")[:240],
+        }
+        if state.get("configuration_blocked"):
+            detail["reason"] = "PROVIDER_CONFIGURATION_ERROR"
+            blocked.append(detail)
         else:
-            state = _load_provider_state()["providers"].get(candidate[0], {})
             retry_at = float(state.get("retry_at", 0) or 0)
             if retry_at > now:
-                cooling.append({
-                    "provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
-                    "retry_in_seconds": max(1, int(retry_at - now)),
-                    "last_error": str(state.get("last_error") or "UNKNOWN")[:80],
-                    "last_error_type": str(state.get("last_error_type") or "Unknown")[:40],
-                    "last_error_detail": str(state.get("last_error_detail") or "")[:160],
-                })
-    if not eligible and cooling:
-        # Do not hammer exhausted keys. Return a clear deferred status; the next
-        # worker cycle automatically retries after the persisted cooldown expires.
-        return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
-                "providers_attempted": [], "providers_skipped_cooldown": cooling,
-                "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta}
+                detail["reason"] = "PROVIDER_COOLDOWN"
+                detail["retry_in_seconds"] = max(1, int(retry_at - now))
+                cooling.append(detail)
+    if not eligible and (cooling or blocked):
+        status = (
+            "ALL_PROVIDERS_CONFIGURATION_BLOCKED"
+            if blocked and not cooling else "ALL_PROVIDERS_COOLDOWN"
+        )
+        return {
+            "status": status, "recommendations": [], "providers_attempted": [],
+            "providers_skipped_cooldown": cooling,
+            "providers_blocked_configuration": blocked,
+            "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta,
+        }
 
     errors, attempts_by_provider, attempted = [], {}, []
     for name, key, model_name in eligible:
@@ -909,11 +970,18 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             }
         except HTTPError as exc:
             reason = f"HTTP_{exc.code}"
-            delay = _record_provider_failure(name, reason, exc)
-            errors.append(f"{name}:{reason}:cooldown_{delay}s")
+            delay = _record_provider_failure(
+                name, reason, exc, key=key, model=model_name
+            )
+            if delay:
+                errors.append(f"{name}:{reason}:retry_in_{delay}s")
+            else:
+                errors.append(f"{name}:{reason}:configuration_error:{str(exc.reason)[:180]}")
         except (URLError, TimeoutError, OSError) as exc:
             detail = str(getattr(exc, "reason", exc))[:160]
-            delay = _record_provider_failure(name, "TRANSPORT_ERROR", exc)
+            delay = _record_provider_failure(
+                name, "TRANSPORT_ERROR", exc, key=key, model=model_name
+            )
             errors.append(f"{name}:TRANSPORT_ERROR:{detail}:cooldown_{delay}s")
         except IncompleteProviderResponse as exc:
             attempts_by_provider[name] = attempts_by_provider.get(name, 1)
