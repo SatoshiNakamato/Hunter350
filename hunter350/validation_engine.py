@@ -9,8 +9,8 @@ from .class_validators import CLASS_SPECS, coverage_catalog
 from .policy import asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
-__all__ = ["build_validation_queue", "validate_task_binding",
-           "asset_automation_policy_status", "automation_policy_status"]
+__all__ = ["asset_automation_policy_status", "automation_policy_status",
+           "build_validation_queue", "validate_task_binding"]
 
 CLASS_REQUIREMENTS = {
     "authorization": "Use two distinct researcher-owned accounts and a synthetic resource. Compare owner access with the second account; never use another person's record.",
