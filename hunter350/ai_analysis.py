@@ -368,6 +368,8 @@ def provider_runtime_status(now: float | None = None) -> dict:
             "retry_in_seconds": max(0, int(retry_at - current)) if retry_at > current else 0,
             "consecutive_failures": max(0, int(row.get("failures", 0) or 0)),
             "last_error": str(row.get("last_error") or "")[:80],
+            "last_error_type": str(row.get("last_error_type") or "")[:40],
+            "last_error_detail": str(row.get("last_error_detail") or "")[:160],
         }
     return {
         "mode": configured["mode"],
@@ -532,7 +534,20 @@ def _record_provider_failure(name: str, reason: str, exc: Exception | None = Non
         else:
             delay = min(900, 300 * (2 ** min(failures - 1, 2)))
         retry_at = time.time() + delay
-        providers[name] = {"failures": failures, "retry_at": retry_at, "last_error": reason[:80]}
+        detail = ""
+        if exc is not None:
+            if isinstance(exc, HTTPError):
+                detail = f"HTTP {exc.code} {str(exc.reason or '')}"[:160]
+            elif isinstance(exc, URLError):
+                detail = f"URLError: {str(exc.reason or '')}"[:160]
+            else:
+                detail = f"{type(exc).__name__}: {str(exc)}"[:160]
+        providers[name] = {
+            "failures": failures, "retry_at": retry_at,
+            "last_error": reason[:80],
+            "last_error_type": type(exc).__name__ if exc is not None else "Unknown",
+            "last_error_detail": detail,
+        }
         _save_provider_state()
         return delay
 
@@ -695,8 +710,13 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             state = _load_provider_state()["providers"].get(candidate[0], {})
             retry_at = float(state.get("retry_at", 0) or 0)
             if retry_at > now:
-                cooling.append({"provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
-                                "retry_in_seconds": max(1, int(retry_at - now))})
+                cooling.append({
+                    "provider": candidate[0], "reason": "PROVIDER_COOLDOWN",
+                    "retry_in_seconds": max(1, int(retry_at - now)),
+                    "last_error": str(state.get("last_error") or "UNKNOWN")[:80],
+                    "last_error_type": str(state.get("last_error_type") or "Unknown")[:40],
+                    "last_error_detail": str(state.get("last_error_detail") or "")[:160],
+                })
             elif candidate[0] == "lebrel":
                 budget = _lebrel_daily_text_budget_status(now)
                 cooling.append({"provider": "lebrel", "reason": "DAILY_TEXT_LIMIT",
@@ -754,12 +774,15 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             errors.append(f"{name}:{reason}:cooldown_{delay}s")
         except (URLError, TimeoutError, OSError) as exc:
             attempts_by_provider[name] = 1 if name == "lebrel" else PROVIDER_MAX_ATTEMPTS
-            delay = _record_provider_failure(name, "UNAVAILABLE", exc)
-            errors.append(f"{name}:UNAVAILABLE:cooldown_{delay}s")
+            detail = str(getattr(exc, "reason", exc))[:160]
+            delay = _record_provider_failure(name, "TRANSPORT_ERROR", exc)
+            errors.append(f"{name}:TRANSPORT_ERROR:{detail}:cooldown_{delay}s")
         except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
             attempts_by_provider[name] = 1
-            delay = _record_provider_failure(name, "INVALID_RESPONSE")
-            errors.append(f"{name}:INVALID_RESPONSE:cooldown_{delay}s")
+            delay = _record_provider_failure(name, "INVALID_RESPONSE", exc)
+            errors.append(
+                f"{name}:INVALID_RESPONSE:{type(exc).__name__}:{str(exc)[:120]}:cooldown_{delay}s"
+            )
 
     if not attempted and cooling:
         return {"status": "ALL_PROVIDERS_COOLDOWN", "recommendations": [],
