@@ -141,7 +141,7 @@ class ContinuousResearchTests(unittest.TestCase):
         selected, _, _ = _select_due_programs(memory, programs)
         self.assertEqual([row["handle"] for row in selected], ["c", "a", "b"])
 
-    def test_queue_rotation_advances_past_policy_skipped_programs(self):
+    def test_queue_rotation_advances_past_attempted_programs(self):
         from hunter350.adaptive_research import rotate_due_programs
         due = [{"handle": name} for name in ("a", "b", "c", "d", "e", "f")]
         first = rotate_due_programs(due, "")[:3]
@@ -151,7 +151,7 @@ class ContinuousResearchTests(unittest.TestCase):
         third = rotate_due_programs(due, "f")[:3]
         self.assertEqual([row["handle"] for row in third], ["a", "b", "c"])
 
-    def test_attempted_programs_rotate_even_when_some_are_policy_skipped(self):
+    def test_attempted_programs_rotate_after_any_outcome(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "research.json")
             memory = ResearchMemory(path)
@@ -159,7 +159,7 @@ class ContinuousResearchTests(unittest.TestCase):
             first_batch = memory.rank_programs(programs)[:3]
             self.assertEqual([row["handle"] for row in first_batch], ["a", "b", "c"])
 
-            # Simulate two policy skips and one completed program. All attempts
+            # Simulate two incomplete attempts and one completed program. All attempts
             # must move behind untouched programs, regardless of outcome.
             for row in first_batch:
                 memory.mark_program_attempted(row["handle"])
