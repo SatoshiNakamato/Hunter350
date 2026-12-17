@@ -35,10 +35,12 @@ def _asset_allows_automation(instruction: str) -> bool:
     text = str(instruction or "").strip()
     if not text:
         return True
-    # Asset-specific text may narrow program permission. A scanner rate limit,
-    # unclear wording, prohibition, or prior-approval condition never authorizes
-    # active validation on that asset.
-    return automation_policy_status(text) == "AUTOMATION_ALLOWED"
+    # Asset notes narrow active testing only when they state a concrete
+    # restriction. Neutral or descriptive scope notes are not permission gates.
+    return automation_policy_status(text) not in {
+        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
+        "AUTOMATED_SCANNING_ALLOWED",
+    }
 
 
 class _NoRedirect(HTTPRedirectHandler):
