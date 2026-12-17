@@ -202,6 +202,24 @@ class AIProviderFailoverTests(unittest.TestCase):
             self.assertEqual([row[0] for row in candidates], ["freepi"])
             self.assertIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
 
+    def test_freepi_truncated_chat_completion_is_detected(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1):
+                return json.dumps({
+                    "choices": [{
+                        "message": {"content": '{"recommendations":'},
+                        "finish_reason": "length",
+                    }]
+                }).encode()
+
+        opener = Mock()
+        opener.open.return_value = Response()
+        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            with self.assertRaises(ai_analysis.IncompleteProviderResponse):
+                ai_analysis._call_freepi("prompt", "freepi-secret", "deepseek-v4.1-flash")
+
     def test_quota_failure_falls_through_from_freepi_to_groq(self):
         calls = []
 
