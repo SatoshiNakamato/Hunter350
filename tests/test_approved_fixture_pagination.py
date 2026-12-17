@@ -86,40 +86,58 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         )
         request.assert_not_called()
 
-    def test_fixture_rate_limit_stops_remaining_class_requests(self):
+    def test_fixture_classes_execute_concurrently_and_rate_limit_is_recorded(self):
+        from threading import Barrier, Lock
+
         classes = sorted(SUPPORTED_FIXTURES)[:3]
-        ready = {
-            "configured": True,
-            "ready_classes": classes,
-            "blocked_classes": {},
-        }
+        ready = {"configured": True, "ready_classes": classes, "blocked_classes": {}}
         row = {"url": "https://fixture.example/check", "fixture_id": "fixture",
                "target_url": "https://example.com/api/resource",
                "scope_reference": "scope-a"}
         asset = object()
+        barrier = Barrier(3, timeout=3)
+        active = 0
+        peak_active = 0
+        lock = Lock()
+
+        def concurrent_request(kind, *args, **kwargs):
+            nonlocal active, peak_active
+            with lock:
+                active += 1
+                peak_active = max(peak_active, active)
+            try:
+                barrier.wait()
+                return {"class": kind, "status": "FIXTURE_RATE_LIMITED",
+                        "rate_limited": True, "retry_after_seconds": 90}
+            finally:
+                with lock:
+                    active -= 1
+
         with patch("hunter350.approved_fixture_validators.fixture_readiness",
-                   return_value=ready), \
+                   return_value=ready), \\
              patch("hunter350.approved_fixture_validators._fixture_map",
-                   return_value={"service_url": "https://fixture.example"}), \
+                   return_value={"service_url": "https://fixture.example"}), \\
              patch("hunter350.approved_fixture_validators.fetch_structured_scopes",
-                   return_value=[]), \
+                   return_value=[]), \\
              patch("hunter350.approved_fixture_validators._auto_fixture_row",
-                   return_value=(row, asset, "")), \
+                   return_value=(row, asset, "")), \\
              patch("hunter350.approved_fixture_validators._current_asset",
-                   return_value=(asset, "")), \
+                   return_value=(asset, "")), \\
              patch("hunter350.approved_fixture_validators._request_fixture",
-                   return_value={"class": classes[0], "status": "FIXTURE_RATE_LIMITED",
-                                 "rate_limited": True, "retry_after_seconds": 90}), \
-             patch("hunter350.approved_fixture_validators.time.sleep") as sleep:
+                   side_effect=concurrent_request), \\
+             patch.dict(os.environ, {"HUNTER350_FIXTURE_CONCURRENCY": "3"}):
             result = run_approved_fixture_validators(
                 {"handle": "sample-program"},
                 [{"class": kind} for kind in classes], limit=3,
             )
+
+        self.assertEqual(peak_active, 3)
+        self.assertEqual(result["checks_run"], 3)
         self.assertTrue(result["rate_limited"])
         self.assertEqual(result["retry_after_seconds"], 90)
         self.assertFalse(result["cycle_complete"])
         self.assertEqual(result["processed_classes"], 0)
-        sleep.assert_not_called()
+        self.assertEqual(result["next_offset"], 0)
 
     def test_unrelated_unconfigured_fixture_classes_do_not_block_candidate_class(self):
         candidate = min(SUPPORTED_FIXTURES)
