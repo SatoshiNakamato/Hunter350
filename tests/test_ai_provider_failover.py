@@ -58,7 +58,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         serialized = ai_analysis._prompt(endpoint_rows, environment_rows)
 
         self.assertEqual(endpoint_rows[0]["url"], "https://example.test/api")
-        self.assertEqual(environment_rows[0]["url"], "https://example.test/{redacted}")
+        self.assertTrue(environment_rows[0]["url"].startswith("https://example.test/{redacted:"))
         for private_value in (
             "private-token", "person@example.test", "private-session",
             "private-fragment", "private source excerpt",
@@ -112,10 +112,8 @@ class AIProviderFailoverTests(unittest.TestCase):
             "surface_manifest": {"endpoints": [{"url": raw_url}]},
         }]})
         serialized = ai_analysis._prompt(rows)
-        self.assertEqual(
-            rows[0]["url"],
-            "https://example.test/api/v1/{redacted}/{redacted}/{redacted}",
-        )
+        self.assertTrue(rows[0]["url"].startswith("https://example.test/api/v1/"))
+        self.assertEqual(rows[0]["url"].count("{redacted:"), 4)
         for private_value in ("private-reset-token", "john.smith", "123456789"):
             self.assertNotIn(private_value, serialized)
 
@@ -127,15 +125,17 @@ class AIProviderFailoverTests(unittest.TestCase):
                 {"url": "https://example.test/api/users/bob"},
             ]},
         }]})
+        self.assertNotEqual(rows[0]["url"], rows[1]["url"])
         cleaned = ai_analysis._clean_recommendations({
             "recommendations": [{
-                "endpoint": "https://example.test/api/users/{redacted}",
+                "endpoint": rows[0]["url"],
                 "scope_reference": "approved-program",
                 "class": "xss",
                 "priority": "P1",
             }],
         }, rows)
-        self.assertEqual(cleaned, [])
+        self.assertEqual(len(cleaned), 1)
+        self.assertEqual(cleaned[0]["endpoint"], "https://example.test/api/users/alice")
 
     def test_ai_inventory_rejects_urls_with_embedded_credentials(self):
         self.assertEqual(
