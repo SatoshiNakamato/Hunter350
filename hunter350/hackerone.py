@@ -130,7 +130,15 @@ def fetch_program_details(handle: str) -> dict:
     )
     item = payload.get("data")
     if not isinstance(item, dict):
-        raise HackerOneError("Unexpected HackerOne program response.")
+        # Log only response shape metadata; never include the body or headers.
+        top_level_keys = sorted(str(key)[:40] for key in payload.keys())[:12]
+        data_type = type(item).__name__ if "data" in payload else "missing"
+        raise HackerOneError(
+            "Unexpected HackerOne program response "
+            "(data_type={}; top_level_keys={}).".format(
+                data_type, ",".join(top_level_keys) or "none"
+            )
+        )
     program = _program(item)
     if not program or program.get("handle") != normalized:
         raise HackerOneError("HackerOne returned a mismatched program.")
