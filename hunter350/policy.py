@@ -113,19 +113,19 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
         return program_status
     asset_status = automation_policy_status(text)
 
-    # Asset-level prohibitions and scanner-only instructions always narrow
-    # the activity, even when the program-level policy is missing or unclear.
-    if asset_status in {
-        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-        "AUTOMATED_SCANNING_ALLOWED",
-    }:
+    # Explicit prohibitions at either level always win.
+    if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
+        return asset_status
+    if program_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
+        return program_status
+
+    # Scanner-only asset instructions narrow active validation even when the
+    # broader program policy is missing or ambiguous.
+    if asset_status == "AUTOMATED_SCANNING_ALLOWED":
         return asset_status
 
-    # Asset wording cannot grant broader permission than the program provides.
-    if program_status in {
-        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-        "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
-        "AUTOMATED_SCANNING_ALLOWED",
-    }:
+    # An asset note cannot grant broader permission than the program policy.
+    if program_status in {"POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
+                          "AUTOMATED_SCANNING_ALLOWED"}:
         return program_status
     return "AUTOMATION_ALLOWED"
