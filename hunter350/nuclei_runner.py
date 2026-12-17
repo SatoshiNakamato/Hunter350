@@ -798,16 +798,33 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
         return False
 
 
+_TEMPLATE_VALIDATION_CACHE: set[tuple[str, str, str]] = set()
+
+
 def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_digest: str, home: str) -> bool:
-    """Validate every staged template once per exact template/OAST inventory."""
-    marker_root = Path(home) / ".hunter350" / "nuclei-template-validation"
-    marker_root.mkdir(parents=True, exist_ok=True)
-    marker = marker_root / (validation_digest + ".ok")
-    if marker.is_file():
+    """Validate staged templates once per exact inventory without requiring writable HOME state.
+
+    The validation marker is only a performance optimization. Persisting it under
+    $HOME caused the whole Nuclei stage to fail on mounted volumes whose root was
+    writable but whose nested cache ownership had drifted. Keep this cache in
+    process memory: a worker restart simply revalidates templates, never skips it.
+    """
+    try:
+        resolved_dir = str(template_dir.resolve(strict=True))
+        resolved_binary = str(Path(binary).resolve(strict=True))
+        if not template_dir.is_dir() or not os.access(template_dir, os.R_OK | os.X_OK):
+            return False
+        if not os.access(resolved_binary, os.X_OK):
+            return False
+    except OSError:
+        return False
+    cache_key = (resolved_binary, resolved_dir, str(validation_digest))
+    if cache_key in _TEMPLATE_VALIDATION_CACHE:
         return True
     try:
         result = subprocess.run(
-            [binary, "-validate", "-t", str(template_dir), "-include-templates", str(template_dir), "-silent"],
+            [resolved_binary, "-validate", "-t", resolved_dir,
+             "-include-templates", resolved_dir, "-silent"],
             capture_output=True, text=True, timeout=300, check=False,
             env=_nuclei_process_env(home),
         )
@@ -815,7 +832,7 @@ def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_d
         return False
     if result.returncode != 0:
         return False
-    marker.write_text(validation_digest, encoding="utf-8")
+    _TEMPLATE_VALIDATION_CACHE.add(cache_key)
     return True
 
 
