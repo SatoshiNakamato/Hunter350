@@ -28,25 +28,35 @@ class HackerOneError(RuntimeError):
     """Safe, bounded error from public HackerOne program retrieval."""
 
 
+# Keep this selection to fields confirmed on the anonymous public Team schema.
+# Guessing extra fields makes GraphQL reject the entire operation.
 TEAM_QUERY = """
 query Team($handle: String!) {
   team(handle: $handle) {
-    id handle name url type state submission_state
-    offers_bounties currency policy scope_description
-    minimum_bounty_table_value maximum_bounty_table_value base_bounty
+    handle name state submission_state offers_bounties policy
   }
 }"""
 
+# HackerOne's public scope search is offset-paginated and returns a DocumentUnion.
+# The inline fragment is required to select structured-scope document fields.
 SCOPES_QUERY = """
-query Scopes($handle: String!, $after: String) {
+query Scopes($handle: String!, $from: Int, $size: Int) {
   team(handle: $handle) {
-    structured_scopes(first: 100, after: $after, archived: false) {
-      pageInfo { hasNextPage endCursor }
+    structured_scopes_search(
+      search_string: ""
+      eligible_for_submission: null
+      eligible_for_bounty: null
+      from: $from
+      size: $size
+    ) {
       nodes {
-        id asset_type asset_identifier instruction
-        eligible_for_bounty eligible_for_submission max_severity
-        updated_at
+        ... on StructuredScopeDocument {
+          id identifier asset_type eligible_for_bounty
+          eligible_for_submission instruction
+        }
       }
+      pageInfo { hasNextPage endCursor }
+      total_count
     }
   }
 }"""
@@ -94,17 +104,6 @@ def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
     return data
 
 
-def _minimum_bounty(team: dict):
-    for key in ("minimum_bounty_table_value", "base_bounty"):
-        value = team.get(key)
-        try:
-            if value is not None and float(value) >= 0:
-                return float(value)
-        except (TypeError, ValueError):
-            continue
-    return None
-
-
 def _program(team: dict) -> dict:
     """Normalize the public GraphQL team object into the worker's program contract."""
     if not isinstance(team, dict):
@@ -122,12 +121,12 @@ def _program(team: dict) -> dict:
     return {
         "handle": handle,
         "name": str(team.get("name") or handle),
-        "currency": str(team.get("currency") or "USD").upper(),
+        "currency": "USD",  # Public anonymous schema does not expose a verified currency.
         "offers_bounties": team.get("offers_bounties") is True,
-        "open_scope": None,  # Public GraphQL does not expose this; never infer open scope.
-        "minimum_bounty": _minimum_bounty(team),
+        "open_scope": None,  # Never infer open scope from missing public fields.
+        "minimum_bounty": None,  # No verified public bounty-table amount is exposed.
         "policy": policy,
-        "scope_description": str(team.get("scope_description") or ""),
+        "scope_description": "",
         "url": f"https://hackerone.com/{handle}",
         "program_state": state,
         "submission_state": submission,
@@ -183,7 +182,8 @@ def configured_program_handles(path: str | Path | None = None) -> list[str]:
                 f"{source.name}:{line_number}."
             )
         handles.append(match.group(1))
-    return sorted(set(handles), key=str.casefold)
+    deduplicated = {handle.casefold(): handle for handle in handles}
+    return sorted(deduplicated.values(), key=str.casefold)
 
 
 def discover_programs(
@@ -194,7 +194,7 @@ def discover_programs(
     programs = {}
     for handle in configured_program_handles():
         program = fetch_program_details(handle)
-        programs[program["handle"]] = program
+        programs[program["handle"].casefold()] = program
     return sorted(programs.values(), key=lambda row: row["handle"].casefold())
 
 
@@ -233,73 +233,111 @@ def format_digest(programs: list[dict]) -> str:
 def fetch_structured_scopes(
     handle: str, max_pages: int | None = None
 ) -> list[dict]:
-    """Fetch all non-archived public scopes and normalize for the shared scope parser."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", str(handle or "")):
+    """Fetch every public structured scope using HackerOne's offset-paginated search."""
+    normalized_handle = str(handle or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", normalized_handle):
         raise HackerOneError("Invalid HackerOne program handle.")
     if max_pages is not None:
         max_pages = max(1, int(max_pages))
-    assets_by_id = {}
-    after = None
-    seen_cursors = set()
+
+    page_size = 100
+    offset = 0
     page = 0
-    while max_pages is None or page < max_pages:
-        data = _graphql(SCOPES_QUERY, {"handle": handle, "after": after})
+    expected_total = None
+    assets_by_id = {}
+    while True:
+        data = _graphql(
+            SCOPES_QUERY,
+            {"handle": normalized_handle, "from": offset, "size": page_size},
+        )
         team = data.get("team")
         connection = (
-            team.get("structured_scopes")
+            team.get("structured_scopes_search")
             if isinstance(team, dict) else None
         )
         if not isinstance(connection, dict):
             raise HackerOneError(
-                f"HackerOne public scope response is incomplete for '{handle}'."
+                f"HackerOne public scope response is incomplete for '{normalized_handle}'."
             )
         nodes = connection.get("nodes")
         page_info = connection.get("pageInfo")
-        if not isinstance(nodes, list) or not isinstance(page_info, dict):
+        total_count = connection.get("total_count")
+        if (
+            not isinstance(nodes, list)
+            or not isinstance(page_info, dict)
+            or not isinstance(page_info.get("hasNextPage"), bool)
+            or isinstance(total_count, bool)
+            or not isinstance(total_count, int)
+            or total_count < 0
+        ):
             raise HackerOneError(
-                f"HackerOne public scope page is malformed for '{handle}'."
+                f"HackerOne public scope page is malformed for '{normalized_handle}'."
             )
+        if expected_total is None:
+            expected_total = total_count
+        elif total_count != expected_total:
+            raise HackerOneError(
+                f"HackerOne public scope count changed during pagination for '{normalized_handle}'."
+            )
+
         for node in nodes:
             if not isinstance(node, dict):
                 raise HackerOneError(
-                    f"HackerOne public scope contains a malformed asset for '{handle}'."
+                    f"HackerOne public scope contains a malformed asset for '{normalized_handle}'."
                 )
             asset_id = str(node.get("id") or "").strip()
-            if not asset_id:
+            identifier = node.get("identifier")
+            asset_type = node.get("asset_type")
+            eligible_bounty = node.get("eligible_for_bounty")
+            eligible_submission = node.get("eligible_for_submission")
+            if (
+                not asset_id
+                or not isinstance(identifier, str)
+                or not identifier.strip()
+                or not isinstance(asset_type, str)
+                or not asset_type.strip()
+                or not isinstance(eligible_bounty, bool)
+                or not isinstance(eligible_submission, bool)
+            ):
                 raise HackerOneError(
-                    f"HackerOne public scope asset has no stable ID for '{handle}'."
+                    f"HackerOne public scope asset is missing required fields for '{normalized_handle}'."
                 )
             normalized = {
                 "id": asset_id,
                 "attributes": {
-                    "asset_type": node.get("asset_type"),
-                    "asset_identifier": node.get("asset_identifier"),
+                    "asset_type": asset_type,
+                    "asset_identifier": identifier,
                     "instruction": node.get("instruction") or "",
-                    "eligible_for_bounty": node.get("eligible_for_bounty") is True,
-                    "eligible_for_submission": node.get("eligible_for_submission") is True,
-                    "max_severity": node.get("max_severity") or "unknown",
+                    "eligible_for_bounty": eligible_bounty,
+                    "eligible_for_submission": eligible_submission,
+                    # The public search document does not expose max_severity.
+                    "max_severity": "unknown",
                     "reference": asset_id,
                 },
             }
             previous = assets_by_id.get(asset_id)
             if previous is not None and previous != normalized:
                 raise HackerOneError(
-                    f"HackerOne public scope returned conflicting duplicate asset IDs for '{handle}'."
+                    f"HackerOne public scope returned conflicting duplicate asset IDs for '{normalized_handle}'."
                 )
             assets_by_id[asset_id] = normalized
-        if page_info.get("hasNextPage") is not True:
-            break
+
+        has_next = page_info["hasNextPage"]
+        if not has_next:
+            if len(assets_by_id) != expected_total:
+                raise HackerOneError(
+                    f"HackerOne public scope pagination ended early for '{normalized_handle}'."
+                )
+            return list(assets_by_id.values())
+
+        if not nodes:
+            raise HackerOneError(
+                f"HackerOne public scope pagination made no progress for '{normalized_handle}'."
+            )
         if max_pages is not None and page + 1 >= max_pages:
             raise HackerOneError(
-                f"HackerOne public scope page limit reached before completion for '{handle}'."
+                f"HackerOne public scope page limit reached before completion for '{normalized_handle}'."
             )
-        cursor = page_info.get("endCursor")
-        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
-            raise HackerOneError(
-                f"HackerOne public scope pagination is incomplete for '{handle}'."
-            )
-        seen_cursors.add(cursor)
-        after = cursor
+        offset += page_size
         page += 1
         time.sleep(0.25)
-    return list(assets_by_id.values())
