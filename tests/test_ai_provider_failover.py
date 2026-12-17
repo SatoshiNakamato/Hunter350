@@ -183,7 +183,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(result["provider"], "groq")
         self.assertNotIn("lebrel", result["providers_attempted"])
 
-    def test_freepi_is_selected_and_called_in_auto_mode(self):
+    def test_freepi_is_not_used_in_auto_mode_without_terms_acceptance(self):
         calls = []
 
         def call(name, prompt, key, model):
@@ -198,10 +198,10 @@ class AIProviderFailoverTests(unittest.TestCase):
              patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual([row[0] for row in calls], ["gemini", "groq", "freepi"])
-        self.assertEqual(calls[-1][1:], ("test-freepi", "deepseek-v4.1-flash"))
+        self.assertEqual([row[0] for row in calls], ["gemini", "groq", "lebrel"])
         self.assertEqual(result["status"], "ANALYZED")
-        self.assertEqual(result["provider"], "freepi")
+        self.assertEqual(result["provider"], "lebrel")
+        self.assertNotIn("freepi", result["providers_attempted"])
 
     def test_freepi_request_uses_documented_openai_compatible_endpoint(self):
         class Response:
@@ -222,9 +222,12 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer freepi-secret")
         self.assertNotIn("freepi-secret", request.full_url)
 
-    def test_freepi_provider_can_be_selected_explicitly(self):
+    def test_freepi_requires_explicit_terms_acceptance_even_when_selected(self):
         candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
         self.assertEqual(mode, "freepi")
+        self.assertEqual(candidates, [])
+        with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "true"}):
+            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
         self.assertEqual(candidates, [("freepi", "test-freepi", "deepseek-v4.1-flash")])
 
     def test_all_providers_are_tried_once_when_each_fails(self):
@@ -238,9 +241,9 @@ class AIProviderFailoverTests(unittest.TestCase):
              patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls, ["gemini", "groq", "freepi", "lebrel"])
+        self.assertEqual(calls, ["gemini", "groq", "lebrel"])
         self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
-        self.assertEqual(len(result["providers_attempted"]), 4)
+        self.assertEqual(len(result["providers_attempted"]), 3)
 
     def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
         retry_at = time.time() + 3600
