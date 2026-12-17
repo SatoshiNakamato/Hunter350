@@ -100,6 +100,19 @@ def _nuclei_template_root() -> Path:
     )).expanduser()
 
 
+def _nuclei_process_env(home: str | Path) -> dict[str, str]:
+    """Pin Go's XDG config/cache roots to writable persistent runtime storage."""
+    home_path = Path(home).expanduser()
+    config_home = Path(os.getenv("XDG_CONFIG_HOME", str(home_path / ".config"))).expanduser()
+    cache_home = Path(os.getenv("XDG_CACHE_HOME", str(home_path / ".cache"))).expanduser()
+    return {
+        **os.environ,
+        "HOME": str(home_path),
+        "XDG_CONFIG_HOME": str(config_home),
+        "XDG_CACHE_HOME": str(cache_home),
+    }
+
+
 def _sanitize_template_update_diagnostic(*parts: object) -> str:
     """Keep actionable updater errors while removing credentials and URL data."""
     raw = "\n".join(str(part or "") for part in parts if part)
@@ -154,7 +167,7 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
         result = subprocess.run(
             [binary, "-update-templates", "-update-template-dir", str(template_root)],
             capture_output=True, text=True, timeout=timeout, check=False,
-            env={**os.environ, "HOME": str(home)},
+            env=_nuclei_process_env(home),
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
         diagnostic = _sanitize_template_update_diagnostic(
@@ -780,7 +793,7 @@ def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_d
         result = subprocess.run(
             [binary, "-validate", "-t", str(template_dir), "-include-templates", str(template_dir), "-silent"],
             capture_output=True, text=True, timeout=300, check=False,
-            env={**os.environ, "HOME": home},
+            env=_nuclei_process_env(home),
         )
     except (OSError, subprocess.TimeoutExpired):
         return False
@@ -1078,7 +1091,7 @@ def run_nuclei_batch(
             "nuclei_process_launch",
             lambda: subprocess.Popen(
                 command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                env={**os.environ, "HOME": home},
+                env=_nuclei_process_env(home),
             ),
         )
         deadline = time.monotonic() + process_timeout
