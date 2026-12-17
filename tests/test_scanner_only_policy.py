@@ -1,7 +1,11 @@
 """Policy permission qualifiers must never broaden scanner-only authorization."""
 import unittest
 
-from hunter350.policy import asset_automation_policy_status, automation_policy_status
+from hunter350.policy import (
+    activity_policy_allows,
+    asset_automation_policy_status,
+    automation_policy_status,
+)
 
 
 class ScannerOnlyPolicyTests(unittest.TestCase):
@@ -27,6 +31,33 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
             ),
             "AUTOMATED_SCANNING_ALLOWED",
         )
+
+    def test_generic_classifications_do_not_block_other_research_activities(self):
+        self.assertTrue(activity_policy_allows("", activity="passive_recon"))
+        self.assertTrue(activity_policy_allows(
+            "automated scanning only", activity="passive_recon",
+        ))
+        self.assertTrue(activity_policy_allows(
+            "manual testing only", activity="scope_inventory",
+        ))
+        self.assertFalse(activity_policy_allows("", activity="scanner"))
+        self.assertTrue(activity_policy_allows(
+            "automated scanning only", activity="scanner",
+        ))
+        self.assertFalse(activity_policy_allows(
+            "automated scanning only", activity="active_validation",
+        ))
+        self.assertFalse(activity_policy_allows(
+            "manual testing only", activity="passive_recon",
+        ))
+
+    def test_explicit_asset_restriction_still_applies_when_program_policy_is_unclear(self):
+        self.assertFalse(activity_policy_allows(
+            "", "manual testing only", activity="passive_recon",
+        ))
+        self.assertFalse(activity_policy_allows(
+            "", "automated scanning only", activity="active_validation",
+        ))
 
     def test_explicit_unqualified_permission_still_allows_automation(self):
         self.assertEqual(

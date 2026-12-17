@@ -20,8 +20,15 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 import yaml
 
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
+from .policy import (
+    activity_policy_allows,
+    asset_automation_policy_status,
+    automation_policy_status,
+)
 from .scope import scope_asset_from_api, url_is_in_scope
+
+__all__ = ["_current_assets", "_safe_targets", "asset_automation_policy_status",
+           "automation_policy_status", "run_nuclei_batch"]
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
 TEMPLATE_FINGERPRINT_CACHE_TTL_SECONDS = 300
@@ -65,10 +72,6 @@ def _current_assets(program: dict) -> list:
     for raw in fetch_structured_scopes(handle):
         asset = scope_asset_from_api(raw, handle)
         if not asset or not asset.eligible_for_submission:
-            continue
-        if asset_automation_policy_status(
-            asset.instruction, str(program.get("policy") or "")
-        ) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
             continue
         assets.append(asset)
     return assets
@@ -765,11 +768,20 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
         handle = str(program.get("handle") or "").strip()
         fresh_program = fetch_program_details(handle)
         if (fresh_program.get("handle") != handle
-                or fresh_program.get("research_eligible") is not True
-                or automation_policy_status(str(fresh_program.get("policy") or ""))
-                   not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
+                or fresh_program.get("research_eligible") is not True):
             return False
         fresh_rows, fresh_assets = _safe_targets(fresh_program, page)
+        page_scope_refs = {str(row.get("scope_reference") or "") for row in page}
+        if not any(
+            asset.scope_reference in page_scope_refs
+            and activity_policy_allows(
+                str(fresh_program.get("policy") or ""),
+                asset.instruction,
+                activity="scanner",
+            )
+            for asset in fresh_assets
+        ):
+            return False
         material = "\n".join(sorted(
             "|".join((str(asset.scope_reference), str(asset.asset_type),
                       str(asset.identifier), str(asset.instruction),
@@ -880,9 +892,8 @@ def run_nuclei_batch(
     template_fingerprint: dict | None = None,
 ) -> dict:
     """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
-    if (program.get("research_eligible") is not True
-            or automation_policy_status(str(program.get("policy") or "")) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
-        return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,
+    if program.get("research_eligible") is not True:
+        return {"status": "PROGRAM_NOT_RESEARCH_ELIGIBLE", "results": [], "checks_run": 0,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
     rows, assets = _safe_targets(program, targets or [])
@@ -926,6 +937,14 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": False, "coverage_complete": False}
+    if not activity_policy_allows(
+        str(program.get("policy") or ""), page_asset.instruction,
+        activity="scanner",
+    ):
+        return {"status": "NUCLEI_ACTIVITY_NOT_AUTHORIZED", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False}
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,

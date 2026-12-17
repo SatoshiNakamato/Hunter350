@@ -9,6 +9,9 @@ from .class_validators import CLASS_SPECS, coverage_catalog
 from .policy import asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
+__all__ = ["asset_automation_policy_status", "automation_policy_status",
+           "build_validation_queue", "validate_task_binding"]
+
 CLASS_REQUIREMENTS = {
     "authorization": "Use two distinct researcher-owned accounts and a synthetic resource. Compare owner access with the second account; never use another person's record.",
     "authentication": "Use only researcher-owned accounts and sessions. Verify a session boundary with a harmless authenticated/unauthenticated comparison.",
@@ -210,7 +213,7 @@ def build_validation_queue(program: dict, scan_result: dict,
         "tasks": tasks,
         "task_count": len(tasks),
         "task_inventory_complete": True,
-        "note": "AI recommendations are hypotheses. Active validation is independently scope/policy gated; approved fixture profiles use only researcher-owned fixtures and never substitute for production proof.",
+        "note": "AI recommendations are hypotheses. Execution-time activity authorization is checked by the relevant adapter; approved fixture profiles use only researcher-owned fixtures and never substitute for production proof.",
         "class_coverage": coverage_catalog(str(program.get("handle") or "")),
     }
 
@@ -223,18 +226,10 @@ def validate_task_binding(task: dict, program: dict, raw_scopes: list[dict]) -> 
         return False
     if program.get("research_eligible") is not True:
         return False
-    if automation_policy_status(str(program.get("policy") or "")) not in {
-        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
-    }:
-        return False
     target = str(task.get("endpoint") or "")
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
         if (asset and asset.eligible_for_submission
-                and asset_automation_policy_status(str(asset.instruction or ""),
-                                                  str(program.get("policy") or "")) in {
-                    "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
-                }
                 and asset.scope_reference == str(task.get("scope_reference") or "")
                 and url_is_in_scope(target, asset)):
             return True

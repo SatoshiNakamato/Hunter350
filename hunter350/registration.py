@@ -412,15 +412,13 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
     from .account_access import signup_permission_status
     from .hackerone import fetch_structured_scopes
-    from .policy import asset_automation_policy_status
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
     for raw in fetch_structured_scopes(program_handle):
         asset = scope_asset_from_api(raw, program_handle)
         if not asset or not asset.eligible_for_submission:
             continue
-        if asset_automation_policy_status(str(asset.instruction or ""), policy) != "AUTOMATION_ALLOWED":
-            continue
+
         if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
             continue
         if url_is_in_scope(endpoint, asset):
@@ -432,19 +430,20 @@ def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: s
     try:
         from .account_access import signup_permission_status
         from .hackerone import fetch_program_details
-        from .policy import automation_policy_status
         from .scope_guard import ScopeAuthorizationGuard
 
         current_program = fetch_program_details(program_handle)
         current_policy = str(current_program.get("policy") or "")
         if (current_program.get("research_eligible") is not True
-                or automation_policy_status(current_policy) != "AUTOMATION_ALLOWED"
                 or signup_permission_status(current_policy)
                    != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"):
             return False
         assets = _eligible_registration_assets(program_handle, current_policy, endpoint)
         return any(
-            ScopeAuthorizationGuard(current_program, asset, endpoint)(force=True)
+            ScopeAuthorizationGuard(
+                current_program, asset, endpoint,
+                required_permission="ACCOUNT_CREATION_ALLOWED",
+            )(force=True)
             for asset in assets
         )
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
@@ -478,11 +477,9 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
     from .account_access import signup_permission_status
     from .account_vault import AccountVault, AccountVaultError
-    from .policy import automation_policy_status
 
     policy = str(program.get("policy") or "")
-    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_PROGRAM_POLICY", "created": 0}
+
     if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
         return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
     if os.getenv(f"H350_REG_{env_handle}_CONSENT", "").lower() != "true":
@@ -499,8 +496,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
     policy = str(program.get("policy") or "")
-    if automation_policy_status(policy) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_PROGRAM_POLICY", "created": 0}
+
     if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
         return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
     try:

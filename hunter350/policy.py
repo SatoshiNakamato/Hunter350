@@ -76,6 +76,35 @@ def automation_policy_status(policy: str) -> str:
     return "POLICY_PERMISSION_UNCLEAR"
 
 
+
+def activity_policy_allows(
+    program_policy: str, asset_instruction: str = "", *, activity: str,
+) -> bool:
+    """Evaluate one operation without turning policy labels into research-wide gates.
+
+    Passive scope-bound recon continues unless automation is explicitly prohibited
+    or prior approval is required. Scanner and active-validation lanes require
+    their respective explicit permissions. Scope inventory and researcher-owned
+    fixtures do not send requests to program assets.
+    """
+    selected = str(activity or "").strip().lower()
+    if selected in {"scope_inventory", "owned_fixture"}:
+        return True
+    if selected == "account_creation":
+        from .account_access import signup_permission_status
+        return signup_permission_status(
+            program_policy, asset_instruction,
+        ) == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+    status = asset_automation_policy_status(asset_instruction, program_policy)
+    if selected == "passive_recon":
+        return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
+    if selected == "scanner":
+        return status in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+    if selected == "active_validation":
+        return status == "AUTOMATION_ALLOWED"
+    raise ValueError(f"Unsupported policy activity: {selected}")
+
+
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
     """Apply asset restrictions without ever broadening the program permission."""
     program_status = automation_policy_status(program_policy)
@@ -84,8 +113,12 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
         return program_status
     asset_status = automation_policy_status(text)
 
-    # Program-level prohibition, approval requirement, or ambiguity cannot be
-    # overridden by an asset note that sounds more permissive.
+    # An explicit asset-level prohibition always narrows the activity,
+    # including when the program-level policy text is missing or ambiguous.
+    if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
+        return asset_status
+
+    # An asset note that sounds permissive cannot broaden an unclear program.
     if program_status in {
         "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
         "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",

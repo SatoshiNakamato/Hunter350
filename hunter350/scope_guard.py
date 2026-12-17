@@ -4,24 +4,24 @@ from __future__ import annotations
 import threading
 import time
 
-from .policy import asset_automation_policy_status, automation_policy_status
+from .policy import (
+    activity_policy_allows,
+    asset_automation_policy_status,
+    automation_policy_status,
+)
 from .scope import scope_asset_from_api, url_is_in_scope
 
-_PERMISSION_STATUSES = {
-    "AUTOMATION_ALLOWED": frozenset({"AUTOMATION_ALLOWED"}),
-    "AUTOMATED_SCANNING_ALLOWED": frozenset({
-        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
-    }),
-    # Browser research is constrained to scoped GET/HEAD/OPTIONS requests;
-    # scanner-only program permission therefore authorizes this read-only lane.
-    "BROWSER_AUTOMATION_ALLOWED": frozenset({
-        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
-    }),
-    # Scope-only operations avoid the per-program detail endpoint, but they
-    # still honor the discovered program policy and asset-specific restrictions.
-    "SCOPE_ONLY": frozenset({
-        "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
-    }),
+__all__ = [
+    "ScopeAuthorizationGuard", "asset_automation_policy_status",
+    "automation_policy_status", "clear_scope_guard_cache",
+]
+
+_PERMISSION_ACTIVITIES = {
+    "AUTOMATION_ALLOWED": "active_validation",
+    "AUTOMATED_SCANNING_ALLOWED": "scanner",
+    "BROWSER_AUTOMATION_ALLOWED": "passive_recon",
+    "SCOPE_ONLY": "scope_inventory",
+    "ACCOUNT_CREATION_ALLOWED": "account_creation",
 }
 
 _CACHE: dict[tuple[str, str], dict] = {}
@@ -52,9 +52,9 @@ class ScopeAuthorizationGuard:
         self.asset = asset
         self.url = str(url or "")
         self.required_permission = str(required_permission or "").strip().upper()
-        if self.required_permission not in _PERMISSION_STATUSES:
+        if self.required_permission not in _PERMISSION_ACTIVITIES:
             raise ValueError("Unsupported scope-guard permission level.")
-        self._allowed_statuses = _PERMISSION_STATUSES[self.required_permission]
+        self._activity = _PERMISSION_ACTIVITIES[self.required_permission]
         self.interval_seconds = max(1.0, min(float(interval_seconds), 30.0))
         self._last_check = 0.0
         self._authorized = False
@@ -80,7 +80,7 @@ class ScopeAuthorizationGuard:
                 if cached else self.interval_seconds
             )
             if force or not cached or now - float(cached.get("checked_at", 0)) >= refresh_interval:
-                cached = self._refresh(handle, now, self._allowed_statuses, self.program, self.required_permission)
+                cached = self._refresh(handle, now, self._activity, self.program, self.required_permission)
                 _CACHE[cache_key] = cached
 
         self._last_check = now
@@ -94,9 +94,11 @@ class ScopeAuthorizationGuard:
             if item is not None
             and item.scope_reference == self.asset.scope_reference
             and item.eligible_for_submission
-            and asset_automation_policy_status(
-                item.instruction, str(cached["program"].get("policy") or "")
-            ) in self._allowed_statuses
+            and activity_policy_allows(
+                str(cached["program"].get("policy") or ""),
+                item.instruction,
+                activity=self._activity,
+            )
             and url_is_in_scope(self.url, item)
         ), None)
         self._authorized = current is not None
@@ -105,7 +107,7 @@ class ScopeAuthorizationGuard:
 
     @staticmethod
     def _refresh(
-        handle: str, checked_at: float, allowed_statuses: frozenset[str],
+        handle: str, checked_at: float, activity: str,
         program: dict, required_permission: str,
     ) -> dict:
         try:
@@ -124,8 +126,10 @@ class ScopeAuthorizationGuard:
 
             if (current_program.get("handle") != handle
                     or current_program.get("research_eligible") is not True
-                    or automation_policy_status(str(current_program.get("policy") or ""))
-                       not in allowed_statuses):
+                    or not activity_policy_allows(
+                        str(current_program.get("policy") or ""),
+                        activity=activity,
+                    )):
                 return {"checked_at": checked_at, "authorized": False,
                         "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
                         "assets": []}

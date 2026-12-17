@@ -102,16 +102,18 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertEqual(active_guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
 
     def test_asset_scanner_only_instruction_narrows_broad_program_permission(self):
-        guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        asset = ScopedAsset(
+            identifier="https://example.com/api", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=False,
+            instruction="automated scanning only", max_severity="high",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        guard = ScopeAuthorizationGuard(self.program, asset, "https://example.com/api/v1")
         with (
             patch("hunter350.hackerone.fetch_program_details",
                   return_value=dict(self.program, policy="automated testing is permitted")),
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
-            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
-            patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED"),
-            patch("hunter350.scope_guard.asset_automation_policy_status",
-                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=asset),
         ):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
@@ -154,30 +156,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             details.assert_not_called()
             scopes.assert_called_once_with("sample-program")
 
-    def test_scope_only_guard_checks_discovered_program_and_asset_policy(self):
-        guard = ScopeAuthorizationGuard(
-            self.program, self.asset, "https://example.com/api/v1",
-            required_permission="SCOPE_ONLY",
-        )
-        with (
-            patch("hunter350.hackerone.fetch_program_details", return_value=self.program) as details,
-            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
-            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
-            patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED") as program_policy,
-            patch("hunter350.scope_guard.asset_automation_policy_status",
-                  return_value="AUTOMATION_ALLOWED") as asset_policy,
-        ):
-            self.assertTrue(guard(force=True))
-            self.assertEqual(guard.reason, "AUTHORIZED")
-            details.assert_called_once_with("sample-program")
-            scopes.assert_called_once_with("sample-program")
-            program_policy.assert_called_once_with("automated testing is permitted")
-            asset_policy.assert_called_once_with(
-                self.asset.instruction, "automated testing is permitted"
-            )
-
-    def test_scope_only_guard_blocks_prohibited_discovered_program_policy(self):
+    def test_scope_only_guard_checks_current_eligibility_and_scope_not_target_policy(self):
         guard = ScopeAuthorizationGuard(
             dict(self.program, policy="manual testing only"),
             self.asset, "https://example.com/api/v1",
@@ -186,16 +165,33 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         with (
             patch("hunter350.hackerone.fetch_program_details",
                   return_value=dict(self.program, policy="manual testing only")) as details,
-            patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
-            patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATION_PROHIBITED"),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
         ):
-            self.assertFalse(guard(force=True))
-            self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
             details.assert_called_once_with("sample-program")
-            scopes.assert_not_called()
+            scopes.assert_called_once_with("sample-program")
 
-    def test_scope_only_guard_uses_fresh_policy_not_stale_discovery_snapshot(self):
+    def test_passive_recon_allows_unclear_policy_but_honors_explicit_manual_only(self):
+        unclear = ScopeAuthorizationGuard(
+            dict(self.program, policy=""),
+            self.asset, "https://example.com/api/v1",
+            required_permission="BROWSER_AUTOMATION_ALLOWED",
+        )
+        manual_only = ScopeAuthorizationGuard(
+            dict(self.program, policy="manual testing only"),
+            self.asset, "https://example.com/api/v1",
+            required_permission="BROWSER_AUTOMATION_ALLOWED",
+        )
+        with (
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+        ):
+            self.assertTrue(unclear(force=True))
+            self.assertFalse(manual_only(force=True))
+
+    def test_scope_only_guard_uses_fresh_eligibility_and_scope_snapshot(self):
         stale = dict(self.program, policy="automated testing is permitted")
         guard = ScopeAuthorizationGuard(
             stale, self.asset, "https://example.com/api/v1",
@@ -204,13 +200,29 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         current = dict(self.program, policy="manual testing only")
         with (
             patch("hunter350.hackerone.fetch_program_details", return_value=current) as details,
-            patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
-            patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_PROHIBITED"),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
         ):
-            self.assertFalse(guard(force=True))
-            self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+            self.assertTrue(guard(force=True))
+            self.assertEqual(guard.reason, "AUTHORIZED")
             details.assert_called_once_with("sample-program")
-            scopes.assert_not_called()
+            scopes.assert_called_once_with("sample-program")
+
+    def test_account_creation_guard_requires_explicit_signup_permission(self):
+        permitted = dict(
+            self.program,
+            policy="account registration is permitted; two accounts are permitted",
+        )
+        guard = ScopeAuthorizationGuard(
+            permitted, self.asset, "https://example.com/api/v1",
+            required_permission="ACCOUNT_CREATION_ALLOWED",
+        )
+        with (
+            patch("hunter350.hackerone.fetch_program_details", return_value=permitted),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+        ):
+            self.assertTrue(guard(force=True))
 
     def test_no_global_environment_toggle_is_needed_for_in_scope_asset(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
