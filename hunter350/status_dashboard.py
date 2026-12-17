@@ -7,8 +7,8 @@ from collections import Counter
 from pathlib import Path
 
 from .ai_analysis import provider_runtime_status
-from .branding import AGENT_NAME
 from .approved_fixture_validators import fixture_readiness
+from .branding import AGENT_NAME
 from .capability_audit import build_capability_snapshot
 from .class_validators import coverage_catalog
 from .research_memory import DEFAULT_PATH
