@@ -191,10 +191,24 @@ def discover_programs(
 ) -> list[dict]:
     """Load configured public program seeds; no authenticated account index is used."""
     del max_pages, page_size  # Retained for call compatibility; public seeds are finite.
+    handles = configured_program_handles()
     programs = {}
-    for handle in configured_program_handles():
-        program = fetch_program_details(handle)
+    failures = []
+    for handle in handles:
+        try:
+            program = fetch_program_details(handle)
+        except HackerOneError as exc:
+            # A transient failure for one public seed must not starve the others.
+            # Never substitute cached policy/scope for a failed current retrieval.
+            failures.append(handle)
+            continue
         programs[program["handle"].casefold()] = program
+    if handles and not programs:
+        failed = ", ".join(failures)
+        raise HackerOneError(
+            "Unable to retrieve any configured public HackerOne programs "
+            f"(failed: {failed})."
+        )
     return sorted(programs.values(), key=lambda row: row["handle"].casefold())
 
 
