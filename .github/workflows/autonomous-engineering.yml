@@ -70,15 +70,14 @@ jobs:
           HUNTER350_AI_PROVIDER: ${{ vars.HUNTER350_AI_PROVIDER || 'auto' }}
           HUNTER350_ENGINEERING_TASK: ${{ inputs.task || github.event.issue.title || '' }}
           HUNTER350_ENGINEERING_ISSUE_BODY: ${{ github.event.issue.body || '' }}
-          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-          LEBREL_API_KEY: ${{ secrets.LEBREL_API_KEY }}
           GH_TOKEN: ${{ github.token }}
           HUNTER350_AI_STATE_PATH: ${{ runner.temp }}/hunter350-ai-provider-state.json
           HUNTER350_AI_STATE_PERSISTENT: "true"
-          GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
-          GROQ_MODEL: ${{ vars.GROQ_MODEL }}
-          LEBREL_MODEL: ${{ vars.LEBREL_MODEL }}
+          GROQ_MODEL: ${{ vars.GROQ_MODEL || 'openai/gpt-oss-20b' }}
+          FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
+          FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
+          HUNTER350_FREEPI_TERMS_ACCEPTED: ${{ vars.HUNTER350_FREEPI_TERMS_ACCEPTED || 'false' }}
         run: python -m hunter350.engineering_agent propose
 
       - name: Compile and run the complete test suite without provider credentials
