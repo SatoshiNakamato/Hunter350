@@ -1297,7 +1297,7 @@ http:
         self.assertEqual(result["status"], "COMPLETED")
 
 class TemplateValidationStorageTests(unittest.TestCase):
-    def test_validation_does_not_write_persistent_home_marker(self):
+    def test_validation_uses_ephemeral_writable_home_and_never_persistent_home(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory, "templates")
             root.mkdir()
@@ -1313,6 +1313,13 @@ class TemplateValidationStorageTests(unittest.TestCase):
                     str(binary), root, "digest-a", str(home),
                 ))
             run.assert_called_once()
+            kwargs = run.call_args.kwargs
+            env = kwargs["env"]
+            self.assertNotEqual(env["HOME"], str(home))
+            self.assertTrue(Path(env["HOME"]).is_dir())
+            self.assertTrue(Path(env["XDG_CONFIG_HOME"]).is_dir())
+            self.assertTrue(Path(env["XDG_CACHE_HOME"]).is_dir())
+            self.assertEqual(kwargs["cwd"], env["HOME"])
             self.assertFalse(home.exists())
 
     def test_permission_error_during_validator_launch_is_a_validation_failure(self):
