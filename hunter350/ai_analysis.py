@@ -8,7 +8,11 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import random
+import threading
 import time
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import quote
 from urllib.request import HTTPRedirectHandler, Request
@@ -419,13 +423,6 @@ def provider_runtime_status(now: float | None = None) -> dict:
         "healthcheck_network_requests": 0,
     }
 
-
-
-
-import random
-import threading
-from datetime import UTC, datetime
-from email.utils import parsedate_to_datetime
 
 _AI_STATE_LOCK = threading.RLock()
 _AI_STATE_CACHE = {"providers": {}, "daily_usage": {}}
