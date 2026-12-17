@@ -110,9 +110,9 @@ class AIProviderFailoverTests(unittest.TestCase):
              patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls, ["gemini", "groq", "lebrel"])
+        self.assertEqual(calls, ["gemini", "groq", "freepi", "lebrel"])
         self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
-        self.assertEqual(len(result["providers_attempted"]), 3)
+        self.assertEqual(len(result["providers_attempted"]), 4)
 
     def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
         retry_at = time.time() + 3600
