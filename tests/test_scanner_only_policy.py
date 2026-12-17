@@ -47,6 +47,14 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
             "manual testing only", activity="passive_recon",
         ))
 
+    def test_explicit_asset_restriction_still_applies_when_program_policy_is_unclear(self):
+        self.assertFalse(activity_policy_allows(
+            "", "manual testing only", activity="passive_recon",
+        ))
+        self.assertFalse(activity_policy_allows(
+            "", "automated scanning only", activity="active_validation",
+        ))
+
     def test_explicit_unqualified_permission_still_allows_automation(self):
         self.assertEqual(
             automation_policy_status("Automated security testing is permitted."),
