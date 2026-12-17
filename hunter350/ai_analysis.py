@@ -787,7 +787,7 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
     if mode == "groq":
         key = (groq_api_key if groq_api_key is not None else os.getenv("GROQ_API_KEY", "")).strip()
         if key:
-            return [("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-120b").strip())], mode
+            return [("groq", key, os.getenv("GROQ_MODEL", "openai/gpt-oss-20b").strip())], mode
         return [], mode
     if mode == "freepi":
         key = os.getenv("FREEPI_API_KEY", "").strip()
