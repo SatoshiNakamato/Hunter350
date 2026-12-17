@@ -79,7 +79,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         serialized = ai_analysis._prompt([], [], feedback=feedback)
         self.assertNotIn("alice%40example.test", serialized)
         self.assertNotIn("private-token", serialized)
-        self.assertIn("{redacted}", serialized)
+        self.assertIn("{redacted:", serialized)
 
     def test_ai_recommendations_restore_exact_raw_url_for_unique_sanitized_route(self):
         raw_url = "https://example.test/api?access_token=private-token"
