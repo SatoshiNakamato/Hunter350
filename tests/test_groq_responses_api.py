@@ -37,6 +37,9 @@ class GroqResponsesApiTests(unittest.TestCase):
         body = json.loads(request.data.decode("utf-8"))
         self.assertEqual(body["model"], "openai/gpt-oss-20b")
         self.assertEqual(body["input"], "return JSON")
+        self.assertEqual(body["text"]["format"]["type"], "json_schema")
+        self.assertEqual(body["text"]["format"]["name"], "hotd0g_recommendations")
+        self.assertIn("recommendations", body["text"]["format"]["schema"]["properties"])
         self.assertEqual(result, '{"recommendations": []}')
 
     def test_groq_default_model_is_documented_20b_model(self):
