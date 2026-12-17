@@ -485,6 +485,9 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
             "inventory_digest": inventory_digest, "start_offset": offset,
             "next_offset": next_offset, "cycle_complete": cycle_complete,
             "coverage_complete": coverage_complete,
+            "execution_mode": "BOUNDED_PARALLEL_CLASS_VALIDATION",
+            "max_workers": max_workers,
+            "fixture_classes_scheduled": [kind for kind, _, _, _ in prepared],
             "rate_limited": rate_limited,
             "retry_after_seconds": retry_after_seconds,
             "note": "Auto-configured fixture results are synthetic protocol conformance only. They are never live-target vulnerability proof and remain excluded from production findings and report emails."}
