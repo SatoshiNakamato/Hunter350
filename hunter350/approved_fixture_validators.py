@@ -409,6 +409,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         configured_workers = 4
     max_workers = max(1, min(configured_workers, 8, len(prepared) or 1, max_checks))
     completed_results = []
+    rate_limited = False
     if prepared:
         with ThreadPoolExecutor(max_workers=max_workers, thread_name_prefix="h350-fixture") as pool:
             futures = {
