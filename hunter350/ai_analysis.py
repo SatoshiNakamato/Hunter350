@@ -1,4 +1,4 @@
-"""Multi-provider AI triage and remediation planning for sanitized scope inventories.
+"""FreePI-backed AI triage and remediation planning for sanitized scope inventories.
 
 AI output is untrusted hypothesis data. It cannot authorize traffic, establish proof,
 or cause a target request. Only sanitized endpoint metadata is sent to providers.
@@ -461,8 +461,11 @@ def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
 
 def configured_ai_provider_status() -> dict:
     """Report configured provider names only; never make a billable startup ping."""
+    configured_mode = os.getenv("HUNTER350_AI_PROVIDER", "freepi").strip().lower()
+    if configured_mode in {"auto", "random", "groq", "gemini", "lebrel"}:
+        configured_mode = "freepi"
     return {
-        "mode": os.getenv("HUNTER350_AI_PROVIDER", "auto").strip().lower(),
+        "mode": configured_mode,
         "configured": [
             name for name, env_name in (("freepi", "FREEPI_API_KEY"),)
             if os.getenv(env_name, "").strip()
@@ -676,11 +679,6 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         if key:
             return [("freepi", key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip())], "freepi"
         return [], "freepi"
-    if mode == "freepi":
-        key = os.getenv("FREEPI_API_KEY", "").strip()
-        if key:
-            return [("freepi", key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip())], mode
-        return [], mode
     return [], mode
 
 
