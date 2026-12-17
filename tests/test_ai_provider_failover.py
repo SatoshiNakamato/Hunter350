@@ -174,8 +174,7 @@ class AIProviderFailoverTests(unittest.TestCase):
                 raise HTTPError("https://provider.test", 429, "quota", {"Retry-After": "60"}, None)
             return VALID_RESPONSE, 1, {}
 
-        with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
-             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+        with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
         self.assertEqual(calls[:2], ["gemini", "groq"])
@@ -194,8 +193,7 @@ class AIProviderFailoverTests(unittest.TestCase):
                 raise HTTPError("https://provider.test", 503, "unavailable", {}, None)
             return VALID_RESPONSE, 1, {}
 
-        with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
-             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+        with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
         self.assertEqual([row[0] for row in calls], ["gemini", "groq", "lebrel"])
@@ -237,8 +235,7 @@ class AIProviderFailoverTests(unittest.TestCase):
             calls.append(name)
             raise HTTPError("https://provider.test", 503, "unavailable", {}, None)
 
-        with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
-             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+        with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
         self.assertEqual(calls, ["gemini", "groq", "lebrel"])
