@@ -804,7 +804,10 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             }
             return {"status": "ANALYZED", "recommendations": _clean_recommendations(parsed, endpoints),
                     "endpoint_count": len(endpoints), "provider": name, "model": model_name,
-                    "base_url": LEBREL_BASE_URL if name == "lebrel" else None,
+                    "base_url": (
+                        LEBREL_BASE_URL if name == "lebrel"
+                        else FREEPI_BASE_URL if name == "freepi" else None
+                    ),
                     "providers_attempted": attempted, "provider_attempts": {**attempts_by_provider, name: attempts},
                     "provider_errors": errors, "providers_skipped_cooldown": cooling,
                     "usage": usage, "network_actions_from_model": 0, **page_meta}
