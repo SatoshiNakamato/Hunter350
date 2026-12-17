@@ -930,6 +930,14 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": False, "coverage_complete": False}
+    if not activity_policy_allows(
+        str(program.get("policy") or ""), page_asset.instruction,
+        activity="scanner",
+    ):
+        return {"status": "NUCLEI_ACTIVITY_NOT_AUTHORIZED", "results": [], "checks_run": 0,
+                "candidate_endpoints": total, "processed_endpoints": 0,
+                "next_offset": offset, "inventory_digest": digest,
+                "cycle_complete": True, "coverage_complete": False}
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
