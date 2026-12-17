@@ -535,12 +535,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
-    if automation_policy_status(str(program.get("policy") or "")) != "AUTOMATION_ALLOWED":
-        return {"status": "BLOCKED_POLICY", "checks_run": 0, "results": [],
-                "reportable_findings": 0, "coverage_complete": False,
-                "cycle_complete": False, "candidate_endpoints": 0,
-                "processed_endpoints": 0, "deferred_endpoints": 0,
-                "next_offset": 0, "inventory_digest": ""}
+    policy_status = automation_policy_status(str(program.get("policy") or ""))
+    if policy_status != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_POLICY", "policy_status": policy_status,
+                "checks_run": 0, "results": [], "reportable_findings": 0,
+                "coverage_complete": False, "cycle_complete": False,
+                "candidate_endpoints": 0, "processed_endpoints": 0,
+                "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": ""}
 
     limit = max(1, int(max_checks))
     has_inventory = any(
