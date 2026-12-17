@@ -23,6 +23,7 @@ class AIProviderFailoverTests(unittest.TestCase):
             "LEBREL_API_KEY": "test-lebrel",
             "GEMINI_API_KEY": "test-gemini",
             "GROQ_API_KEY": "test-groq",
+            "FREEPI_API_KEY": "test-freepi",
             "HUNTER350_AI_PROVIDER": "auto",
             "HUNTER350_AI_STATE_PATH": os.path.join(self.temp.name, "provider-state.json"),
         }, clear=True)
@@ -53,6 +54,50 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(result["status"], "ANALYZED")
         self.assertEqual(result["provider"], "groq")
         self.assertNotIn("lebrel", result["providers_attempted"])
+
+    def test_freepi_is_selected_and_called_in_auto_mode(self):
+        calls = []
+
+        def call(name, prompt, key, model):
+            calls.append((name, key, model))
+            if name == "gemini":
+                raise HTTPError("https://provider.test", 429, "quota", {"Retry-After": "60"}, None)
+            if name == "groq":
+                raise HTTPError("https://provider.test", 503, "unavailable", {}, None)
+            return VALID_RESPONSE, 1, {}
+
+        with patch.object(ai_analysis.random.SystemRandom, "shuffle", lambda self, items: None), \
+             patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
+            result = ai_analysis.analyze_surface(SCAN)
+
+        self.assertEqual([row[0] for row in calls], ["gemini", "groq", "freepi"])
+        self.assertEqual(calls[-1][1:], ("test-freepi", "deepseek-v4.1-flash"))
+        self.assertEqual(result["status"], "ANALYZED")
+        self.assertEqual(result["provider"], "freepi")
+
+    def test_freepi_request_uses_documented_openai_compatible_endpoint(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1):
+                return json.dumps({"choices": [{"message": {"content": VALID_RESPONSE}}]}).encode()
+
+        opener = Mock()
+        opener.open.return_value = Response()
+        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            self.assertEqual(
+                ai_analysis._call_freepi("prompt", "freepi-secret", "deepseek-v4.1-flash"),
+                VALID_RESPONSE,
+            )
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://inference.freepi.ai/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer freepi-secret")
+        self.assertNotIn("freepi-secret", request.full_url)
+
+    def test_freepi_provider_can_be_selected_explicitly(self):
+        candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
+        self.assertEqual(mode, "freepi")
+        self.assertEqual(candidates, [("freepi", "test-freepi", "deepseek-v4.1-flash")])
 
     def test_all_providers_are_tried_once_when_each_fails(self):
         calls = []
