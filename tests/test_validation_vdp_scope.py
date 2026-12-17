@@ -48,7 +48,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
         with patch("hunter350.validation.fetch_program_details", return_value={
                  "handle": "sample-program", "research_eligible": True,
                  "policy": "automated testing is allowed"}), \
-             patch("hunter350.validation.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.validation.activity_policy_allows", return_value=True), \
              patch("hunter350.validation.ScopeAuthorizationGuard", return_value=lambda **kwargs: True), \
              patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"}), \
              patch("hunter350.validation.fetch_structured_scopes", return_value=[{}]), \
@@ -98,7 +98,7 @@ class ValidationVDPScopeTests(unittest.TestCase):
              patch("hunter350.validation.fetch_program_details", return_value={
                  "handle": "sample-program", "research_eligible": True,
                  "policy": "automated testing is allowed"}), \
-             patch("hunter350.validation.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
+             patch("hunter350.validation.activity_policy_allows", return_value=True), \
              patch("hunter350.validation.ScopeAuthorizationGuard", return_value=lambda **kwargs: True), \
              patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"}), \
              patch("hunter350.validation.fetch_structured_scopes", return_value=[{}]), \
