@@ -72,13 +72,18 @@ class AIProviderFailoverTests(unittest.TestCase):
     def test_cooldown_skips_provider_and_all_cooldown_is_deferred(self):
         retry_at = time.time() + 3600
         ai_analysis._AI_STATE_CACHE["providers"] = {
-            name: {"retry_at": retry_at} for name in ("gemini", "groq", "lebrel")
+            name: {"retry_at": retry_at, "last_error": "HTTP_429"}
+            for name in ("gemini", "groq", "lebrel")
         }
         with patch.object(ai_analysis, "_provider_available", return_value=False):
             result = ai_analysis.analyze_surface(SCAN)
         self.assertEqual(result["status"], "ALL_PROVIDERS_COOLDOWN")
         self.assertEqual(result["providers_attempted"], [])
         self.assertEqual(len(result["providers_skipped_cooldown"]), 3)
+        self.assertTrue(all(
+            row.get("last_error") == "HTTP_429"
+            for row in result["providers_skipped_cooldown"]
+        ))
 
     def test_provider_is_retried_and_recovers_after_persisted_cooldown_expires(self):
         failure = HTTPError(
