@@ -16,7 +16,7 @@ from urllib.request import HTTPRedirectHandler, Request
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
+from .policy import activity_policy_allows, asset_automation_policy_status, automation_policy_status
 from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import (
@@ -36,6 +36,9 @@ from .upstream_tools import (
 from .wildcard_discovery import discover_wildcard_hosts
 
 
+__all__ = ["scan_program", "observe_url", "probe_cors",
+           "asset_automation_policy_status", "automation_policy_status"]
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -50,8 +53,9 @@ def _positive_int_env(name: str, default: int) -> int:
 
 def _automation_prohibited(policy: str, program_policy: str = "") -> bool:
     """Block explicit asset restrictions; otherwise inherit program permission."""
-    status = asset_automation_policy_status(policy, program_policy)
-    return status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+    return not activity_policy_allows(
+        program_policy, policy, activity="passive_recon",
+    )
 
 
 def _cookie_observations(headers) -> list[str]:
@@ -204,15 +208,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                  wildcard_cursors: dict | None = None,
                  wildcard_inventory: dict | None = None,
                  rate_limit_checker=None) -> dict:
-    """Run bounded passive reconnaissance when policy explicitly allows automation or rate-limited scanners."""
+    """Run bounded passive reconnaissance unless the policy explicitly prohibits this activity."""
     handle = str(program.get("handle") or "")
     policy = str(program.get("policy") or "")
     if program.get("research_eligible") is not True:
         return {"program": program, "status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "scanned": [], "skipped": [], "observations": []}
-    policy_status = automation_policy_status(policy)
-    if policy_status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
-        return {"program": program, "status": f"BLOCKED_POLICY_{policy_status}",
+    if not activity_policy_allows(policy, activity="passive_recon"):
+        return {"program": program, "status": "BLOCKED_EXPLICIT_POLICY_RESTRICTION",
                 "scanned": [], "skipped": [], "observations": []}
     raw_assets = fetch_structured_scopes(handle)
     assets, wildcard_target_assets, skipped, context_assets, unresolved_wildcards = [], [], [], [], []
@@ -422,7 +425,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             })
             continue
         authorization_guard = ScopeAuthorizationGuard(
-            program, asset, url, required_permission="AUTOMATED_SCANNING_ALLOWED"
+            program, asset, url, required_permission="BROWSER_AUTOMATION_ALLOWED"
         )
         if not authorization_guard():
             result = {
