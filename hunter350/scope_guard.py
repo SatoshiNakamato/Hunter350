@@ -17,6 +17,7 @@ _PERMISSION_ACTIVITIES = {
     "AUTOMATED_SCANNING_ALLOWED": "scanner",
     "BROWSER_AUTOMATION_ALLOWED": "passive_recon",
     "SCOPE_ONLY": "scope_inventory",
+    "ACCOUNT_CREATION_ALLOWED": "account_creation",
 }
 
 _CACHE: dict[tuple[str, str], dict] = {}
