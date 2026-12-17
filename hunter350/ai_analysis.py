@@ -683,6 +683,9 @@ def _clear_provider_failure(name: str) -> None:
 def _configured_ai_providers(api_key: str | None, model: str | None,
                              groq_api_key: str | None, provider: str | None) -> tuple[list[tuple[str, str, str]], str]:
     mode = (provider or os.getenv("HUNTER350_AI_PROVIDER", "auto")).strip().lower()
+    # A stale Northflank selection from the retired pool must not disable AI.
+    if mode in {"gemini", "lebrel"}:
+        mode = "auto"
     if mode in {"auto", "random"}:
         candidates = []
         groq_key = os.getenv("GROQ_API_KEY", "").strip()
