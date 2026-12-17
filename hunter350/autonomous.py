@@ -1779,6 +1779,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"error={str(browser_result.get('error', ''))[:180]}); terminal assets="
         f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
         f"validation tasks={len(tasks)}; live checks={live_requests}; "
+        f"live_validation_status={live_validation.get('status', 'UNKNOWN')}; "
+        f"live_policy_status={live_validation.get('policy_status', 'none')}; "
         f"chain hypotheses={len(chain_plans)}; disposition={research_disposition}; "
         f"coverage={coverage_status}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
         "No reportable finding means no issue was proven in the completed in-scope coverage; retained leads remain eligible for continued research. "
