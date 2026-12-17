@@ -817,6 +817,40 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
     raise RuntimeError("Provider retry loop exhausted.")
 
 
+def _call_provider_with_adaptive_page(
+    name: str, endpoints: list[dict], key: str, model_name: str, *,
+    environment: list[dict], feedback: list[dict],
+    contextual_dependencies: list[dict], public_patterns: list[dict],
+) -> tuple[dict, list[dict], int, dict]:
+    """Retry incomplete or malformed model output with a smaller endpoint page."""
+    current = endpoints
+    total_attempts = 0
+    while current:
+        prompt = _prompt(
+            current, environment, feedback, contextual_dependencies, public_patterns
+        )
+        try:
+            raw, attempts, usage = _call_provider_with_retry(
+                name, prompt, key, model_name
+            )
+            total_attempts += attempts
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict) or not isinstance(
+                parsed.get("recommendations"), list
+            ):
+                raise ValueError("response schema invalid")
+            return parsed, current, total_attempts, usage
+        except IncompleteProviderResponse:
+            if len(current) <= 1:
+                raise
+            current = current[:max(1, len(current) // 2)]
+        except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
+            if len(current) <= 1:
+                raise
+            current = current[:max(1, len(current) // 2)]
+    raise IncompleteProviderResponse("Provider page could not be reduced to a valid response.")
+
+
 def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | None = None,
                     groq_api_key: str | None = None, provider: str | None = None, *,
                     start_offset: int = 0, cursor_digest: str = "") -> dict:
@@ -882,11 +916,14 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         return {"status": status, "recommendations": [], "provider": mode,
                 "providers_attempted": [], **base_meta}
 
-    prompt = _prompt(
-        endpoints, _environment_rows(scan_result),
-        scan_result.get("validation_feedback", []) if isinstance(scan_result.get("validation_feedback"), list) else [],
-        scan_result.get("contextual_dependencies", []) if isinstance(scan_result.get("contextual_dependencies"), list) else [],
-        public_patterns,
+    environment = _environment_rows(scan_result)
+    feedback = (
+        scan_result.get("validation_feedback", [])
+        if isinstance(scan_result.get("validation_feedback"), list) else []
+    )
+    contextual_dependencies = (
+        scan_result.get("contextual_dependencies", [])
+        if isinstance(scan_result.get("contextual_dependencies"), list) else []
     )
 
     # Keep routing deterministic: FreePI primary, Groq fallback.
@@ -935,25 +972,28 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
     for name, key, model_name in eligible:
         attempted.append(name)
         try:
-            raw, attempts, usage = _call_provider_with_retry(name, prompt, key, model_name)
+            parsed, processed_endpoints, attempts, usage = _call_provider_with_adaptive_page(
+                name, endpoints, key, model_name,
+                environment=environment,
+                feedback=feedback,
+                contextual_dependencies=contextual_dependencies,
+                public_patterns=public_patterns,
+            )
             attempts_by_provider[name] = attempts
-            parsed = json.loads(raw)
-            if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
-                raise TypeError("response schema invalid")
             _clear_provider_failure(name)
-            next_offset = offset + len(endpoints)
+            next_offset = offset + len(processed_endpoints)
             cycle_complete = next_offset >= total_endpoints
             if cycle_complete:
                 next_offset = 0
             page_meta = {
                 **base_meta, "next_offset": next_offset,
                 "cycle_complete": cycle_complete, "coverage_complete": cycle_complete,
-                "processed_endpoints": len(endpoints),
+                "processed_endpoints": len(processed_endpoints),
             }
             return {
                 "status": "ANALYZED",
-                "recommendations": _clean_recommendations(parsed, endpoints),
-                "endpoint_count": len(endpoints),
+                "recommendations": _clean_recommendations(parsed, processed_endpoints),
+                "endpoint_count": len(processed_endpoints),
                 "provider": name,
                 "model": model_name,
                 "base_url": (
