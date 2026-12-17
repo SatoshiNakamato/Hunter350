@@ -2,7 +2,7 @@
 import unittest
 from unittest.mock import patch
 
-from hunter350.autonomous_validation import run_autonomous_live_checks
+from hunter350.autonomous_validation import _safe_endpoints, run_autonomous_live_checks
 from hunter350.scope import ScopedAsset
 
 
@@ -56,6 +56,23 @@ class LiveValidationPaginationTests(unittest.TestCase):
             patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
                   side_effect=lambda *args, **kwargs: (lambda: True)),
         )
+
+    def test_query_values_are_removed_before_live_validation(self):
+        rows = _safe_endpoints({
+            "observations": [{
+                "scope_reference": "scope-a",
+                "surface_manifest": {"endpoints": [{
+                    "url": "https://example.com/search?token=secret123&email=user%40example.com#fragment",
+                    "query_parameter_names": [],
+                    "declared_methods": ["GET"],
+                }]},
+            }],
+        }, [self.asset], 10)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["url"], "https://example.com/search")
+        self.assertEqual(rows[0]["query_parameter_names"], ["email", "token"])
+        self.assertNotIn("secret123", repr(rows))
+        self.assertNotIn("user%40example.com", repr(rows))
 
     def test_current_assets_includes_submission_eligible_non_bounty_vdp_assets(self):
         from hunter350.autonomous_validation import _current_assets
