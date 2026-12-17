@@ -16,7 +16,7 @@ class CLIEntrypointTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("--worker", result.stdout)
         self.assertNotIn("Lebrel", result.stdout)
-        self.assertIn("--test-groq", result.stdout)
+        self.assertNotIn("--test-groq", result.stdout)
         self.assertIn("--test-ai", result.stdout)
 
 
