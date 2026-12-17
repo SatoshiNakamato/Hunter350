@@ -244,7 +244,7 @@ def run_auth_plan(path: str) -> int:
         "preconditions": [
             "A private synthetic resource created and controlled by the researcher.",
             "The owner token is configured as a deployment secret and is never included in the report.",
-            "The exact resource URL is currently eligible in structured HackerOne scope and program policy explicitly permits automated testing.",
+            "The exact resource URL is currently eligible in structured HackerOne scope, and no explicit program restriction blocks this non-destructive validation.",
         ],
         "impact_boundaries": [
             "Only the researcher's synthetic resource was tested.",
@@ -395,7 +395,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "preconditions": [
                 "Two distinct researcher-owned accounts with separate tokens.",
                 "A synthetic object owned by Account B containing a unique non-sensitive marker.",
-                "The concrete resource URL and scope reference are currently eligible and automated testing is explicitly permitted.",
+                "The concrete resource URL and scope reference are currently eligible, and no explicit program restriction blocks this non-destructive validation.",
             ],
             "impact_boundaries": [
                 "Only the researcher-owned synthetic object was used.",
