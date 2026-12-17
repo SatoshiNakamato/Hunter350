@@ -1014,6 +1014,11 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             )
             attempts_by_provider[name] = attempts
             _clear_provider_failure(name)
+            print(
+                f"AI_PROVIDER_REQUEST_OK provider={name} model={model_name} "
+                f"processed_endpoints={len(processed_endpoints)} attempts={attempts}",
+                flush=True,
+            )
             next_offset = offset + len(processed_endpoints)
             cycle_complete = next_offset >= total_endpoints
             if cycle_complete:
