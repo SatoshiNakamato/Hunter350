@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import random
+import re
 import threading
 import time
 from datetime import UTC, datetime
@@ -28,8 +29,34 @@ PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
 
 
+_AI_SAFE_PATH_SEGMENTS = frozenset({
+    "api", "v1", "v2", "v3", "graphql", "rest", "oauth", "auth",
+    "login", "logout", "health", "status", "docs", "openapi", "swagger",
+    "static", "assets", "admin", "users", "user", "accounts", "account",
+    "projects", "project", "files", "file", "search", "items", "item",
+    "products", "product", "orders", "order", "payments", "payment",
+    "sessions", "session", "tokens", "token", "callbacks", "webhooks", "webhook",
+})
+
+
+def _sanitize_ai_path(path: str) -> str:
+    """Retain only generic route labels; redact all unrecognized path data."""
+    segments = path.split("/")
+    safe = []
+    for segment in segments:
+        if not segment:
+            safe.append("")
+            continue
+        normalized = segment.lower()
+        if normalized in _AI_SAFE_PATH_SEGMENTS or re.fullmatch(r"v[0-9]{1,3}", normalized):
+            safe.append(normalized)
+        else:
+            safe.append("{redacted}")
+    return "/".join(safe) or "/"
+
+
 def _sanitize_ai_url(value: str) -> str:
-    """Keep the endpoint identity while withholding query values, fragments and credentials."""
+    """Withhold query, fragment, credentials and unrecognized path-segment values."""
     try:
         parsed = urlsplit(str(value or "").strip())
         scheme = parsed.scheme.lower()
@@ -42,7 +69,8 @@ def _sanitize_ai_url(value: str) -> str:
         if ":" in host and not host.startswith("["):
             host = f"[{host}]"
         netloc = host if port in (None, default_port) else f"{host}:{port}"
-        return urlunsplit((scheme, netloc, parsed.path or "/", "", ""))[:500]
+        safe_path = _sanitize_ai_path(parsed.path or "/")
+        return urlunsplit((scheme, netloc, safe_path, "", ""))[:500]
     except (TypeError, ValueError):
         return ""
 
