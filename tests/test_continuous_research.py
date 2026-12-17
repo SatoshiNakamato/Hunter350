@@ -703,7 +703,10 @@ class ContinuousResearchTests(unittest.TestCase):
         self.assertEqual(_program_policy_status(eligible[2]), "POLICY_MISSING")
 
     def test_queue_selection_processes_all_due_eligible_programs_without_legacy_cap(self):
-        from hunter350.autonomous import _research_eligible_programs, _select_due_programs
+        from hunter350.autonomous import (
+            _research_eligible_programs,
+            _select_due_programs,
+        )
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
             programs = [
