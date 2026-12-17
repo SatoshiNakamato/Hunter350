@@ -147,6 +147,24 @@ class NucleiRunnerTests(unittest.TestCase):
             self.assertEqual(result["templates_available"], 1)
             run.assert_called_once()
 
+    def test_template_update_preserves_sanitized_failure_diagnostic(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
+            with patch.dict(os.environ, {
+                "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
+            }), patch("hunter350.nuclei_runner.subprocess.run",
+                     return_value=SimpleNamespace(
+                         returncode=1, stdout="update failed",
+                         stderr="unable to fetch https://github.com/projectdiscovery/nuclei-templates?token=secret",
+                     )):
+                result = _template_update("/usr/bin/nuclei")
+        self.assertEqual(result["status"], "UPDATE_FAILED")
+        self.assertEqual(result["returncode"], 1)
+        self.assertIn("unable to fetch", result["diagnostic"])
+        self.assertNotIn("token=secret", result["diagnostic"])
+        self.assertIn("[URL_REDACTED]", result["diagnostic"])
+
     def test_template_update_does_not_mark_empty_inventory_current(self):
         from types import SimpleNamespace
         with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
