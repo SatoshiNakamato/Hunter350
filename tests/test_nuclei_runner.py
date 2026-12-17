@@ -163,7 +163,7 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertEqual(result["returncode"], 1)
         self.assertIn("unable to fetch", result["diagnostic"])
         self.assertNotIn("token=secret", result["diagnostic"])
-        self.assertIn("[REDACTED]", result["diagnostic"])
+        self.assertIn("[URL_REDACTED]", result["diagnostic"])
 
     def test_template_update_does_not_mark_empty_inventory_current(self):
         from types import SimpleNamespace
