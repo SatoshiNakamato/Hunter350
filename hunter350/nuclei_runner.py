@@ -23,8 +23,8 @@ from .hackerone import fetch_structured_scopes
 from .policy import activity_policy_allows, asset_automation_policy_status, automation_policy_status
 from .scope import scope_asset_from_api, url_is_in_scope
 
-__all__ = ["_current_assets", "_safe_targets", "run_nuclei_batch",
-           "asset_automation_policy_status", "automation_policy_status"]
+__all__ = ["_current_assets", "_safe_targets", "asset_automation_policy_status",
+           "automation_policy_status", "run_nuclei_batch"]
 
 TEMPLATE_PREFLIGHT_VERSION = "6"
 TEMPLATE_FINGERPRINT_CACHE_TTL_SECONDS = 300
