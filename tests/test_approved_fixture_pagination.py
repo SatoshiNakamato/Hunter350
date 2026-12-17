@@ -167,7 +167,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                    return_value=(asset, "")), \
              patch("hunter350.approved_fixture_validators._request_fixture",
                    return_value={"status": "FIXTURE_PROOF_CAPTURED",
-                                 "proof_status": "EVIDENCE_CAPTURED"}), \
+                                 "proof_status": "EVIDENCE_CAPTURED"}):
             result = run_approved_fixture_validators(
                 {"handle": "sample-program"},
                 [{"class": candidate}], limit=4,
@@ -290,7 +290,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
              patch("hunter350.approved_fixture_validators.ScopeAuthorizationGuard",
                    side_effect=guard_factory), \
              patch("hunter350.approved_fixture_validators._request_fixture",
-                   return_value={"status": "FIXTURE_REQUEST_FAILED", "proof_status": "NOT_PROVEN"}), \
+                   return_value={"status": "FIXTURE_REQUEST_FAILED", "proof_status": "NOT_PROVEN"}):
             run_approved_fixture_validators(
                 {"handle": "sample-program"}, [{"class": kind} for kind in classes], limit=3
             )
