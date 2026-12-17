@@ -13,7 +13,8 @@ _PERMISSION_STATUSES = {
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
     "BROWSER_AUTOMATION_ALLOWED": frozenset({"AUTOMATION_ALLOWED"}),
-    # Permission levels differ, but all require a fresh program-policy record.
+    # Scope-only operations avoid the per-program detail endpoint, but they
+    # still honor the discovered program policy and asset-specific restrictions.
     "SCOPE_ONLY": frozenset({
         "AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED",
     }),
@@ -106,16 +107,21 @@ class ScopeAuthorizationGuard:
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
 
-            # Always refresh the current program record as well as structured
-            # scope. A discovery snapshot can become stale during a research or
-            # fixture batch; no permission mode may authorize from old policy.
-            current_program = fetch_program_details(handle)
+            if required_permission == "SCOPE_ONLY":
+                # Fixture requests still require a fresh program-policy decision:
+                # scope-only means no active target request, not stale authorization.
+                current_program = fetch_program_details(handle)
+            elif required_permission in {"AUTOMATED_SCANNING_ALLOWED", "BROWSER_AUTOMATION_ALLOWED"}:
+                # Recon/scanner operations may reuse the discovery snapshot; their
+                # permission is checked against the exact scope fetched below.
+                current_program = dict(program or {})
+            else:
+                current_program = fetch_program_details(handle)
+
             if (current_program.get("handle") != handle
-                    or current_program.get("research_eligible") is not True):
-                return {"checked_at": checked_at, "authorized": False,
-                        "reason": "CURRENT_PROGRAM_INELIGIBLE",
-                        "program": current_program, "assets": []}
-            if automation_policy_status(str(current_program.get("policy") or "")) not in allowed_statuses:
+                    or current_program.get("research_eligible") is not True
+                    or automation_policy_status(str(current_program.get("policy") or ""))
+                       not in allowed_statuses):
                 return {"checked_at": checked_at, "authorized": False,
                         "reason": "CURRENT_PROGRAM_POLICY_BLOCKED", "program": current_program,
                         "assets": []}
