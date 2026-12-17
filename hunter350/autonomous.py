@@ -721,8 +721,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING")
         elif str((ai_result or {}).get("status", "")).upper() in {
-            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
-            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
+            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
+            "ALL_PROVIDERS_FAILED", "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING", {
                 "status": (ai_result or {}).get("status"),
@@ -737,6 +737,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 f"attempts={ai_result.get('provider_attempts', {})}; "
                 f"errors={str(ai_result.get('provider_errors', ai_result.get('errors', [])))[:240]}; "
                 f"cooldown_state={str(ai_result.get('providers_skipped_cooldown', []))[:500]}; "
+                f"configuration_state={str(ai_result.get('providers_blocked_configuration', []))[:500]}; "
                 "deterministic validation continues and the AI task is queued for retry.",
                 flush=True,
             )
@@ -924,8 +925,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if feedback_ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING")
         elif str((feedback_ai_result or {}).get("status", "")).upper() in {
-            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
-            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
+            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
+            "ALL_PROVIDERS_FAILED", "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING", {
                 "status": (feedback_ai_result or {}).get("status"),
@@ -940,6 +941,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 f"attempts={feedback_ai_result.get('provider_attempts', {})}; "
                 f"errors={str(feedback_ai_result.get('provider_errors', feedback_ai_result.get('errors', [])))[:240]}; "
                 f"cooldown_state={str(feedback_ai_result.get('providers_skipped_cooldown', []))[:500]}; "
+                f"configuration_state={str(feedback_ai_result.get('providers_blocked_configuration', []))[:500]}; "
                 "evidence processing continues and the task remains queued.",
                 flush=True,
             )

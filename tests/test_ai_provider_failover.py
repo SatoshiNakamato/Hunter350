@@ -193,14 +193,32 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer freepi-secret")
         self.assertNotIn("freepi-secret", request.full_url)
 
-    def test_freepi_requires_terms_acceptance(self):
-        with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "false"}):
-            candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
-            self.assertEqual(candidates, [])
-            self.assertNotIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
-        with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "true"}):
+    def test_freepi_key_is_not_silently_disabled_by_extra_acknowledgement_flag(self):
+        with patch.dict(os.environ, {
+            "FREEPI_API_KEY": "test-freepi",
+            "HUNTER350_FREEPI_TERMS_ACCEPTED": "false",
+        }):
             candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
             self.assertEqual([row[0] for row in candidates], ["freepi"])
+            self.assertIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
+
+    def test_freepi_truncated_chat_completion_is_detected(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1):
+                return json.dumps({
+                    "choices": [{
+                        "message": {"content": '{"recommendations":'},
+                        "finish_reason": "length",
+                    }]
+                }).encode()
+
+        opener = Mock()
+        opener.open.return_value = Response()
+        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            with self.assertRaises(ai_analysis.IncompleteProviderResponse):
+                ai_analysis._call_freepi("prompt", "freepi-secret", "deepseek-v4.1-flash")
 
     def test_quota_failure_falls_through_from_freepi_to_groq(self):
         calls = []
@@ -268,6 +286,30 @@ class AIProviderFailoverTests(unittest.TestCase):
             persisted = json.load(handle)
         self.assertEqual(persisted["provider_pool_version"], "freepi-groq-only-v1")
         self.assertEqual(set(persisted["providers"]), {"groq", "freepi"})
+
+    def test_auth_error_blocks_only_the_unchanged_key_and_is_not_a_cooldown(self):
+        error = HTTPError("https://provider.test", 403, "access denied", {}, None)
+        delay = ai_analysis._record_provider_failure(
+            "groq", "HTTP_403", error, key="bad-key", model="model-a"
+        )
+        self.assertEqual(delay, 0)
+        self.assertFalse(ai_analysis._provider_available(
+            "groq", key="bad-key", model="model-a"
+        ))
+        self.assertTrue(ai_analysis._provider_available(
+            "groq", key="corrected-key", model="model-a"
+        ))
+
+    def test_invalid_model_output_does_not_create_provider_cooldown(self):
+        with patch.object(
+            ai_analysis, "_configured_ai_providers",
+            return_value=([("freepi", "test-freepi", "deepseek-v4.1-flash")], "freepi"),
+        ), patch.object(ai_analysis, "_provider_available", return_value=True), patch.object(
+            ai_analysis, "_call_provider_with_retry", return_value=("not-json", 1, {})
+        ):
+            result = ai_analysis.analyze_surface(SCAN, provider="freepi")
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(ai_analysis._AI_STATE_CACHE["providers"], {})
 
     def test_missing_active_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {
