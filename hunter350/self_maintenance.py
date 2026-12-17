@@ -221,7 +221,6 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     for variable in list(child_env):
         if re.search(r"(?:KEY|TOKEN|PASSWORD|SECRET|CREDENTIALS?)$", variable, re.IGNORECASE):
             child_env.pop(variable, None)
-    child_env.pop("GEMINI_API_KEY", None)
     child_env.pop("GH_TOKEN", None)
     child_env.pop("GITHUB_TOKEN", None)
     child_env["GIT_CONFIG_GLOBAL"] = "/dev/null"
