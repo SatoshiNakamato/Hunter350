@@ -16,7 +16,11 @@ from urllib.request import HTTPRedirectHandler, Request
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
-from .policy import activity_policy_allows, asset_automation_policy_status, automation_policy_status
+from .policy import (
+    activity_policy_allows,
+    asset_automation_policy_status,
+    automation_policy_status,
+)
 from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import (
