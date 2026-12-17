@@ -3,7 +3,7 @@ import json
 import unittest
 from unittest.mock import patch
 
-from hunter350.ai_analysis import analyze_surface, _selective_freepi_required
+from hunter350.ai_analysis import _selective_freepi_required, analyze_surface
 
 
 class SelectiveFreePITests(unittest.TestCase):
