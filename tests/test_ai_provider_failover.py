@@ -219,6 +219,8 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(request.full_url, "https://inference.freepi.ai/v1/chat/completions")
         self.assertEqual(request.get_header("Authorization"), "Bearer freepi-secret")
         self.assertNotIn("freepi-secret", request.full_url)
+        payload = json.loads(request.data.decode())
+        self.assertEqual(payload["response_format"], {"type": "json_object"})
 
     def test_freepi_requires_explicit_terms_acceptance_even_when_selected(self):
         candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
