@@ -76,6 +76,48 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
             for row in rows
         ))
 
+    def test_one_unavailable_seed_does_not_block_other_programs(self):
+        with (
+            patch.object(
+                hackerone,
+                "configured_program_handles",
+                return_value=["wickr", "shopify", "stripchat"],
+            ),
+            patch.object(
+                hackerone,
+                "fetch_program_details",
+                side_effect=[
+                    hackerone.HackerOneError("temporary public lookup failure"),
+                    public_team("shopify"),
+                    public_team("stripchat"),
+                ],
+            ),
+        ):
+            rows = hackerone.discover_programs()
+        self.assertEqual(
+            [row["handle"] for row in rows],
+            ["shopify", "stripchat"],
+        )
+
+    def test_all_unavailable_seeds_raise_clear_discovery_error(self):
+        with (
+            patch.object(
+                hackerone,
+                "configured_program_handles",
+                return_value=["wickr"],
+            ),
+            patch.object(
+                hackerone,
+                "fetch_program_details",
+                side_effect=hackerone.HackerOneError("temporary failure"),
+            ),
+        ):
+            with self.assertRaisesRegex(
+                hackerone.HackerOneError,
+                "Unable to retrieve any configured public HackerOne programs",
+            ):
+                hackerone.discover_programs()
+
     def test_private_or_closed_program_is_not_research_eligible(self):
         private = hackerone._program(
             public_team("private", state="private_mode")
