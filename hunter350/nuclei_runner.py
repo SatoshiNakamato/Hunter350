@@ -100,6 +100,19 @@ def _nuclei_template_root() -> Path:
     )).expanduser()
 
 
+def _sanitize_template_update_diagnostic(*parts: object) -> str:
+    """Keep actionable updater errors while removing credentials and URL data."""
+    raw = " ".join(str(part or "") for part in parts if part)
+    raw = re.sub(r"\\x1b\\[[0-9;]*[A-Za-z]", "", raw)
+    raw = re.sub(r"https?://[^\\s\\\"'<>]+", "[URL_REDACTED]", raw, flags=re.IGNORECASE)
+    raw = re.sub(
+        r"(?i)\\b(authorization|api[_-]?key|token|password|secret)(\\s*[:=]\\s*)[^\\s,;]+",
+        r"\\1\\2[REDACTED]", raw,
+    )
+    raw = " ".join("".join(ch if ch >= " " else " " for ch in raw).split())
+    return raw[:600]
+
+
 def _template_update(binary: str, timeout: int = 300) -> dict:
     """Refresh official templates daily, but never trust a fresh marker over an empty inventory."""
     home = Path(os.getenv("HOME", "/data"))
@@ -140,10 +153,18 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
             env={**os.environ, "HOME": str(home)},
         )
     except (OSError, subprocess.TimeoutExpired) as exc:
+        diagnostic = _sanitize_template_update_diagnostic(
+            getattr(exc, "stdout", ""), getattr(exc, "stderr", ""), str(exc),
+        )
         return {"status": "UPDATE_FAILED", "error_type": type(exc).__name__,
+                "diagnostic": diagnostic,
                 "templates_available": template_count()}
     if result.returncode != 0:
+        diagnostic = _sanitize_template_update_diagnostic(
+            getattr(result, "stdout", ""), getattr(result, "stderr", ""),
+        )
         return {"status": "UPDATE_FAILED", "returncode": result.returncode,
+                "diagnostic": diagnostic,
                 "templates_available": template_count()}
     available_after = template_count()
     if available_after == 0:
