@@ -80,6 +80,34 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(result["providers_attempted"], [])
         self.assertEqual(len(result["providers_skipped_cooldown"]), 3)
 
+    def test_provider_is_retried_and_recovers_after_persisted_cooldown_expires(self):
+        failure = HTTPError(
+            "https://provider.test", 429, "quota", {"Retry-After": "60"}, None
+        )
+        with patch.object(
+            ai_analysis, "_call_provider_with_retry", side_effect=failure
+        ):
+            first = ai_analysis.analyze_surface(SCAN, provider="gemini")
+        self.assertEqual(first["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(first["providers_attempted"], ["gemini"])
+
+        # Simulate the persisted retry deadline having elapsed, as it would
+        # between worker cycles; do not clear the provider failure manually.
+        state = ai_analysis._load_provider_state()["providers"]["gemini"]
+        state["retry_at"] = time.time() - 1
+        self.assertTrue(ai_analysis._save_provider_state())
+
+        with patch.object(
+            ai_analysis, "_call_provider_with_retry",
+            return_value=(VALID_RESPONSE, 1, {}),
+        ) as call:
+            recovered = ai_analysis.analyze_surface(SCAN, provider="gemini")
+
+        call.assert_called_once()
+        self.assertEqual(recovered["status"], "ANALYZED")
+        self.assertEqual(recovered["provider"], "gemini")
+        self.assertNotIn("gemini", ai_analysis._load_provider_state()["providers"])
+
     def test_missing_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "auto"}, clear=True), \
              patch.object(ai_analysis, "_call_provider_with_retry") as call:
