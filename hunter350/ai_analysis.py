@@ -487,6 +487,39 @@ def test_groq_connection() -> str:
     return f"Groq API test passed; model={model}; response={output.strip()[:80]}"
 
 
+def test_ai_provider_connections() -> str:
+    """Explicitly test both configured providers with minimal structured requests."""
+    candidates, _mode = _configured_ai_providers(None, None, None, "auto")
+    configured = {name: (key, model) for name, key, model in candidates}
+    results = []
+    failures = []
+    for name in ("freepi", "groq"):
+        if name not in configured:
+            failures.append(f"{name}=NOT_CONFIGURED")
+            continue
+        key, model = configured[name]
+        try:
+            prompt = 'Return exactly this JSON object: {"recommendations":[]}'
+            raw = (
+                _call_freepi(prompt, key, model)
+                if name == "freepi" else _call_groq(prompt, key, model)
+            )
+            parsed = json.loads(raw)
+            if not isinstance(parsed, dict) or not isinstance(
+                parsed.get("recommendations"), list
+            ):
+                raise ValueError("provider returned an invalid structured response")
+            results.append(f"{name}=PASS ({model})")
+        except Exception as exc:  # noqa: BLE001 - report each provider independently
+            detail = str(exc).replace(key, "[REDACTED]")[:180]
+            failures.append(f"{name}=FAIL ({type(exc).__name__}: {detail})")
+    if failures:
+        raise RuntimeError(
+            "AI provider preflight failed: " + "; ".join(results + failures)
+        )
+    return "AI provider preflight passed: " + "; ".join(results)
+
+
 def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
         return []
