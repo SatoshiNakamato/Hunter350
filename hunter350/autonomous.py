@@ -925,8 +925,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if feedback_ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING")
         elif str((feedback_ai_result or {}).get("status", "")).upper() in {
-            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_FAILED",
-            "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
+            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
+            "ALL_PROVIDERS_FAILED", "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING", {
                 "status": (feedback_ai_result or {}).get("status"),
