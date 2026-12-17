@@ -97,6 +97,7 @@ COPY hunter350/ ./hunter350/
 COPY resources/ ./resources/
 # Public program seeds are runtime configuration and must be present in the image.
 COPY config/ ./config/
+RUN test -s /app/config/hackerone_program_urls.txt
 
 # A persistent Northflank volume should be mounted at /data.
 COPY docker-entrypoint.sh /usr/local/bin/hunter350-entrypoint
