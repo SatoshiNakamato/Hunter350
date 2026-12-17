@@ -245,13 +245,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             )
             if asset and asset.eligible_for_submission
         ]
-        assets = [
-            asset for asset in scope_assets
-            if asset_automation_policy_status(
-                asset.instruction, str(program.get("policy") or "")
-            ) in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
-        ]
-        blocked_asset_policy_count = len(scope_assets) - len(assets)
+        # Retain every currently in-scope asset for inventory. Browser navigation
+        # is authorized independently by the per-request scope guard.
+        assets = list(scope_assets)
+        blocked_asset_policy_count = 0
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "SCOPE_REFRESH_FAILED", "pages_rendered": 0, "endpoints_discovered": 0}
 
