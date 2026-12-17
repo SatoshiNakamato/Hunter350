@@ -872,6 +872,8 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             "status": "SKIPPED_LOW_VALUE_DETERMINISTIC_RESEARCH",
             "recommendations": [], "provider": "none", "providers_attempted": [],
             "endpoint_count": 0, "processed_endpoints": 0,
+            "skipped_endpoints": len(endpoints),
+            "next_offset": 0, "cycle_complete": True, "coverage_complete": True,
             "network_actions_from_model": 0, **base_meta,
         }
 
