@@ -360,6 +360,7 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
         ],
         "temperature": 0.1,
         "max_tokens": 4096,
+        "response_format": {"type": "json_object"},
     }
     req = Request(
         base_url.rstrip("/") + "/chat/completions",
