@@ -168,7 +168,6 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
              patch("hunter350.approved_fixture_validators._request_fixture",
                    return_value={"status": "FIXTURE_PROOF_CAPTURED",
                                  "proof_status": "EVIDENCE_CAPTURED"}), \
-             patch("hunter350.approved_fixture_validators.time.sleep"):
             result = run_approved_fixture_validators(
                 {"handle": "sample-program"},
                 [{"class": candidate}], limit=4,
@@ -203,9 +202,8 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
             patch("hunter350.approved_fixture_validators._request_fixture",
                   return_value={"status": "FIXTURE_PROOF_CAPTURED",
                                 "proof_status": "EVIDENCE_CAPTURED"}),
-            patch("hunter350.approved_fixture_validators.time.sleep"),
         ]
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5]:
             first = run_approved_fixture_validators(
                 {"handle": "sample-program"}, limit=10,
             )
@@ -293,7 +291,6 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                    side_effect=guard_factory), \
              patch("hunter350.approved_fixture_validators._request_fixture",
                    return_value={"status": "FIXTURE_REQUEST_FAILED", "proof_status": "NOT_PROVEN"}), \
-             patch("hunter350.approved_fixture_validators.time.sleep"):
             run_approved_fixture_validators(
                 {"handle": "sample-program"}, [{"class": kind} for kind in classes], limit=3
             )
