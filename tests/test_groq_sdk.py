@@ -9,7 +9,9 @@ from hunter350 import ai_analysis
 
 class GroqSDKTests(unittest.TestCase):
     def test_operator_preflight_uses_environment_key_and_responses_api(self):
-        fake = SimpleNamespace(output_text="HOTD0G_GROQ_OK")
+        fake = SimpleNamespace(
+            status="completed", incomplete_details=None, output_text="HOTD0G_GROQ_OK"
+        )
         with patch.dict(os.environ, {
             "GROQ_API_KEY": "test-secret",
             "GROQ_MODEL": "openai/gpt-oss-20b",
