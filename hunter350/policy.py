@@ -25,6 +25,7 @@ EXPLICIT_PERMISSION = (
     r"automation (?:is )?(?:permitted|allowed) within (?:the )?(?:defined )?scope",
 )
 SCANNING_PERMISSION = (
+    r"\bautomated scanning only\b",
     r"automated scanning (?:is )?(?:permitted|allowed)",
     r"(?:permitted|allowed) to use automated scanning",
     r"automated scanners? (?:are )?(?:permitted|allowed)",
