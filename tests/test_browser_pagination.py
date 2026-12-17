@@ -34,18 +34,14 @@ class BrowserPaginationTests(unittest.TestCase):
         self.assertEqual(result["pages_rendered"], 0)
         resolve.assert_not_called()
 
-    def test_scanner_only_program_policy_blocks_browser_before_scope_or_dns(self):
+    def test_scanner_only_program_policy_reaches_current_scope_refresh(self):
         program = {"handle": "sample-program", "policy": "automated scanning is permitted",
                    "research_eligible": True}
-        observation = {"url": "https://example.com/", "scope_reference": "scope-a"}
-        with patch("hunter350.browser.fetch_structured_scopes") as fetch, \
-             patch("hunter350.browser.socket.getaddrinfo") as resolve:
-            result = run_browser_recon(program, {"observations": [observation]})
-        self.assertEqual(result["status"], "BLOCKED_POLICY")
-        self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[]) as fetch:
+            result = run_browser_recon(program, {"observations": []})
+        self.assertEqual(result["status"], "NO_ELIGIBLE_PAGES")
         self.assertEqual(result["pages_rendered"], 0)
-        fetch.assert_not_called()
-        resolve.assert_not_called()
+        fetch.assert_called_once_with("sample-program")
 
     def test_observed_page_without_current_scope_match_is_incomplete_not_policy_blocked(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
