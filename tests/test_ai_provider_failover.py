@@ -58,7 +58,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         serialized = ai_analysis._prompt(endpoint_rows, environment_rows)
 
         self.assertEqual(endpoint_rows[0]["url"], "https://example.test/api")
-        self.assertEqual(environment_rows[0]["url"], "https://example.test/home")
+        self.assertEqual(environment_rows[0]["url"], "https://example.test/{redacted}")
         for private_value in (
             "private-token", "person@example.test", "private-session",
             "private-fragment", "private source excerpt",
