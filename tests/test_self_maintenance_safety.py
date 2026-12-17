@@ -96,7 +96,7 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                 snapshot = self_maintenance._snapshot_changed_files(["tests/test_candidate.py"])
                 self_maintenance._assert_snapshot_unchanged(snapshot)
 
-    def test_lebrel_provider_key_is_header_only_and_redirects_are_blocked(self):
+    def test_freepi_provider_key_is_header_only_and_redirects_are_blocked(self):
         import json
         from email.message import Message
 
@@ -111,24 +111,18 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                 return False
             def read(self, _size=-1):
                 return json.dumps({
-                    "choices": [{"message": {"content": "provider response"}}],
-                    "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
+                    "choices": [{"message": {"content": "{\\"recommendations\\": []}"}}],
                 }).encode()
 
         opener = Mock()
         opener.open.return_value = Response()
-        with patch("hunter350.ai_analysis._reserve_lebrel_text_request"), \
-             patch("hunter350.ai_analysis.safe_https_opener", return_value=opener) as safe_opener:
-            content, usage = ai_analysis._call_lebrel(
-                [{"role": "user", "content": "safe context"}],
-                "private-api-key", "test-model",
-            )
+        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener) as safe_opener:
+            content = ai_analysis._call_freepi("safe context", "private-api-key", "test-model")
         request = opener.open.call_args.args[0]
         self.assertNotIn("private-api-key", request.full_url)
         self.assertEqual(request.get_header("Authorization"), "Bearer private-api-key")
         self.assertEqual(type(safe_opener.call_args.args[1]).__name__, "_NoRedirect")
-        self.assertEqual(content, "provider response")
-        self.assertEqual(usage["total_tokens"], 2)
+        self.assertEqual(content, "{\\"recommendations\\": []}")
 
 if __name__ == "__main__":
     unittest.main()
