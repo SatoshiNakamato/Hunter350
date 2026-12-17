@@ -247,12 +247,10 @@ class LiveValidationPaginationTests(unittest.TestCase):
 
 
     def test_empty_completed_scope_page_can_rotate_but_is_not_clean(self):
-        with patch("hunter350.autonomous_validation.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"):
-            result = run_autonomous_live_checks(
-                self.program, {"status": "COMPLETED", "observations": []},
-                max_checks=1, delay=0,
-            )
+        result = run_autonomous_live_checks(
+            self.program, {"status": "COMPLETED", "observations": []},
+            max_checks=1, delay=0,
+        )
         self.assertTrue(result["cycle_complete"])
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["candidate_endpoints"], 0)
