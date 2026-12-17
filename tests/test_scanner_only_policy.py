@@ -52,6 +52,14 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
             "manual testing only", activity="passive_recon",
         ))
 
+    def test_only_exploitation_and_sensitive_data_download_are_hard_blocked(self):
+        for activity in ("exploitation", "private_data_download", "sensitive_data_download"):
+            with self.subTest(activity=activity):
+                self.assertFalse(activity_policy_allows("", activity=activity))
+        self.assertTrue(activity_policy_allows(
+            "", activity="active_validation",
+        ))
+
     def test_explicit_asset_restriction_still_applies_when_program_policy_is_unclear(self):
         self.assertFalse(activity_policy_allows(
             "", "manual testing only", activity="passive_recon",
