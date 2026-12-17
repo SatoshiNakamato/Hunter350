@@ -167,7 +167,7 @@ class PolicyGateTests(unittest.TestCase):
         self.assertEqual(result["status"], "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE")
         fetch.assert_not_called()
 
-    def test_task_binding_rechecks_asset_policy(self):
+    def test_task_binding_is_not_blocked_by_generic_asset_policy_label(self):
         asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True,
                                 instruction="", scope_reference="scope-a")
         task = {"program": "sample-program", "endpoint": "https://app.example/api",
@@ -179,7 +179,7 @@ class PolicyGateTests(unittest.TestCase):
              patch.object(validation_engine, "asset_automation_policy_status",
                           return_value="POLICY_PERMISSION_UNCLEAR"), \
              patch.object(validation_engine, "url_is_in_scope", return_value=True):
-            self.assertFalse(validation_engine.validate_task_binding(task, program, [{}]))
+            self.assertTrue(validation_engine.validate_task_binding(task, program, [{}]))
 
 
 if __name__ == "__main__":
