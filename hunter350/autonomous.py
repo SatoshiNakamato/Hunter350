@@ -1901,7 +1901,6 @@ def run_autonomous_hunt() -> int:
     print(
         "Program queue state: "
         f"discovered={len(programs)}; researchable={len(researchable_programs)}; "
-        f"policy_excluded={sum(policy_blocked.values())}; "
         f"rate_limited={len(rate_limited_handles)}; due={len(due)}; "
         f"selected={len(selected_batch)}; remaining_after_selection={max(0, len(due) - len(selected_batch))}; "
         f"selection_reason={selection_reason}; "
@@ -1912,7 +1911,7 @@ def run_autonomous_hunt() -> int:
     )
     outcomes = []
     for selected in selected_batch:
-        # Persist before processing: even a policy skip or interrupted attempt advances
+        # Persist before processing: an interrupted attempt advances
         # the queue, so the same first batch cannot starve every later program.
         selected_handle = str(selected.get("handle") or "")
         memory.mark_program_attempted(selected_handle)
@@ -1925,8 +1924,6 @@ def run_autonomous_hunt() -> int:
     summary = {
         "discovered_programs": len(programs),
         "researchable_programs": len(researchable_programs),
-        "policy_blocked_programs": sum(policy_blocked.values()),
-        "policy_blocked_by_status": policy_blocked,
         "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
         "program_batch_limit": None, "outcomes": [row["status"] for row in outcomes],
