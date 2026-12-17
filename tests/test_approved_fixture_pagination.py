@@ -1,8 +1,8 @@
 """Regression tests for complete approved class fixture pagination."""
 import os
 import unittest
-from urllib.error import HTTPError
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from hunter350.approved_fixture_validators import (
     SUPPORTED_FIXTURES,
