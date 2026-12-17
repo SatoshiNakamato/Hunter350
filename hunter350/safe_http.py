@@ -41,7 +41,7 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
         # Preserve the safe, non-secret resolver/validation reason. Provider
         # callers use this to distinguish a local preflight block (no HTTP
         # request was sent) from an HTTP response returned by the provider.
-        detail = f"{type(exc).__name__}: {str(exc)}"[:180]
+        detail = f"{type(exc).__name__}: {exc!s}"[:180]
         raise URLError(f"Blocked unsafe or unresolved HTTP(S) destination ({detail})") from exc
 
 
