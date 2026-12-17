@@ -1868,10 +1868,9 @@ def run_autonomous_hunt() -> int:
         print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
         return 0
 
-    # A program is queued for active work only when its current published policy
-    # explicitly permits automated scanning/testing. Re-evaluate every discovery
-    # cycle: policy changes are picked up without a manual reset. Prohibited,
-    # approval-required and unclear programs consume no active queue slots.
+    # Queue every currently research-eligible program. Policy interpretation
+    # is deferred to the individual activity: scope inventory and passive recon
+    # continue, while scanner/active-validation adapters check their own rules.
     researchable_programs, policy_blocked = _policy_eligible_programs(programs)
     if policy_blocked:
         print(
@@ -1885,7 +1884,7 @@ def run_autonomous_hunt() -> int:
     )
     selection_reason = "FAIR_ROTATING_DUE_QUEUE"
     if not due:
-        waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_AUTOMATION_ELIGIBLE_PROGRAMS"
+        waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_DUE_RESEARCH_PROGRAMS"
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
