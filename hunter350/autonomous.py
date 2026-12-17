@@ -543,7 +543,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     # Policy labels are metadata for activity-level decisions, never a reason
     # to discard an otherwise research-eligible program from the research cycle.
     status = _program_policy_status(selected)
-    print(f"Researching @{handle}; policy_classification={status}; activity decisions are evaluated at their execution boundary.", flush=True)
+    print(
+        f"Researching @{handle}; policy_classification={status}; "
+        "activity decisions are evaluated at their execution boundary.",
+        flush=True,
+    )
 
     delay = _program_request_delay(selected)
     try:
