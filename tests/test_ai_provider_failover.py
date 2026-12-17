@@ -1,4 +1,4 @@
-"""Offline tests for the multi-provider AI router."""
+"""Offline tests for the FreePI-only AI provider router."""
 import json
 import os
 import tempfile
@@ -164,15 +164,29 @@ class AIProviderFailoverTests(unittest.TestCase):
             "",
         )
 
-    def test_auto_mode_uses_only_freepi_then_groq(self):
+    def test_auto_mode_uses_freepi_only_even_when_groq_key_exists(self):
         candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
-        self.assertEqual(mode, "auto")
-        self.assertEqual([row[0] for row in candidates], ["freepi", "groq"])
+        self.assertEqual(mode, "freepi")
+        self.assertEqual([row[0] for row in candidates], ["freepi"])
         self.assertEqual(
             ai_analysis.configured_ai_provider_status()["configured"],
-            ["freepi", "groq"],
+            ["freepi"],
         )
-        self.assertEqual(set(ai_analysis.provider_runtime_status()["providers"]), {"freepi", "groq"})
+        self.assertEqual(set(ai_analysis.provider_runtime_status()["providers"]), {"freepi"})
+
+    def test_explicit_groq_selection_is_safely_redirected_to_freepi(self):
+        candidates, mode = ai_analysis._configured_ai_providers(
+            None, None, "groq-test-key", "groq"
+        )
+        self.assertEqual(mode, "freepi")
+        self.assertEqual([row[0] for row in candidates], ["freepi"])
+        self.assertEqual(candidates[0][1], "test-freepi")
+
+    def test_freepi_preflight_uses_only_the_freepi_api(self):
+        with patch("hunter350.ai_analysis._call_freepi", return_value=VALID_RESPONSE) as freepi:
+            result = ai_analysis.test_ai_provider_connections()
+        self.assertIn("freepi=PASS", result)
+        freepi.assert_called_once()
 
     def test_freepi_uses_documented_openai_compatible_endpoint(self):
         class Response:
@@ -220,7 +234,7 @@ class AIProviderFailoverTests(unittest.TestCase):
             with self.assertRaises(ai_analysis.IncompleteProviderResponse):
                 ai_analysis._call_freepi("prompt", "freepi-secret", "deepseek-v4.1-flash")
 
-    def test_quota_failure_falls_through_from_freepi_to_groq(self):
+    def test_freepi_quota_failure_does_not_fall_back_to_groq(self):
         calls = []
 
         def call(name, prompt, key, model):
@@ -232,10 +246,10 @@ class AIProviderFailoverTests(unittest.TestCase):
         with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls, ["freepi", "groq"])
-        self.assertEqual(result["status"], "ANALYZED")
-        self.assertEqual(result["provider"], "groq")
-        self.assertEqual(result["providers_attempted"], ["freepi", "groq"])
+        self.assertEqual(calls, ["freepi"])
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(result["providers_attempted"], ["freepi"])
+        self.assertEqual(result["errors"][0].split(":")[0], "freepi")
 
     def test_all_active_providers_are_tried_once_when_each_fails(self):
         calls = []
@@ -247,15 +261,15 @@ class AIProviderFailoverTests(unittest.TestCase):
         with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=call):
             result = ai_analysis.analyze_surface(SCAN)
 
-        self.assertEqual(calls, ["freepi", "groq"])
+        self.assertEqual(calls, ["freepi"])
         self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
-        self.assertEqual(result["providers_attempted"], ["freepi", "groq"])
+        self.assertEqual(result["providers_attempted"], ["freepi"])
 
     def test_cooldown_skips_only_active_providers(self):
         retry_at = time.time() + 3600
         ai_analysis._AI_STATE_CACHE["providers"] = {
             name: {"retry_at": retry_at, "last_error": "HTTP_429"}
-            for name in ("freepi", "groq")
+            for name in ("freepi",)
         }
         with patch.object(ai_analysis, "_provider_available", return_value=False):
             result = ai_analysis.analyze_surface(SCAN)
@@ -263,10 +277,10 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(result["providers_attempted"], [])
         self.assertEqual(
             {row["provider"] for row in result["providers_skipped_cooldown"]},
-            {"freepi", "groq"},
+            {"freepi"},
         )
 
-    def test_provider_pool_migration_removes_retired_state_and_preserves_groq(self):
+    def test_provider_pool_migration_removes_groq_and_other_retired_state(self):
         state_path = os.environ["HUNTER350_AI_STATE_PATH"]
         with open(state_path, "w", encoding="utf-8") as handle:
             json.dump({
@@ -277,27 +291,26 @@ class AIProviderFailoverTests(unittest.TestCase):
                     "freepi": {"failures": 0, "retry_at": 0},
                 },
                 "daily_usage": {},
-                "groq_transport_version": ai_analysis._GROQ_TRANSPORT_STATE_VERSION,
             }, handle)
         ai_analysis._AI_STATE_CACHE["providers"] = {}
         state = ai_analysis._load_provider_state()
-        self.assertEqual(set(state["providers"]), {"groq", "freepi"})
+        self.assertEqual(set(state["providers"]), {"freepi"})
         with open(state_path, encoding="utf-8") as handle:
             persisted = json.load(handle)
-        self.assertEqual(persisted["provider_pool_version"], "freepi-groq-only-v1")
-        self.assertEqual(set(persisted["providers"]), {"groq", "freepi"})
+        self.assertEqual(persisted["provider_pool_version"], "freepi-only-v1")
+        self.assertEqual(set(persisted["providers"]), {"freepi"})
 
     def test_auth_error_blocks_only_the_unchanged_key_and_is_not_a_cooldown(self):
         error = HTTPError("https://provider.test", 403, "access denied", {}, None)
         delay = ai_analysis._record_provider_failure(
-            "groq", "HTTP_403", error, key="bad-key", model="model-a"
+            "freepi", "HTTP_403", error, key="bad-key", model="model-a"
         )
         self.assertEqual(delay, 0)
         self.assertFalse(ai_analysis._provider_available(
-            "groq", key="bad-key", model="model-a"
+            "freepi", key="bad-key", model="model-a"
         ))
         self.assertTrue(ai_analysis._provider_available(
-            "groq", key="corrected-key", model="model-a"
+            "freepi", key="corrected-key", model="model-a"
         ))
 
     def test_invalid_model_output_does_not_create_provider_cooldown(self):
@@ -314,7 +327,6 @@ class AIProviderFailoverTests(unittest.TestCase):
     def test_missing_active_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {
             "FREEPI_API_KEY": "",
-            "GROQ_API_KEY": "",
         }):
             result = ai_analysis.analyze_surface(SCAN)
         self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
@@ -323,8 +335,8 @@ class AIProviderFailoverTests(unittest.TestCase):
     def test_stale_retired_provider_selection_falls_back_to_active_pool(self):
         for provider in ("gemini", "lebrel"):
             candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, provider)
-            self.assertEqual([row[0] for row in candidates], ["freepi", "groq"])
-            self.assertEqual(_mode, "auto")
+            self.assertEqual([row[0] for row in candidates], ["freepi"])
+            self.assertEqual(_mode, "freepi")
 
 
 if __name__ == "__main__":
