@@ -17,7 +17,7 @@ class AIPaginationTests(unittest.TestCase):
                         {"url": f"https://example.com/api/resource-{i}",
                          "source": "openapi", "query_parameter_names": [],
                          "class_hints": []}
-                        for i in range(31)
+                        for i in range(13)
                     ],
                 },
             }],
@@ -37,12 +37,12 @@ class AIPaginationTests(unittest.TestCase):
                 self.scan, start_offset=first["next_offset"],
                 cursor_digest=first["inventory_digest"],
             )
-        self.assertEqual(first["endpoint_count"], 30)
+        self.assertEqual(first["endpoint_count"], 12)
         self.assertFalse(first["coverage_complete"])
-        self.assertEqual(first["next_offset"], 30)
+        self.assertEqual(first["next_offset"], 12)
         self.assertEqual(second["endpoint_count"], 1)
         self.assertTrue(second["coverage_complete"])
-        self.assertEqual(second["candidate_endpoints"], 31)
+        self.assertEqual(second["candidate_endpoints"], 13)
 
     def test_changed_ai_inventory_resets_stale_cursor(self):
         def provider(_name, _prompt, _key, _model):
