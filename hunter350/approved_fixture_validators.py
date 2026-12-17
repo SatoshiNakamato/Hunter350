@@ -447,7 +447,10 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         int(row.get("retry_after_seconds", 60) or 60)
         for row in results if isinstance(row, dict) and row.get("rate_limited") is True
     ), default=0)
-    processed_classes = max(0, len(results) - (1 if rate_limited else 0))
+    # If any concurrent class receives a server backoff, replay this page
+    # after the persisted phase cooldown. This favors at-least-once execution
+    # over silently skipping a class whose result may have been rate-limited.
+    processed_classes = 0 if rate_limited else len(results)
     next_offset = offset + processed_classes
     cycle_complete = not rate_limited and next_offset >= len(scheduled)
     if cycle_complete:
