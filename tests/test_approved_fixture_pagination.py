@@ -132,6 +132,9 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
             )
 
         self.assertEqual(peak_active, 3)
+        self.assertEqual(result["execution_mode"], "BOUNDED_PARALLEL_CLASS_VALIDATION")
+        self.assertEqual(result["max_workers"], 3)
+        self.assertEqual(result["fixture_classes_scheduled"], classes)
         self.assertEqual(result["checks_run"], 3)
         self.assertTrue(result["rate_limited"])
         self.assertEqual(result["retry_after_seconds"], 90)
