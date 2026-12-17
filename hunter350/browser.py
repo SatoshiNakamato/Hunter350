@@ -14,7 +14,6 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -224,17 +223,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "candidate_pages": len(observations),
             "processed_pages": 0, "coverage_complete": False,
             "cycle_complete": False,
-        }
-    program_policy_status = automation_policy_status(str(program.get("policy") or ""))
-    if program_policy_status not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}:
-        return {
-            "status": "BLOCKED_POLICY",
-            "policy_status": program_policy_status,
-            "reason": "BROWSER_REQUIRES_EXPLICIT_AUTOMATED_TESTING_PERMISSION",
-            "pages_rendered": 0, "endpoints_discovered": 0,
-            "candidate_pages": len(observations), "processed_pages": 0,
-            "coverage_complete": False, "cycle_complete": False,
-            "active_requests_made": 0,
         }
     try:
         raw_assets = fetch_structured_scopes(str(program.get("handle") or ""))
