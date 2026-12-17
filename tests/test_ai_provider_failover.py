@@ -195,7 +195,7 @@ class AIProviderFailoverTests(unittest.TestCase):
 
     def test_freepi_requires_terms_acceptance(self):
         with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "false"}):
-            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
+            candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
             self.assertEqual(candidates, [])
             self.assertNotIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
         with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "true"}):
@@ -282,7 +282,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         for provider in ("gemini", "lebrel"):
             candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, provider)
             self.assertEqual([row[0] for row in candidates], ["freepi", "groq"])
-            self.assertEqual(mode, "auto")
+            self.assertEqual(_mode, "auto")
 
 
 if __name__ == "__main__":
