@@ -208,6 +208,22 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             details.assert_called_once_with("sample-program")
             scopes.assert_called_once_with("sample-program")
 
+    def test_account_creation_guard_requires_explicit_signup_permission(self):
+        permitted = dict(
+            self.program,
+            policy="account registration is permitted; two accounts are permitted",
+        )
+        guard = ScopeAuthorizationGuard(
+            permitted, self.asset, "https://example.com/api/v1",
+            required_permission="ACCOUNT_CREATION_ALLOWED",
+        )
+        with (
+            patch("hunter350.hackerone.fetch_program_details", return_value=permitted),
+            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
+            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+        ):
+            self.assertTrue(guard(force=True))
+
     def test_no_global_environment_toggle_is_needed_for_in_scope_asset(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         patches = self._patch_allowed()
