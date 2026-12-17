@@ -12,7 +12,6 @@ import json
 import os
 import secrets
 import socket
-import time
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
