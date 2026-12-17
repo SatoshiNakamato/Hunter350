@@ -37,9 +37,9 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "programs.txt"
             path.write_text(
-                "https://hackerone.com/shopify?type=team\\n"
-                "https://hackerone.com/wickr?type=team\\n"
-                "https://hackerone.com/shopify\\n",
+                "https://hackerone.com/shopify?type=team\n"
+                "https://hackerone.com/wickr?type=team\n"
+                "https://hackerone.com/shopify\n",
                 encoding="utf-8",
             )
             self.assertEqual(
@@ -106,7 +106,7 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "programs.txt"
             path.write_text(
-                "https://hackerone.com.evil.example/wickr\\n",
+                "https://hackerone.com.evil.example/wickr\n",
                 encoding="utf-8",
             )
             with self.assertRaises(hackerone.HackerOneError):
