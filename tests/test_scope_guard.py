@@ -71,7 +71,6 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         )
         with (
             patch("hunter350.hackerone.fetch_program_details") as details,
-            patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
             patch("hunter350.scope_guard.automation_policy_status",
                   return_value="AUTOMATION_PROHIBITED"),
         ):
