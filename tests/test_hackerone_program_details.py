@@ -26,6 +26,15 @@ class HackerOneProgramDetailsTests(unittest.TestCase):
                 fetch_program_details("../other-program")
         get_json.assert_not_called()
 
+    def test_unexpected_data_shape_reports_only_safe_shape_metadata(self):
+        payload = {"data": [{"id": "123"}], "links": {}}
+        with patch("hunter350.hackerone._get_json", return_value=payload):
+            with self.assertRaisesRegex(
+                HackerOneError,
+                r"data_type=list; top_level_keys=data,links",
+            ):
+                fetch_program_details("sample-program")
+
     def test_mismatched_program_response_fails_closed(self):
         payload = {"data": {"id": "123", "type": "program", "attributes": {
             "handle": "different-program", "policy": "Automated testing is permitted",
