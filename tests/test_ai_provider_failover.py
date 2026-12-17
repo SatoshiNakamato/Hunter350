@@ -150,6 +150,14 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(len(cleaned), 1)
         self.assertEqual(cleaned[0]["endpoint"], "https://example.test/api/users/alice")
 
+    def test_private_path_pseudonyms_remain_stable_across_process_restart(self):
+        url = "https://example.test/api/users/private-account-id"
+        first = ai_analysis._sanitize_ai_url(url)
+        ai_analysis._AI_PATH_REDACTION_KEY = None
+        second = ai_analysis._sanitize_ai_url(url)
+        self.assertEqual(first, second)
+        self.assertNotIn("private-account-id", second)
+
     def test_ai_inventory_rejects_urls_with_embedded_credentials(self):
         self.assertEqual(
             ai_analysis._sanitize_ai_url("https://user:password@example.test/api"),
