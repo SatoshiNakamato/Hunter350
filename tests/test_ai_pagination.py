@@ -44,6 +44,29 @@ class AIPaginationTests(unittest.TestCase):
         self.assertTrue(second["coverage_complete"])
         self.assertEqual(second["candidate_endpoints"], 13)
 
+    def test_incomplete_model_response_retries_smaller_page_and_preserves_cursor(self):
+        calls = []
+
+        def provider(_name, prompt, _key, _model):
+            calls.append(prompt)
+            if len(calls) == 1:
+                from hunter350.ai_analysis import IncompleteProviderResponse
+                raise IncompleteProviderResponse("max_output_tokens")
+            return json.dumps({"recommendations": []}), 1, {}
+
+        with patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("groq", "test-key", "openai/gpt-oss-20b")], "groq")), \
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \
+             patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=provider), \
+             patch("hunter350.ai_analysis._clear_provider_failure"):
+            result = analyze_surface(self.scan)
+
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(result["status"], "ANALYZED")
+        self.assertEqual(result["endpoint_count"], 6)
+        self.assertEqual(result["next_offset"], 6)
+        self.assertFalse(result["coverage_complete"])
+
     def test_changed_ai_inventory_resets_stale_cursor(self):
         def provider(_name, _prompt, _key, _model):
             return json.dumps({"recommendations": []}), 1, {}
