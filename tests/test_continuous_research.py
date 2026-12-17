@@ -136,10 +136,10 @@ class ContinuousResearchTests(unittest.TestCase):
         programs = [{"handle": name} for name in ("a", "b", "c")]
         selected, due, _ = _select_due_programs(memory, programs)
         self.assertEqual([row["handle"] for row in due], ["b", "c", "a"])
-        self.assertEqual([row["handle"] for row in selected], ["b"])
+        self.assertEqual([row["handle"] for row in selected], ["b", "c", "a"])
         memory.cursor = "b"
         selected, _, _ = _select_due_programs(memory, programs)
-        self.assertEqual([row["handle"] for row in selected], ["c"])
+        self.assertEqual([row["handle"] for row in selected], ["c", "a", "b"])
 
     def test_queue_rotation_advances_past_policy_skipped_programs(self):
         from hunter350.adaptive_research import rotate_due_programs
@@ -726,7 +726,7 @@ class ContinuousResearchTests(unittest.TestCase):
             self.assertEqual(sum(blocked.values()), 3)
             self.assertTrue(all(row["handle"].startswith("allowed-") for row in selected))
 
-    def test_incomplete_scope_page_is_resumed_before_other_due_programs(self):
+    def test_incomplete_scope_page_does_not_block_other_due_programs(self):
         from hunter350.autonomous import _select_due_programs
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
@@ -738,7 +738,8 @@ class ContinuousResearchTests(unittest.TestCase):
             memory.set_scope_cursor("first", "scope-digest", 20, 100, cycle_complete=False)
             selected, due, _ = _select_due_programs(memory, programs)
             self.assertEqual(len(due), 3)
-            self.assertEqual([row["handle"] for row in selected], ["first"])
+            self.assertEqual([row["handle"] for row in selected], [row["handle"] for row in due])
+            self.assertEqual({row["handle"] for row in selected}, {"first", "second", "third"})
 
     def test_policy_skip_is_a_terminal_checkpoint_and_never_scans(self):
         from hunter350.autonomous import _research_program
