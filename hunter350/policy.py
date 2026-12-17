@@ -86,6 +86,8 @@ def activity_policy_allows(
     researcher-owned fixtures do not contact program assets.
     """
     selected = str(activity or "").strip().lower()
+    if selected in {"exploitation", "private_data_download", "sensitive_data_download"}:
+        return False
     if selected in {"scope_inventory", "owned_fixture"}:
         return True
     if selected == "account_creation":
