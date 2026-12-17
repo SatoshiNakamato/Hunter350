@@ -102,6 +102,41 @@ class AIProviderFailoverTests(unittest.TestCase):
         }, endpoints)
         self.assertEqual(cleaned, [])
 
+    def test_ai_inventory_redacts_unrecognized_path_segments(self):
+        raw_url = (
+            "https://example.test/api/v1/reset/"
+            "private-reset-token/john.smith@example.test/123456789"
+        )
+        rows = ai_analysis._endpoint_rows({"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {"endpoints": [{"url": raw_url}]},
+        }]})
+        serialized = ai_analysis._prompt(rows)
+        self.assertEqual(
+            rows[0]["url"],
+            "https://example.test/api/v1/{redacted}/{redacted}/{redacted}",
+        )
+        for private_value in ("private-reset-token", "john.smith", "123456789"):
+            self.assertNotIn(private_value, serialized)
+
+    def test_ai_recommendations_drop_colliding_redacted_paths(self):
+        rows = ai_analysis._endpoint_rows({"observations": [{
+            "scope_reference": "approved-program",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://example.test/api/users/alice"},
+                {"url": "https://example.test/api/users/bob"},
+            ]},
+        }]})
+        cleaned = ai_analysis._clean_recommendations({
+            "recommendations": [{
+                "endpoint": "https://example.test/api/users/{redacted}",
+                "scope_reference": "approved-program",
+                "class": "xss",
+                "priority": "P1",
+            }],
+        }, rows)
+        self.assertEqual(cleaned, [])
+
     def test_ai_inventory_rejects_urls_with_embedded_credentials(self):
         self.assertEqual(
             ai_analysis._sanitize_ai_url("https://user:password@example.test/api"),
