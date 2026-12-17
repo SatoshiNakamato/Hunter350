@@ -93,14 +93,14 @@ class BrowserPaginationTests(unittest.TestCase):
                 self.assertNotIn("LEBREL_API_KEY", child)
                 self.assertNotIn("SMTP_APP_PASSWORD", child)
 
-    def test_scanner_only_policy_never_fetches_scope_or_launches_browser(self):
+    def test_scanner_only_policy_reaches_scope_refresh_for_read_only_browser_recon(self):
         program = {"handle": "sample-program", "policy": "automated scanning only",
                    "research_eligible": True}
-        with patch("hunter350.browser.fetch_structured_scopes") as fetch:
+        with patch("hunter350.browser.fetch_structured_scopes", return_value=[]) as fetch:
             result = run_browser_recon(program, {"observations": []})
-        self.assertEqual(result["status"], "BLOCKED_POLICY")
+        self.assertEqual(result["status"], "NO_ELIGIBLE_PAGES")
         self.assertEqual(result["pages_rendered"], 0)
-        fetch.assert_not_called()
+        fetch.assert_called_once_with("sample-program")
 
     def test_scope_refresh_failure_is_not_reported_as_complete(self):
         program = {"handle": "sample-program", "policy": "automated testing is permitted",
