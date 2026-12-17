@@ -5,7 +5,7 @@ import tempfile
 import time
 import unittest
 from unittest.mock import Mock, patch
-from urllib.error import HTTPError
+from urllib.error import HTTPError, URLError
 
 from hunter350 import ai_analysis
 
@@ -112,6 +112,17 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(recovered["status"], "ANALYZED")
         self.assertEqual(recovered["provider"], "gemini")
         self.assertNotIn("gemini", ai_analysis._load_provider_state()["providers"])
+
+    def test_transport_failure_records_diagnostic_instead_of_claiming_http_quota(self):
+        failure = URLError("DNS lookup failed before HTTP dispatch")
+        with patch.object(ai_analysis, "_call_provider_with_retry", side_effect=failure):
+            result = ai_analysis.analyze_surface(SCAN, provider="gemini")
+        state = ai_analysis._load_provider_state()["providers"]["gemini"]
+        self.assertEqual(result["status"], "ALL_PROVIDERS_FAILED")
+        self.assertEqual(state["last_error"], "TRANSPORT_ERROR")
+        self.assertEqual(state["last_error_type"], "URLError")
+        self.assertIn("DNS lookup failed", state["last_error_detail"])
+        self.assertNotEqual(state["last_error"], "HTTP_429")
 
     def test_missing_keys_does_not_make_network_calls(self):
         with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "auto"}, clear=True), \
