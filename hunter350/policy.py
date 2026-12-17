@@ -80,12 +80,12 @@ def automation_policy_status(policy: str) -> str:
 def activity_policy_allows(
     program_policy: str, asset_instruction: str = "", *, activity: str,
 ) -> bool:
-    """Evaluate one operation without turning policy labels into research-wide gates.
+    """Allow in-scope research by default, while honoring explicit activity bans.
 
-    Passive scope-bound recon continues unless automation is explicitly prohibited
-    or prior approval is required. Scanner and active-validation lanes require
-    their respective explicit permissions. Scope inventory and researcher-owned
-    fixtures do not send requests to program assets.
+    Positive automation-permission labels are not prerequisites. Only explicit
+    prohibitions/prior-approval requirements block the activity; scanner-only
+    language additionally excludes active validation. Scope inventory and
+    researcher-owned fixtures do not contact program assets.
     """
     selected = str(activity or "").strip().lower()
     if selected in {"scope_inventory", "owned_fixture"}:
@@ -95,48 +95,37 @@ def activity_policy_allows(
         return signup_permission_status(
             program_policy, asset_instruction,
         ) == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+
     status = asset_automation_policy_status(asset_instruction, program_policy)
-    if selected == "passive_recon":
+    if selected in {"passive_recon", "scanner"}:
         return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
-    if selected == "scanner":
-        return status in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
     if selected == "active_validation":
-        return status == "AUTOMATION_ALLOWED"
+        return status not in {
+            "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
+            "AUTOMATED_SCANNING_ALLOWED",
+        }
     raise ValueError(f"Unsupported policy activity: {selected}")
-
-
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
-    """Apply asset restrictions without ever broadening the program permission."""
+    """Apply explicit asset restrictions without requiring positive permission."""
     program_status = automation_policy_status(program_policy)
     text = str(instruction or "").strip()
     if not text:
         return program_status
     asset_status = automation_policy_status(text)
 
-    # An explicit asset-level prohibition always narrows the activity,
-    # including when the program-level policy text is missing or ambiguous.
-    if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
-        return asset_status
-
-    # An asset note that sounds permissive cannot broaden an unclear program.
-    if program_status in {
-        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-        "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
-    }:
-        return program_status
-
-    # Scanner-only program permission remains recon-only even if an asset note
-    # contains a broader automated-testing phrase.
-    if program_status == "AUTOMATED_SCANNING_ALLOWED":
-        if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
-            return asset_status
-        return "AUTOMATED_SCANNING_ALLOWED"
-
-    # Only an explicitly automation-permitted program can authorize active
-    # checks. Asset instructions may narrow it to scanner-only or prohibit it.
+    # Asset-level prohibitions and scanner-only instructions always narrow
+    # the activity, even when the program-level policy is missing or unclear.
     if asset_status in {
         "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
         "AUTOMATED_SCANNING_ALLOWED",
     }:
         return asset_status
+
+    # Asset wording cannot grant broader permission than the program provides.
+    if program_status in {
+        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
+        "POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
+        "AUTOMATED_SCANNING_ALLOWED",
+    }:
+        return program_status
     return "AUTOMATION_ALLOWED"
