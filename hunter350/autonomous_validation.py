@@ -24,7 +24,6 @@ from urllib.request import HTTPRedirectHandler, Request
 from .class_validators import coverage_catalog
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status
 from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -527,8 +526,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
-    policy_status = automation_policy_status(str(program.get("policy") or ""))
-
     limit = max(1, int(max_checks))
     has_inventory = any(
         isinstance((observation.get("surface_manifest") or {}).get("endpoints"), list)
