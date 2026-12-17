@@ -278,11 +278,11 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
         self.assertEqual(result["providers_attempted"], [])
 
-    def test_retired_provider_names_are_rejected_as_manual_selection(self):
+    def test_stale_retired_provider_selection_falls_back_to_active_pool(self):
         for provider in ("gemini", "lebrel"):
             candidates, mode = ai_analysis._configured_ai_providers(None, None, None, provider)
-            self.assertEqual(candidates, [])
-            self.assertEqual(mode, provider)
+            self.assertEqual([row[0] for row in candidates], ["freepi", "groq"])
+            self.assertEqual(mode, "auto")
 
 
 if __name__ == "__main__":
