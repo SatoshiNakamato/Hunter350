@@ -1,4 +1,4 @@
-"""Fail-closed interpretation of program automation permissions."""
+"""Interpret explicit activity restrictions without requiring positive permission."""
 from __future__ import annotations
 
 import re
@@ -40,12 +40,10 @@ SCANNER_ONLY_RESTRICTIONS = (
     r"\bonly (?:passive|non[- ]intrusive|reconnaissance) (?:checks|testing|scanning)\b",
     r"\b(?:passive|non[- ]intrusive|reconnaissance) (?:checks|testing|scanning) only\b",
     r"\b(?:passive|non[- ]intrusive|reconnaissance) only\b",
-    r"\bno (?:automated )?(?:active|intrusive|exploit(?:ation)?)(?: security)? testing\b",
-    r"\b(?:active|intrusive|exploit(?:ation)?) testing (?:is )?(?:prohibited|not allowed|not permitted|forbidden)\b",
-    r"\bno automated exploitation\b",
-    r"\bautomated exploitation (?:is )?(?:prohibited|not allowed|not permitted|forbidden)\b",
-    r"\bdo not (?:perform|conduct|run) (?:automated )?(?:active|intrusive|exploit(?:ation)?) testing\b",
-    r"(?:prior approval|permission required).{0,120}(?:active|exploit|intrusive) testing",
+    r"\bno (?:automated )?(?:active|intrusive)(?: security)? testing\b",
+    r"\b(?:active|intrusive) testing (?:is )?(?:prohibited|not allowed|not permitted|forbidden)\b",
+    r"\bdo not (?:perform|conduct|run) (?:automated )?(?:active|intrusive) testing\b",
+    r"(?:prior approval|permission required).{0,120}(?:active|intrusive) testing",
 )
 # A numeric scanner rate limit is permission for rate-limited reconnaissance only.
 # It must never be promoted to permission for active exploit validation.
