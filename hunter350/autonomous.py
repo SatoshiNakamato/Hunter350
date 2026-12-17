@@ -332,6 +332,46 @@ def _process_chain_component_evidence(results: list[dict], program: dict) -> dic
     return process_live_evidence_results(results, handle, program=program)
 
 
+def _ensure_scope_root_validation_endpoints(scan_result: dict) -> int:
+    """Keep each exact in-scope URL root in the deterministic passive validation queue.
+
+    Browser and surface discovery can legitimately return zero route links for a
+    sparse or script-rendered page. Without this root candidate, every downstream
+    live validator exits early even though the worker has a freshly revalidated
+    in-scope URL. The endpoint is metadata only; execution still rechecks scope.
+    """
+    added = 0
+    for observation in scan_result.get("observations", []):
+        if not isinstance(observation, dict):
+            continue
+        url = str(observation.get("url") or "").strip()
+        scope_ref = str(observation.get("scope_reference") or "").strip()
+        if (not scope_ref or not url.startswith("https://")
+                or "?" in url or "#" in url or "@" in url):
+            continue
+        manifest = observation.setdefault("surface_manifest", {})
+        if not isinstance(manifest, dict):
+            manifest = {}
+            observation["surface_manifest"] = manifest
+        endpoints = manifest.setdefault("endpoints", [])
+        if not isinstance(endpoints, list):
+            endpoints = []
+            manifest["endpoints"] = endpoints
+        if any(isinstance(row, dict) and str(row.get("url") or "") == url
+               for row in endpoints):
+            continue
+        endpoints.append({
+            "url": url,
+            "source": "scope_root_fallback",
+            "query_parameter_names": [],
+            "class_hints": [],
+            "declared_methods": ["GET", "HEAD", "OPTIONS"],
+            "browser_discovered": False,
+        })
+        added += 1
+    return added
+
+
 def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
     """Include each observed scope root alongside discovered endpoint candidates.
 
@@ -631,6 +671,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             memory.set_work_rate_limit(
                 handle, "browser_recon", int(browser_result.get("retry_after_seconds", 60) or 60),
                 "HTTP_BROWSER_RATE_LIMIT", 
+            )
+        root_validation_candidates = _ensure_scope_root_validation_endpoints(scan_result)
+        if root_validation_candidates:
+            print(
+                f"Deterministic validation inventory @{handle}: "
+                f"scope_root_candidates_added={root_validation_candidates}; "
+                "execution still requires fresh exact-scope authorization.",
+                flush=True,
             )
         memory.record_checkpoint(handle, "BROWSER_RECON_COMPLETED", {
             "status": str(browser_result.get("status") or "UNKNOWN"),

@@ -798,24 +798,56 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
         return False
 
 
+_TEMPLATE_VALIDATION_CACHE: set[tuple[str, str, str]] = set()
+
+
 def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_digest: str, home: str) -> bool:
-    """Validate every staged template once per exact template/OAST inventory."""
-    marker_root = Path(home) / ".hunter350" / "nuclei-template-validation"
-    marker_root.mkdir(parents=True, exist_ok=True)
-    marker = marker_root / (validation_digest + ".ok")
-    if marker.is_file():
+    """Validate staged templates once per exact inventory without requiring writable HOME state.
+
+    The validation marker is only a performance optimization. Persisting it under
+    $HOME caused the whole Nuclei stage to fail on mounted volumes whose root was
+    writable but whose nested cache ownership had drifted. Keep this cache in
+    process memory: a worker restart simply revalidates templates, never skips it.
+    """
+    try:
+        resolved_dir = str(template_dir.resolve(strict=True))
+        resolved_binary = str(Path(binary).resolve(strict=True))
+        if not template_dir.is_dir() or not os.access(template_dir, os.R_OK | os.X_OK):
+            return False
+        if not os.access(resolved_binary, os.X_OK):
+            return False
+    except OSError:
+        return False
+    cache_key = (resolved_binary, resolved_dir, str(validation_digest))
+    if cache_key in _TEMPLATE_VALIDATION_CACHE:
         return True
     try:
-        result = subprocess.run(
-            [binary, "-validate", "-t", str(template_dir), "-include-templates", str(template_dir), "-silent"],
-            capture_output=True, text=True, timeout=300, check=False,
-            env=_nuclei_process_env(home),
-        )
+        # Nuclei initializes its own config/cache directories even for -validate.
+        # Isolate that initialization in a fresh writable temporary HOME instead
+        # of depending on ownership of nested directories on the persistent volume.
+        # Validation is read-only against staged templates; nothing from this HOME
+        # is needed by a later scan or worker restart.
+        with tempfile.TemporaryDirectory(prefix="hunter350-nuclei-validate-") as validation_home:
+            validation_root = Path(validation_home)
+            config_home = validation_root / ".config"
+            cache_home = validation_root / ".cache"
+            config_home.mkdir(mode=0o700)
+            cache_home.mkdir(mode=0o700)
+            process_env = _nuclei_process_env(validation_home)
+            process_env["HOME"] = validation_home
+            process_env["XDG_CONFIG_HOME"] = str(config_home)
+            process_env["XDG_CACHE_HOME"] = str(cache_home)
+            result = subprocess.run(
+                [resolved_binary, "-validate", "-t", resolved_dir,
+                 "-include-templates", resolved_dir, "-silent"],
+                capture_output=True, text=True, timeout=300, check=False,
+                env=process_env, cwd=validation_home,
+            )
     except (OSError, subprocess.TimeoutExpired):
         return False
     if result.returncode != 0:
         return False
-    marker.write_text(validation_digest, encoding="utf-8")
+    _TEMPLATE_VALIDATION_CACHE.add(cache_key)
     return True
 
 
