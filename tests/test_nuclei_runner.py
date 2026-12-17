@@ -25,7 +25,7 @@ class NucleiRunnerTests(unittest.TestCase):
     def setUp(self):
         self.program = {
             "handle": "sample-program",
-            "policy": "allowed",
+            "policy": "automated security testing is permitted",
             "research_eligible": True,
         }
         self.asset = ScopedAsset(
