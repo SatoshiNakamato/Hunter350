@@ -193,14 +193,14 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer freepi-secret")
         self.assertNotIn("freepi-secret", request.full_url)
 
-    def test_freepi_requires_terms_acceptance(self):
-        with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "false"}):
-            candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
-            self.assertEqual(candidates, [])
-            self.assertNotIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
-        with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "true"}):
+    def test_freepi_key_is_not_silently_disabled_by_extra_acknowledgement_flag(self):
+        with patch.dict(os.environ, {
+            "FREEPI_API_KEY": "test-freepi",
+            "HUNTER350_FREEPI_TERMS_ACCEPTED": "false",
+        }):
             candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
             self.assertEqual([row[0] for row in candidates], ["freepi"])
+            self.assertIn("freepi", ai_analysis.configured_ai_provider_status()["configured"])
 
     def test_quota_failure_falls_through_from_freepi_to_groq(self):
         calls = []
