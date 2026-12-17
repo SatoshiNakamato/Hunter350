@@ -23,7 +23,7 @@ The Northflank background worker runs continuously:
 - Skips programs whose policy does not authorize automation and advances to the next.
 - Uses persistent state at /data/research.json when the /data volume is mounted.
 - Paginates the complete eligible scope inventory across cycles with a persisted scope fingerprint and cursor; the per-cycle asset batch is a throughput budget, not a permanent 20-asset ceiling. Scope changes reset pagination safely.
-- Repeats immediately after each completed cycle with a fixed one-second cooperative yield. The yield prevents a hot loop when a cycle returns quickly; it is not a per-target wait or a permanent research cap. Target request pacing is controlled separately by program policy.
+- Waits a bounded configurable interval (30–300 seconds; default 60) between completed cycles using `HUNTER350_WORKER_INTERVAL_SECONDS`. This prevents a hot loop without imposing a permanent research cap. Target request pacing is controlled separately by program policy.
 
 Eligible programs remain in the fair rotating queue. A clean result is research history only; it never delays another pass. Scope pagination resumes across all eligible concrete in-scope assets, and unresolved leads remain available for further correlation and chain research. Wildcard entries are expanded from paginated passive Certificate Transparency issuances. Each discovered hostname is checked against the exact wildcard scope reference before it is stored or contacted. Issuance cursors and verified host inventories persist across worker runs. When the CT index returns an empty page, the worker records that the index is caught up and polls again after the provider Retry-After interval. This index covers public, unexpired certificate issuances only: hostnames without such certificates may be absent, so wildcard scope is never reported as exhaustively covered. Discovery errors and pagination gaps remain visible; no names are guessed and no out-of-scope host is contacted.
 
@@ -90,7 +90,7 @@ Optional:
 - All currently due, policy-eligible programs are processed each worker cycle; there is no program-count batch ceiling. Per-program asset, endpoint, browser, Nuclei and chain cursors resume unfinished pages.
 - Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling.
 - Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
-- Worker scheduler yield is fixed at one second; HUNTER350_WORKER_INTERVAL_SECONDS is not read by the current worker.
+- `HUNTER350_WORKER_INTERVAL_SECONDS` controls the idle interval between cycles (default 60 seconds; bounded to 30–300 seconds).
 - HUNTER350_BROWSER_ENABLED (default true)
 - HUNTER350_BROWSER_MAX_PAGES (default 10; persistent cursor continues through all eligible pages)
 - HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_MAX_FOLLOWUP_CHECKS, HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE, HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE and related throughput variables (positive integer page sizes; no fixed total-coverage ceiling)
