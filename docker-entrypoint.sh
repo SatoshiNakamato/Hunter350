@@ -28,6 +28,9 @@ NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state
 NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation
 NUCLEI_CONFIG_DIR=/data/.config
 NUCLEI_CACHE_DIR=/data/.cache
+# Nuclei's validation marker cache is rooted at $HOME/.hunter350; keep HOME
+# on the writable persistent volume rather than the nonexistent passwd home.
+export HOME=/data
 export HUNTER350_NUCLEI_STATE_DIR="$NUCLEI_STATE_DIR"
 export XDG_CONFIG_HOME="$NUCLEI_CONFIG_DIR"
 export XDG_CACHE_HOME="$NUCLEI_CACHE_DIR"
