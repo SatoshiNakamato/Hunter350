@@ -174,6 +174,25 @@ class AIProviderFailoverTests(unittest.TestCase):
         )
         self.assertEqual(set(ai_analysis.provider_runtime_status()["providers"]), {"freepi", "groq"})
 
+    def test_freepi_uses_documented_openai_compatible_endpoint(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1):
+                return json.dumps({"choices": [{"message": {"content": VALID_RESPONSE}}]}).encode()
+
+        opener = Mock()
+        opener.open.return_value = Response()
+        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            self.assertEqual(
+                ai_analysis._call_freepi("prompt", "freepi-secret", "deepseek-v4.1-flash"),
+                VALID_RESPONSE,
+            )
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://inference.freepi.ai/v1/chat/completions")
+        self.assertEqual(request.get_header("Authorization"), "Bearer freepi-secret")
+        self.assertNotIn("freepi-secret", request.full_url)
+
     def test_freepi_requires_terms_acceptance(self):
         with patch.dict(os.environ, {"HUNTER350_FREEPI_TERMS_ACCEPTED": "false"}):
             candidates, mode = ai_analysis._configured_ai_providers(None, None, None, "freepi")
