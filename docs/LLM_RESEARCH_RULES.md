@@ -1,6 +1,6 @@
 # Hunter350 LLM research and engineering rules
 
-These instructions apply to Gemini, Groq, Lebrel, and any future model provider. The governing target boundary and research-depth requirements are in [the scope-first research rule](RESEARCH_SCOPE_RULE.md).
+These instructions apply to FreePI and Groq. The governing target boundary and research-depth requirements are in [the scope-first research rule](RESEARCH_SCOPE_RULE.md).
 
 ## Research thoroughly
 

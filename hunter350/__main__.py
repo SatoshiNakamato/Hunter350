@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import argparse
-import json
 import os
 
-from .ai_analysis import test_lebrel_connection
 from .alerts import send_detailed_report, send_test_email
 from .autonomous import run_autonomous_hunt
 from .branding import AGENT_NAME
@@ -43,7 +41,6 @@ def main() -> None:
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
-    mode.add_argument("--test-ai", action="store_true", help="Send one explicit Lebrel test request and print reply/token usage (may be billed)")
     mode.add_argument("--hunt", action="store_true",
                       help="Run one sequential, scope-bound Hunter350 research pass")
     mode.add_argument("--worker", action="store_true",
@@ -65,11 +62,6 @@ def main() -> None:
         raise SystemExit(print_status())
     elif args.test_email:
         send_test_email()
-    elif args.test_ai:
-        try:
-            print(json.dumps(test_lebrel_connection(), indent=2))
-        except Exception as exc:
-            raise SystemExit(f"Lebrel test failed: {type(exc).__name__}: {exc}") from exc
     elif args.hunt:
         raise SystemExit(run_autonomous_hunt())
     elif args.worker:

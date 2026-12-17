@@ -53,9 +53,6 @@ def _run(args: list[str], *, token: str | None = None, extra_env: dict | None = 
             env.pop(key, None)
     env.pop("GH_TOKEN", None)
     env.pop("GITHUB_TOKEN", None)
-    env.pop("LEBREL_API_KEY", None)
-    env.pop("GEMINI_API_KEY", None)
-    env.pop("GROQ_API_KEY", None)
     env["GIT_CONFIG_GLOBAL"] = "/dev/null"
     env["GIT_CONFIG_NOSYSTEM"] = "1"
     if token:
@@ -125,23 +122,14 @@ def _provider_call(prompt: str) -> tuple[str, str]:
         _clear_provider_failure,
         _configured_ai_providers,
         _provider_available,
-        _provider_state_path,
         _record_provider_failure,
     )
 
     candidates, _mode = _configured_ai_providers(None, None, None, None)
     if not candidates:
-        raise EngineeringError("No configured Gemini, Groq, or Lebrel provider is available.")
+        raise EngineeringError("No configured FreePI or Groq provider is available.")
     errors = []
     for name, key, model in candidates:
-        # Lebrel's daily quota requires durable state; GitHub-hosted runners are ephemeral.
-        if name == "lebrel" and (
-            not _provider_state_path()
-            or (os.getenv("GITHUB_ACTIONS", "").lower() == "true"
-                and os.getenv("HUNTER350_AI_STATE_PERSISTENT", "").lower() != "true")
-        ):
-            errors.append("lebrel skipped: persistent quota state unavailable")
-            continue
         if not _provider_available(name):
             continue
         try:
