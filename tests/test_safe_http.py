@@ -24,6 +24,16 @@ class SafeHttpTests(unittest.TestCase):
             ), self.assertRaises(URLError):
                 resolve_public_https_target("https://target.example/")
 
+    def test_dns_preflight_error_preserves_safe_failure_reason(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            side_effect=socket.gaierror("Name or service not known"),
+        ):
+            with self.assertRaises(URLError) as raised:
+                safe_https_opener("https://api.groq.com/openai/v1/chat/completions")
+        self.assertIn("gaierror", str(raised.exception))
+        self.assertIn("Name or service not known", str(raised.exception))
+
     def test_rejects_mixed_public_and_private_dns_answers(self):
         answers = _answer("93.184.216.34") + _answer("10.0.0.4")
         with patch("hunter350.safe_http.socket.getaddrinfo", return_value=answers):
