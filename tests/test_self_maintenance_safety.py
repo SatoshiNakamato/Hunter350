@@ -111,7 +111,7 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
                 return False
             def read(self, _size=-1):
                 return json.dumps({
-                    "choices": [{"message": {"content": "{\\"recommendations\\": []}"}}],
+                    "choices": [{"message": {"content": '{"recommendations": []}'}}],
                 }).encode()
 
         opener = Mock()
@@ -122,7 +122,7 @@ class SelfMaintenanceSafetyTests(unittest.TestCase):
         self.assertNotIn("private-api-key", request.full_url)
         self.assertEqual(request.get_header("Authorization"), "Bearer private-api-key")
         self.assertEqual(type(safe_opener.call_args.args[1]).__name__, "_NoRedirect")
-        self.assertEqual(content, "{\\"recommendations\\": []}")
+        self.assertEqual(content, '{"recommendations": []}')
 
 if __name__ == "__main__":
     unittest.main()
