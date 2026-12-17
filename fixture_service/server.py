@@ -51,6 +51,7 @@ CLASS_PROFILES = {
     "websocket": "websocket_owned_account_boundary",
     "csrf": "csrf_owned_session_fixture",
     "http_host_header": "host_header_owned_sink",
+    "clickjacking": "clickjacking_framing_fixture",
 }
 MAX_BODY = 32768
 MAX_REQUESTS_PER_MINUTE = 60
