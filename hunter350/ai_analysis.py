@@ -402,7 +402,48 @@ def _call_groq(prompt: str, key: str, model: str) -> str:
         ),
         "input": prompt,
         "max_output_tokens": 4096,
-        "text": {"format": {"type": "json_object"}},
+        "text": {
+            "format": {
+                "type": "json_schema",
+                "name": "hotd0g_recommendations",
+                "schema": {
+                    "type": "object",
+                    "properties": {
+                        "recommendations": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "endpoint": {"type": "string"},
+                                    "scope_reference": {"type": "string"},
+                                    "priority": {"type": "string", "enum": ["P1", "P2", "IGNORE"]},
+                                    "class": {"type": "string"},
+                                    "confidence": {"type": "string", "enum": ["low", "medium", "high"]},
+                                    "severity": {"type": "string", "enum": ["low", "medium", "high", "critical", "unrated"]},
+                                    "rationale": {"type": "string"},
+                                    "root_cause_hypothesis": {"type": "string"},
+                                    "impact_hypothesis": {"type": "string"},
+                                    "validation_steps": {"type": "array", "items": {"type": "string"}},
+                                    "evidence_needed": {"type": "array", "items": {"type": "string"}},
+                                    "remediation": {"type": "string"},
+                                    "patch_example": {"type": "string"},
+                                    "regression_tests": {"type": "array", "items": {"type": "string"}},
+                                    "research_queries": {"type": "array", "items": {"type": "string"}},
+                                    "chain_candidates": {"type": "array", "items": {"type": "string"}},
+                                },
+                                "required": [
+                                    "endpoint", "scope_reference", "priority", "class",
+                                    "confidence", "severity",
+                                ],
+                                "additionalProperties": False,
+                            },
+                        },
+                    },
+                    "required": ["recommendations"],
+                    "additionalProperties": False,
+                },
+            },
+        },
     }
     req = Request(
         "https://api.groq.com/openai/v1/responses",
