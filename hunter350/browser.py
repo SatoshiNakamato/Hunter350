@@ -260,6 +260,24 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     else:
         offset = 0
     pages = eligible_pages[offset:offset + page_limit]
+    authorized_pages = []
+    for observation, seed, asset in pages:
+        guard = ScopeAuthorizationGuard(
+            program, asset, seed, required_permission="BROWSER_AUTOMATION_ALLOWED",
+        )
+        if guard():
+            authorized_pages.append((observation, seed, asset))
+    blocked_page_count = len(pages) - len(authorized_pages)
+    pages = authorized_pages
+    if not pages and blocked_page_count:
+        return {
+            "status": "BLOCKED_POLICY",
+            "policy_status": "ASSET_AUTOMATION_RESTRICTED",
+            "reason": "CURRENT_ASSET_INSTRUCTIONS_DO_NOT_ALLOW_BROWSER_AUTOMATION",
+            "pages_rendered": 0, "endpoints_discovered": 0,
+            "candidate_pages": len(observations), "processed_pages": 0,
+            "coverage_complete": False, "cycle_complete": False,
+        }
     if not pages:
         if blocked_asset_policy_count and observations:
             status, policy_status, reason = (
