@@ -289,6 +289,10 @@ def fetch_structured_scopes(
             assets_by_id[asset_id] = normalized
         if page_info.get("hasNextPage") is not True:
             break
+        if max_pages is not None and page + 1 >= max_pages:
+            raise HackerOneError(
+                f"HackerOne public scope page limit reached before completion for '{handle}'."
+            )
         cursor = page_info.get("endCursor")
         if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
             raise HackerOneError(
