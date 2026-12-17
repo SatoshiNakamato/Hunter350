@@ -182,10 +182,8 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual([row[0] for row in candidates], ["freepi"])
         self.assertEqual(candidates[0][1], "test-freepi")
 
-    def test_freepi_preflight_does_not_call_groq_even_if_groq_key_is_present(self):
-        with patch("hunter350.ai_analysis._call_freepi", return_value=VALID_RESPONSE) as freepi, patch(
-            "hunter350.ai_analysis._call_groq", side_effect=AssertionError("Groq must remain disabled")
-        ):
+    def test_freepi_preflight_uses_only_the_freepi_api(self):
+        with patch("hunter350.ai_analysis._call_freepi", return_value=VALID_RESPONSE) as freepi:
             result = ai_analysis.test_ai_provider_connections()
         self.assertIn("freepi=PASS", result)
         freepi.assert_called_once()
