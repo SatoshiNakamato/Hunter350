@@ -1,7 +1,8 @@
 """Regression tests for complete approved class fixture pagination."""
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from hunter350.approved_fixture_validators import (
     SUPPORTED_FIXTURES,
@@ -23,6 +24,28 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         self.guard_patcher.start()
         self.addCleanup(self.guard_patcher.stop)
 
+
+    def test_fixture_http_error_preserves_status_code(self):
+        from hunter350.approved_fixture_validators import _request_fixture
+
+        error = HTTPError(
+            "https://fixture.example/check", 404, "Not Found", {}, None
+        )
+        opener = Mock()
+        opener.open.side_effect = error
+        with patch("hunter350.approved_fixture_validators._public_fixture_host",
+                   return_value=True), \
+             patch("hunter350.approved_fixture_validators.safe_https_opener",
+                   return_value=opener):
+            result = _request_fixture(
+                "clickjacking",
+                {"url": "https://fixture.example/check", "fixture_id": "fixture",
+                 "target_url": "https://example.com/api/resource"},
+                {"handle": "sample-program"},
+                type("Asset", (), {"scope_reference": "scope-a"})(),
+            )
+        self.assertEqual(result["status"], "FIXTURE_REQUEST_FAILED")
+        self.assertEqual(result["http_status"], 404)
 
     def test_global_approval_environment_flag_does_not_gate_owned_fixtures(self):
         readiness = {"configured": False, "ready_classes": [], "blocked_classes": {}}

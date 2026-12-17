@@ -248,7 +248,8 @@ def _request_fixture(kind: str, row: dict, program: dict, asset, authorization_c
                 "retry_after_seconds": retry_after, "proof_status": "NOT_PROVEN",
             }
         return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
-                "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN"}
+                "error_type": type(exc).__name__, "http_status": int(exc.code),
+                "proof_status": "NOT_PROVEN"}
     except (URLError, TimeoutError, OSError) as exc:
         return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
                 "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN"}
