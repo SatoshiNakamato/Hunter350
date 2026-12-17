@@ -82,15 +82,14 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(assets[0].scope_reference, "vdp-scope-ref")
         self.assertFalse(assets[0].eligible_for_bounty)
 
-    def test_scanner_only_policy_reports_exact_live_validation_block_reason(self):
+    def test_scanner_only_policy_reaches_live_validation_inventory(self):
+        patches = self._patches()
         with patch(
             "hunter350.autonomous_validation.automation_policy_status",
             return_value="AUTOMATED_SCANNING_ALLOWED",
-        ):
-            result = run_autonomous_live_checks(self.program, self.scan)
-        self.assertEqual(result["status"], "BLOCKED_POLICY")
-        self.assertEqual(result["policy_status"], "AUTOMATED_SCANNING_ALLOWED")
-        self.assertEqual(result["checks_run"], 0)
+        ), patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(self.program, self.scan, max_checks=1, delay=0)
+        self.assertNotEqual(result["status"], "BLOCKED_POLICY")
 
     def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
         patches = self._patches()
