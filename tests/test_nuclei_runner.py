@@ -1289,6 +1289,44 @@ http:
         self.assertEqual(marker_observations, [(True, True)])
         self.assertEqual(result["status"], "COMPLETED")
 
+class TemplateValidationStorageTests(unittest.TestCase):
+    def test_validation_does_not_write_persistent_home_marker(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import hunter350.nuclei_runner as runner
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory, "templates")
+            root.mkdir()
+            home = Path(directory, "unwritable-home-that-must-not-be-created")
+            runner._TEMPLATE_VALIDATION_CACHE.clear()
+            with patch("hunter350.nuclei_runner.subprocess.run", return_value=type(
+                "Completed", (), {"returncode": 0}
+            )()) as run:
+                self.assertTrue(runner._validate_scope_safe_templates(
+                    "/usr/bin/nuclei", root, "digest-a", str(home),
+                ))
+            run.assert_called_once()
+            self.assertFalse(home.exists())
+
+    def test_permission_error_during_validator_launch_is_a_validation_failure(self):
+        import tempfile
+        from pathlib import Path
+        from unittest.mock import patch
+        import hunter350.nuclei_runner as runner
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory, "templates")
+            root.mkdir()
+            runner._TEMPLATE_VALIDATION_CACHE.clear()
+            with patch("hunter350.nuclei_runner.subprocess.run",
+                       side_effect=PermissionError(13, "permission denied")):
+                self.assertFalse(runner._validate_scope_safe_templates(
+                    "/usr/bin/nuclei", root, "digest-b", directory,
+                ))
+
+
 class DiagnosticSanitizationTests(unittest.TestCase):
     def test_authorization_bearer_and_basic_credentials_are_fully_redacted(self):
         from hunter350.nuclei_runner import _sanitize_template_update_diagnostic
