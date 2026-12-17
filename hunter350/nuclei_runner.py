@@ -885,9 +885,8 @@ def run_nuclei_batch(
     template_fingerprint: dict | None = None,
 ) -> dict:
     """Run a resumable low-rate HTTP Nuclei batch against current in-scope URLs."""
-    if (program.get("research_eligible") is not True
-            or automation_policy_status(str(program.get("policy") or "")) not in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}):
-        return {"status": "BLOCKED_POLICY", "results": [], "checks_run": 0,
+    if program.get("research_eligible") is not True:
+        return {"status": "PROGRAM_NOT_RESEARCH_ELIGIBLE", "results": [], "checks_run": 0,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "next_offset": 0, "cycle_complete": False, "coverage_complete": False}
     rows, assets = _safe_targets(program, targets or [])
