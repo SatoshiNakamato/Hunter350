@@ -103,15 +103,14 @@ def _nuclei_template_root() -> Path:
 def _sanitize_template_update_diagnostic(*parts: object) -> str:
     """Keep actionable updater errors while removing credentials and URL data."""
     raw = " ".join(str(part or "") for part in parts if part)
-    raw = re.sub(r"\\x1b\\[[0-9;]*[A-Za-z]", "", raw)
-    raw = re.sub(r"https?://[^\\s\\\"'<>]+", "[URL_REDACTED]", raw, flags=re.IGNORECASE)
+    raw = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw)
+    raw = re.sub(r"https?://[^\s\"'<>]+", "[URL_REDACTED]", raw, flags=re.IGNORECASE)
     raw = re.sub(
-        r"(?i)\\b(authorization|api[_-]?key|token|password|secret)(\\s*[:=]\\s*)[^\\s,;]+",
-        r"\\1\\2[REDACTED]", raw,
+        r"(?i)\b(authorization|api[_-]?key|token|password|secret)(\s*[:=]\s*)[^\s,;]+",
+        r"\1\2[REDACTED]", raw,
     )
     raw = " ".join("".join(ch if ch >= " " else " " for ch in raw).split())
     return raw[:600]
-
 
 def _template_update(binary: str, timeout: int = 300) -> dict:
     """Refresh official templates daily, but never trust a fresh marker over an empty inventory."""
