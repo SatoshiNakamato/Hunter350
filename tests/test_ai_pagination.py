@@ -107,7 +107,7 @@ class AIPaginationTests(unittest.TestCase):
             }]},
         }]}
         expected = {"status": "COMPLETE", "github_code_references": [], "nvd_cves": []}
-        with patch("hunter350.public_research.search_public_research", return_value=expected) as research, patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "auto")):
+        with patch("hunter350.public_research.search_public_research", return_value=expected) as research, patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "freepi")):
             result = analyze_surface(scan)
         self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
         research.assert_called_once()
