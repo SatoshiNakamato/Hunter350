@@ -1786,11 +1786,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
 
 
 def _program_policy_status(program: dict) -> str:
-    """Use one canonical policy interpretation at queue and execution boundaries."""
+    """Return a diagnostic policy label; it never controls program queue eligibility."""
     return automation_policy_status(str(program.get("policy") or ""))
 
 
-def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[str, int]]:
+def _research_eligible_programs(programs: list[dict]) -> list[dict]:
     """Queue every open, research-eligible program; policy is activity-scoped.
 
     A classification must not suppress passive intelligence, scope inventory,
@@ -1800,7 +1800,8 @@ def _policy_eligible_programs(programs: list[dict]) -> tuple[list[dict], dict[st
         program for program in (programs or [])
         if isinstance(program, dict) and program.get("research_eligible") is True
     ]
-    return eligible, {}
+    return eligible
+
 
 def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
     """Select every due program in the persisted rotating order.
@@ -1871,14 +1872,7 @@ def run_autonomous_hunt() -> int:
     # Queue every currently research-eligible program. Policy interpretation
     # is deferred to the individual activity: scope inventory and passive recon
     # continue, while scanner/active-validation adapters check their own rules.
-    researchable_programs, policy_blocked = _policy_eligible_programs(programs)
-    if policy_blocked:
-        print(
-            "Policy queue filter: excluded from active queue "
-            + ", ".join(f"{kind}={count}" for kind, count in sorted(policy_blocked.items()))
-            + "; no target requests sent to excluded programs.",
-            flush=True,
-        )
+    researchable_programs = _research_eligible_programs(programs)
     selected_batch, due, rate_limited_handles = _select_due_programs(
         memory, researchable_programs,
     )
@@ -1888,15 +1882,13 @@ def run_autonomous_hunt() -> int:
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
-            "policy_blocked_programs": sum(policy_blocked.values()),
-            "policy_blocked_by_status": policy_blocked,
             "rate_limited_programs": len(rate_limited_handles),
             "target_requests": 0, "hackerone_submissions": 0,
         })
         if rate_limited_handles:
             print(f"{len(rate_limited_handles)} eligible program(s) are waiting for their server rate-limit window; no targets contacted.")
         else:
-            print("No currently eligible programs; no targets contacted.")
+            print("No due research programs; no targets contacted.")
         return 0
     pending_ai = memory.pending_ai_tasks()
     if pending_ai:
