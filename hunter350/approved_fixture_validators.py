@@ -375,6 +375,9 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         else:
             row = mapping.get(kind)
             if not isinstance(row, dict):
+                results.append({"class": kind, "status": "FIXTURE_MAPPING_MISSING",
+                                "proof_status": "NOT_PROVEN"})
+                executed.add(kind)
                 continue
             asset, reason = _current_asset(program, row, current_scopes)
         if not asset:
@@ -427,11 +430,12 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
                         "class": kind, "status": "FIXTURE_VALIDATOR_ERROR",
                         "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
                     }
-                if fixture_result.get("status") != "FIXTURE_HOST_NOT_PUBLIC":
-                    fixture_requests += int(fixture_result.get("fixture_request_attempted") is not False)
-                    fixture_result["fixture_request_attempted"] = True
-                else:
-                    fixture_result["fixture_request_attempted"] = False
+                attempted = fixture_result.get("status") not in {
+                    "BLOCKED_AUTHORIZATION", "FIXTURE_HOST_NOT_PUBLIC",
+                    "FIXTURE_VALIDATOR_ERROR",
+                }
+                fixture_result["fixture_request_attempted"] = attempted
+                fixture_requests += int(attempted)
                 completed_results.append(fixture_result)
                 if fixture_result.get("rate_limited") is True:
                     rate_limited = True
