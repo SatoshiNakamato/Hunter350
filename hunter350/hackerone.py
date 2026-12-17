@@ -1,18 +1,21 @@
-"""Read-only HackerOne public program discovery and ranking."""
+"""Read-only HackerOne public-program discovery through the unauthenticated public GraphQL interface.
+
+No HackerOne username, personal API token, browser cookie, or account session is used.
+Private programs are intentionally unavailable through this public-only adapter.
+"""
 from __future__ import annotations
 
 import json
-import os
 import re
 import time
 from pathlib import Path
 from urllib.error import HTTPError, URLError
-from urllib.parse import parse_qs, quote, urlencode, urlsplit
+from urllib.parse import parse_qs, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
 
-API = "https://api.hackerone.com/v1/hackers/programs"
+GRAPHQL_URL = "https://hackerone.com/graphql"
 USER_AGENT = "Hunter-350/1.0 (read-only public program discovery)"
 
 
@@ -22,72 +25,79 @@ class _NoRedirect(HTTPRedirectHandler):
 
 
 class HackerOneError(RuntimeError):
-    pass
+    """Safe, bounded error from public HackerOne program retrieval."""
 
 
-def _credentials():
-    username = (
-        os.getenv("HACKERONE_USERNAME", "").strip()
-        or os.getenv("HACKERONE_API_USERNAME", "").strip()
+TEAM_QUERY = """
+query Team($handle: String!) {
+  team(handle: $handle) {
+    id handle name url type state submission_state
+    offers_bounties currency policy scope_description
+    open_scope
+    minimum_bounty_table_value maximum_bounty_table_value base_bounty
+  }
+}"""
+
+SCOPES_QUERY = """
+query Scopes($handle: String!, $after: String) {
+  team(handle: $handle) {
+    structured_scopes(first: 100, after: $after, archived: false) {
+      pageInfo { hasNextPage endCursor }
+      nodes {
+        id asset_type asset_identifier instruction
+        eligible_for_bounty eligible_for_submission max_severity
+        updated_at
+      }
+    }
+  }
+}"""
+
+
+def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
+    """POST one read-only GraphQL query without credentials or session cookies."""
+    body = json.dumps({"query": query, "variables": variables}).encode("utf-8")
+    request = Request(
+        GRAPHQL_URL,
+        data=body,
+        headers={
+            "Accept": "application/json",
+            "Content-Type": "application/json",
+            "User-Agent": USER_AGENT,
+        },
+        method="POST",
     )
-    token = os.getenv("HACKERONE_API_TOKEN", "").strip()
-    if not username:
-        raise HackerOneError(
-            "Missing HackerOne username: set HACKERONE_USERNAME to your HackerOne account username."
-        )
-    if not token:
-        raise HackerOneError(
-            "Missing HackerOne API token: set HACKERONE_API_TOKEN to your personal API token value."
-        )
-    return username, token
-
-
-def _get_json(url: str, timeout: int = 20) -> dict:
-    import base64
-    username, token = _credentials()
-    auth = base64.b64encode(f"{username}:{token}".encode()).decode()
-    request = Request(url, headers={
-        "Authorization": f"Basic {auth}",
-        "Accept": "application/json",
-        "User-Agent": USER_AGENT,
-    })
     try:
-        with safe_https_opener(url, _NoRedirect()).open(request, timeout=timeout) as response:
+        with safe_https_opener(GRAPHQL_URL, _NoRedirect()).open(
+            request, timeout=timeout
+        ) as response:
             if response.status != 200:
-                raise HackerOneError(f"HackerOne API returned HTTP {response.status}")
-            payload = response.read(2_000_000).decode("utf-8")
-        data = json.loads(payload)
-        if not isinstance(data, dict):
-            raise HackerOneError("Unexpected HackerOne API response.")
-        return data
+                raise HackerOneError(
+                    f"HackerOne public GraphQL returned HTTP {response.status}."
+                )
+            raw = response.read(2_000_000).decode("utf-8")
+        payload = json.loads(raw)
     except HTTPError as exc:
-        if exc.code in (401, 403):
-            raise HackerOneError(
-                f"HackerOne API authentication/permission failed (HTTP {exc.code}); "
-                "check the username and API token secrets."
-            ) from exc
-        if exc.code == 429:
-            raise HackerOneError("HackerOne API rate limit reached; retry on the next scheduled run.") from exc
-        raise HackerOneError(f"HackerOne API request failed (HTTP {exc.code}).") from exc
-    except (URLError, TimeoutError, json.JSONDecodeError) as exc:
-        raise HackerOneError(f"HackerOne API unavailable or invalid response: {type(exc).__name__}") from exc
+        raise HackerOneError(
+            f"HackerOne public GraphQL returned HTTP {exc.code}."
+        ) from exc
+    except (URLError, TimeoutError, json.JSONDecodeError, UnicodeError) as exc:
+        raise HackerOneError(
+            f"HackerOne public GraphQL unavailable or invalid "
+            f"({type(exc).__name__})."
+        ) from exc
+    if not isinstance(payload, dict):
+        raise HackerOneError("HackerOne public GraphQL returned a non-object response.")
+    if payload.get("errors"):
+        raise HackerOneError("HackerOne public GraphQL rejected the query.")
+    data = payload.get("data")
+    if not isinstance(data, dict):
+        raise HackerOneError("HackerOne public GraphQL response has no data object.")
+    return data
 
 
-def _minimum_bounty(attrs: dict, relationships: dict):
-    """Return an explicitly published minimum if the API response contains one."""
-    candidates = [
-        attrs.get("minimum_bounty"),
-        attrs.get("min_bounty"),
-        attrs.get("minimum_bounty_amount"),
-    ]
-    bounty = relationships.get("bounty_table", {}).get("data")
-    if isinstance(bounty, dict):
-        candidates.extend((bounty.get("attributes", {}).get("low"), bounty.get("attributes", {}).get("minimum")))
-    elif isinstance(bounty, list):
-        for row in bounty:
-            row_attrs = row.get("attributes", {}) if isinstance(row, dict) else {}
-            candidates.extend((row_attrs.get("low"), row_attrs.get("minimum")))
-    for value in candidates:
+def _minimum_bounty(team: dict):
+    for key in ("minimum_bounty_table_value", "base_bounty"):
+        value = team.get(key)
         try:
             if value is not None and float(value) >= 0:
                 return float(value)
@@ -96,56 +106,66 @@ def _minimum_bounty(attrs: dict, relationships: dict):
     return None
 
 
-def _program(item: dict) -> dict | None:
-    attrs = item.get("attributes") or {}
-    rel = item.get("relationships") or {}
-    handle = str(attrs.get("handle") or "").strip()
-    if not handle:
-        return None
-    state = str(attrs.get("state") or "").lower()
-    submission = str(attrs.get("submission_state") or "").lower()
-    minimum = _minimum_bounty(attrs, rel)
+def _program(team: dict) -> dict:
+    """Normalize the public GraphQL team object into the worker's program contract."""
+    if not isinstance(team, dict):
+        raise HackerOneError("HackerOne public program response has no team object.")
+    handle = str(team.get("handle") or "").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", handle):
+        raise HackerOneError("HackerOne public program response has an invalid handle.")
+    state = str(team.get("state") or "").lower()
+    submission = str(team.get("submission_state") or "").lower()
+    policy = team.get("policy")
+    if not isinstance(policy, str) or not policy.strip():
+        raise HackerOneError(
+            f"HackerOne public program '{handle}' has no readable current policy."
+        )
     return {
         "handle": handle,
-        "name": str(attrs.get("name") or handle),
-        "currency": str(attrs.get("currency") or "USD").upper(),
-        "offers_bounties": bool(attrs.get("offers_bounties")),
-        "open_scope": bool(attrs.get("open_scope")),
-        "minimum_bounty": minimum,
-        "policy": str(attrs.get("policy") or ""),
+        "name": str(team.get("name") or handle),
+        "currency": str(team.get("currency") or "USD").upper(),
+        "offers_bounties": team.get("offers_bounties") is True,
+        "open_scope": team.get("open_scope") is True,
+        "minimum_bounty": _minimum_bounty(team),
+        "policy": policy,
+        "scope_description": str(team.get("scope_description") or ""),
         "url": f"https://hackerone.com/{handle}",
         "program_state": state,
         "submission_state": submission,
-        "research_eligible": state in {"public_mode", "private_mode"} and submission == "open",
+        "research_eligible": state == "public_mode" and submission == "open",
+        "discovery_source": "public_hackerone_graphql",
     }
 
 
 def fetch_program_details(handle: str) -> dict:
-    """Fetch one program's current policy/state; fail closed on malformed responses."""
+    """Fetch current public policy and program state; fail closed on incomplete data."""
     normalized = str(handle or "").strip()
-    if not normalized or not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", normalized):
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", normalized):
         raise HackerOneError("Invalid HackerOne program handle.")
-    payload = _get_json(
-        "https://api.hackerone.com/v1/hackers/programs/" + quote(normalized, safe="")
-    )
-    item = payload.get("data")
-    if not isinstance(item, dict):
-        raise HackerOneError("Unexpected HackerOne program response.")
-    program = _program(item)
-    if not program or program.get("handle") != normalized:
-        raise HackerOneError("HackerOne returned a mismatched program.")
+    data = _graphql(TEAM_QUERY, {"handle": normalized})
+    team = data.get("team")
+    if not isinstance(team, dict):
+        raise HackerOneError(
+            f"HackerOne program '{normalized}' is not publicly readable."
+        )
+    program = _program(team)
+    if program["handle"] != normalized:
+        raise HackerOneError("HackerOne returned a mismatched public program.")
     return program
 
 
 def configured_program_handles(path: str | Path | None = None) -> list[str]:
-    """Read explicit HackerOne program URL seeds; accept only canonical team URLs."""
+    """Read explicit canonical public HackerOne program URLs and deduplicate handles."""
     source = Path(path) if path is not None else (
-        Path(__file__).resolve().parent.parent / "config" / "hackerone_program_urls.txt"
+        Path(__file__).resolve().parent.parent
+        / "config" / "hackerone_program_urls.txt"
     )
     if not source.exists():
         return []
     handles = []
-    for line_number, raw in enumerate(source.read_text(encoding="utf-8").splitlines(), 1):
+    for line_number, raw in enumerate(
+        source.read_text(encoding="utf-8").splitlines(), 1
+    ):
         value = raw.strip()
         if not value or value.startswith("#"):
             continue
@@ -160,129 +180,123 @@ def configured_program_handles(path: str | Path | None = None) -> list[str]:
             or (query and query != {"type": ["team"]})
         ):
             raise HackerOneError(
-                f"Invalid HackerOne program URL seed at {source.name}:{line_number}."
+                f"Invalid HackerOne public program URL seed at "
+                f"{source.name}:{line_number}."
             )
         handles.append(match.group(1))
-    return list(dict.fromkeys(handles))
+    return sorted(set(handles), key=str.casefold)
 
 
-def discover_programs(max_pages: int | None = None, page_size: int = 100) -> list[dict]:
-    """Enumerate every API-visible program page; never tests target assets."""
-    if max_pages is not None:
-        max_pages = max(1, int(max_pages))
-    page_size = max(1, min(int(page_size), 100))
+def discover_programs(
+    max_pages: int | None = None, page_size: int = 100
+) -> list[dict]:
+    """Load configured public program seeds; no authenticated account index is used."""
+    del max_pages, page_size  # Retained for call compatibility; public seeds are finite.
     programs = {}
-    seeded_handles = configured_program_handles()
-    page = 1
-    seen_page_signatures = set()
-    while max_pages is None or page <= max_pages:
-        query = urlencode({"page[number]": page, "page[size]": page_size})
-        try:
-            payload = _get_json(f"{API}?{query}")
-        except HackerOneError as exc:
-            # A configured URL is a targeted discovery seed, not authorization.
-            # If the broad index is unavailable, try only its explicit handles
-            # through the authenticated per-program API endpoint.
-            if page == 1 and seeded_handles:
-                seeded = []
-                for handle in seeded_handles:
-                    try:
-                        program = fetch_program_details(handle)
-                    except HackerOneError:
-                        continue
-                    program["discovery_source"] = "configured_hackerone_url"
-                    seeded.append(program)
-                if seeded:
-                    return sorted(seeded, key=lambda item: item["name"].casefold())
-            raise exc
-        rows = payload.get("data", [])
-        if not isinstance(rows, list):
-            raise HackerOneError("Unexpected program list format.")
-        signature = tuple(
-            str((row.get("attributes") or {}).get("handle") or row.get("id") or "")
-            for row in rows if isinstance(row, dict)
-        )
-        if signature and signature in seen_page_signatures:
-            raise HackerOneError("HackerOne program pagination repeated a page; refusing an incomplete inventory.")
-        if signature:
-            seen_page_signatures.add(signature)
-        for row in rows:
-            if isinstance(row, dict):
-                parsed = _program(row)
-                if parsed:
-                    programs[parsed["handle"]] = parsed
-        links = payload.get("links") or {}
-        if not rows or (not links.get("next") and len(rows) < page_size):
-            break
-        page += 1
-        time.sleep(1.0)
-    # Ensure explicitly configured programs are considered even when the broad
-    # account-visible listing omits them. Details still come from the authenticated
-    # HackerOne API; the public URL itself never grants eligibility or scope.
-    for handle in seeded_handles:
-        if handle not in programs:
-            program = fetch_program_details(handle)
-            program["discovery_source"] = "configured_hackerone_url"
-            programs[handle] = program
-    results = list(programs.values())
-    results.sort(key=lambda p: p["name"].casefold())
-    return results
+    for handle in configured_program_handles():
+        program = fetch_program_details(handle)
+        programs[program["handle"]] = program
+    return sorted(programs.values(), key=lambda row: row["handle"].casefold())
 
 
 def format_digest(programs: list[dict]) -> str:
     lines = [
-        "HUNTER-350 — HACKERONE PROGRAM DISCOVERY",
+        "HUNTER-350 — HACKERONE PUBLIC PROGRAM DISCOVERY",
         "",
-        f"API-visible HackerOne programs found: {len(programs)}",
-        "Inventory includes public/private records returned to this API account, including closed and non-bounty programs.",
-        "A missing minimum means NOT DISCLOSED, not zero.",
+        f"Configured public programs retrieved: {len(programs)}",
+        "Discovery uses HackerOne's public unauthenticated GraphQL interface.",
+        "No HackerOne username, API token, cookie, or account session is used.",
         "",
         "DISCOVERY ONLY: no target was scanned, no account was accessed, and no report was submitted.",
-        "Before any testing, open the program policy and verify current scope, exclusions, safe-harbor terms, and your eligibility.",
+        "Before any testing, verify the current program policy, structured scope, exclusions, safe-harbor terms, and applicable restrictions.",
         "",
     ]
-    for index, program in enumerate(programs[:50], 1):
+    for index, program in enumerate(programs, 1):
         minimum = program["minimum_bounty"]
-        bounty_text = f'{program["currency"]} {minimum:g}' if minimum is not None else "Minimum not disclosed"
+        bounty_text = (
+            f'{program["currency"]} {minimum:g}'
+            if minimum is not None else "NOT DISCLOSED"
+        )
         lines.extend([
-            f"{index}. {program['name']} (@{program['handle']})",
+            f'{index}. {program["name"]} (@{program["handle"]})',
             f"   Minimum bounty: {bounty_text}",
-            f"   Offers bounty: {'yes' if program['offers_bounties'] else 'not confirmed'}",
-            f"   Scope mode: {'open scope' if program['open_scope'] else 'defined structured scope'}",
-            f"   Program: {program['url']}",
-            f"   Policy: {program['policy'][:1200] or 'Open the program page to review the current policy.'}",
+            f'   Offers bounty: {"yes" if program["offers_bounties"] else "not confirmed"}',
+            f'   Scope mode: {"open scope" if program["open_scope"] else "defined structured scope"}',
+            f'   Program: {program["url"]}',
+            f'   Policy: {program["policy"][:1200]}',
             "",
         ])
     if not programs:
-        lines.append("The HackerOne API returned no visible program records.")
-    lines.append("Reminder: low bounty thresholds do not mean a program is easy or that any issue will qualify.")
+        lines.append("No public HackerOne program URLs are configured.")
     return "\n".join(lines)
 
 
-def fetch_structured_scopes(handle: str, max_pages: int | None = None) -> list[dict]:
-    """Fetch every current program scope page; never infer scope from open_scope."""
-    if not re.fullmatch(r"[A-Za-z0-9_-]{1,100}", handle):
+def fetch_structured_scopes(
+    handle: str, max_pages: int | None = None
+) -> list[dict]:
+    """Fetch all non-archived public scopes and normalize for the shared scope parser."""
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", str(handle or "")):
         raise HackerOneError("Invalid HackerOne program handle.")
     if max_pages is not None:
         max_pages = max(1, int(max_pages))
-    assets = []
-    page = 1
-    seen_page_signatures = set()
-    while max_pages is None or page <= max_pages:
-        query = urlencode({"page[number]": page, "page[size]": 100})
-        payload = _get_json(f"https://api.hackerone.com/v1/hackers/programs/{handle}/structured_scopes?{query}")
-        rows = payload.get("data", [])
-        if not isinstance(rows, list):
-            raise HackerOneError(f"Unexpected structured scope response for {handle}.")
-        signature = tuple(str(row.get("id") or "") for row in rows if isinstance(row, dict))
-        if signature and signature in seen_page_signatures:
-            raise HackerOneError(f"Structured scope pagination repeated a page for {handle}.")
-        if signature:
-            seen_page_signatures.add(signature)
-        assets.extend(row for row in rows if isinstance(row, dict))
-        links = payload.get("links") or {}
-        if not rows or (not links.get("next") and len(rows) < 100):
+    assets_by_id = {}
+    after = None
+    seen_cursors = set()
+    page = 0
+    while max_pages is None or page < max_pages:
+        data = _graphql(SCOPES_QUERY, {"handle": handle, "after": after})
+        team = data.get("team")
+        connection = (
+            team.get("structured_scopes")
+            if isinstance(team, dict) else None
+        )
+        if not isinstance(connection, dict):
+            raise HackerOneError(
+                f"HackerOne public scope response is incomplete for '{handle}'."
+            )
+        nodes = connection.get("nodes")
+        page_info = connection.get("pageInfo")
+        if not isinstance(nodes, list) or not isinstance(page_info, dict):
+            raise HackerOneError(
+                f"HackerOne public scope page is malformed for '{handle}'."
+            )
+        for node in nodes:
+            if not isinstance(node, dict):
+                raise HackerOneError(
+                    f"HackerOne public scope contains a malformed asset for '{handle}'."
+                )
+            asset_id = str(node.get("id") or "").strip()
+            if not asset_id:
+                raise HackerOneError(
+                    f"HackerOne public scope asset has no stable ID for '{handle}'."
+                )
+            normalized = {
+                "id": asset_id,
+                "attributes": {
+                    "asset_type": node.get("asset_type"),
+                    "asset_identifier": node.get("asset_identifier"),
+                    "instruction": node.get("instruction") or "",
+                    "eligible_for_bounty": node.get("eligible_for_bounty") is True,
+                    "eligible_for_submission": node.get("eligible_for_submission") is True,
+                    "max_severity": node.get("max_severity") or "unknown",
+                    "reference": asset_id,
+                },
+            }
+            previous = assets_by_id.get(asset_id)
+            if previous is not None and previous != normalized:
+                raise HackerOneError(
+                    f"HackerOne public scope returned conflicting duplicate asset IDs for '{handle}'."
+                )
+            assets_by_id[asset_id] = normalized
+        if page_info.get("hasNextPage") is not True:
             break
+        cursor = page_info.get("endCursor")
+        if not isinstance(cursor, str) or not cursor or cursor in seen_cursors:
+            raise HackerOneError(
+                f"HackerOne public scope pagination is incomplete for '{handle}'."
+            )
+        seen_cursors.add(cursor)
+        after = cursor
         page += 1
-        time.sleep(1.25)
-    return assets
+        time.sleep(0.25)
+    return list(assets_by_id.values())
