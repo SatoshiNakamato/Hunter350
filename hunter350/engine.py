@@ -16,7 +16,11 @@ from urllib.request import HTTPRedirectHandler, Request
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
 from .hackerone import fetch_structured_scopes
-from .policy import activity_policy_allows
+from .policy import (
+    activity_policy_allows,
+    asset_automation_policy_status,
+    automation_policy_status,
+)
 from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import (
@@ -648,3 +652,12 @@ def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
     send_scan_digest(digest)
     print(f"Recon complete for {selected['handle']}: {len(result.get('scanned', []))} URLs; posture-only digest intentionally suppressed; no vulnerability report emailed.")
     return 0
+
+
+__all__ = [
+    "asset_automation_policy_status",
+    "automation_policy_status",
+    "observe_url",
+    "probe_cors",
+    "scan_program",
+]
