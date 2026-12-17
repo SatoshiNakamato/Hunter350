@@ -6,6 +6,7 @@ or cause a target request. Only sanitized endpoint metadata is sent to providers
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
 import random
@@ -27,6 +28,9 @@ MAX_ENDPOINTS = 30
 MAX_RECOMMENDATIONS = 30
 PROVIDER_MAX_ATTEMPTS = 2
 PROVIDER_RETRY_DELAY_SECONDS = 1.0
+
+
+_AI_PATH_REDACTION_KEY = os.urandom(32)
 
 
 _AI_SAFE_PATH_SEGMENTS = frozenset({
@@ -51,7 +55,14 @@ def _sanitize_ai_path(path: str) -> str:
         if normalized in _AI_SAFE_PATH_SEGMENTS or re.fullmatch(r"v[0-9]{1,3}", normalized):
             safe.append(normalized)
         else:
-            safe.append("{redacted}")
+            # A process-local keyed pseudonym preserves route uniqueness for the
+            # model without disclosing the original path value or enabling offline
+            # dictionary matching across worker restarts.
+            digest = hmac.new(
+                _AI_PATH_REDACTION_KEY, segment.encode("utf-8", "replace"),
+                hashlib.sha256,
+            ).hexdigest()[:12]
+            safe.append("{redacted:" + digest + "}")
     return "/".join(safe) or "/"
 
 
