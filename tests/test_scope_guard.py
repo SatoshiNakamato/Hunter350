@@ -235,8 +235,8 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
     def test_policy_revocation_blocks_request(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
         with patch("hunter350.hackerone.fetch_program_details",
-                   return_value=dict(self.program, policy="manual only")), \
-             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_BLOCKED"):
+                   return_value=dict(self.program, policy="manual testing only")), \
+             patch("hunter350.scope_guard.activity_policy_allows", return_value=False):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
 
@@ -302,8 +302,8 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertTrue(second())
 
         with patch("hunter350.hackerone.fetch_program_details",
-                   return_value=dict(self.program, policy="manual only")), \
-             patch("hunter350.scope_guard.automation_policy_status", return_value="AUTOMATION_BLOCKED"):
+                   return_value=dict(self.program, policy="manual testing only")), \
+             patch("hunter350.scope_guard.activity_policy_allows", return_value=False):
             self.assertFalse(second(force=True))
         self.assertFalse(first())
         self.assertEqual(first.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")

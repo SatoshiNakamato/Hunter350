@@ -17,7 +17,7 @@ from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request
 
 from .hackerone import fetch_program_details, fetch_structured_scopes
-from .policy import automation_policy_status
+from .policy import activity_policy_allows
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -31,17 +31,11 @@ class ValidationError(ValueError):
     pass
 
 
-def _asset_allows_automation(instruction: str) -> bool:
-    text = str(instruction or "").strip()
-    if not text:
-        return True
-    # Asset notes narrow active testing only when they state a concrete
-    # restriction. Neutral or descriptive scope notes are not permission gates.
-    return automation_policy_status(text) not in {
-        "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-        "AUTOMATED_SCANNING_ALLOWED",
-    }
-
+def _asset_allows_automation(instruction: str, program_policy: str = "") -> bool:
+    """Permit safe active validation unless an explicit restriction applies."""
+    return activity_policy_allows(
+        program_policy, instruction, activity="active_validation",
+    )
 
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
@@ -195,12 +189,13 @@ def load_auth_plan(path: str) -> dict:
     return plan
 
 
-def _asset_matches_submission_scope(asset, target: str, scope_reference: str) -> bool:
+def _asset_matches_submission_scope(asset, target: str, scope_reference: str,
+                                   program_policy: str = "") -> bool:
     """Bounty eligibility is not a prerequisite for VDP scope research."""
     return bool(
         asset and asset.eligible_for_submission
         and asset.scope_reference == str(scope_reference or "")
-        and _asset_allows_automation(asset.instruction)
+        and _asset_allows_automation(asset.instruction, program_policy)
         and url_is_in_scope(target, asset)
     )
 
@@ -212,15 +207,17 @@ def run_auth_plan(path: str) -> int:
     except Exception as exc:
         raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
     if (program.get("research_eligible") is not True
-            or not program.get("policy", "").strip()
-            or automation_policy_status(program["policy"]) != "AUTOMATION_ALLOWED"):
-        raise ValidationError("Current public program policy does not explicitly permit automated testing; no target contacted.")
+            or not activity_policy_allows(
+                str(program.get("policy") or ""), activity="active_validation",
+            )):
+        raise ValidationError("Current program policy explicitly restricts this validation activity; no target contacted.")
     target = plan["target_url"].replace("{{resource_id}}", quote(plan["resource_id"], safe=""))
     asset = next((
         scope_asset_from_api(raw, plan["program_handle"])
         for raw in fetch_structured_scopes(plan["program_handle"])
         if _asset_matches_submission_scope(
-            scope_asset_from_api(raw, plan["program_handle"]), target, plan["scope_reference"]
+            scope_asset_from_api(raw, plan["program_handle"]), target,
+            plan["scope_reference"], str(program.get("policy") or "")
         )
     ), None)
     if asset is None:
@@ -247,7 +244,7 @@ def run_auth_plan(path: str) -> int:
         "preconditions": [
             "A private synthetic resource created and controlled by the researcher.",
             "The owner token is configured as a deployment secret and is never included in the report.",
-            "The exact resource URL is currently eligible in structured HackerOne scope and program policy explicitly permits automated testing.",
+            "The exact resource URL is currently eligible in structured HackerOne scope, and no explicit program restriction blocks this non-destructive validation.",
         ],
         "impact_boundaries": [
             "Only the researcher's synthetic resource was tested.",
@@ -348,12 +345,11 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
         raise ValidationError("Current program policy could not be refreshed; no target contacted.") from exc
     if not program or program.get("research_eligible") is not True:
         raise ValidationError("Program is not currently open for submissions and research-eligible.")
-    if not program.get("policy", "").strip():
-        raise ValidationError("Current program policy is missing; no target contacted.")
-    policy_status = automation_policy_status(program["policy"])
-    if policy_status != "AUTOMATION_ALLOWED":
+    if not activity_policy_allows(
+        str(program.get("policy") or ""), activity="active_validation",
+    ):
         raise ValidationError(
-            f"Program policy gate is {policy_status}; explicit automated-testing permission is required. "
+            "Current program policy explicitly restricts this validation activity. "
             "No target contacted."
         )
 
@@ -363,7 +359,10 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
     assets = []
     for raw in fetch_structured_scopes(plan["program_handle"]):
         asset = scope_asset_from_api(raw, plan["program_handle"])
-        if _asset_matches_submission_scope(asset, target, plan["scope_reference"]):
+        if _asset_matches_submission_scope(
+                asset, target, plan["scope_reference"],
+                str(program.get("policy") or "")
+            ):
             assets.append(asset)
     if not assets:
         raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
@@ -396,7 +395,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "preconditions": [
                 "Two distinct researcher-owned accounts with separate tokens.",
                 "A synthetic object owned by Account B containing a unique non-sensitive marker.",
-                "The concrete resource URL and scope reference are currently eligible and automated testing is explicitly permitted.",
+                "The concrete resource URL and scope reference are currently eligible, and no explicit program restriction blocks this non-destructive validation.",
             ],
             "impact_boundaries": [
                 "Only the researcher-owned synthetic object was used.",
