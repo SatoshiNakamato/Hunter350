@@ -890,14 +890,12 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         public_patterns,
     )
 
-    # Conserve Lebrel's user-reported 20-text-message daily allowance: try
-    # Gemini/Groq first (randomized between themselves), and use Lebrel as fallback.
-    # Explicit provider mode remains pinned but still obeys the Lebrel daily guard.
+    # Keep the selected routing deterministic: Gemini primary, Groq fallback,
+    # explicitly accepted FreePI third, and quota-limited Lebrel last.
+    # This avoids wasting provider quota on randomized first attempts.
     if mode == "auto":
-        primary = [item for item in candidates if item[0] != "lebrel"]
-        fallback = [item for item in candidates if item[0] == "lebrel"]
-        random.SystemRandom().shuffle(primary)
-        candidates = primary + fallback
+        order = {"gemini": 0, "groq": 1, "freepi": 2, "lebrel": 3}
+        candidates = sorted(candidates, key=lambda item: order.get(item[0], 99))
 
     now = time.time()
     eligible, cooling = [], []
