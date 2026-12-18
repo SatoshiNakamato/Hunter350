@@ -1,12 +1,13 @@
 """Encrypted persistent vault for target-application test-account credentials."""
 from __future__ import annotations
 
+from datetime import UTC, datetime
+from pathlib import Path
+
 import json
 import os
 import stat
 import tempfile
-from datetime import UTC, datetime
-from pathlib import Path
 
 
 MAX_RESEARCHER_TEST_ACCOUNTS = 2
