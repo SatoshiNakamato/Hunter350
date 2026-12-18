@@ -202,6 +202,28 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         self.assertGreaterEqual(len(sent_payload["password"]), 32)
         self.assertNotIn("test-password", sent_payload["password"])
 
+    def test_default_account_fields_are_generated_without_manual_account_maps(self):
+        env = {f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true"}
+        calls = []
+        with patch("hunter350.registration.safe_https_opener") as opener:
+            class FakeResponse:
+                status = 201
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self, size): return json.dumps({"access_token": "generated-token"}).encode()
+            opener.return_value.open.return_value = FakeResponse()
+            with patch.dict(os.environ, env, clear=False):
+                os.environ.pop(f"H350_REG_{SAMPLE_PREFIX}_A_CONFIRMED", None)
+                os.environ.pop(f"H350_REG_{SAMPLE_PREFIX}_B_CONFIRMED", None)
+                os.environ.pop(f"H350_REG_{SAMPLE_PREFIX}_A_FIELDS_JSON", None)
+                os.environ.pop(f"H350_REG_{SAMPLE_PREFIX}_B_FIELDS_JSON", None)
+                result = self._call()
+        self.assertEqual(result.status, "CREATED_EPHEMERAL")
+        payload = json.loads(opener.return_value.open.call_args.args[0].data.decode())
+        self.assertTrue(payload["username"].startswith("h350-a-"))
+        self.assertGreaterEqual(len(payload["password"]), 32)
+        self.assertNotIn("CONFIRMED", " ".join(os.environ.keys()))
+
     def test_unique_usernames_and_passwords_can_be_generated_without_email(self):
         env = {
             f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true",
