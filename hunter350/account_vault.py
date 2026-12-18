@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-from datetime import UTC, datetime
 import json
 import os
-from pathlib import Path
 import stat
 import tempfile
+from datetime import datetime, UTC
+from pathlib import Path
 
 
 MAX_RESEARCHER_TEST_ACCOUNTS = 2
