@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
+import datetime
 import json
 import os
+import pathlib
 import stat
 import tempfile
-import datetime
-import pathlib
 
 
 MAX_RESEARCHER_TEST_ACCOUNTS = 2
@@ -35,7 +35,7 @@ class AccountVault:
 
     def health_status(self) -> dict:
         """Check key, persistent mount, permissions and existing ciphertext without writing."""
-        data_root = Path("/data")
+        data_root = pathlib.Path("/data")
         requires_mount = self.path == data_root or data_root in self.path.parents
         mount_active = data_root.is_mount() if requires_mount else None
         parent_exists = self.path.parent.exists()
