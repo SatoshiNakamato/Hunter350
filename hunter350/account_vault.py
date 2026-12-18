@@ -6,8 +6,8 @@ import json
 import os
 import stat
 import tempfile
-from datetime import UTC, datetime
-from pathlib import Path
+import datetime
+import pathlib
 
 
 MAX_RESEARCHER_TEST_ACCOUNTS = 2
@@ -30,7 +30,7 @@ class AccountVault:
             self._invalid_token = InvalidToken
         except Exception as exc:
             raise AccountVaultError("Account vault encryption is unavailable or the key is invalid.") from exc
-        self.path = Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
+        self.path = pathlib.Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def health_status(self) -> dict:
@@ -118,7 +118,7 @@ class AccountVault:
         program = value["programs"].setdefault(str(program_handle), {})
         if program.get("A") or program.get("B"):
             return False
-        imported_at = datetime.now(UTC).isoformat()
+        imported_at = datetime.datetime.now(datetime.UTC).isoformat()
         program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
                         "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
         program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
