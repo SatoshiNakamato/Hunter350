@@ -514,10 +514,13 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
 
+    from .account_vault import ACCOUNT_LABELS, MAX_RESEARCHER_TEST_ACCOUNTS
+    if len(ACCOUNT_LABELS) != MAX_RESEARCHER_TEST_ACCOUNTS or set(ACCOUNT_LABELS) != {"A", "B"}:
+        return {"status": "BLOCKED_ACCOUNT_CAP_CONFIGURATION_INVALID", "created": 0}
     adapter = ExplicitRestJsonAdapter()
     created = 0
     outcomes = {}
-    for label in ("A", "B"):
+    for label in ACCOUNT_LABELS:
         previous = vault.get(handle, label)
         if previous.get("status") == "CREATED" and previous.get("access_token"):
             outcomes[label] = "ALREADY_CREATED"
