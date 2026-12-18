@@ -9,6 +9,10 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 
+MAX_RESEARCHER_TEST_ACCOUNTS = 2
+ACCOUNT_LABELS = ("A", "B")
+
+
 class AccountVaultError(RuntimeError):
     pass
 
@@ -87,17 +91,20 @@ class AccountVault:
                 pass
 
     def get(self, program_handle: str, account_label: str) -> dict:
-        if account_label not in {"A", "B"}:
+        if account_label not in ACCOUNT_LABELS:
             raise AccountVaultError("Account label must be A or B.")
         value = self._read()
         row = value["programs"].get(str(program_handle), {}).get(account_label, {})
         return dict(row) if isinstance(row, dict) else {}
 
     def put(self, program_handle: str, account_label: str, row: dict) -> None:
-        if account_label not in {"A", "B"} or not isinstance(row, dict):
-            raise AccountVaultError("Invalid account vault entry.")
+        if account_label not in ACCOUNT_LABELS or not isinstance(row, dict):
+            raise AccountVaultError("Invalid account vault entry; only Account A and Account B are permitted.")
         value = self._read()
         program = value["programs"].setdefault(str(program_handle), {})
+        existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
+        if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
+            raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
         program[account_label] = dict(row)
         self._write(value)
 
