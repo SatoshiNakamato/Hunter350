@@ -221,9 +221,9 @@ def _safe_json_response(response_body: bytes) -> dict:
 class ExplicitRestJsonAdapter:
     """POST to a researcher-configured, current in-scope JSON signup endpoint.
 
-    Field names and identities are supplied by deployment configuration. Passwords
-    may be generated locally with $GENERATE:PASSWORD. The adapter never solves or
-    bypasses verification. Returned bearer tokens remain in memory only until the
+    By default, usernames and passwords are generated locally; optional field maps
+    support documented APIs that require additional inputs. The adapter never solves
+    or bypasses verification. Returned bearer tokens remain in memory only until the
     encrypted account vault stores them; they are never logged.
     """
     name = "explicit_rest_json"
@@ -249,23 +249,27 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Invalid program or account label.")
         if os.getenv(f"H350_REG_{handle}_ENABLED", "").lower() != "true":
             raise RegistrationBlocked("Program-specific registration opt-in is not enabled.")
-        if any(os.getenv(f"H350_REG_{handle}_{label}_CONFIRMED", "").lower() != "true" for label in ("A", "B")):
-            raise RegistrationBlocked("Both distinct test accounts must be explicitly confirmed.")
+        # Default to locally generated, distinct usernames and strong passwords.
+        # Site-specific field maps remain optional overrides for documented JSON APIs
+        # that require an email or differently named fields.
+        default_fields = {"username": "$GENERATE:USERNAME", "password": "$GENERATE:PASSWORD"}
         field_map_name = f"H350_REG_{handle}_{account_label}_FIELDS_JSON"
         try:
-            field_map = json.loads(os.getenv(field_map_name, ""))
+            raw_field_map = os.getenv(field_map_name, "").strip()
+            field_map = json.loads(raw_field_map) if raw_field_map else default_fields.copy()
         except json.JSONDecodeError as exc:
-            raise RegistrationBlocked("Registration field map is missing or invalid.") from exc
+            raise RegistrationBlocked("Registration field map is invalid JSON.") from exc
         if not isinstance(field_map, dict) or not field_map or len(field_map) > 20:
             raise RegistrationBlocked("Registration field map must contain 1–20 fields.")
         sibling_label = "B" if account_label == "A" else "A"
         sibling_name = f"H350_REG_{handle}_{sibling_label}_FIELDS_JSON"
         try:
-            sibling_map = json.loads(os.getenv(sibling_name, ""))
+            raw_sibling_map = os.getenv(sibling_name, "").strip()
+            sibling_map = json.loads(raw_sibling_map) if raw_sibling_map else default_fields.copy()
         except json.JSONDecodeError as exc:
-            raise RegistrationBlocked("Both Account A and B field maps must be configured.") from exc
-        if not isinstance(sibling_map, dict):
-            raise RegistrationBlocked("Both Account A and B field maps must be configured.")
+            raise RegistrationBlocked("The sibling account field map is invalid JSON.") from exc
+        if not isinstance(sibling_map, dict) or not sibling_map:
+            raise RegistrationBlocked("The sibling account field map is invalid.")
         identity_fields = {"email", "username", "user_name", "phone"}
         shared_identity = identity_fields.intersection(str(k).lower() for k in field_map)
         if not shared_identity:
