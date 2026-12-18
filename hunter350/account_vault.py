@@ -1,4 +1,5 @@
 """Encrypted persistent vault for target-application test-account credentials."""
+
 from __future__ import annotations
 
 import json
