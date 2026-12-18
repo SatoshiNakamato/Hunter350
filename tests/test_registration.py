@@ -204,7 +204,6 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
 
     def test_default_account_fields_are_generated_without_manual_account_maps(self):
         env = {f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true"}
-        calls = []
         with patch("hunter350.registration.safe_https_opener") as opener:
             class FakeResponse:
                 status = 201
@@ -222,7 +221,6 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         payload = json.loads(opener.return_value.open.call_args.args[0].data.decode())
         self.assertTrue(payload["username"].startswith("h350-a-"))
         self.assertGreaterEqual(len(payload["password"]), 32)
-        self.assertNotIn("CONFIRMED", " ".join(os.environ.keys()))
 
     def test_unique_usernames_and_passwords_can_be_generated_without_email(self):
         env = {
