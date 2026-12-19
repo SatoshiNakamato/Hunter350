@@ -172,7 +172,10 @@ class AIProviderFailoverTests(unittest.TestCase):
             ai_analysis.configured_ai_provider_status()["configured"],
             ["freepi"],
         )
-        self.assertEqual(set(ai_analysis.provider_runtime_status()["providers"]), {"freepi", "custom"})
+        self.assertEqual(
+            set(ai_analysis.provider_runtime_status()["providers"]),
+            {"freepi", "custom", "kitty"},
+        )
 
     def test_explicit_groq_selection_is_safely_redirected_to_freepi(self):
         candidates, mode = ai_analysis._configured_ai_providers(

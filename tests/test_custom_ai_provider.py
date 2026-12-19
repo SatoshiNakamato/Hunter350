@@ -226,5 +226,44 @@ class TestModelFallback(unittest.TestCase):
         self.assertEqual(len(calls), 2)
 
 
+class TestKittyProvider(unittest.TestCase):
+    def test_kitty_provider_selects_the_fixed_kitty_endpoint(self):
+        env = {
+            "HUNTER350_AI_PROVIDER": "kitty",
+            "HUNTER350_AI_API_KEY": "kr-secret",
+            "HUNTER350_AI_MODEL": "glmeow-5.3",
+            "HUNTER350_AI_BASE_URL": "https://elsewhere.example/v1",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            providers, primary = ai_analysis._configured_ai_providers(None, None, None, None)
+            with patch("hunter350.ai_analysis._call_openai_compatible",
+                       return_value="meow") as call:
+                raw = ai_analysis._call_kitty("prompt", "kr-secret", "glmeow-5.3")
+        self.assertEqual(providers, [("kitty", "kr-secret", "glmeow-5.3")])
+        self.assertEqual(primary, "kitty")
+        self.assertEqual(raw, "meow")
+        self.assertEqual(call.call_args.kwargs["base_url"], "https://kitty.jellyo.us/v1")
+        self.assertEqual(call.call_args.kwargs["provider_name"], "Kitty")
+
+    def test_kitty_is_opt_in_and_absent_from_auto_mode(self):
+        env = {
+            "HUNTER350_AI_PROVIDER": "auto",
+            "HUNTER350_AI_API_KEY": "kr-secret",
+            "HUNTER350_AI_MODEL": "glmeow-5.3",
+            "FREEPI_API_KEY": "freepi-key",
+        }
+        with patch.dict(os.environ, env, clear=True):
+            providers, primary = ai_analysis._configured_ai_providers(None, None, None, None)
+        self.assertEqual([name for name, _, _ in providers], ["freepi"])
+        self.assertEqual(primary, "freepi")
+
+    def test_kitty_without_key_and_model_yields_no_provider(self):
+        env = {"HUNTER350_AI_PROVIDER": "kitty"}
+        with patch.dict(os.environ, env, clear=True):
+            providers, primary = ai_analysis._configured_ai_providers(None, None, None, None)
+        self.assertEqual(providers, [])
+        self.assertEqual(primary, "kitty")
+
+
 if __name__ == "__main__":
     unittest.main()
