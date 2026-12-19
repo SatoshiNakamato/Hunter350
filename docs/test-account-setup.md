@@ -116,3 +116,38 @@ Example field-map values (replace the names with your application's actual API f
 The worker re-fetches current structured scope before each account registration. Submission-eligible VDP assets are included even when bounty eligibility is false. The program policy and asset instructions must explicitly allow account registration and multiple accounts. It writes a `PENDING` state to the encrypted vault before the POST and sends an idempotency key. If the request is interrupted, it will not retry automatically because the remote server may already have created the account. It requires manual reconciliation instead. Successful access tokens are encrypted at rest and passed directly to the live authorization validator; they are not copied into environment variables, logs, email, or `research.json`.
 
 **Remaining application limits:** this is not universal signup across arbitrary applications. Only an explicitly configured REST JSON endpoint that returns an access token is currently eligible for automatic provisioning. HTML/browser forms, OAuth/OIDC, and OpenAPI paths are discovery-only. Applications that require browser login, cookie/session extraction, a separate login flow, email/phone verification, CAPTCHA, or MFA require a dedicated adapter and may require a human step. Hunter350 does not automatically create the private synthetic resource; the researcher must still configure its resource ID, harmless marker, and exact in-scope API template before IDOR validation can run.
+
+### Concrete example: program handle `wickr`
+
+The registration env namespace binds to the exact program handle (`WICKR_7941501A49`
+for `wickr`). With every gate satisfied the worker creates both test accounts
+itself — no manual account creation and no bootstrap tokens:
+
+- `HUNTER350_ACCOUNT_VAULT_KEY`: Fernet key (keep stable across deployments).
+- `H350_REG_WICKR_7941501A49_ENABLED=true`
+- `H350_REG_WICKR_7941501A49_CONSENT=true`
+- `H350_REG_WICKR_7941501A49_A_CONFIRMED=true`
+- `H350_REG_WICKR_7941501A49_B_CONFIRMED=true`
+- `H350_REG_WICKR_7941501A49_ENDPOINT=<exact HTTPS signup endpoint in current eligible scope>`
+- `H350_REG_WICKR_7941501A49_A_FIELDS_JSON={"email":"$ENV:H350_REG_WICKR_7941501A49_A_EMAIL","password":"$GENERATE:PASSWORD"}`
+- `H350_REG_WICKR_7941501A49_B_FIELDS_JSON={"email":"$ENV:H350_REG_WICKR_7941501A49_B_EMAIL","password":"$GENERATE:PASSWORD"}`
+- `H350_REG_WICKR_7941501A49_A_EMAIL` / `H350_REG_WICKR_7941501A49_B_EMAIL`: two distinct inboxes you own.
+
+On the next research cycle the worker registers both accounts at the configured
+endpoint, encrypts the returned tokens into the vault, and — once the synthetic
+resource names (`..._RESOURCE_ID`, `..._MARKER`, `..._TARGET_TEMPLATE`) are also
+configured — closes the setup request so the notification emails stop.
+
+### Why the signup-policy gate stays fail-closed
+
+The signup-policy check is not an arbitrary tool restriction; it tracks the
+target program's own rules and terms of service. Researcher consent
+(`..._CONSENT=true`) covers the researcher's side and enables every automation
+step the program permits, but it cannot grant permission on behalf of the
+target. When the program's policy is silent or unclear about account
+registration and multiple test accounts, the worker does not create accounts,
+continues unauthenticated research, and emails one setup request per program at
+most once per `HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS` (default 24, bounded
+1–720; set it higher on the Northflank WORKER service to receive fewer
+reminders). CAPTCHA, MFA, email/phone verification, rate limits and anti-abuse
+controls are never bypassed regardless of configuration.

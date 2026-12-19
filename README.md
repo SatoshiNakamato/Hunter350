@@ -96,6 +96,7 @@ Optional:
 - HUNTER350_MAX_ASSETS, HUNTER350_MAX_LIVE_CHECKS, HUNTER350_MAX_FOLLOWUP_CHECKS, HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE, HUNTER350_MAX_CHAIN_HYPOTHESES_PER_CYCLE and related throughput variables (positive integer page sizes; no fixed total-coverage ceiling)
 - H350_SYNTHETIC_RESOURCE_ID, H350_SYNTHETIC_MARKER, H350_AUTH_TARGET_TEMPLATE, and researcher-owned account tokens for authorization validation
 - HUNTER350_ACCOUNT_VAULT_KEY (Fernet key stored as a Northflank secret) and HUNTER350_ACCOUNT_VAULT_PATH (default `/data/account_vault.bin`) for encrypted persistent target-app credentials
+- HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS (default 24; bounded 1–720) sets the minimum spacing between test-account setup notification emails per program
 - H350_SSRF_CALLBACK_URL_TEMPLATE and H350_SSRF_VERIFIER_URL_TEMPLATE for SSRF validation
 
 

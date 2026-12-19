@@ -6,7 +6,12 @@ import unittest
 from email.message import EmailMessage
 from unittest.mock import patch
 
-from hunter350.alerts import SMTPDeliveryUncertain, _send, alert_recipient
+from hunter350.alerts import (
+    SMTPDeliveryUncertain,
+    _send,
+    alert_recipient,
+    send_account_setup_request,
+)
 
 
 class _SMTP:
@@ -122,6 +127,53 @@ class SMTPDeliveryTests(unittest.TestCase):
             _send(message)
         self.assertEqual(message["To"], "Ineed2pnaga@gmail.com")
         self.assertEqual(smtp.sent, 1)
+
+
+class AccountSetupEmailTests(unittest.TestCase):
+    def _request(self, **overrides):
+        request = {
+            "program": "sample-program",
+            "program_url": "https://hackerone.com/sample-program",
+            "origins": ["app.example"],
+            "classes": ["csrf"],
+            "requires_two_accounts": False,
+            "credentials_ready": False,
+            "signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+            "secret_names": {
+                "account_a": "H350_ACCT_SAMPLE_PROGRAM_A_TOKEN",
+                "account_b": "H350_ACCT_SAMPLE_PROGRAM_B_TOKEN",
+                "owner": "H350_ACCT_SAMPLE_PROGRAM_OWNER_TOKEN",
+                "resource_id": "H350_ACCT_SAMPLE_PROGRAM_RESOURCE_ID",
+                "marker": "H350_ACCT_SAMPLE_PROGRAM_MARKER",
+                "target_template": "H350_ACCT_SAMPLE_PROGRAM_TARGET_TEMPLATE",
+            },
+        }
+        request.update(overrides)
+        return request
+
+    def test_single_account_classes_ask_for_owner_token_not_ab_pair(self):
+        with patch("hunter350.alerts._send") as send:
+            send_account_setup_request(self._request(requires_two_accounts=False))
+        body = send.call_args.args[0].get_content()
+        self.assertIn("Owner bootstrap token: H350_ACCT_SAMPLE_PROGRAM_OWNER_TOKEN", body)
+        self.assertIn("NOT required for this program right now", body)
+        self.assertNotIn("Account A bootstrap token:", body)
+
+    def test_two_account_classes_ask_for_distinct_ab_pair(self):
+        with patch("hunter350.alerts._send") as send:
+            send_account_setup_request(self._request(requires_two_accounts=True, classes=["idor"]))
+        body = send.call_args.args[0].get_content()
+        self.assertIn("Account A bootstrap token: H350_ACCT_SAMPLE_PROGRAM_A_TOKEN", body)
+        self.assertIn("Account B bootstrap token: H350_ACCT_SAMPLE_PROGRAM_B_TOKEN", body)
+
+    def test_request_email_never_contains_credential_values(self):
+        request = self._request()
+        request["secret_names"] = dict(request["secret_names"])
+        with patch("hunter350.alerts._send") as send:
+            send_account_setup_request(request)
+        body = send.call_args.args[0].get_content()
+        self.assertNotIn("secret-value", body)
+        self.assertIn("Never email credentials", body)
 
 
 if __name__ == "__main__":

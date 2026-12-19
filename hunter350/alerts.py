@@ -167,8 +167,8 @@ def send_account_setup_request(request: dict) -> None:
     if request.get("registration_status"):
         lines.append("Automatic registration status: " + str(request.get("registration_status"))[:100])
     if request.get("credentials_ready") is True:
-        lines.append("Two distinct target-application account credentials are already available in the encrypted account vault.")
-    else:
+        lines.append("Program-scoped target-application account credentials are already available in the encrypted account vault.")
+    elif request.get("requires_two_accounts"):
         lines.extend([
             "One-time secure import: add the two program-scoped Bearer tokens as secrets to the existing Northflank WORKER service (not GitHub variables):",
             f"  Account A bootstrap token: {names.get('account_a', '')}",
@@ -176,6 +176,13 @@ def send_account_setup_request(request: dict) -> None:
             "With HUNTER350_ACCOUNT_VAULT_KEY configured, Hunter350 imports a complete distinct A/B pair into the encrypted persistent vault on its next research cycle and removes the values from its process environment.",
             "After the email/log confirms encrypted-vault readiness, remove the two bootstrap token variables from Northflank; the persistent /data vault is then the credential source.",
             f"  Optional owner-only token (not part of the two-account vault import): {names.get('owner', '')}",
+        ])
+    else:
+        lines.extend([
+            "One-time secure import: add the program-scoped owner Bearer token as a secret to the existing Northflank WORKER service (not GitHub variables):",
+            f"  Owner bootstrap token: {names.get('owner', '')}",
+            "The observed research classes need one researcher-owned account; a distinct A/B pair is NOT required for this program right now.",
+            f"  Optional A/B pair for future two-account classes (imported into the encrypted vault only as a complete distinct pair): {names.get('account_a', '')} / {names.get('account_b', '')}",
         ])
     lines.extend([
         f"  Researcher-owned synthetic resource ID: {names.get('resource_id', '')}",

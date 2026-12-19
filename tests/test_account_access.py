@@ -50,6 +50,42 @@ class AccountAccessTests(unittest.TestCase):
             "No account creation. Multiple accounts are not permitted."),
             "ACCOUNT_CREATION_PROHIBITED")
 
+    def test_signup_accepts_common_explicit_multi_account_phrasings(self):
+        for policy_text in (
+            "You may create multiple test accounts for testing.",
+            "Researchers may register two accounts.",
+            "Creating multiple accounts is allowed.",
+            "Feel free to create test accounts.",
+            "Multiple test accounts may be created and used.",
+            "Testers can register several separate accounts.",
+        ):
+            with self.subTest(policy_text=policy_text):
+                self.assertEqual(account_access.signup_permission_status(policy_text),
+                                 "ACCOUNT_CREATION_EXPLICITLY_ALLOWED")
+
+    def test_signup_stays_closed_for_ambiguous_or_negative_phrasings(self):
+        self.assertEqual(account_access.signup_permission_status(
+            "You may not create multiple accounts."),
+            "ACCOUNT_CREATION_PROHIBITED")
+        self.assertEqual(account_access.signup_permission_status(
+            "Please do not register more than one account."),
+            "ACCOUNT_CREATION_PROHIBITED")
+        self.assertEqual(account_access.signup_permission_status(
+            "You may create accounts for personal use."),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+        self.assertEqual(account_access.signup_permission_status(
+            "Multiple accounts are used internally."),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+
+    def test_account_setup_request_cooldown_is_env_bounded(self):
+        from hunter350.autonomous import _account_request_cooldown_hours
+        with patch.dict(os.environ, {"HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS": "168"}):
+            self.assertEqual(_account_request_cooldown_hours(), 168)
+        with patch.dict(os.environ, {"HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS": "0"}):
+            self.assertEqual(_account_request_cooldown_hours(), 1)
+        with patch.dict(os.environ, {"HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS": "100000"}):
+            self.assertEqual(_account_request_cooldown_hours(), 720)
+
     def test_owner_only_token_does_not_satisfy_two_account_idor(self):
         names = account_access.credential_env_names("sample-program")
         program = {"handle": "sample-program", "policy": "Automated testing is allowed.",
