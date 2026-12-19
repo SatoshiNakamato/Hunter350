@@ -57,7 +57,7 @@ class RecoveryAndHealthTests(unittest.TestCase):
     def test_provider_health_is_read_only_and_reports_quota_without_keys(self):
         status = ai_analysis.provider_runtime_status(now=1_800_000_000)
         self.assertEqual(status["configured"], ["freepi"])
-        self.assertEqual(set(status["providers"]), {"freepi"})
+        self.assertEqual(set(status["providers"]), {"freepi", "custom"})
         self.assertEqual(status["healthcheck_network_requests"], 0)
         self.assertNotIn("api_key", json.dumps(status).lower())
         self.assertNotIn("test-freepi", json.dumps(status))
