@@ -456,7 +456,7 @@ def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL) -> str:
     )
 
 
-_CUSTOM_REASONING_LEVELS = {"low", "medium", "high", "xhigh", "max"}
+_CUSTOM_REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 
 def _custom_reasoning_effort() -> str:

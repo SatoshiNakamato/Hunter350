@@ -148,6 +148,12 @@ class CustomProviderRoutingTests(unittest.TestCase):
         with patch.dict(os.environ, {**CUSTOM_ENV, "HUNTER350_AI_REASONING_EFFORT": ""}):
             self.assertEqual(ai_analysis._custom_reasoning_effort(), "")
 
+    def test_gemini_reasoning_levels_are_accepted(self):
+        for level in ("none", "minimal", "low", "medium", "high", "xhigh"):
+            with self.subTest(level=level):
+                with patch.dict(os.environ, {**CUSTOM_ENV, "HUNTER350_AI_REASONING_EFFORT": level}):
+                    self.assertEqual(ai_analysis._custom_reasoning_effort(), level)
+
 
 if __name__ == "__main__":
     unittest.main()
