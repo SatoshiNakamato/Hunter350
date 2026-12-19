@@ -466,11 +466,13 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             f"{asset.scope_reference}|{url}".encode()
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
+        from .secret_impact import prove_key_impact
         result["surface_manifest"] = discover_surface(
             url, asset, max_scripts=_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 20),
             max_endpoints=_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 250), delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
+            secret_probe=prove_key_impact,
         )
         result["surface_cursor_key"] = asset_key
         result["surface_cursor_start"] = (
