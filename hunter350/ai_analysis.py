@@ -841,29 +841,49 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
 
 
 def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str) -> tuple[str, int, dict]:
-    """Call the FreePI primary provider, retrying transient failures once."""
-    attempts = 0
-    while attempts < PROVIDER_MAX_ATTEMPTS:
-        attempts += 1
-        try:
-            if name == "freepi":
-                raw = _call_freepi(prompt, key, model_name)
-            elif name == CUSTOM_PROVIDER_NAME:
-                raw = _call_custom(prompt, key, model_name)
-            else:
-                raise ValueError(f"Unsupported AI provider: {name}")
-            return raw, attempts, {}
-        except HTTPError as exc:
-            if exc.code == 429:
-                raise
-            transient = exc.code in {500, 502, 503, 504}
-            if not transient or attempts >= PROVIDER_MAX_ATTEMPTS:
-                raise
-            time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
-        except (URLError, TimeoutError, OSError):
-            if attempts >= PROVIDER_MAX_ATTEMPTS:
-                raise
-            time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
+    """Call the configured provider, retrying transient failures once.
+
+    When the primary model keeps failing with transient 5xx errors (for example
+    free-tier capacity limits) and HUNTER350_AI_MODEL_FALLBACK names a second
+    model, that model is tried before giving up. The original error is re-raised
+    when no call succeeds so provider cooldown recording stays accurate.
+    """
+    fallback = os.getenv("HUNTER350_AI_MODEL_FALLBACK", "").strip()
+    last_error: Exception | None = None
+    total_attempts = 0
+    for selected_model in (model_name, fallback):
+        if not selected_model:
+            continue
+        attempts = 0
+        while attempts < PROVIDER_MAX_ATTEMPTS:
+            attempts += 1
+            total_attempts += 1
+            try:
+                if name == "freepi":
+                    raw = _call_freepi(prompt, key, selected_model)
+                elif name == CUSTOM_PROVIDER_NAME:
+                    raw = _call_custom(prompt, key, selected_model)
+                else:
+                    raise ValueError(f"Unsupported AI provider: {name}")
+                usage: dict = {}
+                if selected_model != model_name:
+                    usage = {"model": selected_model, "model_fallback_from": model_name}
+                return raw, total_attempts, usage
+            except HTTPError as exc:
+                if exc.code == 429:
+                    raise
+                last_error = exc
+                transient = exc.code in {500, 502, 503, 504}
+                if not transient or attempts >= PROVIDER_MAX_ATTEMPTS:
+                    break
+                time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
+            except (URLError, TimeoutError, OSError) as exc:
+                last_error = exc
+                if attempts >= PROVIDER_MAX_ATTEMPTS:
+                    break
+                time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
+    if last_error is not None:
+        raise last_error
     raise RuntimeError("Provider retry loop exhausted.")
 
 

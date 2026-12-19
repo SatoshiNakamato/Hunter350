@@ -3,6 +3,7 @@ import json
 import os
 import unittest
 from unittest.mock import Mock, patch
+from urllib.error import HTTPError
 
 from hunter350 import ai_analysis
 
@@ -178,6 +179,51 @@ class CustomProviderRoutingTests(unittest.TestCase):
             with self.assertRaises(engineering_agent.EngineeringError):
                 engineering_agent._provider_call("prompt")
         self.assertEqual(mocked.call_args.args[1], "gemini-4-hydrogen")
+
+
+class TestModelFallback(unittest.TestCase):
+    def test_fallback_model_runs_when_primary_model_keeps_failing(self):
+        calls = []
+
+        def fake_call(_prompt, _key, model):
+            calls.append(model)
+            if model == "gemini-4-hydrogen":
+                raise HTTPError("https://x", 503, "Unavailable", {}, None)
+            return '{"recommendations": []}'
+
+        with (
+            patch.dict(os.environ, {"HUNTER350_AI_MODEL_FALLBACK": "gemini-3.5-flash-lite"}),
+            patch("hunter350.ai_analysis._call_custom", side_effect=fake_call),
+            patch("hunter350.ai_analysis.time.sleep"),
+        ):
+            raw, attempts, usage = ai_analysis._call_provider_with_retry(
+                "custom", "prompt", "key", "gemini-4-hydrogen")
+        self.assertIn("recommendations", raw)
+        self.assertEqual(
+            calls,
+            ["gemini-4-hydrogen", "gemini-4-hydrogen", "gemini-3.5-flash-lite"],
+        )
+        self.assertEqual(usage.get("model"), "gemini-3.5-flash-lite")
+        self.assertEqual(usage.get("model_fallback_from"), "gemini-4-hydrogen")
+        self.assertEqual(attempts, 3)
+
+    def test_without_fallback_the_original_error_survives(self):
+        calls = []
+
+        def fake_call(_prompt, _key, _model):
+            calls.append(_model)
+            raise HTTPError("https://x", 503, "Unavailable", {}, None)
+
+        env = {k: v for k, v in os.environ.items() if k != "HUNTER350_AI_MODEL_FALLBACK"}
+        with (
+            patch.dict(os.environ, env, clear=True),
+            patch("hunter350.ai_analysis._call_custom", side_effect=fake_call),
+            patch("hunter350.ai_analysis.time.sleep"),
+        ):
+            with self.assertRaises(HTTPError) as ctx:
+                ai_analysis._call_provider_with_retry("custom", "prompt", "key", "gemini-4-hydrogen")
+        self.assertEqual(ctx.exception.code, 503)
+        self.assertEqual(len(calls), 2)
 
 
 if __name__ == "__main__":
