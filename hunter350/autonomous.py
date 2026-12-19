@@ -898,6 +898,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"{nuclei_validation.get('templates_discovered', 'unknown')}; "
             f"template_rejections={nuclei_validation.get('template_rejection_count', 'unknown')}; "
             f"template_filter={nuclei_validation.get('template_filter', {})}; "
+            f"template_validation_error={(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_error', 'none')}; "
+            f"template_validation_diagnostic={str((nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_diagnostic', ''))[:300] or 'none'}; "
             f"template_update_status={(nuclei_validation.get('template_update') or {}).get('status', 'unknown')}; "
             f"template_update_returncode={(nuclei_validation.get('template_update') or {}).get('returncode', 'none')}; "
             f"template_update_available={(nuclei_validation.get('template_update') or {}).get('templates_available', 'unknown')}; "

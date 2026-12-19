@@ -38,6 +38,12 @@ mkdir -p "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR" "$NUCLEI_CONFIG_DIR/nuclei
 chown -R 10001:10001 "$NUCLEI_CONFIG_DIR" "$NUCLEI_CACHE_DIR"
 chmod 0700 "$NUCLEI_CONFIG_DIR" "$NUCLEI_CACHE_DIR"
 chown 10001:10001 /data/.hunter350
+# Repair ownership of runtime state FILES as well: a root-owned template-update
+# marker is unreadable/unreplaceable by the worker and silently disables the
+# 24-hour update throttle, re-downloading every template each cycle.
+if [ -f /data/.hunter350/nuclei-template-update.json ]; then
+    chown 10001:10001 /data/.hunter350/nuclei-template-update.json
+fi
 chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
 chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
 

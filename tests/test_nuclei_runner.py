@@ -1296,6 +1296,48 @@ http:
         self.assertEqual(marker_observations, [(True, True)])
         self.assertEqual(result["status"], "COMPLETED")
 
+    def test_template_update_throttles_in_process_even_when_marker_writes_fail(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
+            os.chmod(home, 0o500)  # simulate ownership/permission drift on $HOME state
+
+            def update(command, **_kwargs):
+                destination = Path(command[command.index("-update-template-dir") + 1])
+                destination.mkdir(parents=True, exist_ok=True)
+                Path(destination, "safe.yaml").write_text("id: safe", encoding="utf-8")
+                return SimpleNamespace(returncode=0)
+
+            try:
+                with patch.dict(os.environ, {
+                    "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
+                    "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
+                }), patch("hunter350.nuclei_runner.subprocess.run", side_effect=update) as run:
+                    first = _template_update("/usr/bin/nuclei")
+                    second = _template_update("/usr/bin/nuclei")
+            finally:
+                os.chmod(home, 0o700)
+            self.assertEqual(first["status"], "UPDATED")
+            self.assertFalse(first.get("marker_persisted", True))
+            self.assertEqual(second["status"], "CURRENT",
+                             "process-local throttle must hold even without a disk marker")
+            run.assert_called_once()
+
+    def test_template_update_failure_backoff_spares_the_next_cycle(self):
+        from types import SimpleNamespace
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as templates:
+            Path(templates, "existing.yaml").write_text("id: existing", encoding="utf-8")
+            with patch.dict(os.environ, {
+                "HOME": home, "NUCLEI_TEMPLATES_DIR": templates,
+                "HUNTER350_NUCLEI_TEMPLATE_DIR": "",
+            }), patch("hunter350.nuclei_runner.subprocess.run",
+                      return_value=SimpleNamespace(returncode=1, stdout="", stderr="boom")) as run:
+                first = _template_update("/usr/bin/nuclei")
+                second = _template_update("/usr/bin/nuclei")
+            self.assertEqual(first["status"], "UPDATE_FAILED")
+            self.assertEqual(second["status"], "RETRY_BACKOFF")
+            run.assert_called_once()
+
+
 class TemplateValidationStorageTests(unittest.TestCase):
     def test_validation_uses_ephemeral_writable_home_and_never_persistent_home(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -1340,6 +1382,41 @@ class TemplateValidationStorageTests(unittest.TestCase):
                 self.assertFalse(runner._validate_scope_safe_templates(
                     str(binary), root, "digest-b", directory,
                 ))
+
+
+    def test_validation_failure_reports_diagnostics_and_backs_off(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory, "staging")
+            root.mkdir()
+            template_dir = root / "scope-safe-templates"
+            template_dir.mkdir()
+            binary = Path(directory, "nuclei")
+            binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
+            binary.chmod(0o755)
+            runner._TEMPLATE_VALIDATION_CACHE.clear()
+            stats = {}
+            with patch("hunter350.nuclei_runner.subprocess.run",
+                       return_value=type("Completed", (), {
+                           "returncode": 1, "stdout": "",
+                           "stderr": "yaml syntax error near line 3",
+                       })()) as run:
+                self.assertFalse(runner._validate_scope_safe_templates(
+                    str(binary), template_dir, "digest-fail", directory,
+                    diagnostics=stats,
+                ))
+            self.assertEqual(stats.get("validation_error"), "VALIDATE_EXIT_NONZERO")
+            self.assertEqual(stats.get("validation_returncode"), 1)
+            self.assertIn("yaml syntax error", str(stats.get("validation_diagnostic", "")))
+            deferred = {}
+            with patch("hunter350.nuclei_runner.subprocess.run") as run_again:
+                self.assertFalse(runner._validate_scope_safe_templates(
+                    str(binary), template_dir, "digest-fail", directory,
+                    diagnostics=deferred,
+                ))
+            run_again.assert_not_called()
+            self.assertTrue(deferred.get("validation_deferred"))
+            self.assertEqual(deferred.get("validation_error"), "VALIDATE_EXIT_NONZERO")
+            run.assert_called_once()
 
 
 class DiagnosticSanitizationTests(unittest.TestCase):

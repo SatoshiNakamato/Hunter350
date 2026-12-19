@@ -95,6 +95,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     processed = 0
     rate_limited = False
     retry_after_seconds = 0
+    retryable_pending = False
 
     for component in page:
         endpoint = str(component["endpoint"])
@@ -165,21 +166,21 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "edge_status": "NOT_EVALUATED",
             })
             if not is_complete:
+                if (outcome.get("rate_limited") is True
+                        or outcome.get("request_budget_exhausted") is True):
+                    # A batch-wide stop resumes exactly at this component next
+                    # cycle; anything else must not deadlock the queue behind one
+                    # perpetually deferred component.
+                    break
+                processed += 1
                 terminal_skip = validator_status in {
                     "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
                     "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                     "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
                     "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
                 }
-                retryable_incomplete = (
-                    not terminal_skip
-                    or outcome.get("rate_limited") is True
-                    or outcome.get("request_budget_exhausted") is True
-                    or outcome.get("response_incomplete") is True
-                )
-                if retryable_incomplete:
-                    break
-                processed += 1
+                if not terminal_skip or outcome.get("response_incomplete") is True:
+                    retryable_pending = True
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "REVALIDATION_ERROR"})
@@ -196,8 +197,10 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             break
 
     next_offset = offset + processed
-    cycle_complete = next_offset >= total
-    if cycle_complete:
+    # Retryable-pending components stay visible as unfinished work even after
+    # the cursor rotated past them; only a fully clean pass is "cycle complete".
+    cycle_complete = next_offset >= total and not retryable_pending
+    if next_offset >= total:
         next_offset = 0
     return {
         "status": ("NO_CHAIN_COMPONENTS" if not components

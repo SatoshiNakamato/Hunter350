@@ -336,5 +336,61 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(second["components_revalidated"], 0)
 
 
+    def test_deferred_first_component_does_not_deadlock_remaining_components(self):
+        """A perpetually deferred component must not block the rest of the queue."""
+        components = [{
+            "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a",
+            "class": "authorization",
+            "severity": "medium",
+        } for index in range(3)]
+        seen = []
+
+        def validator(program, inventory, *, max_checks, delay):
+            url = inventory["observations"][0]["url"]
+            seen.append(url)
+            if url.endswith("resource-0"):
+                return {"status": "PARTIAL_DEFERRED", "checks_run": 0, "results": [],
+                        "coverage_complete": False, "deferred_endpoints": 1}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [],
+                    "coverage_complete": True}
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, start_offset=0,
+        )
+        self.assertEqual(len(seen), 3, "every component must be attempted despite the deferral")
+        self.assertEqual(result["components_revalidated"], 2)
+        self.assertEqual(result["components_processed"], 3)
+        self.assertEqual(len(result["results"]), 3)
+        self.assertEqual(len(result["pending_components"]), 1)
+        self.assertFalse(result["cycle_complete"], "retryable pending work keeps the cycle open")
+        self.assertEqual(result["status"], "COMPONENTS_PARTIALLY_REVALIDATED")
+
+    def test_rate_limited_component_stops_the_pass_without_advancing_past_it(self):
+        components = [{
+            "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a",
+            "class": "authorization",
+            "severity": "medium",
+        } for index in range(3)]
+
+        def validator(program, inventory, *, max_checks, delay):
+            return {"status": "RATE_LIMITED_STOP", "checks_run": 0, "results": [],
+                    "coverage_complete": False, "rate_limited": True,
+                    "retry_after_seconds": 90}
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, start_offset=0,
+        )
+        self.assertTrue(result["rate_limited"])
+        self.assertEqual(result["retry_after_seconds"], 90)
+        self.assertEqual(result["components_processed"], 0)
+        self.assertEqual(result["next_offset"], 0, "resume exactly at the limited component")
+
+
 if __name__ == "__main__":
     unittest.main()
