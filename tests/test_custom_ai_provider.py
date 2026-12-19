@@ -154,6 +154,31 @@ class CustomProviderRoutingTests(unittest.TestCase):
                 with patch.dict(os.environ, {**CUSTOM_ENV, "HUNTER350_AI_REASONING_EFFORT": level}):
                     self.assertEqual(ai_analysis._custom_reasoning_effort(), level)
 
+    def test_model_override_replaces_the_configured_worker_model(self):
+        with patch.dict(os.environ, CUSTOM_ENV):
+            candidates, _mode = ai_analysis._configured_ai_providers(
+                None, "gemini-4-hydrogen", None, None
+            )
+        self.assertEqual(candidates, [("custom", "custom-secret", "gemini-4-hydrogen")])
+
+    def test_model_override_applies_to_freepi_fallback_too(self):
+        with patch.dict(os.environ, {
+            "HUNTER350_AI_PROVIDER": "auto",
+            "HUNTER350_AI_API_KEY": "", "HUNTER350_AI_BASE_URL": "", "HUNTER350_AI_MODEL": "",
+            "FREEPI_API_KEY": "test-freepi",
+        }):
+            candidates, _mode = ai_analysis._configured_ai_providers(None, "brain-model", None, None)
+        self.assertEqual(candidates, [("freepi", "test-freepi", "brain-model")])
+
+    def test_engineering_agent_selects_the_brain_model(self):
+        from hunter350 import engineering_agent
+        with patch.dict(os.environ, {"HUNTER350_ENGINEERING_MODEL": "gemini-4-hydrogen"}), \
+             patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([], "custom")) as mocked:
+            with self.assertRaises(engineering_agent.EngineeringError):
+                engineering_agent._provider_call("prompt")
+        self.assertEqual(mocked.call_args.args[1], "gemini-4-hydrogen")
+
 
 if __name__ == "__main__":
     unittest.main()

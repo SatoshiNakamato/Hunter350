@@ -808,6 +808,11 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         if mode in {"auto", "freepi"} and freepi_key:
             ordered.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
         if ordered:
+            # A caller-supplied model (e.g. the engineering brain model)
+            # overrides the configured worker model per request.
+            override = (model or "").strip()
+            if override:
+                ordered = [(name, key, override) for name, key, _ in ordered]
             return ordered, ordered[0][0]
     if mode == CUSTOM_PROVIDER_NAME:
         return [], CUSTOM_PROVIDER_NAME

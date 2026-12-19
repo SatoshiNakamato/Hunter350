@@ -156,6 +156,25 @@ def main() -> int:
     except urllib.error.HTTPError as exc:
         fail(f"code request -> HTTP {exc.code}: {exc.read().decode(errors='replace')[:200]}")
 
+    # 4b. Brain model check (engineering agent model, when set separately).
+    brain = os.getenv("HUNTER350_ENGINEERING_MODEL", "").strip()
+    if brain and brain != model:
+        try:
+            envelope = call_chat(base_url, key, brain, [
+                {"role": "system", "content": "You are a coding assistant. Output only code."},
+                {"role": "user", "content": "Write a Python function add(a, b) that returns a + b."},
+            ], max_tokens=400, effort=effort or "")
+            summary = summarize(f"code[{brain}]", envelope)
+            if "def add" in summary["content"]:
+                note(f"brain model {brain}: PASS")
+            else:
+                fail(f"brain model {brain}: FAIL - no code returned (see reply above).")
+        except urllib.error.HTTPError as exc:
+            fail(f"brain model {brain} -> HTTP {exc.code}: "
+                 + exc.read().decode(errors="replace")[:200])
+    elif brain:
+        note(f"brain model {brain}: same as worker model - single-model setup.")
+
     # 5. Our real code path (only when the repo is importable).
     try:
         # Optional: exercised only when the repository is importable.
