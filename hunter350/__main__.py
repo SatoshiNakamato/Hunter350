@@ -74,7 +74,11 @@ def main() -> None:
     elif args.worker:
         raise SystemExit(run_worker())
     elif args.evidence_package:
-        raise SystemExit(process_evidence_package(args.evidence_package))
+        try:
+            exit_code = process_evidence_package(args.evidence_package)
+        except Exception as exc:  # fail closed with a clear reason, like --report
+            raise SystemExit(f"Evidence package blocked: {type(exc).__name__}: {exc}") from exc
+        raise SystemExit(exit_code)
     elif args.ops_alert:
         send_run_failure(os.getenv("HUNTER350_RUN_STATUS", "failure"),
                          os.getenv("HUNTER350_RUN_URL", ""),
