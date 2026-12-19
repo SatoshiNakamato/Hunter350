@@ -157,7 +157,21 @@ def _redacted_js_line(line: str) -> str:
     return re.sub(r"""(['"]).*?\1""", '"[STRING_REDACTED]"', line)[:240]
 
 
-def _javascript_signals(source: str, script_url: str) -> list[dict]:
+def _probe_with_urls(secret_probe, seed_url: str, endpoints: dict):
+    """Wrap a (value, urls) impact prober into the (value) callback used at scan time."""
+    if secret_probe is None:
+        return None
+
+    def _probe(value):
+        try:
+            return secret_probe(value, [seed_url, *list(endpoints)[:2]])
+        except Exception as exc:  # noqa: BLE001 - probing must never break discovery
+            return {"status": "PROBE_ERROR_" + type(exc).__name__}
+
+    return _probe
+
+
+def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list[dict]:
     """Extract privacy-minimal static indicators; never retain source or secret values."""
     patterns = (
         ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.IGNORECASE)),
@@ -178,12 +192,18 @@ def _javascript_signals(source: str, script_url: str) -> list[dict]:
             line,
         ):
             value = match.group(2)
-            results.append({
+            row = {
                 "type": "possible_client_secret", "key_name": match.group(1)[:80],
                 "script_url": script_url[:500], "line": line_number,
                 "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
                 "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
-            })
+            }
+            if secret_probe is not None:
+                try:
+                    row["impact_probe"] = secret_probe(value)
+                except Exception as exc:  # noqa: BLE001 - probing must never break discovery
+                    row["impact_probe"] = {"status": "PROBE_ERROR_" + type(exc).__name__}
+            results.append(row)
     return results
 
 
@@ -191,7 +211,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                      max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
                      program_assets: list[ScopedAsset] | None = None,
-                     authorization_check=None) -> dict:
+                     authorization_check=None, secret_probe=None) -> dict:
     """Paginated same-origin surface discovery with passive-only external context.
 
     Each call advances one endpoint/OpenAPI/script page. Cursor values contain
@@ -410,7 +430,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             break
         if not js_text:
             continue
-        code_signals.extend(_javascript_signals(js_text, script_url))
+        code_signals.extend(_javascript_signals(
+            js_text, script_url,
+            secret_probe=_probe_with_urls(secret_probe, seed_url, endpoints),
+        ))
         for raw in JS_ROUTE.findall(js_text):
             add_external(raw, script_url, "javascript_reference")
             safe = _safe_candidate(raw, script_url, asset)
