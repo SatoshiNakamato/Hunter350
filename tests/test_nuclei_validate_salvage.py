@@ -9,7 +9,12 @@ FAKE_NUCLEI = """#!/usr/bin/env python3
 import pathlib
 import sys
 log = pathlib.Path(__file__).with_name("argv.log")
-log.write_text(" ".join(sys.argv[1:]), encoding="utf-8")
+home_templates = pathlib.Path.home() / "nuclei-templates"
+log.write_text(
+    " ".join(sys.argv[1:])
+    + "\\nhome_templates_dir=%s" % home_templates.is_dir(),
+    encoding="utf-8",
+)
 args = sys.argv[1:]
 target = None
 for i, token in enumerate(args):
@@ -67,7 +72,9 @@ class ValidateSalvageTests(unittest.TestCase):
             argv = (root / "argv.log").read_text(encoding="utf-8")
             self.assertIn("-validate", argv)
             self.assertIn("-no-color", argv)
+            self.assertIn("-duc", argv)
             self.assertNotIn("-silent", argv)
+            self.assertIn("home_templates_dir=True", argv)
 
     def test_structural_failure_stays_fail_closed_with_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -99,6 +106,33 @@ class ValidateSalvageTests(unittest.TestCase):
             self.assertTrue((templates / "broken-one.yaml").exists())
             self.assertTrue((templates / "broken-two.yaml").exists())
             self.assertEqual(stats.get("validation_error"), "VALIDATE_EXIT_NONZERO")
+
+
+class DiagnosticSanitizerTests(unittest.TestCase):
+    def test_bytes_output_is_decoded_and_error_lines_survive_trimming(self) -> None:
+        from hunter350.nuclei_runner import _sanitize_template_update_diagnostic
+
+        blob = (
+            b"\n __ _\n ____ banner line ____\n\t\tprojectdiscovery.io\n"
+            b"[WRN] The given path (/data/x/scope-safe-templates) is outside the "
+            b"default template directory path (y)!\n"
+            b"[ERR] Could not parse template /data/x/broken.yaml: yaml unmarshal error\n"
+        )
+        diagnostic = _sanitize_template_update_diagnostic(blob, "")
+        self.assertNotIn("b'", diagnostic)
+        self.assertIn("Could not parse template", diagnostic)
+        self.assertIn("[WRN]", diagnostic)
+        self.assertNotIn("banner line", diagnostic)
+
+    def test_no_error_lines_keeps_the_tail(self) -> None:
+        from hunter350.nuclei_runner import _sanitize_template_update_diagnostic
+
+        noise = "\n".join(f"noise line {index}" for index in range(8))
+        diagnostic = _sanitize_template_update_diagnostic(
+            noise + "\nfinal actionable tail", ""
+        )
+        self.assertIn("final actionable tail", diagnostic)
+        self.assertNotIn("noise line 0", diagnostic)
 
 
 if __name__ == "__main__":

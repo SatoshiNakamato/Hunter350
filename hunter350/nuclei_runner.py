@@ -123,7 +123,13 @@ def _nuclei_process_env(home: str | Path) -> dict[str, str]:
 
 def _sanitize_template_update_diagnostic(*parts: object) -> str:
     """Keep actionable updater errors while removing credentials and URL data."""
-    raw = "\n".join(str(part or "") for part in parts if part)
+    decoded = []
+    for part in parts:
+        if isinstance(part, bytes):
+            decoded.append(part.decode("utf-8", "replace"))
+        elif part:
+            decoded.append(str(part))
+    raw = "\n".join(decoded)
     raw = re.sub(r"\x1b\[[0-9;]*[A-Za-z]", "", raw)
     raw = re.sub(r"https?://[^\s\"'<>]+", "[URL_REDACTED]", raw, flags=re.IGNORECASE)
     raw = re.sub(
@@ -135,8 +141,20 @@ def _sanitize_template_update_diagnostic(*parts: object) -> str:
         r"(?i)\b(api[_-]?key|token|password|secret)\s*[:=]\s*[^\s,;]+",
         r"\1=[REDACTED]", raw,
     )
-    raw = " ".join("".join(ch if ch >= " " else " " for ch in raw).split())
-    return raw[:600]
+    lines = []
+    for line in raw.splitlines():
+        collapsed = " ".join("".join(ch if ch >= " " else " " for ch in line).split())
+        if collapsed:
+            lines.append(collapsed)
+    interesting = [
+        line for line in lines
+        if re.search(
+            r"(?i)\b(err|wrn|warn|error|fail|fatal|invalid|timeout|refused|denied|parse|unmarshal|not found|no such)\b",
+            line,
+        )
+    ]
+    kept = interesting[:5] if interesting else lines[-5:]
+    return " | ".join(kept)[:600]
 
 def _template_update_memory() -> dict[str, dict]:
     """Process-local update throttle. A worker restart re-attempts the refresh.
@@ -952,20 +970,26 @@ def _validate_scope_safe_templates(
         # Isolate that initialization in a fresh writable temporary HOME instead
         # of depending on ownership of nested directories on the persistent volume.
         # Validation is read-only against staged templates; nothing from this HOME
-        # is needed by a later scan or worker restart.
+        # is needed by a later scan or worker restart. -duc is essential: without
+        # it nuclei runs its own template installer on every invocation (fresh
+        # HOME -> FreshInstallIfNotExists downloads the whole template repository
+        # over the network), which made validation stall until the timeout. The
+        # empty default-templates directory is belt-and-braces: nuclei's installer
+        # treats any existing directory as "installed".
         with tempfile.TemporaryDirectory(prefix="hunter350-nuclei-validate-") as validation_home:
             validation_root = Path(validation_home)
             config_home = validation_root / ".config"
             cache_home = validation_root / ".cache"
             config_home.mkdir(mode=0o700)
             cache_home.mkdir(mode=0o700)
+            (validation_root / "nuclei-templates").mkdir()
             process_env = _nuclei_process_env(validation_home)
             process_env["HOME"] = validation_home
             process_env["XDG_CONFIG_HOME"] = str(config_home)
             process_env["XDG_CACHE_HOME"] = str(cache_home)
             return subprocess.run(
                 [resolved_binary, "-validate", "-t", resolved_dir,
-                 "-include-templates", resolved_dir, "-no-color"],
+                 "-include-templates", resolved_dir, "-duc", "-no-color"],
                 capture_output=True, text=True,
                 timeout=_int_setting("HUNTER350_NUCLEI_VALIDATE_TIMEOUT", 900, 60, 3600),
                 check=False,
