@@ -77,8 +77,20 @@ def main() -> int:
          f"api_key={'SET' if key else 'MISSING'} model={model or 'MISSING'} "
          f"reasoning_effort={effort or 'unset'}")
     if not (base_url and key and model):
-        fail("Configuration incomplete - set HUNTER350_AI_BASE_URL, "
-             "HUNTER350_AI_API_KEY (secret) and HUNTER350_AI_MODEL.")
+        missing = [
+            name for name, value in (
+                ("HUNTER350_AI_BASE_URL", base_url),
+                ("HUNTER350_AI_API_KEY", key),
+                ("HUNTER350_AI_MODEL", model),
+            ) if not value
+        ]
+        fail("Configuration incomplete - missing " + ", ".join(missing) + ".")
+        if "HUNTER350_AI_API_KEY" in missing:
+            fail("HUNTER350_AI_API_KEY must be a GitHub Actions SECRET: Settings -> "
+                 "Secrets and variables -> Actions -> Secrets tab -> New repository "
+                 "secret named HUNTER350_AI_API_KEY. A Variables entry does NOT reach "
+                 "workflows; if the key was pasted as a Variable, delete it there and "
+                 "regenerate the key in the provider dashboard.")
         return 1
 
     # 1. Key + plan check.
