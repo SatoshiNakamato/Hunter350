@@ -1,12 +1,19 @@
 """Encrypted persistent vault for target-application test-account credentials."""
+
 from __future__ import annotations
 
+# isort: off
+import datetime
 import json
 import os
+import pathlib
 import stat
 import tempfile
-from datetime import UTC, datetime
-from pathlib import Path
+# isort: on
+
+
+MAX_RESEARCHER_TEST_ACCOUNTS = 2
+ACCOUNT_LABELS = ("A", "B")
 
 
 class AccountVaultError(RuntimeError):
@@ -25,12 +32,12 @@ class AccountVault:
             self._invalid_token = InvalidToken
         except Exception as exc:
             raise AccountVaultError("Account vault encryption is unavailable or the key is invalid.") from exc
-        self.path = Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
+        self.path = pathlib.Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
 
     def health_status(self) -> dict:
         """Check key, persistent mount, permissions and existing ciphertext without writing."""
-        data_root = Path("/data")
+        data_root = pathlib.Path("/data")
         requires_mount = self.path == data_root or data_root in self.path.parents
         mount_active = data_root.is_mount() if requires_mount else None
         parent_exists = self.path.parent.exists()
@@ -87,17 +94,20 @@ class AccountVault:
                 pass
 
     def get(self, program_handle: str, account_label: str) -> dict:
-        if account_label not in {"A", "B"}:
+        if account_label not in ACCOUNT_LABELS:
             raise AccountVaultError("Account label must be A or B.")
         value = self._read()
         row = value["programs"].get(str(program_handle), {}).get(account_label, {})
         return dict(row) if isinstance(row, dict) else {}
 
     def put(self, program_handle: str, account_label: str, row: dict) -> None:
-        if account_label not in {"A", "B"} or not isinstance(row, dict):
-            raise AccountVaultError("Invalid account vault entry.")
+        if account_label not in ACCOUNT_LABELS or not isinstance(row, dict):
+            raise AccountVaultError("Invalid account vault entry; only Account A and Account B are permitted.")
         value = self._read()
         program = value["programs"].setdefault(str(program_handle), {})
+        existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
+        if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
+            raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
         program[account_label] = dict(row)
         self._write(value)
 
@@ -110,7 +120,7 @@ class AccountVault:
         program = value["programs"].setdefault(str(program_handle), {})
         if program.get("A") or program.get("B"):
             return False
-        imported_at = datetime.now(UTC).isoformat()
+        imported_at = datetime.datetime.now(datetime.UTC).isoformat()
         program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
                         "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
         program["B"] = {"status": "CREATED", "access_token": token_b.strip(),

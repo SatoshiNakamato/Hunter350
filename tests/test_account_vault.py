@@ -33,6 +33,16 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(vault.tokens("sample-program"), ("secret-token-a", "secret-token-b"))
             self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
 
+    def test_vault_enforces_hard_cap_of_two_accounts_per_program(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = AccountVault(path=str(Path(directory) / "vault.bin"),
+                                 key=Fernet.generate_key().decode())
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            vault.put("sample-program", "B", {"status": "CREATED", "access_token": "token-b"})
+            with self.assertRaises(AccountVaultError):
+                vault.put("sample-program", "C", {"status": "CREATED", "access_token": "token-c"})
+            self.assertEqual(vault.tokens("sample-program"), ("token-a", "token-b"))
+
     def test_health_status_reports_empty_and_initialized_vault_without_secret_data(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
