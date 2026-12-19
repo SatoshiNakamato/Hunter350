@@ -1,0 +1,28 @@
+name: AI provider smoke test
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      HUNTER350_AI_BASE_URL: ${{ vars.HUNTER350_AI_BASE_URL || '' }}
+      HUNTER350_AI_API_KEY: ${{ secrets.HUNTER350_AI_API_KEY }}
+      HUNTER350_AI_MODEL: ${{ vars.HUNTER350_AI_MODEL || '' }}
+      HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v5
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.11"
+
+      - name: Run provider smoke tests
+        run: python scripts/ai_provider_smoke.py
