@@ -857,6 +857,36 @@ def _validation_retry_seconds() -> int:
     return max(60, min(_int_setting("HUNTER350_NUCLEI_VALIDATION_RETRY_SECONDS", 3600, 60), 86400))
 
 
+def _failing_template_files(*outputs: object, template_dir: Path) -> list[Path]:
+    """Extract staged template paths that nuclei itself reported as unparseable."""
+    by_name: dict[str, Path] = {}
+    by_rel: dict[str, Path] = {}
+    for staged in template_dir.rglob("*"):
+        if staged.is_file() and staged.suffix.lower() in {".yaml", ".yml"}:
+            by_name.setdefault(staged.name, staged)
+            rel = str(staged.relative_to(template_dir)).replace("\\", "/")
+            by_rel.setdefault(rel, staged)
+    found: dict[str, Path] = {}
+    for text in outputs:
+        for line in str(text or "").splitlines():
+            if ".yaml" not in line and ".yml" not in line:
+                continue
+            if not re.search(r"(?i)error|invalid|could not|failed|warn|unmarshal|parse", line):
+                continue
+            for match in re.findall(r"[\w./\\\-]+\.ya?ml", line):
+                normalized = match.replace("\\", "/").strip()
+                candidate = by_rel.get(normalized.lstrip("./"))
+                if candidate is None and "/" in normalized:
+                    suffix_hits = [rel for rel in by_rel if normalized.endswith("/" + rel)]
+                    if suffix_hits:
+                        candidate = by_rel[max(suffix_hits, key=len)]
+                if candidate is None and "/" not in normalized.rstrip("/"):
+                    candidate = by_name.get(normalized.rsplit("/", 1)[-1])
+                if candidate is not None:
+                    found[str(candidate)] = candidate
+    return list(found.values())
+
+
 def _validate_scope_safe_templates(
     binary: str, template_dir: Path, validation_digest: str, home: str,
     diagnostics: dict | None = None,
@@ -917,7 +947,7 @@ def _validate_scope_safe_templates(
             pass
         return False
 
-    try:
+    def run_validate() -> subprocess.CompletedProcess:
         # Nuclei initializes its own config/cache directories even for -validate.
         # Isolate that initialization in a fresh writable temporary HOME instead
         # of depending on ownership of nested directories on the persistent volume.
@@ -933,14 +963,17 @@ def _validate_scope_safe_templates(
             process_env["HOME"] = validation_home
             process_env["XDG_CONFIG_HOME"] = str(config_home)
             process_env["XDG_CACHE_HOME"] = str(cache_home)
-            result = subprocess.run(
+            return subprocess.run(
                 [resolved_binary, "-validate", "-t", resolved_dir,
-                 "-include-templates", resolved_dir, "-silent"],
+                 "-include-templates", resolved_dir, "-no-color"],
                 capture_output=True, text=True,
                 timeout=_int_setting("HUNTER350_NUCLEI_VALIDATE_TIMEOUT", 900, 60, 3600),
                 check=False,
                 env=process_env, cwd=validation_home,
             )
+
+    try:
+        result = run_validate()
     except subprocess.TimeoutExpired as exc:
         return record_failure({
             "validation_error": "TIMEOUT",
@@ -950,6 +983,48 @@ def _validate_scope_safe_templates(
         })
     except OSError as exc:
         return record_failure({"validation_error": type(exc).__name__})
+    excluded: list[str] = []
+    if result.returncode != 0:
+        # Salvage pass: drop only the templates nuclei itself rejected, then
+        # re-validate the remainder. Scanning still runs exclusively with
+        # validated templates; a handful of unparseable files must not
+        # paralyze the entire scan stage. Structural failures (no resolvable
+        # template paths, or widespread breakage) stay fail-closed.
+        staged_files = [
+            item for item in template_dir.rglob("*")
+            if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
+        ]
+        failing = _failing_template_files(result.stdout, result.stderr, template_dir=template_dir)
+        budget = max(1, len(staged_files) // 2)
+        if not failing or len(failing) > budget:
+            return record_failure({
+                "validation_error": "VALIDATE_EXIT_NONZERO",
+                "validation_returncode": int(result.returncode),
+                "validation_diagnostic": _sanitize_template_update_diagnostic(
+                    getattr(result, "stdout", ""), getattr(result, "stderr", ""),
+                ),
+            })
+        for path in failing:
+            try:
+                path.unlink()
+            except OSError:
+                continue
+            excluded.append(path.name)
+        try:
+            result = run_validate()
+        except subprocess.TimeoutExpired as exc:
+            return record_failure({
+                "validation_error": "TIMEOUT",
+                "validation_diagnostic": _sanitize_template_update_diagnostic(
+                    getattr(exc, "stdout", ""), getattr(exc, "stderr", ""), str(exc),
+                ),
+                "validation_templates_excluded": len(excluded),
+            })
+        except OSError as exc:
+            return record_failure({
+                "validation_error": type(exc).__name__,
+                "validation_templates_excluded": len(excluded),
+            })
     if result.returncode != 0:
         return record_failure({
             "validation_error": "VALIDATE_EXIT_NONZERO",
@@ -957,7 +1032,12 @@ def _validate_scope_safe_templates(
             "validation_diagnostic": _sanitize_template_update_diagnostic(
                 getattr(result, "stdout", ""), getattr(result, "stderr", ""),
             ),
+            "validation_templates_excluded": len(excluded),
+            "validation_exclusion_sample": ";".join(excluded[:10]),
         })
+    if excluded:
+        stats["validation_templates_excluded"] = len(excluded)
+        stats["validation_exclusion_sample"] = ";".join(excluded[:10])
     _TEMPLATE_VALIDATION_CACHE.add(cache_key)
     try:
         state_file.unlink(missing_ok=True)
