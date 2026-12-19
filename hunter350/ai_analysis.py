@@ -460,6 +460,8 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
 FREEPI_MODEL = "deepseek-v4.1-flash"
 CUSTOM_PROVIDER_NAME = "custom"
+KITTY_PROVIDER_NAME = "kitty"
+KITTY_BASE_URL = "https://kitty.jellyo.us/v1"
 
 
 def _custom_ai_settings() -> tuple[str, str, str]:
@@ -499,13 +501,49 @@ def _call_custom(prompt: str, key: str, model: str) -> str:
     )
 
 
+def _kitty_ai_settings() -> tuple[str, str, str]:
+    """Return (base_url, key, model) for the kitty router alternative.
+
+    The endpoint is fixed to the kitty service; HUNTER350_AI_BASE_URL is
+    deliberately ignored here so a custom-provider override can never
+    redirect kitty traffic somewhere else.
+    """
+    key = os.getenv("HUNTER350_AI_API_KEY", "").strip()
+    model = os.getenv("HUNTER350_AI_MODEL", "").strip()
+    return KITTY_BASE_URL, key, model
+
+
+def _call_kitty(prompt: str, key: str, model: str) -> str:
+    """Call the kittyrouter OpenAI-compatible endpoint.
+
+    Note: kittyrouter's "cats" reply in cat language (meows) by design, so
+    structured-output consumers will reject the reply. The rejection is
+    handled upstream like any other invalid model output.
+    """
+    base_url, _configured_key, _configured_model = _kitty_ai_settings()
+    extra_body = {}
+    effort = _custom_reasoning_effort()
+    if effort:
+        extra_body["reasoning_effort"] = effort
+    return _call_openai_compatible(
+        prompt, key, model, base_url=base_url, provider_name="Kitty",
+        extra_body=extra_body,
+    )
+
+
 def test_ai_provider_connections() -> str:
     """Make one minimal live request to verify the configured primary provider."""
     mode = os.getenv("HUNTER350_AI_PROVIDER", "auto").strip().lower()
     if mode == "openai_compatible":
         mode = CUSTOM_PROVIDER_NAME
     base_url, custom_key, custom_model = _custom_ai_settings()
-    if mode == CUSTOM_PROVIDER_NAME or (
+    if mode == KITTY_PROVIDER_NAME:
+        _kitty_base, kitty_key, kitty_model = _kitty_ai_settings()
+        label = KITTY_PROVIDER_NAME
+        key, model = kitty_key, kitty_model
+        if not (key and model):
+            raise RuntimeError("AI provider preflight failed: kitty=NOT_CONFIGURED")
+    elif mode == CUSTOM_PROVIDER_NAME or (
         mode not in {"freepi"} and (base_url and custom_key and custom_model)
     ):
         label = CUSTOM_PROVIDER_NAME
@@ -520,7 +558,9 @@ def test_ai_provider_connections() -> str:
         model = os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()
     probe = 'Return exactly this JSON object: {"recommendations":[]}'
     try:
-        if label == CUSTOM_PROVIDER_NAME:
+        if label == KITTY_PROVIDER_NAME:
+            raw = _call_kitty(probe, key, model)
+        elif label == CUSTOM_PROVIDER_NAME:
             raw = _call_custom(probe, key, model)
         else:
             raw = _call_freepi(probe, key, model)
@@ -610,6 +650,7 @@ def configured_ai_provider_status() -> dict:
             name for name, env_name in (
                 ("freepi", "FREEPI_API_KEY"),
                 (CUSTOM_PROVIDER_NAME, "HUNTER350_AI_API_KEY"),
+                (KITTY_PROVIDER_NAME, "HUNTER350_AI_API_KEY"),
             )
             if os.getenv(env_name, "").strip()
         ],
@@ -621,7 +662,7 @@ def provider_runtime_status(now: float | None = None) -> dict:
     configured = configured_ai_provider_status()
     state = _load_provider_state()
     providers = {}
-    for name in ("freepi", CUSTOM_PROVIDER_NAME):
+    for name in ("freepi", CUSTOM_PROVIDER_NAME, KITTY_PROVIDER_NAME):
         row = state.get("providers", {}).get(name, {})
         retry_at = float(row.get("retry_at", 0) or 0)
         providers[name] = {
@@ -724,7 +765,7 @@ def _provider_config_fingerprint(key: str, model: str) -> str:
 def _provider_available(
     name: str, now: float | None = None, *, key: str = "", model: str = ""
 ) -> bool:
-    if name not in {"freepi", CUSTOM_PROVIDER_NAME}:
+    if name not in {"freepi", CUSTOM_PROVIDER_NAME, KITTY_PROVIDER_NAME}:
         return False
     state = _load_provider_state()["providers"].get(name, {})
     if state.get("configuration_blocked"):
@@ -821,11 +862,15 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         mode = CUSTOM_PROVIDER_NAME
     custom = _custom_ai_settings()
     custom_ready = bool(custom[0] and custom[1] and custom[2])
+    kitty = _kitty_ai_settings()
+    kitty_ready = bool(kitty[1] and kitty[2])
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
-    if mode in {"auto", "freepi", CUSTOM_PROVIDER_NAME}:
+    if mode in {"auto", "freepi", CUSTOM_PROVIDER_NAME, KITTY_PROVIDER_NAME}:
         ordered = []
         if mode in {"auto", CUSTOM_PROVIDER_NAME} and custom_ready:
             ordered.append((CUSTOM_PROVIDER_NAME, custom[1], custom[2]))
+        if mode == KITTY_PROVIDER_NAME and kitty_ready:
+            ordered.append((KITTY_PROVIDER_NAME, kitty[1], kitty[2]))
         if mode in {"auto", "freepi"} and freepi_key:
             ordered.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
         if ordered:
@@ -837,6 +882,8 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
             return ordered, ordered[0][0]
     if mode == CUSTOM_PROVIDER_NAME:
         return [], CUSTOM_PROVIDER_NAME
+    if mode == KITTY_PROVIDER_NAME:
+        return [], KITTY_PROVIDER_NAME
     return [], "freepi"
 
 
@@ -863,6 +910,8 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
                     raw = _call_freepi(prompt, key, selected_model)
                 elif name == CUSTOM_PROVIDER_NAME:
                     raw = _call_custom(prompt, key, selected_model)
+                elif name == KITTY_PROVIDER_NAME:
+                    raw = _call_kitty(prompt, key, selected_model)
                 else:
                     raise ValueError(f"Unsupported AI provider: {name}")
                 usage: dict = {}
