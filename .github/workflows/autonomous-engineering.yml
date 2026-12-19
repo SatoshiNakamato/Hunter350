@@ -78,6 +78,10 @@ jobs:
           FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
           FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
           HUNTER350_FREEPI_TERMS_ACCEPTED: ${{ vars.HUNTER350_FREEPI_TERMS_ACCEPTED || 'false' }}
+          HUNTER350_AI_BASE_URL: ${{ vars.HUNTER350_AI_BASE_URL || '' }}
+          HUNTER350_AI_API_KEY: ${{ secrets.HUNTER350_AI_API_KEY }}
+          HUNTER350_AI_MODEL: ${{ vars.HUNTER350_AI_MODEL || '' }}
+          HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
         run: python -m hunter350.engineering_agent propose
 
       - name: Compile and run the complete test suite without provider credentials
@@ -95,6 +99,10 @@ jobs:
           HUNTER350_AI_STATE_PERSISTENT: "true"
           GROQ_MODEL: ${{ vars.GROQ_MODEL || 'openai/gpt-oss-20b' }}
           FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
+          HUNTER350_AI_BASE_URL: ${{ vars.HUNTER350_AI_BASE_URL || '' }}
+          HUNTER350_AI_API_KEY: ${{ secrets.HUNTER350_AI_API_KEY }}
+          HUNTER350_AI_MODEL: ${{ vars.HUNTER350_AI_MODEL || '' }}
+          HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
         run: python -m hunter350.engineering_agent review
 
       - name: Save persistent LLM provider quota state

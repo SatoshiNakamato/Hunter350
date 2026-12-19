@@ -127,7 +127,7 @@ def _provider_call(prompt: str) -> tuple[str, str]:
 
     candidates, _mode = _configured_ai_providers(None, None, None, None)
     if not candidates:
-        raise EngineeringError("No configured FreePI or Groq provider is available.")
+        raise EngineeringError("No configured AI provider is available.")
     errors = []
     for name, key, model in candidates:
         if not _provider_available(name):

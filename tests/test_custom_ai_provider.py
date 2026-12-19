@@ -14,6 +14,27 @@ CUSTOM_ENV = {
 }
 
 
+class _Response:
+    def __init__(self, payload):
+        self._payload = payload
+
+    def __enter__(self): return self
+
+    def __exit__(self, *_args): return False
+
+    def read(self, _size=-1):
+        return json.dumps(self._payload).encode()
+
+
+def _opener_capturing(payload):
+    opener = Mock()
+    opener.open.return_value = _Response(payload)
+    return opener
+
+
+CHAT_OK = {"choices": [{"message": {"content": '{"recommendations": []}'}}]}
+
+
 class CustomProviderRoutingTests(unittest.TestCase):
     def test_custom_mode_selects_the_configured_endpoint(self):
         with patch.dict(os.environ, CUSTOM_ENV):
@@ -30,14 +51,7 @@ class CustomProviderRoutingTests(unittest.TestCase):
                 self.assertEqual(candidates, [])
 
     def test_custom_provider_calls_the_configured_openai_compatible_endpoint(self):
-        class Response:
-            def __enter__(self): return self
-            def __exit__(self, *_args): return False
-            def read(self, _size=-1):
-                return json.dumps({"choices": [{"message": {"content": '{"recommendations": []}'}}]}).encode()
-
-        opener = Mock()
-        opener.open.return_value = Response()
+        opener = _opener_capturing(CHAT_OK)
         with patch.dict(os.environ, CUSTOM_ENV), \
              patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
             raw, attempts, _usage = ai_analysis._call_provider_with_retry(
@@ -50,7 +64,7 @@ class CustomProviderRoutingTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer custom-secret")
         self.assertNotIn("custom-secret", request.full_url)
 
-    def test_custom_provider_never_becomes_active_without_explicit_opt_in(self):
+    def test_custom_provider_is_preferred_by_default_when_fully_configured(self):
         with patch.dict(os.environ, {
             "HUNTER350_AI_PROVIDER": "auto",
             "HUNTER350_AI_API_KEY": "custom-secret",
@@ -58,6 +72,27 @@ class CustomProviderRoutingTests(unittest.TestCase):
             "HUNTER350_AI_MODEL": "GLMeow",
             "FREEPI_API_KEY": "test-freepi",
         }):
+            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
+        self.assertEqual(mode, "custom")
+        self.assertEqual([row[0] for row in candidates], ["custom", "freepi"])
+
+    def test_auto_without_custom_endpoint_keeps_freepi_only(self):
+        with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "auto"}), \
+             patch.dict(os.environ, {"HUNTER350_AI_API_KEY": "", "HUNTER350_AI_BASE_URL": "",
+                                     "HUNTER350_AI_MODEL": "", "FREEPI_API_KEY": "test-freepi"}):
+            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
+        self.assertEqual(mode, "freepi")
+        self.assertEqual([row[0] for row in candidates], ["freepi"])
+
+    def test_explicit_custom_selection_is_custom_only(self):
+        with patch.dict(os.environ, {**CUSTOM_ENV, "FREEPI_API_KEY": "test-freepi"}):
+            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
+        self.assertEqual(mode, "custom")
+        self.assertEqual([row[0] for row in candidates], ["custom"])
+
+    def test_explicit_freepi_selection_stays_freepi_only(self):
+        with patch.dict(os.environ, {**CUSTOM_ENV, "HUNTER350_AI_PROVIDER": "freepi",
+                                     "FREEPI_API_KEY": "test-freepi"}):
             candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
         self.assertEqual(mode, "freepi")
         self.assertEqual([row[0] for row in candidates], ["freepi"])
@@ -76,6 +111,15 @@ class CustomProviderRoutingTests(unittest.TestCase):
         self.assertIn("custom=PASS (GLMeow)", result)
         call.assert_called_once()
 
+    def test_preflight_uses_custom_by_default_when_configured(self):
+        with patch.dict(os.environ, {
+            **CUSTOM_ENV, "HUNTER350_AI_PROVIDER": "auto", "FREEPI_API_KEY": "test-freepi",
+        }), patch("hunter350.ai_analysis._call_custom",
+                  return_value='{"recommendations": []}') as call:
+            result = ai_analysis.test_ai_provider_connections()
+        self.assertIn("custom=PASS (GLMeow)", result)
+        call.assert_called_once()
+
     def test_preflight_reports_missing_custom_configuration(self):
         with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "custom"}):
             with self.assertRaisesRegex(RuntimeError, "custom=NOT_CONFIGURED"):
@@ -88,6 +132,21 @@ class CustomProviderRoutingTests(unittest.TestCase):
             )
         self.assertEqual(mode, "freepi")
         self.assertEqual([row[0] for row in candidates], ["freepi"])
+
+    def test_reasoning_effort_is_forwarded_to_the_custom_endpoint(self):
+        opener = _opener_capturing(CHAT_OK)
+        with patch.dict(os.environ, {**CUSTOM_ENV, "HUNTER350_AI_REASONING_EFFORT": "max"}), \
+             patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            ai_analysis._call_custom("prompt", "custom-secret", "GLMeow")
+        body = json.loads(opener.open.call_args.args[0].data)
+        self.assertEqual(body["reasoning_effort"], "max")
+        self.assertEqual(body["model"], "GLMeow")
+
+    def test_unknown_reasoning_effort_is_ignored(self):
+        with patch.dict(os.environ, {**CUSTOM_ENV, "HUNTER350_AI_REASONING_EFFORT": "ultra"}):
+            self.assertEqual(ai_analysis._custom_reasoning_effort(), "")
+        with patch.dict(os.environ, {**CUSTOM_ENV, "HUNTER350_AI_REASONING_EFFORT": ""}):
+            self.assertEqual(ai_analysis._custom_reasoning_effort(), "")
 
 
 if __name__ == "__main__":

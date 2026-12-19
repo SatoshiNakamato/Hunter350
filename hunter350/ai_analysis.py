@@ -399,7 +399,8 @@ def _ai_max_tokens() -> int:
     return max(512, min(value, 8192))
 
 
-def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str, provider_name: str) -> str:
+def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
+                            provider_name: str, extra_body: dict | None = None) -> str:
     """Call a provider's OpenAI-compatible Chat Completions endpoint."""
     payload = {
         "model": model,
@@ -410,6 +411,10 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
         "temperature": 0.1,
         "max_tokens": _ai_max_tokens(),
     }
+    if extra_body:
+        for body_key, body_value in extra_body.items():
+            if body_key not in {"model", "messages"}:
+                payload.setdefault(body_key, body_value)
     req = Request(
         base_url.rstrip("/") + "/chat/completions",
         data=json.dumps(payload).encode(),
@@ -451,20 +456,39 @@ def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL) -> str:
     )
 
 
+_CUSTOM_REASONING_LEVELS = {"low", "medium", "high", "xhigh", "max"}
+
+
+def _custom_reasoning_effort() -> str:
+    """Thinking level requested from the custom endpoint (e.g. 'max'); empty disables."""
+    effort = os.getenv("HUNTER350_AI_REASONING_EFFORT", "").strip().lower()
+    return effort if effort in _CUSTOM_REASONING_LEVELS else ""
+
+
 def _call_custom(prompt: str, key: str, model: str) -> str:
     """Call the operator-configured OpenAI-compatible endpoint (HTTPS, public hosts only)."""
     base_url, _configured_key, _configured_model = _custom_ai_settings()
+    extra_body = {}
+    effort = _custom_reasoning_effort()
+    if effort:
+        extra_body["reasoning_effort"] = effort
     return _call_openai_compatible(
-        prompt, key, model, base_url=base_url, provider_name="Custom"
+        prompt, key, model, base_url=base_url, provider_name="Custom",
+        extra_body=extra_body,
     )
 
 
 def test_ai_provider_connections() -> str:
     """Make one minimal live request to verify the configured primary provider."""
-    mode = os.getenv("HUNTER350_AI_PROVIDER", "freepi").strip().lower()
-    if mode in {"custom", "openai_compatible"}:
+    mode = os.getenv("HUNTER350_AI_PROVIDER", "auto").strip().lower()
+    if mode == "openai_compatible":
+        mode = CUSTOM_PROVIDER_NAME
+    base_url, custom_key, custom_model = _custom_ai_settings()
+    if mode == CUSTOM_PROVIDER_NAME or (
+        mode not in {"freepi"} and (base_url and custom_key and custom_model)
+    ):
         label = CUSTOM_PROVIDER_NAME
-        base_url, key, model = _custom_ai_settings()
+        key, model = custom_key, custom_model
         if not (base_url and key and model):
             raise RuntimeError("AI provider preflight failed: custom=NOT_CONFIGURED")
     else:
@@ -554,8 +578,8 @@ def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
 
 def configured_ai_provider_status() -> dict:
     """Report configured provider names only; never make a billable startup ping."""
-    configured_mode = os.getenv("HUNTER350_AI_PROVIDER", "freepi").strip().lower()
-    if configured_mode in {"auto", "random", "groq", "gemini", "lebrel"}:
+    configured_mode = os.getenv("HUNTER350_AI_PROVIDER", "auto").strip().lower()
+    if configured_mode in {"random", "groq", "gemini", "lebrel"}:
         configured_mode = "freepi"
     if configured_mode == "openai_compatible":
         configured_mode = CUSTOM_PROVIDER_NAME
@@ -576,7 +600,7 @@ def provider_runtime_status(now: float | None = None) -> dict:
     configured = configured_ai_provider_status()
     state = _load_provider_state()
     providers = {}
-    for name in ("freepi",):
+    for name in ("freepi", CUSTOM_PROVIDER_NAME):
         row = state.get("providers", {}).get(name, {})
         retry_at = float(row.get("retry_at", 0) or 0)
         providers[name] = {
@@ -774,17 +798,20 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
         mode = "freepi"
     if mode == "openai_compatible":
         mode = CUSTOM_PROVIDER_NAME
-    if mode in {"auto", "freepi"}:
-        key = os.getenv("FREEPI_API_KEY", "").strip()
-        if key:
-            return [("freepi", key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip())], "freepi"
-        return [], "freepi"
+    custom = _custom_ai_settings()
+    custom_ready = bool(custom[0] and custom[1] and custom[2])
+    freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
+    if mode in {"auto", "freepi", CUSTOM_PROVIDER_NAME}:
+        ordered = []
+        if mode in {"auto", CUSTOM_PROVIDER_NAME} and custom_ready:
+            ordered.append((CUSTOM_PROVIDER_NAME, custom[1], custom[2]))
+        if mode in {"auto", "freepi"} and freepi_key:
+            ordered.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
+        if ordered:
+            return ordered, ordered[0][0]
     if mode == CUSTOM_PROVIDER_NAME:
-        base_url, key, model = _custom_ai_settings()
-        if base_url and key and model:
-            return [(CUSTOM_PROVIDER_NAME, key, model)], CUSTOM_PROVIDER_NAME
         return [], CUSTOM_PROVIDER_NAME
-    return [], mode
+    return [], "freepi"
 
 
 def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str) -> tuple[str, int, dict]:
@@ -1079,7 +1106,8 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                 "endpoint_count": len(processed_endpoints),
                 "provider": name,
                 "model": model_name,
-                "base_url": FREEPI_BASE_URL,
+                "base_url": (_custom_ai_settings()[0] if name == CUSTOM_PROVIDER_NAME
+                            else FREEPI_BASE_URL),
                 "providers_attempted": attempted,
                 "provider_attempts": attempts_by_provider,
                 "provider_errors": errors,
