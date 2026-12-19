@@ -102,16 +102,49 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
         r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden)",
         r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
         r"one account per (?:person|researcher|user)",
-        r"(?:no|do not|must not|cannot) (?:create|register) (?:multiple )?accounts?",
+        r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
         r"no account (?:creation|registration|sign.?up)",
         r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
         r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
+        r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
+        r"(?:only|limited to) (?:one|1|a single) (?:test |dummy )?account",
     )
     if any(re.search(p, text) for p in prohibited):
         return "ACCOUNT_CREATION_PROHIBITED"
-    signup = re.search(r"(?:account )?(?:registration|sign.?up) (?:is )?(?:permitted|allowed)", text)
-    multiple = re.search(r"(?:multiple|two|2) (?:test )?accounts? (?:are )?(?:permitted|allowed)", text)
-    if signup and multiple:
+    signup = re.search(
+        r"(?:account )?(?:registration|sign.?up|creation) (?:is |are |)(?:explicitly |)(?:permitted|allowed|enabled)",
+        text,
+    )
+    multiple = re.search(
+        r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts?"
+        r" (?:are |is |)(?:permitted|allowed|supported)",
+        text,
+    )
+    # Single explicit grants covering both signup and multiple accounts at once.
+    combined = (
+        re.search(
+            r"(?:may|can|are allowed to|are permitted to|feel free to)"
+            r" (?:create|register|sign.?up(?: for)?) (?:an? |the |)"
+            r"(?:test |dummy |separate |distinct |multiple |two |2 |several )+accounts?",
+            text,
+        )
+        or re.search(
+            r"(?:multiple|two|2|several|more than one) (?:test |dummy |separate |distinct )*accounts?"
+            r" (?:may|can) be (?:created|registered|used)",
+            text,
+        )
+        or re.search(
+            r"(?:creating|registering) (?:multiple|two|2|several|test|dummy|separate|distinct) accounts?"
+            r" (?:is |are |)(?:permitted|allowed|fine|ok|okay|supported|encouraged)",
+            text,
+        )
+        or re.search(
+            r"(?:you|researchers?|testers?) (?:may|can) (?:create|register|use|have)"
+            r" (?:multiple|two|2|several|separate|distinct|test|dummy) accounts?",
+            text,
+        )
+    )
+    if (signup and multiple) or combined:
         return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 

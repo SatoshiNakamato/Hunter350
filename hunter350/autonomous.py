@@ -157,6 +157,21 @@ def _positive_int(name: str, default: int, low: int) -> int:
     return value
 
 
+def _account_request_cooldown_hours() -> int:
+    """Hours between test-account setup notifications per program (bounded 1-720)."""
+    return max(1, min(_positive_int("HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS", 24, 1), 720))
+
+
+# Process-local notification ledger. A flaky SMTP send or a research-state save
+# failure must never turn the account-setup request into per-cycle email spam.
+_ACCOUNT_NOTIFICATION_LAST_ATTEMPT: dict[str, float] = {}
+
+
+def _local_account_notification_due(handle: str, cooldown_hours: int) -> bool:
+    last = _ACCOUNT_NOTIFICATION_LAST_ATTEMPT.get(handle)
+    return last is None or (time.time() - last) >= cooldown_hours * 3600
+
+
 def _bounded_float(name: str, default: float, low: float, high: float) -> float:
     try:
         value = float(os.getenv(name, str(default)))
@@ -810,13 +825,20 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             account_request["registration_status"] = registration_result.get("status")
         if not account_request.get("needed"):
             memory.complete_account_setup_request(handle)
-        if account_request.get("needed") and memory.account_setup_request_due(handle):
+        cooldown_hours = _account_request_cooldown_hours()
+        if (account_request.get("needed")
+                and _local_account_notification_due(handle, cooldown_hours)
+                and memory.account_setup_request_due(handle, cooldown_hours=cooldown_hours)):
+            _ACCOUNT_NOTIFICATION_LAST_ATTEMPT[handle] = time.time()
             try:
                 send_account_setup_request(account_request)
-                memory.record_account_setup_request(account_request)
                 print(f"Researcher test-account credentials requested for @{handle}; unauthenticated research continues.", flush=True)
             except Exception as account_alert_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry next cycle.", flush=True)
+                print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry after the notification cooldown.", flush=True)
+            try:
+                memory.record_account_setup_request(account_request)
+            except Exception as ledger_exc:  # noqa: BLE001 - a broken state ledger must not cause email spam
+                print(f"Account-setup notification ledger update failed for @{handle}: {type(ledger_exc).__name__}; notifications remain rate-limited in this process.", flush=True)
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
                                "coverage_complete": True}
@@ -876,6 +898,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"{nuclei_validation.get('templates_discovered', 'unknown')}; "
             f"template_rejections={nuclei_validation.get('template_rejection_count', 'unknown')}; "
             f"template_filter={nuclei_validation.get('template_filter', {})}; "
+            f"template_validation_error={(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_error', 'none')}; "
+            f"template_validation_diagnostic={str((nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_diagnostic', ''))[:300] or 'none'}; "
             f"template_update_status={(nuclei_validation.get('template_update') or {}).get('status', 'unknown')}; "
             f"template_update_returncode={(nuclei_validation.get('template_update') or {}).get('returncode', 'none')}; "
             f"template_update_available={(nuclei_validation.get('template_update') or {}).get('templates_available', 'unknown')}; "

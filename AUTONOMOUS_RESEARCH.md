@@ -10,7 +10,7 @@
 6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
 7. Run a restricted command-line toolkit inside the worker container for DNS and TLS metadata, using fixed `dig` and `openssl s_client` commands with no shell and no AI-generated commands.
 8. Launch a headless Chromium browser to render up to ten discovered scoped pages per program. The browser inventories rendered routes, forms, input names/types, XHR/fetch endpoints and console-error hashes. It does not submit forms or allow write methods.
-9. Send sanitized inventory, browser-discovered endpoints and redacted code indicators to FreePI/Groq for vulnerability hypotheses and remediation guidance.
+9. Send sanitized inventory, browser-discovered endpoints and redacted code indicators to the FreePI provider for vulnerability hypotheses and remediation guidance. Legacy provider names (Groq, Gemini, Lebrel) are safely redirected to FreePI.
 10. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
 11. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
 12. Record `NO_REPORTABLE_FINDING` only as a current research disposition, never as a permanent or time-based exclusion. Continue the fair queue while retaining all unresolved leads and chain hypotheses for further research. The status means no finding was proven by that pass, not that the platform is bug-free. Hunter350 never submits reports to HackerOne.
@@ -59,8 +59,8 @@ AI output is untrusted hypothesis data. It cannot authorize targets, choose arbi
 
 Required repository/service variables:
 - HUNTER350_RESEARCH_STATE=/data/research.json for the Northflank worker with /data mounted.
-- HackerOne API credentials: HACKERONE_USERNAME, HACKERONE_API_TOKEN.
 - SMTP: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_APP_PASSWORD.
+- No HackerOne credentials are required: programs are read through HackerOne's unauthenticated public GraphQL interface.
 
 Runtime throughput and recovery settings (all work cursors are resumable; per-cycle page sizes are not permanent coverage ceilings):
 - `HUNTER350_WORKER_INTERVAL_SECONDS` controls the idle interval between cycles (default 60 seconds; bounded to 30–300 seconds).

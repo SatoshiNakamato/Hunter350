@@ -33,6 +33,7 @@ __all__ = ["_current_assets", "_safe_targets", "asset_automation_policy_status",
 TEMPLATE_PREFLIGHT_VERSION = "6"
 TEMPLATE_FINGERPRINT_CACHE_TTL_SECONDS = 300
 _TEMPLATE_FINGERPRINT_CACHE: dict[str, tuple[float, int, int, dict]] = {}
+_TEMPLATE_UPDATE_MEMORY: dict[str, dict] = {}
 
 
 class NucleiPermissionError(RuntimeError):
@@ -137,6 +138,21 @@ def _sanitize_template_update_diagnostic(*parts: object) -> str:
     raw = " ".join("".join(ch if ch >= " " else " " for ch in raw).split())
     return raw[:600]
 
+def _template_update_memory() -> dict[str, dict]:
+    """Process-local update throttle. A worker restart re-attempts the refresh.
+
+    This fallback keeps a long-running worker from re-downloading the full
+    template inventory every cycle even when the on-disk marker cannot be
+    written (for example after ownership drift on the persistent volume).
+    """
+    return _TEMPLATE_UPDATE_MEMORY
+
+
+def _template_update_retry_seconds() -> int:
+    """Retry spacing after a failed template update (bounded 60-86400 seconds)."""
+    return max(60, min(_int_setting("HUNTER350_NUCLEI_UPDATE_RETRY_SECONDS", 3600, 60), 86400))
+
+
 def _template_update(binary: str, timeout: int = 300) -> dict:
     """Refresh official templates daily, but never trust a fresh marker over an empty inventory."""
     home = Path(os.getenv("HOME", "/data"))
@@ -154,14 +170,56 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
     available_before = template_count()
     marker = home / ".hunter350" / "nuclei-template-update.json"
     now = int(time.time())
+    updated_at = 0
+    failed_at = 0
     try:
         previous = json.loads(marker.read_text(encoding="utf-8"))
         updated_at = int(previous.get("updated_at", 0))
+        failed_at = int(previous.get("failed_at", 0))
     except (OSError, ValueError, TypeError):
-        updated_at = 0
+        pass
+    memory_key = f"{template_root}|{home}"
+    remembered = _template_update_memory().get(memory_key) or {}
+    try:
+        updated_at = max(updated_at, int(remembered.get("updated_at", 0)))
+        failed_at = max(failed_at, int(remembered.get("failed_at", 0)))
+    except (TypeError, ValueError):
+        pass
     if now - updated_at < 86400 and available_before:
         return {"status": "CURRENT", "updated_at": updated_at,
-                "templates_available": available_before}
+                "templates_available": available_before,
+                "available_before": available_before}
+    if available_before and failed_at and now - failed_at < _template_update_retry_seconds():
+        # Fail closed on refresh, but a flaky updater must not burn a full
+        # download slot every cycle: retry after the configured backoff.
+        return {"status": "RETRY_BACKOFF", "failed_at": failed_at,
+                "templates_available": available_before,
+                "available_before": available_before}
+
+    def record(outcome: dict) -> dict:
+        """Persist throttle state on disk and in-process; never fail the update over it."""
+        entry = dict(outcome)
+        entry.setdefault("available_before", available_before)
+        stamp = {}
+        if entry.get("status") == "UPDATED":
+            stamp = {"updated_at": now, "last_status": "updated"}
+        elif entry.get("status") == "UPDATE_FAILED":
+            stamp = {"failed_at": now, "last_status": "failed"}
+        if stamp:
+            _template_update_memory()[memory_key] = stamp
+            try:
+                marker.parent.mkdir(parents=True, exist_ok=True)
+                temp = marker.with_suffix(".tmp")
+                temp.write_text(json.dumps(stamp), encoding="utf-8")
+                os.replace(temp, marker)
+                entry["marker_persisted"] = True
+            except OSError as marker_exc:
+                # The in-process throttle still holds this cycle; surface the
+                # persistence problem so operators can fix the volume state.
+                entry["marker_persisted"] = False
+                entry["marker_error"] = type(marker_exc).__name__
+        return entry
+
     try:
         # Nuclei's installer uses directory existence to distinguish a fresh
         # install from an update. Pre-creating an empty directory here makes
@@ -180,31 +238,24 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
         diagnostic = _sanitize_template_update_diagnostic(
             getattr(exc, "stdout", ""), getattr(exc, "stderr", ""), str(exc),
         )
-        return {"status": "UPDATE_FAILED", "error_type": type(exc).__name__,
-                "diagnostic": diagnostic,
-                "templates_available": template_count()}
+        return record({"status": "UPDATE_FAILED", "error_type": type(exc).__name__,
+                       "diagnostic": diagnostic,
+                       "templates_available": template_count()})
     if result.returncode != 0:
         diagnostic = _sanitize_template_update_diagnostic(
             getattr(result, "stdout", ""), getattr(result, "stderr", ""),
         )
-        return {"status": "UPDATE_FAILED", "returncode": result.returncode,
-                "diagnostic": diagnostic,
-                "templates_available": template_count()}
+        return record({"status": "UPDATE_FAILED", "returncode": result.returncode,
+                       "diagnostic": diagnostic,
+                       "templates_available": template_count()})
     available_after = template_count()
     if available_after == 0:
         # Never stamp a successful update when the selected directory is still empty:
         # the next cycle must retry instead of suppressing updates for 24 hours.
-        return {"status": "UPDATE_EMPTY", "templates_available": 0}
-    try:
-        marker.parent.mkdir(parents=True, exist_ok=True)
-        temp = marker.with_suffix(".tmp")
-        temp.write_text(json.dumps({"updated_at": now}), encoding="utf-8")
-        os.replace(temp, marker)
-    except OSError:
-        # Template update succeeded; a missing marker only causes a later refresh.
-        pass
-    return {"status": "UPDATED", "updated_at": now,
-            "templates_available": available_after}
+        return {"status": "UPDATE_EMPTY", "templates_available": 0,
+                "available_before": available_before}
+    return record({"status": "UPDATED", "updated_at": now,
+                   "templates_available": available_after})
 
 
 def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
@@ -801,26 +852,71 @@ def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: st
 _TEMPLATE_VALIDATION_CACHE: set[tuple[str, str, str]] = set()
 
 
-def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_digest: str, home: str) -> bool:
+def _validation_retry_seconds() -> int:
+    """Retry spacing after a failed template validation (bounded 60-86400 seconds)."""
+    return max(60, min(_int_setting("HUNTER350_NUCLEI_VALIDATION_RETRY_SECONDS", 3600, 60), 86400))
+
+
+def _validate_scope_safe_templates(
+    binary: str, template_dir: Path, validation_digest: str, home: str,
+    diagnostics: dict | None = None,
+) -> bool:
     """Validate staged templates once per exact inventory without requiring writable HOME state.
 
-    The validation marker is only a performance optimization. Persisting it under
-    $HOME caused the whole Nuclei stage to fail on mounted volumes whose root was
-    writable but whose nested cache ownership had drifted. Keep this cache in
-    process memory: a worker restart simply revalidates templates, never skips it.
+    The success marker is only a performance optimization and stays in process
+    memory. Failures are recorded next to the staged template directory (never
+    under $HOME) with a retry cooldown: the stage stays fail-closed — no scan
+    runs without validation — but a deterministically failing validation does
+    not burn its full timeout every worker cycle.
     """
+    stats = diagnostics if diagnostics is not None else {}
     try:
         resolved_dir = str(template_dir.resolve(strict=True))
         resolved_binary = str(Path(binary).resolve(strict=True))
         if not template_dir.is_dir() or not os.access(template_dir, os.R_OK | os.X_OK):
+            stats["validation_error"] = "TEMPLATE_DIRECTORY_UNREADABLE"
             return False
         if not os.access(resolved_binary, os.X_OK):
+            stats["validation_error"] = "BINARY_NOT_EXECUTABLE"
             return False
-    except OSError:
+    except OSError as exc:
+        stats["validation_error"] = type(exc).__name__
         return False
     cache_key = (resolved_binary, resolved_dir, str(validation_digest))
     if cache_key in _TEMPLATE_VALIDATION_CACHE:
         return True
+    state_file = template_dir.parent / "template-validation.state.json"
+    try:
+        previous_state = json.loads(state_file.read_text(encoding="utf-8"))
+    except (OSError, ValueError, TypeError):
+        previous_state = {}
+    if (str(previous_state.get("digest") or "") == str(validation_digest)
+            and previous_state.get("status") == "FAILED"):
+        try:
+            failed_at = int(previous_state.get("failed_at", 0))
+        except (TypeError, ValueError):
+            failed_at = 0
+        if time.time() - failed_at < _validation_retry_seconds():
+            stats.update(previous_state.get("diagnostics") or {})
+            stats["validation_deferred"] = True
+            return False
+
+    def record_failure(extra: dict) -> bool:
+        stats.update(extra)
+        payload = {
+            "digest": str(validation_digest),
+            "status": "FAILED",
+            "failed_at": int(time.time()),
+            "diagnostics": {key: str(value)[:400] for key, value in stats.items()},
+        }
+        try:
+            temp = state_file.with_suffix(".tmp")
+            temp.write_text(json.dumps(payload), encoding="utf-8")
+            os.replace(temp, state_file)
+        except OSError:
+            pass
+        return False
+
     try:
         # Nuclei initializes its own config/cache directories even for -validate.
         # Isolate that initialization in a fresh writable temporary HOME instead
@@ -840,14 +936,33 @@ def _validate_scope_safe_templates(binary: str, template_dir: Path, validation_d
             result = subprocess.run(
                 [resolved_binary, "-validate", "-t", resolved_dir,
                  "-include-templates", resolved_dir, "-silent"],
-                capture_output=True, text=True, timeout=300, check=False,
+                capture_output=True, text=True,
+                timeout=_int_setting("HUNTER350_NUCLEI_VALIDATE_TIMEOUT", 900, 60, 3600),
+                check=False,
                 env=process_env, cwd=validation_home,
             )
-    except (OSError, subprocess.TimeoutExpired):
-        return False
+    except subprocess.TimeoutExpired as exc:
+        return record_failure({
+            "validation_error": "TIMEOUT",
+            "validation_diagnostic": _sanitize_template_update_diagnostic(
+                getattr(exc, "stdout", ""), getattr(exc, "stderr", ""), str(exc),
+            ),
+        })
+    except OSError as exc:
+        return record_failure({"validation_error": type(exc).__name__})
     if result.returncode != 0:
-        return False
+        return record_failure({
+            "validation_error": "VALIDATE_EXIT_NONZERO",
+            "validation_returncode": int(result.returncode),
+            "validation_diagnostic": _sanitize_template_update_diagnostic(
+                getattr(result, "stdout", ""), getattr(result, "stderr", ""),
+            ),
+        })
     _TEMPLATE_VALIDATION_CACHE.add(cache_key)
+    try:
+        state_file.unlink(missing_ok=True)
+    except OSError:
+        pass
     return True
 
 
@@ -1048,6 +1163,7 @@ def run_nuclei_batch(
     if safe_template_dir.exists() and not ready_marker.is_file():
         _guard_nuclei_operation("incomplete_template_stage_remove", lambda: shutil.rmtree(safe_template_dir))
     template_diagnostics = {}
+    staging_diagnostics_file = state_root / "template-staging-diagnostics.json"
     if not safe_template_dir.exists():
         safe_template_count = _guard_nuclei_operation(
             "scope_safe_template_staging",
@@ -1060,12 +1176,24 @@ def run_nuclei_batch(
             "template_ready_marker_write",
             lambda: ready_marker.write_text(template_digest_value, encoding="utf-8"),
         )
+        try:
+            staging_diagnostics_file.write_text(
+                json.dumps(template_diagnostics, sort_keys=True), encoding="utf-8"
+            )
+        except OSError:
+            pass
     else:
         safe_template_count = sum(
             1 for item in safe_template_dir.rglob("*")
             if (item.is_file() or item.is_symlink())
             and item.suffix.lower() in {".yaml", ".yml"}
         )
+        try:
+            loaded = json.loads(staging_diagnostics_file.read_text(encoding="utf-8"))
+            if isinstance(loaded, dict):
+                template_diagnostics.update(loaded)
+        except (OSError, ValueError, TypeError):
+            pass
     if safe_template_count == 0:
         # Do not persist an empty "ready" stage: a later worker cycle must
         # re-evaluate the source inventory and retain fresh rejection counts.
@@ -1095,7 +1223,8 @@ def run_nuclei_batch(
     validation_digest = hashlib.sha256("|".join(staged_material).encode()).hexdigest()
     if not _guard_nuclei_operation(
         "template_validation", lambda: _validate_scope_safe_templates(
-            binary, safe_template_dir, validation_digest, home
+            binary, safe_template_dir, validation_digest, home,
+            diagnostics=template_diagnostics,
         )
     ):
         return {"status": "NUCLEI_TEMPLATE_VALIDATION_FAILED", "results": [],
@@ -1103,7 +1232,15 @@ def run_nuclei_batch(
                 "processed_endpoints": 0, "next_offset": offset,
                 "inventory_digest": digest, "cycle_complete": False,
                 "coverage_complete": False, "template_validation": "FAILED",
-                "template_update": update}
+                "template_update": update,
+                "templates_discovered": int(template_diagnostics.get("templates_discovered", 0)),
+                "templates_accepted": int(template_diagnostics.get("templates_accepted", safe_template_count)),
+                "template_rejection_count": int(template_diagnostics.get("templates_rejected", 0)),
+                "template_filter": dict(template_diagnostics.get("template_filter", {})),
+                "template_validation_diagnostics": {
+                    key: value for key, value in template_diagnostics.items()
+                    if key.startswith("validation_")
+                }}
     command = [
         binary, "-l", str(target_file),
         "-templates", str(safe_template_dir),

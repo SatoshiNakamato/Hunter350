@@ -99,6 +99,12 @@ class _PinnedHTTPHandler(HTTPHandler):
 class _PinnedHTTPSHandler(HTTPSHandler):
     def __init__(self, host: str, pinned_ip: str):
         super().__init__()
+        # Some urllib releases set a private ``_check_hostname`` attribute and
+        # forward it to ``do_open``. This handler always passes one explicit
+        # ``self._context`` (certificate and hostname verification on) and never
+        # the legacy flag, so drop the attribute entirely for identical behavior
+        # across Python versions.
+        self.__dict__.pop("_check_hostname", None)
         self._pinned_host = host
         self._pinned_ip = pinned_ip
 
