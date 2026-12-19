@@ -42,7 +42,7 @@ def main() -> None:
     mode.add_argument("--scan", action="store_true",
                       help="Run bounded low-impact checks on eligible structured-scope assets")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
-    mode.add_argument("--test-ai", action="store_true", help="Make one minimal live FreePI API request to verify key and model access")
+    mode.add_argument("--test-ai", action="store_true", help="Make one minimal live request to the configured AI provider to verify key and model access")
     mode.add_argument("--hunt", action="store_true",
                       help="Run one sequential, scope-bound Hunter350 research pass")
     mode.add_argument("--worker", action="store_true",

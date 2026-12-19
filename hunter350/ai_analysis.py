@@ -433,6 +433,15 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
 
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
 FREEPI_MODEL = "deepseek-v4.1-flash"
+CUSTOM_PROVIDER_NAME = "custom"
+
+
+def _custom_ai_settings() -> tuple[str, str, str]:
+    """Return (base_url, key, model) for the opt-in OpenAI-compatible provider."""
+    base_url = os.getenv("HUNTER350_AI_BASE_URL", "").strip()
+    key = os.getenv("HUNTER350_AI_API_KEY", "").strip()
+    model = os.getenv("HUNTER350_AI_MODEL", "").strip()
+    return base_url, key, model
 
 
 def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL) -> str:
@@ -442,16 +451,34 @@ def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL) -> str:
     )
 
 
+def _call_custom(prompt: str, key: str, model: str) -> str:
+    """Call the operator-configured OpenAI-compatible endpoint (HTTPS, public hosts only)."""
+    base_url, _configured_key, _configured_model = _custom_ai_settings()
+    return _call_openai_compatible(
+        prompt, key, model, base_url=base_url, provider_name="Custom"
+    )
+
+
 def test_ai_provider_connections() -> str:
-    """Make one minimal live FreePI request to verify the configured primary provider."""
-    key = os.getenv("FREEPI_API_KEY", "").strip()
-    if not key:
-        raise RuntimeError("AI provider preflight failed: freepi=NOT_CONFIGURED")
-    model = os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()
+    """Make one minimal live request to verify the configured primary provider."""
+    mode = os.getenv("HUNTER350_AI_PROVIDER", "freepi").strip().lower()
+    if mode in {"custom", "openai_compatible"}:
+        label = CUSTOM_PROVIDER_NAME
+        base_url, key, model = _custom_ai_settings()
+        if not (base_url and key and model):
+            raise RuntimeError("AI provider preflight failed: custom=NOT_CONFIGURED")
+    else:
+        label = "freepi"
+        key = os.getenv("FREEPI_API_KEY", "").strip()
+        if not key:
+            raise RuntimeError("AI provider preflight failed: freepi=NOT_CONFIGURED")
+        model = os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()
+    probe = 'Return exactly this JSON object: {"recommendations":[]}'
     try:
-        raw = _call_freepi(
-            'Return exactly this JSON object: {"recommendations":[]}', key, model
-        )
+        if label == CUSTOM_PROVIDER_NAME:
+            raw = _call_custom(probe, key, model)
+        else:
+            raw = _call_freepi(probe, key, model)
         parsed = json.loads(raw)
         if not isinstance(parsed, dict) or not isinstance(
             parsed.get("recommendations"), list
@@ -460,9 +487,9 @@ def test_ai_provider_connections() -> str:
     except Exception as exc:  # surface actionable provider diagnostics
         detail = str(exc).replace(key, "[REDACTED]")[:180]
         raise RuntimeError(
-            f"AI provider preflight failed: freepi=FAIL ({type(exc).__name__}: {detail})"
+            f"AI provider preflight failed: {label}=FAIL ({type(exc).__name__}: {detail})"
         ) from exc
-    return f"AI provider preflight passed: freepi=PASS ({model})"
+    return f"AI provider preflight passed: {label}=PASS ({model})"
 
 def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
@@ -530,10 +557,15 @@ def configured_ai_provider_status() -> dict:
     configured_mode = os.getenv("HUNTER350_AI_PROVIDER", "freepi").strip().lower()
     if configured_mode in {"auto", "random", "groq", "gemini", "lebrel"}:
         configured_mode = "freepi"
+    if configured_mode == "openai_compatible":
+        configured_mode = CUSTOM_PROVIDER_NAME
     return {
         "mode": configured_mode,
         "configured": [
-            name for name, env_name in (("freepi", "FREEPI_API_KEY"),)
+            name for name, env_name in (
+                ("freepi", "FREEPI_API_KEY"),
+                (CUSTOM_PROVIDER_NAME, "HUNTER350_AI_API_KEY"),
+            )
             if os.getenv(env_name, "").strip()
         ],
     }
@@ -647,7 +679,7 @@ def _provider_config_fingerprint(key: str, model: str) -> str:
 def _provider_available(
     name: str, now: float | None = None, *, key: str = "", model: str = ""
 ) -> bool:
-    if name != "freepi":
+    if name not in {"freepi", CUSTOM_PROVIDER_NAME}:
         return False
     state = _load_provider_state()["providers"].get(name, {})
     if state.get("configuration_blocked"):
@@ -740,11 +772,18 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
     # Ignore stale selections from providers removed from the active runtime.
     if mode in {"gemini", "lebrel", "groq", "random"}:
         mode = "freepi"
+    if mode == "openai_compatible":
+        mode = CUSTOM_PROVIDER_NAME
     if mode in {"auto", "freepi"}:
         key = os.getenv("FREEPI_API_KEY", "").strip()
         if key:
             return [("freepi", key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip())], "freepi"
         return [], "freepi"
+    if mode == CUSTOM_PROVIDER_NAME:
+        base_url, key, model = _custom_ai_settings()
+        if base_url and key and model:
+            return [(CUSTOM_PROVIDER_NAME, key, model)], CUSTOM_PROVIDER_NAME
+        return [], CUSTOM_PROVIDER_NAME
     return [], mode
 
 
@@ -754,9 +793,12 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
     while attempts < PROVIDER_MAX_ATTEMPTS:
         attempts += 1
         try:
-            if name != "freepi":
+            if name == "freepi":
+                raw = _call_freepi(prompt, key, model_name)
+            elif name == CUSTOM_PROVIDER_NAME:
+                raw = _call_custom(prompt, key, model_name)
+            else:
                 raise ValueError(f"Unsupported AI provider: {name}")
-            raw = _call_freepi(prompt, key, model_name)
             return raw, attempts, {}
         except HTTPError as exc:
             if exc.code == 429:
