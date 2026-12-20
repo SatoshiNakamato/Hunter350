@@ -291,3 +291,54 @@ class ProvisioningNeededTests(unittest.TestCase):
         self.assertFalse(_provisioning_needed({"needed": False,
                                                "credentials_ready": False}))
         self.assertFalse(_provisioning_needed({}))
+
+
+class ReadinessLineTests(unittest.TestCase):
+    def _env(self, env_handle):
+        return {
+            f"H350_REG_{env_handle}_A_EMAIL": "researcher-a@example.com",
+            f"H350_REG_{env_handle}_B_EMAIL": "researcher-b@example.com",
+        }
+
+    def test_readiness_line_reports_each_input_state(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from hunter350.autonomous import _provisioning_readiness_line
+        from hunter350.research_memory import ResearchMemory
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "state.json"))
+            env_handle = _program_env_handle("sample-program")
+            with _with_operator_doc(), \
+                 patch.dict(os.environ, self._env(env_handle), clear=False), \
+                 patch("hunter350.account_vault.AccountVault") as vault:
+                vault.return_value.health_status.return_value = {"status": "READY"}
+                line = _provisioning_readiness_line("sample-program", memory)
+        self.assertIn("opt_in=True", line)
+        self.assertIn("operator_auth=loaded", line)
+        self.assertIn("vault=ready(READY)", line)
+        self.assertIn("emails=A,B", line)
+        self.assertIn("endpoint=none(discovery-will-run)", line)
+        self.assertIn("field_maps=auto-from-emails", line)
+
+    def test_readiness_line_never_contains_secret_values(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from hunter350.autonomous import _provisioning_readiness_line
+        from hunter350.research_memory import ResearchMemory
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "state.json"))
+            env_handle = _program_env_handle("sample-program")
+            env = {**self._env(env_handle),
+                   f"H350_REG_{env_handle}_A_EMAIL": "secret-inbox@example.com",
+                   "HUNTER350_ACCOUNT_VAULT_KEY": "super-secret-key-value"}
+            with patch.dict(os.environ, env, clear=False), \
+                 patch("hunter350.account_vault.AccountVault",
+                       side_effect=Exception("InvalidToken")):
+                line = _provisioning_readiness_line("sample-program", memory)
+        self.assertNotIn("secret-inbox", line)
+        self.assertNotIn("super-secret-key-value", line)
+        self.assertIn("NOT_READY", line)
