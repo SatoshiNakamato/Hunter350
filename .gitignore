@@ -7,3 +7,5 @@ data/
 *.sqlite3
 .venv/
 venv/
+.hunter350-state/
+.ruff_cache/

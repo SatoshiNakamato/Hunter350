@@ -702,6 +702,7 @@ def _template_filter_bucket(path: Path, *, owned_oast: bool, asset=None) -> str:
 def _prepare_scope_safe_templates(
     source_root: Path, destination: Path, *, owned_oast: bool, asset=None,
     diagnostics: dict | None = None,
+    bucket_count: int = 1, bucket_index: int = 0,
 ) -> int:
     """Build an ephemeral tree containing same-origin, non-mutating HTTP templates."""
     accepted = 0
@@ -714,12 +715,18 @@ def _prepare_scope_safe_templates(
         if not template.is_file() or template.suffix.lower() not in {".yaml", ".yml"}:
             continue
         stats["templates_discovered"] += 1
+        relative = template.relative_to(source_root)
+        if bucket_count > 1 and _template_bucket_slot(
+            str(relative), bucket_count
+        ) != bucket_index:
+            reasons["template_bucket_not_selected"] = int(
+                reasons.get("template_bucket_not_selected", 0)) + 1
+            continue
         if not _template_is_scope_safe(template, owned_oast=owned_oast, asset=asset):
             stats["templates_rejected"] += 1
             reason = _template_filter_bucket(template, owned_oast=owned_oast, asset=asset)
             reasons[reason] = int(reasons.get(reason, 0)) + 1
             continue
-        relative = template.relative_to(source_root)
         target = destination / relative
         target.parent.mkdir(parents=True, exist_ok=True)
         try:
@@ -908,6 +915,61 @@ def _failing_template_files(*outputs: object, template_dir: Path) -> list[Path]:
 def _validation_chunk_size() -> int:
     """Templates validated per call (bounded 25-2000; default 400)."""
     return _int_setting("HUNTER350_NUCLEI_VALIDATE_CHUNK", 400, 25, 2000)
+
+
+def _template_bucket_slot(relative_path: str, bucket_count: int) -> int:
+    """Stable, balanced slot for a template path across bucket rotations."""
+    if bucket_count <= 1:
+        return 0
+    digest = hashlib.sha256(relative_path.replace("\\", "/").encode("utf-8")).hexdigest()
+    return int(digest[:8], 16) % bucket_count
+
+
+def _template_bucket_count() -> int:
+    """Template buckets rotated per scan cycle (1 disables bucketing; default 8).
+
+    Each cycle stages, validates and scans one deterministic ~1/N slice of the
+    scope-safe template inventory, bounding Nuclei's in-process template memory
+    on small workers; the rotation cursor advances after each completed scan so
+    full template coverage is reached every N cycles. The content-keyed
+    validation cache makes re-visits of a bucket essentially free.
+    """
+    return _int_setting("HUNTER350_NUCLEI_TEMPLATE_BUCKETS", 8, 1, 64)
+
+
+def _template_bucket_state(state_base: Path, bucket_count: int) -> int:
+    try:
+        loaded = json.loads(
+            (state_base / "template-bucket.json").read_text(encoding="utf-8")
+        )
+        index = int(loaded.get("index", 0))
+    except (OSError, ValueError, TypeError):
+        index = 0
+    if bucket_count <= 1:
+        return 0
+    return index % bucket_count
+
+
+def _advance_template_bucket(state_base: Path, bucket_count: int) -> int:
+    if bucket_count <= 1:
+        return 0
+    try:
+        loaded = json.loads(
+            (state_base / "template-bucket.json").read_text(encoding="utf-8")
+        )
+        index = int(loaded.get("index", 0))
+    except (OSError, ValueError, TypeError):
+        index = 0
+    next_index = (index + 1) % bucket_count
+    payload = {"index": next_index, "updated_at": int(time.time())}
+    try:
+        state_base.mkdir(parents=True, exist_ok=True)
+        temporary = state_base / ".template-bucket.tmp"
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(temporary, state_base / "template-bucket.json")
+    except OSError:
+        pass
+    return next_index
 
 
 def _validation_cache_dir(template_dir: Path) -> Path:
@@ -1386,11 +1448,25 @@ def run_nuclei_batch(
     template_diagnostics = {}
     staging_diagnostics_file = state_root / "template-staging-diagnostics.json"
     if not safe_template_dir.exists():
+        bucket_count = _template_bucket_count()
+        if bucket_count > 1:
+            # Bucketing pays off only when the inventory is large; a small
+            # inventory is scanned whole (and never lands in an empty bucket).
+            discovered_yaml = sum(
+                1 for item in template_root.rglob("*")
+                if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
+            )
+            if discovered_yaml < bucket_count * 50:
+                bucket_count = 1
+        bucket_index = _template_bucket_state(state_base, bucket_count)
+        template_diagnostics["template_bucket_count"] = bucket_count
+        template_diagnostics["template_bucket_index"] = bucket_index
         safe_template_count = _guard_nuclei_operation(
             "scope_safe_template_staging",
             lambda: _prepare_scope_safe_templates(
                 template_root, safe_template_dir, owned_oast=bool(interactsh),
                 asset=page_asset, diagnostics=template_diagnostics,
+                bucket_count=bucket_count, bucket_index=bucket_index,
             ),
         )
         _guard_nuclei_operation(
@@ -1567,6 +1643,9 @@ def run_nuclei_batch(
                     "coverage_complete": False, "returncode": process.returncode,
                     "template_update": update}
         _append_sanitized_nuclei_output(raw_output_file, output_file)
+        # This bucket's slice was fully scanned; the next newly staged tree
+        # rotates to the next slice so coverage completes across cycles.
+        _advance_template_bucket(state_base, _template_bucket_count())
         if re.search(
             r"(?i)(?:dial tcp|connection refused|connection reset|i/o timeout|"
             r"context deadline exceeded|no such host|network is unreachable|"
