@@ -45,3 +45,33 @@ class ProposeRetryTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class ReviewPromptFactTests(unittest.TestCase):
+    def test_review_prompt_states_the_research_artifact_fact(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        metadata = {
+            "summary": "s", "provider": "stub", "changes": ["research/x.json"],
+            "tests_to_run": [], "risks": [], "expected_behavior": "",
+            "validated": True, "reviewed": False, "review_provider": "stub",
+            "review_summary": "", "review_findings": [],
+        }
+        captured = {}
+
+        def fake_call(prompt):
+            captured["prompt"] = prompt
+            return json.dumps({"decision": "approve", "findings": [], "summary": "ok"}), "stub"
+
+        with tempfile.TemporaryDirectory() as tmp:
+            meta_path = Path(tmp) / "m.json"
+            meta_path.write_text(json.dumps(metadata))
+            with patch.object(agent, "METADATA", meta_path), \
+                 patch.object(agent, "_run", return_value="+ diff line"), \
+                 patch.object(agent, "_provider_call", side_effect=fake_call), \
+                 patch.object(agent, "_json_response",
+                              side_effect=lambda raw: json.loads(raw)):
+                agent.review()
+        self.assertIn("research/public-research-run-*.json", captured["prompt"])
+        self.assertIn("written by the propose pipeline itself", captured["prompt"])
+        self.assertIn("still review any model-authored changes", captured["prompt"])
