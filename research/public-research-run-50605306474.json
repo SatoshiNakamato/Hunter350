@@ -1,0 +1,170 @@
+{
+  "status": "COMPLETE",
+  "queried_terms": [
+    "web application security vulnerability PoC",
+    "authorization IDOR exploit research",
+    "SSRF XSS SQL injection public PoC"
+  ],
+  "github_repositories": [
+    {
+      "name": "yudist95/a-web-bug-bounty-skill",
+      "url": "https://github.com/yudist95/a-web-bug-bounty-skill",
+      "description": "Professional AI Agent Skill for Web Application Bug Bounty Hunting, Reconnaissance, Vulnerability Analysis, PoC Validation, and Security Reporting",
+      "updated_at": "2026-11-21T11:54:58Z",
+      "stars": 0,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "MR-R00TX/PortSwigger-Web-Security-Academy",
+      "url": "https://github.com/MR-R00TX/PortSwigger-Web-Security-Academy",
+      "description": "Documenting my PortSwigger Web Security Academy lab solutions, vulnerability analysis, exploitation techniques, proof of concepts (PoCs), and remediation steps to build practical web application security and penetration testing skills.",
+      "updated_at": "2026-10-25T17:30:46Z",
+      "stars": 1,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "DarshanSuresh/owasp-web-application-vulnerability-assessment",
+      "url": "https://github.com/DarshanSuresh/owasp-web-application-vulnerability-assessment",
+      "description": "Conducted an authorized OWASP web application vulnerability assessment against an intentionally vulnerable sandbox application. Tested SQL Injection, Reflected and Stored XSS, and BOLA/IDOR vulnerabilities, documented PoC evidence, analyzed security impact and root causes, and provided defensive remediation code and retesting recommendations. ",
+      "updated_at": "2026-09-27T17:40:15Z",
+      "stars": 0,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "ryegail/owasp-juiceshop-idor-assessment",
+      "url": "https://github.com/ryegail/owasp-juiceshop-idor-assessment",
+      "description": "Web application security assessment identifying and demonstrating an IDOR vulnerability in OWASP Juice Shop's basket API, with full PoC and remediation report.",
+      "updated_at": "2026-08-02T02:07:16Z",
+      "stars": 0,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "Shreyas-hack245/Reconix-Scan-Engine",
+      "url": "https://github.com/Shreyas-hack245/Reconix-Scan-Engine",
+      "description": "AI-powered web application security scanner with safe PoC validation, automated vulnerability discovery, and developer-focused remediation reports.",
+      "updated_at": "2026-07-21T13:09:19Z",
+      "stars": 0,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "brianitua/offensive-writeups",
+      "url": "https://github.com/brianitua/offensive-writeups",
+      "description": "Proof of concept (PoC) and methodology logs for offensive security labs. Documenting the systematic exploitation of vulnerable machines and web applications.",
+      "updated_at": "2026-09-18T18:33:30Z",
+      "stars": 1,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "Happy120312/web-vulnerability-scanner",
+      "url": "https://github.com/Happy120312/web-vulnerability-scanner",
+      "description": "This repository contains a Python-based educational proof-of-concept (PoC) security tool designed to demonstrate the basic mechanics of how vulnerability scanners identify common web application security flaws.",
+      "updated_at": "2026-05-22T15:07:29Z",
+      "stars": 0,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "NikhilAnkola/DripShip-Security-Audit",
+      "url": "https://github.com/NikhilAnkola/DripShip-Security-Audit",
+      "description": "Web application security assessment project demonstrating OWASP Top 10 vulnerabilities with PoC and remediation.",
+      "updated_at": "2026-05-01T19:57:40Z",
+      "stars": 0,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "name": "abhinandanpandey-in/BOLA-API-Exploit-Lab",
+      "url": "https://github.com/abhinandanpandey-in/BOLA-API-Exploit-Lab",
+      "description": "Advanced security research lab on BOLA (CWE-285) and IDOR in RESTful architectures. Features a Flask-based API gateway and a Python-engineered exploit engine demonstrating Account Takeover (ATO) via JSON payload manipulation. Includes enterprise remediation strategies using cryptographically signed session claims and server-side authorization.",
+      "updated_at": "2026-02-25T17:29:04Z",
+      "stars": 0,
+      "source": "GitHub repository search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    }
+  ],
+  "github_code_references": [
+    {
+      "repository": "riramar/Web-Attack-Cheat-Sheet",
+      "path": "README.md",
+      "url": "https://github.com/riramar/Web-Attack-Cheat-Sheet/blob/8232854320cac46b8e9272c1cc3c33f12a2549ab/README.md",
+      "matching_excerpt": "\nhttps://lab.ctbb.show/research/crlf-injection-nested-response-splitting-csp-gadget\n<br># CRLF Injection Nested Response Splitting CSP Gadget. \nhttps://github.com/A-poc/RedTeam-Tools\n<br># This github repository contains a collection of 125+ tools and resources that can be useful for red teaming activities.",
+      "source": "GitHub code search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "repository": "Mr-xn/RedTeam_BlueTeam_HW",
+      "path": "main.md",
+      "url": "https://github.com/Mr-xn/RedTeam_BlueTeam_HW/blob/385df886e6670d73b0eff32c51387546d8d7c610/main.md",
+      "matching_excerpt": "- [ \u5de5\u5177\u5305\u96c6\u5408](#head9)\n- [\u6f0f\u6d1e\u6536\u96c6\u4e0e Exp\u3001Poc \u5229\u7528](#head10)\n- [ \u7269\u8054\u7f51\u8def\u7531\u5de5\u63a7\u6f0f\u6d1e\u6536\u96c6](#head11) - [ \u6570\u636e\u5e93\u626b\u63cf\u4e0e\u7206\u7834](#head38)\n- [XSS \u8de8\u7ad9\u811a\u672c\u68c0\u6d4b\u5229\u7528](#head39)\n- [ \u5f31\u53e3\u4ee4\u626b\u63cf\u7206\u7834](#head40)",
+      "source": "GitHub code search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "repository": "yhy0/Jie",
+      "path": "README.md",
+      "url": "https://github.com/yhy0/Jie/blob/2836308c42e92d9fa20048b9a629322984c56309/README.md",
+      "matching_excerpt": "```bash\n./Jie web -t https://public-firing-range.appspot.com/ -p xss -o vulnerability_report.html --copilot\n``` Do not use xray's POC, only use nuclei's yml files\nTogether with the need for organization to prevent duplicate scanning, nuclei-template's POCs are enough.\n",
+      "source": "GitHub code search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "repository": "S3cur3Th1sSh1t/Pentest-Tools",
+      "path": "README.md",
+      "url": "https://github.com/S3cur3Th1sSh1t/Pentest-Tools/blob/07cd950b126004ed57d1844fc382be0124543dea/README.md",
+      "matching_excerpt": "\nhttps://github.com/s0md3v/XSStrike - XSS discovery\n \nhttps://github.com/SolomonSklash/SyscallPOC - Shellcode injection POC using syscalls.\n",
+      "source": "GitHub code search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    },
+    {
+      "repository": "whgojp/JavaSecLab",
+      "path": "README.md",
+      "url": "https://github.com/whgojp/JavaSecLab/blob/dfa7a8dacae1de698a812053bca08ec1d373e88b/README.md",
+      "matching_excerpt": "\nJavaSecLab covers a wide range of Java web security scenarios, including:\n\n- XSS, CSRF, CORS, JSONP, URL redirection, XFF spoofing, denial of service, and XPath injection\n- SQL injection, arbitrary file read/upload/download/delete, SSRF, XXE, and RCE\n- Business logic flaws: IDOR, captcha security, payment security, and concurrency security\n- Sensitive information disclosure, login confrontation, ",
+      "source": "GitHub code search",
+      "trust": "UNVERIFIED_REFERENCE_NOT_PROOF"
+    }
+  ],
+  "nvd_cves": [
+    {
+      "id": "CVE-2024-45302",
+      "description": "RestSharp is a Simple REST and HTTP API Client for .NET. The second argument to `RestRequest.AddHeader` (the header value) is vulnerable to CRLF injection. The same applies to `RestRequest.AddOrUpdateHeader` and `RestClient.AddDefaultHeader`. The way HTTP headers are added to a request is via the `HttpHeaders.TryAddWithoutValidation` method which does not check for CRLF characters in the header value. This means that any headers from a `RestSharp.RequestHeaders` object are added to the request in such a way that they are vulnerable to CRLF-injection. In general, CRLF-injection into a HTTP header (when using HTTP/1.1) means that one can inject additional HTTP headers or smuggle whole HTTP requests. If an application using the RestSharp library passes a user-controllable value through to a header, then that application becomes vulnerable to CRLF-injection. This is not necessarily a security issue for a command line application like the one above, but if such code were present in a web ap",
+      "references": [
+        "https://github.com/restsharp/RestSharp/blob/777bf194ec2d14271e7807cc704e73ec18fcaf7e/src/RestSharp/Request/HttpRequestMessageExtensions.cs#L32",
+        "https://github.com/restsharp/RestSharp/commit/0fba5e727d241b1867bd71efc912594075c2934b",
+        "https://github.com/restsharp/RestSharp/security/advisories/GHSA-4rr6-2v9v-wcpc"
+      ],
+      "published": "2024-08-29T22:15:05.377",
+      "source": "NIST NVD",
+      "trust": "REPORTED_ADVISORY_NOT_PROOF"
+    },
+    {
+      "id": "CVE-2024-51501",
+      "description": "Refit is an automatic type-safe REST library for .NET Core, Xamarin and .NET The various header-related Refit attributes (Header, HeaderCollection and Authorize) are vulnerable to CRLF injection. The way HTTP headers are added to a request is via the `HttpHeaders.TryAddWithoutValidation` method. This method does not check for CRLF characters in the header value. This means that any headers added to a refit request are vulnerable to CRLF-injection. In general, CRLF-injection into a HTTP header (when using HTTP/1.1) means that one can inject additional HTTP headers or smuggle whole HTTP requests. If an application using the Refit library passes a user-controllable value through to a header, then that application becomes vulnerable to CRLF-injection. This is not necessarily a security issue for a command line application like the one above, but if such code were present in a web application then it becomes vulnerable to request splitting (as shown in the PoC) and thus Server Side Request ",
+      "references": [
+        "https://github.com/reactiveui/refit/blob/258a771f44417c6e48e103ac921fe4786f3c2a1e/Refit/RequestBuilderImplementation.cs#L1328",
+        "https://github.com/reactiveui/refit/security/advisories/GHSA-3hxg-fxwm-8gf7"
+      ],
+      "published": "2024-11-04T23:15:04.893",
+      "source": "NIST NVD",
+      "trust": "REPORTED_ADVISORY_NOT_PROOF"
+    }
+  ],
+  "source_errors": [
+    {
+      "source": "github_code",
+      "query": "web application security vulnerability PoC",
+      "error": "HTTPError"
+    },
+    {
+      "source": "github_code",
+      "query": "authorization IDOR exploit research",
+      "error": "HTTPError"
+    }
+  ]
+}

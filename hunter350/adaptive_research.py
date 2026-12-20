@@ -81,11 +81,18 @@ def rotate_due_programs(programs: list[dict], last_handle: str) -> list[dict]:
 
 
 
-
 def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
                           already_queued: set[tuple[str, str, str]] | None = None,
                           limit: int = 40) -> list[dict]:
-    """Keep only new hypotheses bound to endpoints already present in the observed inventory."""
+    """Keep only new hypotheses bound to endpoints already present in the observed inventory.
+
+    The caller supplies a bounded ``limit`` so feedback cannot grow without bound
+    across cycles. Invalid or out-of-range limits are clamped to 1..100.
+    """
+    try:
+        max_tasks = max(1, min(int(limit), 100))
+    except (TypeError, ValueError):
+        max_tasks = 40
     seen = set(already_queued or ())
     selected = []
     for task in tasks or []:
@@ -104,6 +111,8 @@ def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
         seen.add(key)
         selected.append({**task, "endpoint": endpoint, "adaptive_source": "validation_feedback",
                          "proof_status": "NOT_PROVEN"})
+        if len(selected) >= max_tasks:
+            break
     return selected
 
 
