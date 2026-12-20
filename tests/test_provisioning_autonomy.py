@@ -261,3 +261,33 @@ class _StubMemory:
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class ProvisioningNeededTests(unittest.TestCase):
+    """Regression: csrf-only programs (requires_two_accounts=False) must
+    still reach provisioning and autonomous discovery - wickr never did
+    before this fix, because the branch required a two-account class."""
+
+    def test_one_account_program_needs_provisioning(self):
+        from hunter350.autonomous import _provisioning_needed
+        request = {"needed": True, "requires_two_accounts": False,
+                   "credentials_ready": False, "classes": ["csrf"]}
+        self.assertTrue(_provisioning_needed(request))
+
+    def test_two_account_program_needs_provisioning(self):
+        from hunter350.autonomous import _provisioning_needed
+        request = {"needed": True, "requires_two_accounts": True,
+                   "credentials_ready": False, "classes": ["idor"]}
+        self.assertTrue(_provisioning_needed(request))
+
+    def test_ready_credentials_skip_provisioning(self):
+        from hunter350.autonomous import _provisioning_needed
+        self.assertFalse(_provisioning_needed(
+            {"needed": True, "requires_two_accounts": False,
+             "credentials_ready": True}))
+
+    def test_not_needed_programs_never_provision(self):
+        from hunter350.autonomous import _provisioning_needed
+        self.assertFalse(_provisioning_needed({"needed": False,
+                                               "credentials_ready": False}))
+        self.assertFalse(_provisioning_needed({}))
