@@ -118,6 +118,8 @@ class NucleiRunnerTests(unittest.TestCase):
             binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
             binary.chmod(0o755)
             runner._TEMPLATE_VALIDATION_CACHE.clear()
+            # An empty staged tree needs no validation work at all: the stage is
+            # complete on inspection, without invoking nuclei.
             with patch("hunter350.nuclei_runner.subprocess.run",
                        return_value=type("Result", (), {"returncode": 0})()) as validate:
                 self.assertTrue(runner._validate_scope_safe_templates(
@@ -126,9 +128,58 @@ class NucleiRunnerTests(unittest.TestCase):
                 self.assertTrue(runner._validate_scope_safe_templates(
                     str(binary), Path(templates), "validation-digest", home
                 ))
-            validate.assert_called_once()
+            validate.assert_not_called()
             self.assertEqual(list(Path(home).glob(".hunter350*")), [])
             self.assertFalse(Path(home, ".hunter350").exists())
+
+    def test_chunked_validation_makes_resumable_progress_across_calls(self):
+        with tempfile.TemporaryDirectory() as home, tempfile.TemporaryDirectory() as staging:
+            template_dir = Path(staging, "state-key", "scope-safe-templates")
+            template_dir.mkdir(parents=True)
+            # 26 templates with chunk size 25 (the configured minimum): the
+            # first call validates 25, one template stays pending, and the
+            # next call finishes the stage from persisted per-file progress.
+            names = [f"t{index:03d}.yaml" for index in range(25)] + ["bad.yaml"]
+            for name in names:
+                (template_dir / name).write_text(
+                    f"id: unique-template-{name}\n", encoding="utf-8"
+                )
+            binary = Path(home, "nuclei")
+            binary.write_text(
+                "#!/bin/sh\nstatus=0\nfor arg in \"$@\"; do\n"
+                "  case \"$arg\" in\n    *bad*)\n"
+                "      echo \"error while parsing template: $arg\" >&2\n"
+                "      status=1 ;;\n  esac\ndone\nexit $status\n",
+                encoding="utf-8",
+            )
+            binary.chmod(0o755)
+            runner._TEMPLATE_VALIDATION_CACHE.clear()
+            diagnostics = {}
+            with patch.dict(os.environ, {"HUNTER350_NUCLEI_VALIDATE_CHUNK": "25"}):
+                first = runner._validate_scope_safe_templates(
+                    str(binary), template_dir, "digest-a", home, diagnostics
+                )
+            # Chunk 1 validated 24 templates and excluded the rejected bad
+            # template; one template is still pending, so the stage stays
+            # fail-closed until the next call completes the progress.
+            self.assertFalse(first)
+            self.assertEqual(diagnostics["validation_error"], "VALIDATION_IN_PROGRESS")
+            self.assertEqual(diagnostics["validation_templates_excluded"], 1)
+            self.assertEqual(diagnostics["validation_progress_validated"], 24)
+            self.assertEqual(diagnostics["validation_progress_total"], 26)
+            self.assertFalse((template_dir / "bad.yaml").exists())
+            cache_dir = Path(staging) / "template-validation-cache"
+            self.assertEqual(len(list(cache_dir.glob("*.json"))), 25)
+            second_diags = {}
+            with patch.dict(os.environ, {"HUNTER350_NUCLEI_VALIDATE_CHUNK": "25"}):
+                second = runner._validate_scope_safe_templates(
+                    str(binary), template_dir, "digest-a", home, second_diags
+                )
+            self.assertTrue(second)
+            self.assertEqual(second_diags["validation_progress_validated"], 25)
+            self.assertEqual(second_diags["validation_progress_total"], 25)
+            for index in range(25):
+                self.assertTrue((template_dir / f"t{index:03d}.yaml").exists())
 
     def test_container_entrypoint_sets_writable_home_for_nuclei_validation_cache(self):
         entrypoint = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
@@ -1341,8 +1392,11 @@ http:
 class TemplateValidationStorageTests(unittest.TestCase):
     def test_validation_uses_ephemeral_writable_home_and_never_persistent_home(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory, "templates")
-            root.mkdir()
+            template_dir = Path(directory, "staging", "scope-safe-templates")
+            template_dir.mkdir(parents=True)
+            (template_dir / "sample.yaml").write_text(
+                "id: ephemeral-sample\n", encoding="utf-8"
+            )
             binary = Path(directory, "nuclei")
             binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
             binary.chmod(0o755)
@@ -1363,7 +1417,7 @@ class TemplateValidationStorageTests(unittest.TestCase):
 
             with patch("hunter350.nuclei_runner.subprocess.run", side_effect=fake_validation) as run:
                 self.assertTrue(runner._validate_scope_safe_templates(
-                    str(binary), root, "digest-a", str(home),
+                    str(binary), template_dir, "digest-a", str(home),
                 ))
             run.assert_called_once()
             self.assertTrue(all(observed.values()))
@@ -1371,8 +1425,11 @@ class TemplateValidationStorageTests(unittest.TestCase):
 
     def test_permission_error_during_validator_launch_is_a_validation_failure(self):
         with tempfile.TemporaryDirectory() as directory:
-            root = Path(directory, "templates")
-            root.mkdir()
+            template_dir = Path(directory, "staging", "scope-safe-templates")
+            template_dir.mkdir(parents=True)
+            (template_dir / "sample.yaml").write_text(
+                "id: permission-sample\n", encoding="utf-8"
+            )
             binary = Path(directory, "nuclei")
             binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
             binary.chmod(0o755)
@@ -1380,7 +1437,7 @@ class TemplateValidationStorageTests(unittest.TestCase):
             with patch("hunter350.nuclei_runner.subprocess.run",
                        side_effect=PermissionError(13, "permission denied")):
                 self.assertFalse(runner._validate_scope_safe_templates(
-                    str(binary), root, "digest-b", directory,
+                    str(binary), template_dir, "digest-b", directory,
                 ))
 
 
@@ -1390,6 +1447,9 @@ class TemplateValidationStorageTests(unittest.TestCase):
             root.mkdir()
             template_dir = root / "scope-safe-templates"
             template_dir.mkdir()
+            (template_dir / "sample.yaml").write_text(
+                "id: backoff-sample\n", encoding="utf-8"
+            )
             binary = Path(directory, "nuclei")
             binary.write_text("#!/bin/sh\\nexit 0\\n", encoding="utf-8")
             binary.chmod(0o755)
