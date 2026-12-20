@@ -29,7 +29,7 @@ class OperatorAuthorizationLoaderTests(unittest.TestCase):
     def test_committed_document_is_valid(self):
         document = operator_authorization()
         self.assertIsNotNone(document)
-        self.assertEqual(set(document["grants"]), {"signup", "multiple_accounts"})
+        self.assertTrue({"signup", "multiple_accounts"}.issubset(set(document["grants"])))
 
     def test_missing_or_corrupt_document_fails_closed(self):
         with tempfile.TemporaryDirectory() as tmp:

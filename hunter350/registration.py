@@ -49,6 +49,13 @@ class RegistrationResult:
     account_id: str = ""
     verification_required: bool = False
     detail: str = ""
+    # In-memory only, never persisted or logged: enable the one-shot
+    # server-side verification-enforcement research probe on the operator's
+    # own just-created account (e.g. does an "unverified" account actually
+    # receive a working session?). Cleared by the caller immediately after
+    # the probe; never written to the vault, state, logs, or reports.
+    probe_username: str = field(default="", repr=False)
+    probe_password: str = field(default="", repr=False)
 
 
 class Adapter(Protocol):
@@ -233,7 +240,9 @@ class ExplicitRestJsonAdapter:
                   endpoint: str, policy_status: str, signup_permission: str,
                   multiple_accounts_allowed: bool, consent: bool,
                   scope_check: Callable[[str], bool], timeout: int = 10,
-                  idempotency_key: str = "") -> RegistrationResult:
+                  idempotency_key: str = "",
+                  field_map: dict | None = None,
+                  sibling_map: dict | None = None) -> RegistrationResult:
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
@@ -248,27 +257,30 @@ class ExplicitRestJsonAdapter:
         handle = _program_env_handle(program_handle)
         if not handle or account_label not in {"A", "B"}:
             raise RegistrationBlocked("Invalid program or account label.")
-        if os.getenv(f"H350_REG_{handle}_ENABLED", "").lower() != "true":
+        if not _registration_opted_in(handle):
             raise RegistrationBlocked("Program-specific registration opt-in is not enabled.")
-        # Default to locally generated, distinct usernames and strong passwords.
-        # Site-specific field maps remain optional overrides for documented JSON APIs
-        # that require an email or differently named fields.
+        # Field maps: explicit per-account env JSON wins; otherwise the caller
+        # may pass computed maps (auto-built from the operator's supplied
+        # emails); otherwise locally generated distinct usernames and strong
+        # passwords.
         default_fields = {"username": "$GENERATE:USERNAME", "password": "$GENERATE:PASSWORD"}
         field_map_name = f"H350_REG_{handle}_{account_label}_FIELDS_JSON"
-        try:
-            raw_field_map = os.getenv(field_map_name, "").strip()
-            field_map = json.loads(raw_field_map) if raw_field_map else default_fields.copy()
-        except json.JSONDecodeError as exc:
-            raise RegistrationBlocked("Registration field map is invalid JSON.") from exc
+        if field_map is None:
+            try:
+                raw_field_map = os.getenv(field_map_name, "").strip()
+                field_map = json.loads(raw_field_map) if raw_field_map else default_fields.copy()
+            except json.JSONDecodeError as exc:
+                raise RegistrationBlocked("Registration field map is invalid JSON.") from exc
         if not isinstance(field_map, dict) or not field_map or len(field_map) > 20:
             raise RegistrationBlocked("Registration field map must contain 1–20 fields.")
         sibling_label = "B" if account_label == "A" else "A"
         sibling_name = f"H350_REG_{handle}_{sibling_label}_FIELDS_JSON"
-        try:
-            raw_sibling_map = os.getenv(sibling_name, "").strip()
-            sibling_map = json.loads(raw_sibling_map) if raw_sibling_map else default_fields.copy()
-        except json.JSONDecodeError as exc:
-            raise RegistrationBlocked("The sibling account field map is invalid JSON.") from exc
+        if sibling_map is None:
+            try:
+                raw_sibling_map = os.getenv(sibling_name, "").strip()
+                sibling_map = json.loads(raw_sibling_map) if raw_sibling_map else default_fields.copy()
+            except json.JSONDecodeError as exc:
+                raise RegistrationBlocked("The sibling account field map is invalid JSON.") from exc
         if not isinstance(sibling_map, dict) or not sibling_map:
             raise RegistrationBlocked("The sibling account field map is invalid.")
         identity_fields = {"email", "username", "user_name", "phone"}
@@ -415,7 +427,7 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 
 
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
-    from .account_access import signup_permission_status
+    from .account_access import signup_permission_resolved
     from .hackerone import fetch_structured_scopes
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
@@ -424,7 +436,7 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
         if not asset or not asset.eligible_for_submission:
             continue
 
-        if signup_permission_status(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        if signup_permission_resolved(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
             continue
         if url_is_in_scope(endpoint, asset):
             assets.append(asset)
@@ -515,7 +527,22 @@ def signup_permission_with_attestation(policy_text: str, attestation: str) -> st
     return status
 
 
-def provision_configured_program_accounts(program: dict) -> dict:
+def _registration_opted_in(env_handle: str) -> bool:
+    """Registration opt-in: explicit env true, or the operator's standing grant.
+
+    An explicit per-target ``false`` always disables, even under operator
+    authorization; an unset variable defers to the operator authorization
+    document when present.
+    """
+    enabled = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
+    if enabled == "true":
+        return True
+    if enabled == "false":
+        return False
+    return operator_authorization() is not None
+
+
+def provision_configured_program_accounts(program: dict, *, discovered: dict | None = None) -> dict:
     """Create explicitly authorized REST accounts once and store tokens encrypted.
 
     PENDING states are never retried automatically because a network interruption
@@ -537,8 +564,7 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if vault_a and vault_b:
         return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0}
     operator_auth = operator_authorization()
-    enabled_env = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
-    if enabled_env != "true" and not (operator_auth and enabled_env != "false"):
+    if not _registration_opted_in(env_handle):
         return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
@@ -575,6 +601,10 @@ def provision_configured_program_accounts(program: dict) -> dict:
     if consent_env != "true" and not (operator_auth and consent_env != "false"):
         return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
     endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
+    if not endpoint and discovered:
+        candidate = str(discovered.get("endpoint") or "").strip()
+        if candidate.startswith("https://"):
+            endpoint = candidate
     if not endpoint:
         return {"status": "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED", "created": 0}
     try:
@@ -613,9 +643,29 @@ def provision_configured_program_accounts(program: dict) -> dict:
     from .account_vault import ACCOUNT_LABELS, MAX_RESEARCHER_TEST_ACCOUNTS
     if len(ACCOUNT_LABELS) != MAX_RESEARCHER_TEST_ACCOUNTS or set(ACCOUNT_LABELS) != {"A", "B"}:
         return {"status": "BLOCKED_ACCOUNT_CAP_CONFIGURATION_INVALID", "created": 0}
+    # Auto-build field maps from the operator-supplied email addresses when
+    # no explicit per-account FIELDS_JSON is configured: username is locally
+    # generated, email is the operator-provided identity, password is
+    # generated. Missing email inputs fail BEFORE any vault write.
+    computed_maps: dict[str, dict | None] = {}
+    for label in ACCOUNT_LABELS:
+        if os.getenv(f"H350_REG_{env_handle}_{label}_FIELDS_JSON", "").strip():
+            computed_maps[label] = None  # explicit env config wins inside the adapter
+            continue
+        email_env = f"H350_REG_{env_handle}_{label}_EMAIL"
+        email_value = os.getenv(email_env, "").strip()
+        if email_value:
+            computed_maps[label] = {
+                "username": "$GENERATE:USERNAME",
+                "email": "$ENV:" + email_env,
+                "password": "$GENERATE:PASSWORD",
+            }
+        else:
+            computed_maps[label] = None
     adapter = ExplicitRestJsonAdapter()
     created = 0
     outcomes = {}
+    probe_credentials: dict | None = None
     for label in ACCOUNT_LABELS:
         previous = vault.get(handle, label)
         if previous.get("status") == "CREATED" and previous.get("access_token"):
@@ -640,11 +690,17 @@ def provision_configured_program_accounts(program: dict) -> dict:
                     and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
                 ),
                 idempotency_key=idempotency_key,
+                field_map=computed_maps.get(label),
+                sibling_map=computed_maps.get("B" if label == "A" else "A"),
             )
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
                     "accounts": outcomes, "error_type": type(exc).__name__}
+        if result.probe_username and not probe_credentials:
+            probe_credentials = {"username": result.probe_username,
+                                 "password": result.probe_password,
+                                 "label": label, "result_status": result.status}
         if result.status == "CREATED_EPHEMERAL" and result.token:
             vault.put(handle, label, {
                 "status": "CREATED", "access_token": result.token,
@@ -660,5 +716,6 @@ def provision_configured_program_accounts(program: dict) -> dict:
             "detail": result.detail[:300], "idempotency_key": idempotency_key,
         })
         outcomes[label] = result.status
-        return {"status": result.status, "created": created, "accounts": outcomes}
+        return {"status": result.status, "created": created, "accounts": outcomes,
+                **({"probe": probe_credentials} if probe_credentials else {})}
     return {"status": "ACCOUNTS_READY", "created": created, "accounts": outcomes}

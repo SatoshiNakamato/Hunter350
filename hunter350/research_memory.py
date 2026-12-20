@@ -1182,6 +1182,32 @@ class ResearchMemory:
         self.state.setdefault("account_requests", {})[handle] = safe
         self.save()
 
+    def registration_discovery_cache(self, program: str) -> dict:
+        """Return previously discovered registration configuration (metadata only)."""
+        row = self.state.get("registration_discovery", {}).get(str(program or ""), {})
+        return dict(row) if isinstance(row, dict) else {}
+
+    def record_registration_discovery(self, program: str, data: dict) -> None:
+        """Persist non-secret discovery metadata (endpoint, field hints, evidence).
+
+        Discovery never handles credentials; only endpoint/configuration
+        metadata is stored. Re-discovery overwrites the previous record.
+        """
+        handle = str(program or "").strip()
+        if not handle:
+            raise MemoryError("Registration discovery requires a program handle.")
+        store = self.state.setdefault("registration_discovery", {})
+        store[handle[:120]] = {
+            "status": str(data.get("status") or "")[:60],
+            "endpoint": str(data.get("endpoint") or "")[:300],
+            "fields": [str(x)[:60] for x in (data.get("fields") or [])[:20]],
+            "login_candidates": [str(x)[:300] for x in (data.get("login_candidates") or [])[:4]],
+            "evidence": [str(x)[:300] for x in (data.get("evidence") or [])[:12]],
+            "verification_enforcement": str(data.get("verification_enforcement") or "")[:60],
+            "updated_at": _now(),
+        }
+        self.save()
+
     def rank_programs(self, programs: list[dict]) -> list[dict]:
         """Fair scheduling independent of bounty size; resume oldest/new programs first."""
         from .adaptive_research import rank_due_programs
