@@ -397,3 +397,67 @@ class StalePendingAIExpiryTests(unittest.TestCase):
             memory.save()
             drained = memory.pending_ai_tasks(now=time_module.time() + 10 * 86_400)
         self.assertEqual(drained, [])
+
+
+class CanonicalAuthClassTests(unittest.TestCase):
+    """Check labels and compound hints must canonicalize onto AUTH_CLASSES.
+
+    Retained leads carry check names (CSRF_TOKEN_REFLECTION) and surface hints
+    can be compound (csrf-token-reflection); raw string matching missed both and
+    starved provisioning evaluation for csrf-only programs such as wickr.
+    """
+
+    def test_check_labels_and_compound_hints_map_to_canonical_classes(self):
+        from hunter350.account_access import canonical_auth_class
+        self.assertEqual(canonical_auth_class("CSRF_TOKEN_REFLECTION"), "csrf")
+        self.assertEqual(canonical_auth_class("csrf-token-reflection"), "csrf")
+        self.assertEqual(canonical_auth_class("auth_bypass"), "authentication")
+        self.assertEqual(canonical_auth_class("bola"), "idor")
+        self.assertEqual(canonical_auth_class("authz_headers"), "authorization")
+        self.assertEqual(canonical_auth_class("websocket_hijack"), "websocket")
+        self.assertEqual(canonical_auth_class("idor"), "idor")
+        # Non-authorization vocabulary stays unrecognized in the auth set.
+        self.assertEqual(canonical_auth_class("clickjacking"), "")
+        self.assertEqual(canonical_auth_class("ssrf"), "")
+        # ...but is preserved when the caller's vocabulary includes it.
+        self.assertEqual(canonical_auth_class("ssrf", {"ssrf"}), "ssrf")
+        self.assertEqual(canonical_auth_class(""), "")
+
+    def test_retained_sources_build_canonical_request_tasks(self):
+        from hunter350.account_access import retained_auth_request_tasks
+        rows = retained_auth_request_tasks(
+            chain_rows=[{"class": "idor", "endpoint": "https://a.example.com/api/user"}],
+            lead_rows=[{"class": "CSRF_TOKEN_REFLECTION",
+                        "target": "https://a.example.com/session"}],
+            hint_pairs=[("csrf-token-reflection", "https://a.example.com/session")],
+        )
+        self.assertEqual(rows, [
+            {"class": "idor", "endpoint": "https://a.example.com/api/user"},
+            {"class": "csrf", "endpoint": "https://a.example.com/session"},
+        ])
+
+    def test_non_https_and_unrecognized_rows_are_dropped(self):
+        from hunter350.account_access import retained_auth_request_tasks
+        rows = retained_auth_request_tasks(
+            chain_rows=[{"class": "clickjacking", "endpoint": "https://a.example.com/"}],
+            lead_rows=[{"class": "OPEN_REDIRECT_CANARY", "target": "http://a.example.com/x"}],
+            hint_pairs=[("", "https://a.example.com/y")],
+        )
+        self.assertEqual(rows, [])
+
+    def test_canonicalized_rows_drive_provisioning_evaluation(self):
+        from hunter350.account_access import (
+            account_request_summary,
+            retained_auth_request_tasks,
+        )
+        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
+                   "policy": "no statement about accounts"}
+        rows = retained_auth_request_tasks(
+            lead_rows=[{"class": "CSRF_TOKEN_REFLECTION",
+                        "target": "https://admin.example.com/api/transfer"}])
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "absent.json"
+            with patch("hunter350.registration._OPERATOR_AUTH_PATH", missing):
+                request = account_request_summary(program, rows)
+        self.assertEqual(request["needed"], True)
+        self.assertEqual(request["classes"], ["csrf"])

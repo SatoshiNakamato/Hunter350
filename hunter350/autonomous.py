@@ -8,7 +8,7 @@ import re
 import time
 from datetime import UTC, datetime
 
-from .account_access import AUTH_CLASSES, account_request_summary
+from .account_access import account_request_summary, retained_auth_request_tasks
 from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
 from .ai_analysis import analyze_surface
 from .alerts import send_account_setup_request
@@ -992,18 +992,24 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Ask for program-scoped credentials when authorization research needs them.
         # Secrets are never persisted in research memory or included in the email.
         # When the per-cycle task list is empty (for example the selective-AI
-        # policy deferred triage), retained leads still represent the program's
-        # authorization-relevant surface and keep provisioning evaluation alive.
+        # policy deferred triage), retained chain components, leads (which carry
+        # check labels, not canonical classes), and the merged surface hints
+        # still represent the program's authorization-relevant surface.
         request_tasks = tasks
         if not request_tasks:
-            request_tasks = [
-                {"class": str(row.get("class") or row.get("check") or ""),
-                 "endpoint": str(row.get("endpoint") or row.get("target_url") or "")}
-                for row in prior_leads
-                if isinstance(row, dict)
-                and (str(row.get("class") or row.get("check") or "").strip().lower()
-                     in AUTH_CLASSES)
+            hint_pairs = [
+                (hint, str(endpoint.get("url") or ""))
+                for observation in scan_result.get("observations", [])
+                if isinstance(observation, dict)
+                for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", [])
+                if isinstance(endpoint, dict)
+                for hint in (endpoint.get("class_hints", []) or [])
             ]
+            request_tasks = retained_auth_request_tasks(
+                chain_rows=memory.chain_candidates(handle),
+                lead_rows=prior_leads,
+                hint_pairs=hint_pairs,
+            )[:40]
         account_request = account_request_summary(selected, request_tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
         if _account_setup_skip_enabled(handle):
@@ -1065,7 +1071,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 registration_result = {"status": "PROVISIONING_ERROR", "error_type": type(registration_exc).__name__}
                 print(f"Target test-account provisioning @{handle} stopped safely: {type(registration_exc).__name__}.", flush=True)
             # Re-check the encrypted vault after provisioning; never infer readiness from an HTTP success alone.
-            account_request = account_request_summary(selected, tasks)
+            account_request = account_request_summary(selected, request_tasks)
             account_request["registration_status"] = registration_result.get("status")
         if not account_request.get("needed"):
             memory.complete_account_setup_request(handle)

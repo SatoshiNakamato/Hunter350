@@ -18,6 +18,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .account_access import canonical_auth_class
 from .class_validators import CLASS_SPECS
 from .safe_http import safe_https_opener
 
@@ -932,6 +933,11 @@ def _selective_freepi_required(endpoints: list[dict], feedback: list[dict] | Non
         }
         all_classes.update(hints)
         if hints & high_impact_classes:
+            return True
+        # Compound hints (for example csrf-token-reflection) canonicalize onto
+        # the high-impact class they exercise so csrf-only surfaces are funded.
+        if {canonical_auth_class(value, high_impact_classes)
+                for value in hints} & high_impact_classes:
             return True
         if row.get("static_code_signals"):
             return True
