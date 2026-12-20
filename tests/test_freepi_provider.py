@@ -166,7 +166,7 @@ class TestModelFallback(unittest.TestCase):
     def test_fallback_model_runs_when_primary_model_keeps_failing(self):
         calls = []
 
-        def fake_call(_prompt, _key, model):
+        def fake_call(_prompt, _key, model, timeout=90):
             calls.append(model)
             if model == "deepseek-v4.1-flash":
                 raise HTTPError("https://x", 503, "Unavailable", {}, None)
@@ -192,7 +192,7 @@ class TestModelFallback(unittest.TestCase):
     def test_without_fallback_the_original_error_survives(self):
         calls = []
 
-        def fake_call(_prompt, _key, _model):
+        def fake_call(_prompt, _key, _model, timeout=90):
             calls.append(_model)
             raise HTTPError("https://x", 503, "Unavailable", {}, None)
 
