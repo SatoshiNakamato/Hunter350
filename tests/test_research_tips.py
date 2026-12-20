@@ -19,14 +19,15 @@ COMMITTED = json.loads(
 
 
 class CommittedTipsFileTests(unittest.TestCase):
-    def test_eleven_operator_tips_are_committed_and_valid(self):
-        self.assertEqual(len(COMMITTED["tips"]), 11)
+    def test_seventeen_operator_tips_are_committed_and_valid(self):
+        self.assertEqual(len(COMMITTED["tips"]), 17)
         for tip in COMMITTED["tips"]:
             self.assertTrue(tip["id"])
             self.assertTrue(tip["title"])
             self.assertTrue(tip["technique"])
             self.assertTrue(tip["guardrails"], tip["id"])
-            self.assertTrue(tip["classes"], tip["id"])
+            # Methodology/roadmap tips may be class-general; techniques must tag classes.
+            self.assertTrue(tip["classes"] or tip["category"] == "learning-roadmap", tip["id"])
 
     def test_every_tip_has_explicit_safety_guardrails(self):
         for tip in COMMITTED["tips"]:
@@ -36,10 +37,10 @@ class CommittedTipsFileTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_committed_file_loads_through_the_loader(self):
         tips = load_research_tips()
-        self.assertEqual(len(tips), 11)
+        self.assertEqual(len(tips), 17)
         identifiers = {t["id"] for t in tips}
         self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
-        self.assertIn("TIP-011-web-cache-deception", identifiers)
+        self.assertIn("TIP-017-sqli-json-xml-function-injection", identifiers)
 
     def test_dedupes_by_id_across_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -47,7 +48,7 @@ class LoaderTests(unittest.TestCase):
             (root / "a.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
             (root / "b.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
             with patch("hunter350.research_tips.TIPS_DIR", root):
-                self.assertEqual(len(load_research_tips()), 11)
+                self.assertEqual(len(load_research_tips()), 17)
 
     def test_corrupt_or_invalid_files_fail_closed_but_do_not_block(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -58,7 +59,7 @@ class LoaderTests(unittest.TestCase):
             (root / "good.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
             with patch("hunter350.research_tips.TIPS_DIR", root):
                 tips = load_research_tips()
-        self.assertEqual(len(tips), 11)  # only the valid, guarded tips survive
+        self.assertEqual(len(tips), 17)  # only the valid, guarded tips survive
 
     def test_class_filtering_prefers_overlapping_tips(self):
         graphql = tips_for_classes(["graphql"], limit=3)
@@ -76,7 +77,7 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("LEADS ONLY", block)
         self.assertIn("guardrails", block)
         rows = json.loads(block.split(":\n", 1)[1])
-        self.assertEqual(len(rows), 11)
+        self.assertEqual(len(rows), 12)  # capped at the prompt limit
 
 
 class PromptWiringTests(unittest.TestCase):
