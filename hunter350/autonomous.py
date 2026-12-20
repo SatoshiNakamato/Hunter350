@@ -36,6 +36,7 @@ from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligen
 from .policy import automation_policy_status
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .research_memory import ResearchMemory
+from .resource_guard import heavy_stage_deferred
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
@@ -709,15 +710,27 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                               "pages_rendered": 0, "endpoints_discovered": 0,
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
-            try:
-                browser_result = _run_resumable_browser_recon(
-                    memory, selected, scan_result,
-                    max_pages=_positive_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
+            browser_deferred, browser_guard_reason = heavy_stage_deferred("browser_recon")
+            if browser_deferred:
+                browser_result = {"status": "RESOURCE_GUARD_DEFERRED",
+                                  "reason": browser_guard_reason,
+                                  "pages_rendered": 0, "endpoints_discovered": 0,
+                                  "coverage_complete": False, "cycle_complete": False}
+                print(
+                    f"Resource guard deferred browser recon @{handle}: "
+                    f"{browser_guard_reason}; it resumes next cycle.",
+                    flush=True,
                 )
-            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
-                                  "error": str(exc)[:180],
-                                  "pages_rendered": 0, "endpoints_discovered": 0}
+            else:
+                try:
+                    browser_result = _run_resumable_browser_recon(
+                        memory, selected, scan_result,
+                        max_pages=_positive_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
+                    )
+                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                    browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
+                                      "error": str(exc)[:180],
+                                      "pages_rendered": 0, "endpoints_discovered": 0}
         if browser_result.get("rate_limited") is True:
             memory.set_work_rate_limit(
                 handle, "browser_recon", int(browser_result.get("retry_after_seconds", 60) or 60),
@@ -909,24 +922,39 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             nuclei_candidate_count = len(_nuclei_target_inventory(scan_result))
         except Exception:  # noqa: BLE001 - diagnostics must never mask the original failure
             nuclei_candidate_count = 0
-        try:
-            nuclei_validation = _run_resumable_nuclei(
-                memory, selected, scan_result,
-                max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
-            )
-        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        nuclei_deferred, nuclei_guard_reason = heavy_stage_deferred("nuclei")
+        if nuclei_deferred:
             nuclei_validation = {
-                "status": "NUCLEI_RUNTIME_ERROR",
-                "error_type": getattr(exc, "cause_type", type(exc).__name__),
-                "error_stage": getattr(exc, "stage", "unclassified"),
-                "error_errno": getattr(exc, "errno", None),
-                "error_filename": getattr(exc, "filename", None),
-                "error_strerror": getattr(exc, "strerror", None),
+                "status": "RESOURCE_GUARD_DEFERRED", "reason": nuclei_guard_reason,
                 "results": [], "checks_run": 0,
                 "candidate_endpoints": nuclei_candidate_count,
                 "processed_endpoints": 0, "cycle_complete": False,
                 "coverage_complete": False,
             }
+            print(
+                f"Resource guard deferred Nuclei @{handle}: {nuclei_guard_reason}; "
+                "it resumes next cycle.",
+                flush=True,
+            )
+        else:
+            try:
+                nuclei_validation = _run_resumable_nuclei(
+                    memory, selected, scan_result,
+                    max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
+                )
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                nuclei_validation = {
+                    "status": "NUCLEI_RUNTIME_ERROR",
+                    "error_type": getattr(exc, "cause_type", type(exc).__name__),
+                    "error_stage": getattr(exc, "stage", "unclassified"),
+                    "error_errno": getattr(exc, "errno", None),
+                    "error_filename": getattr(exc, "filename", None),
+                    "error_strerror": getattr(exc, "strerror", None),
+                    "results": [], "checks_run": 0,
+                    "candidate_endpoints": nuclei_candidate_count,
+                    "processed_endpoints": 0, "cycle_complete": False,
+                    "coverage_complete": False,
+                }
         print(
             f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
             f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
