@@ -68,9 +68,8 @@ class AccountVaultRecoveryTests(unittest.TestCase):
         corrupted = self.path.read_bytes()
 
         with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_RECOVERY": "ARCHIVE_AND_INITIALIZE"}):
-            corrupt_vault = AccountVault(path=str(self.path), key=self.new_key)
             with self.assertRaisesRegex(AccountVaultError, "unreadable"):
-                corrupt_vault.health_status()
+                AccountVault(path=str(self.path), key=self.new_key)
         self.assertEqual(self.path.read_bytes(), corrupted)
         self.assertFalse(list(self.path.parent.glob("account_vault.bin.recovery-backup-*")))
 
