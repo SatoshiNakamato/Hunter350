@@ -175,7 +175,27 @@ class AccountVault:
                 "status": ("INSECURE_FILE_PERMISSIONS" if file_exists and mode != 0o600
                            else "READY" if file_exists else "READY_FOR_FIRST_IMPORT")}
 
+    def _secure_existing_vault_file(self) -> None:
+        """Repair vault confidentiality before any read, including after volume remounts."""
+        try:
+            info = self.path.lstat()
+        except FileNotFoundError:
+            return
+        except OSError as exc:
+            raise AccountVaultError("Account vault permissions could not be verified.") from exc
+        if not stat.S_ISREG(info.st_mode):
+            raise AccountVaultError("Account vault path must be a regular file; refusing to follow links.")
+        try:
+            if stat.S_IMODE(info.st_mode) != 0o600:
+                os.chmod(self.path, 0o600, follow_symlinks=False)
+            verified = self.path.lstat()
+        except OSError as exc:
+            raise AccountVaultError("Account vault permissions could not be secured.") from exc
+        if not stat.S_ISREG(verified.st_mode) or stat.S_IMODE(verified.st_mode) != 0o600:
+            raise AccountVaultError("Account vault permissions remain insecure; credentials were not loaded.")
+
     def _read(self) -> dict:
+        self._secure_existing_vault_file()
         if not self.path.exists():
             return {"version": 1, "programs": {}}
         try:

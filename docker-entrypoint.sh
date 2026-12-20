@@ -52,6 +52,20 @@ chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"
 chown 10001:10001 /data
 chmod 0700 /data
 
+# Keep vault ciphertext, recovery markers, locks and archived ciphertext private
+# after persistent-volume ownership repair/remounts, before dropping privileges.
+VAULT_PATH="${HUNTER350_ACCOUNT_VAULT_PATH:-/data/account_vault.bin}"
+if [ -f "$VAULT_PATH" ] && [ ! -L "$VAULT_PATH" ]; then
+    chown 10001:10001 "$VAULT_PATH"
+    chmod 0600 "$VAULT_PATH"
+fi
+for private_file in "${VAULT_PATH}.recovery-"*; do
+    if [ -f "$private_file" ] && [ ! -L "$private_file" ]; then
+        chown 10001:10001 "$private_file"
+        chmod 0600 "$private_file"
+    fi
+done
+
 # Check access as the actual worker UID; a root-side -w check can succeed even
 # when the unprivileged process cannot create its resumable state directories.
 if ! gosu 10001:10001 test -w "$NUCLEI_STATE_DIR" \
