@@ -1443,22 +1443,39 @@ def run_nuclei_batch(
         lambda: target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8"),
     )
     ready_marker = state_root / "scope-safe-templates.ready"
-    if safe_template_dir.exists() and not ready_marker.is_file():
-        _guard_nuclei_operation("incomplete_template_stage_remove", lambda: shutil.rmtree(safe_template_dir))
+    # The bucket slice is chosen before the marker check so a staged tree from
+    # an older deployment (pre-bucketing, or a different bucket rotation) is
+    # detected as stale and restaged. Restaging is cheap: the content-keyed
+    # validation cache survives, so already-validated templates in the new
+    # slice validate instantly.
+    bucket_count = _template_bucket_count()
+    if bucket_count > 1:
+        # Bucketing pays off only when the inventory is large; a small
+        # inventory is scanned whole (and never lands in an empty bucket).
+        discovered_yaml = sum(
+            1 for item in template_root.rglob("*")
+            if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
+        )
+        if discovered_yaml < bucket_count * 50:
+            bucket_count = 1
+    bucket_index = _template_bucket_state(state_base, bucket_count)
+    expected_marker = f"v2:{bucket_count}:{bucket_index}:{template_digest_value}"
+    if safe_template_dir.exists():
+        try:
+            marker_content = (
+                ready_marker.read_text(encoding="utf-8").strip()
+                if ready_marker.is_file() else ""
+            )
+        except OSError:
+            marker_content = ""
+        if marker_content != expected_marker:
+            _guard_nuclei_operation(
+                "stale_template_stage_remove", lambda: shutil.rmtree(safe_template_dir)
+            )
+            ready_marker.unlink(missing_ok=True)
     template_diagnostics = {}
     staging_diagnostics_file = state_root / "template-staging-diagnostics.json"
     if not safe_template_dir.exists():
-        bucket_count = _template_bucket_count()
-        if bucket_count > 1:
-            # Bucketing pays off only when the inventory is large; a small
-            # inventory is scanned whole (and never lands in an empty bucket).
-            discovered_yaml = sum(
-                1 for item in template_root.rglob("*")
-                if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
-            )
-            if discovered_yaml < bucket_count * 50:
-                bucket_count = 1
-        bucket_index = _template_bucket_state(state_base, bucket_count)
         template_diagnostics["template_bucket_count"] = bucket_count
         template_diagnostics["template_bucket_index"] = bucket_index
         safe_template_count = _guard_nuclei_operation(
@@ -1471,7 +1488,7 @@ def run_nuclei_batch(
         )
         _guard_nuclei_operation(
             "template_ready_marker_write",
-            lambda: ready_marker.write_text(template_digest_value, encoding="utf-8"),
+            lambda: ready_marker.write_text(expected_marker, encoding="utf-8"),
         )
         try:
             staging_diagnostics_file.write_text(
