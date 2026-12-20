@@ -264,7 +264,8 @@ def _account_setup_email_suppressed(account_request: dict) -> bool:
     return str(account_request.get("signup_permission") or "").startswith("OPERATOR_AUTHORIZED")
 
 
-def _discover_registration_configuration(handle: str, account_request: dict) -> dict:
+def _discover_registration_configuration(handle: str, account_request: dict,
+                                         memory=None) -> dict:
     """Autonomously discover a signup endpoint within the observed in-scope origins.
 
     Probes are non-creating (no identity fields are ever sent), bounded, and
@@ -275,9 +276,18 @@ def _discover_registration_configuration(handle: str, account_request: dict) -> 
     origins = [str(o) for o in (account_request.get("origins") or [])[:10] if str(o).strip()]
     if not origins:
         return {"status": "DISCOVERY_NO_ORIGINS", "endpoint": "", "fields": []}
+    raw_budget = str(os.getenv("H350_DISCOVERY_MAX_REQUESTS", "") or "").strip()
+    budget = max(8, min(int(raw_budget), 96)) if raw_budget.isdigit() else 60
+    seeds: list[dict] = []
+    if memory is not None:
+        try:
+            seeds = memory.registration_candidates(handle)
+        except Exception:  # noqa: BLE001 - seeds are an optimization, never a blocker
+            seeds = []
     try:
         from .registration_discovery import discover_signup_config
-        result = discover_signup_config(set(origins), max_requests=24, probe_delay=1.0)
+        result = discover_signup_config(set(origins), max_requests=budget, probe_delay=1.0,
+                                        seed_candidates=seeds)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "DISCOVERY_ERROR", "endpoint": "", "fields": [],
                 "error": type(exc).__name__}
@@ -905,6 +915,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             ),
             "registration_submissions": 0,
         })
+        # Persist sanitized browser-observed signup candidates (URL + field NAMES
+        # only) so signup-endpoint discovery can verify them directly next cycle
+        # instead of burning the probe budget on blind path sweeps.
+        memory.record_registration_candidates(handle, [
+            {"endpoint": str(candidate.get("action_url") or ""),
+             "fields": [str(f) for f in (candidate.get("field_names") or [])[:10]]}
+            for row in (browser_result.get("pages", []) or [])
+            if isinstance(row, dict)
+            for candidate in (row.get("registration_candidates") or [])
+            if isinstance(candidate, dict)
+        ])
         # Feed retained leads back into reasoning so previous discoveries influence
         # new hypotheses, rather than being stored and forgotten.
         prior_leads = memory.open_leads(handle)
@@ -1049,7 +1070,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 registration_result = provision_configured_program_accounts(
                     selected, discovered=discovered or None)
                 if registration_result.get("status") == "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED":
-                    discovered = _discover_registration_configuration(handle, account_request)
+                    discovered = _discover_registration_configuration(handle, account_request, memory)
                     if discovered.get("status") == "DISCOVERED":
                         memory.record_registration_discovery(handle, discovered)
                         registration_result = provision_configured_program_accounts(

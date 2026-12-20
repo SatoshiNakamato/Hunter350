@@ -191,3 +191,107 @@ class DiscoveryCacheTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeedCandidateTests(unittest.TestCase):
+    """Browser-observed signup candidates are verified first and survive budget exhaustion."""
+
+    ORIGINS = frozenset({"app.example.com"})
+
+    def _seed(self):
+        return {"endpoint": "https://app.example.com/signup", "fields": ["email", "password"]}
+
+    def test_verified_seed_wins_with_a_single_request(self):
+        opener = _FakeOpener(lambda url, method: _FakeResponse(200))
+        patcher = patch("hunter350.registration_discovery.safe_https_opener",
+                        return_value=opener)
+        with patcher:
+            result = rd.discover_signup_config(self.ORIGINS, probe_delay=0,
+                                               seed_candidates=[self._seed()],
+                                               include_login=False)
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(result["endpoint"], "https://app.example.com/signup")
+        self.assertEqual(result["fields"], ["email", "password"])
+        self.assertEqual(result["requests"], 1)
+        self.assertTrue(any("browser-observed form verified" in line for line in result["evidence"]))
+
+    def test_dead_seed_falls_through_and_budget_holds(self):
+        opener = _FakeOpener(lambda url, method: _FakeResponse(404))
+        patcher = patch("hunter350.registration_discovery.safe_https_opener",
+                        return_value=opener)
+        with patcher:
+            result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=6,
+                                               seed_candidates=[self._seed()],
+                                               include_login=False)
+        self.assertIn(result["status"], {"BUDGET_EXHAUSTED", "NO_CANDIDATE"})
+        self.assertLessEqual(result["requests"], 6)
+
+    def test_out_of_scope_seed_never_contacted(self):
+        opener = _FakeOpener(lambda url, method: _FakeResponse(200))
+        patcher = patch("hunter350.registration_discovery.safe_https_opener",
+                        return_value=opener)
+        with patcher:
+            result = rd.discover_signup_config(self.ORIGINS, probe_delay=0,
+                                               seed_candidates=[
+                                                   {"endpoint": "https://evil.example.net/signup",
+                                                    "fields": ["email"]}])
+        self.assertTrue(all(urlsplit(c["url"]).netloc in self.ORIGINS
+                            for c in opener.requests))
+        self.assertNotIn("evil.example.net", result["endpoint"])
+
+    def test_candidates_survive_budget_exhaustion(self):
+        doc = json.dumps({"paths": {"/api/v1/auth/register": {"post": {"requestBody": {
+            "content": {"application/json": {"schema": {"properties": {
+                "email": {"type": "string"}, "password": {"type": "string"}}}}}}}}}}).encode()
+
+        def script(url, method):
+            if url.endswith("/openapi.json") and url.startswith("https://a.example.com"):
+                return _FakeResponse(200, doc)
+            return _FakeResponse(200)
+
+        opener = _FakeOpener(script)
+        patcher = patch("hunter350.registration_discovery.safe_https_opener",
+                        return_value=opener)
+        with patcher:
+            result = rd.discover_signup_config({"a.example.com", "b.example.com"},
+                                               probe_delay=0, max_requests=7,
+                                               include_login=False)
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(result["endpoint"], "https://a.example.com/api/v1/auth/register")
+
+    def test_discovery_helper_uses_persisted_seeds_and_env_budget(self):
+        import os
+
+        from hunter350.autonomous import _discover_registration_configuration
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.record_registration_candidates("sample-program", [
+                {"endpoint": "https://seed.example.com/signup", "fields": ["email"]}])
+            account_request = {"origins": ["seed.example.com"]}
+            opener = _FakeOpener(lambda url, method: _FakeResponse(200))
+            patcher = patch("hunter350.registration_discovery.safe_https_opener",
+                            return_value=opener)
+            with patcher, patch.dict(os.environ, {"H350_DISCOVERY_MAX_REQUESTS": "96"}):
+                result = _discover_registration_configuration(
+                    "sample-program", account_request, memory)
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(result["endpoint"], "https://seed.example.com/signup")
+
+
+class RegistrationCandidatePersistenceTests(unittest.TestCase):
+    def test_roundtrip_sanitization_and_cap(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            outcome = memory.record_registration_candidates("sample-program", [
+                {"endpoint": "https://a.example.com/signup?next=/x",
+                 "fields": ["email", " password ", ""]},
+                {"endpoint": "http://a.example.com/insecure", "fields": ["email"]},
+                {"endpoint": "https://user:pass@a.example.com/creds", "fields": ["email"]},
+                {"endpoint": "https://a.example.com/signup?next=/x", "fields": ["csrf"]},
+            ])
+            rows = memory.registration_candidates("sample-program")
+        self.assertEqual(outcome["recorded"], 1)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["endpoint"], "https://a.example.com/signup")
+        # Repeated sightings union field knowledge (field NAMES only, never values).
+        self.assertEqual(rows[0]["fields"], ["csrf", "email", "password"])

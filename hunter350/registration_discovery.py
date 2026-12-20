@@ -166,15 +166,26 @@ def _classify_probe(response: dict) -> str:
     return "UNKNOWN"
 
 
+_SOURCE_RANK = {"browser_form_observed": 0, "openapi": 1, "html_form": 2,
+                "conventional_probe": 3}
+
+
 def discover_signup_config(allowed_origins: set[str] | list[str], *,
-                           max_requests: int = 24, probe_delay: float = 1.0,
-                           include_login: bool = True) -> dict:
+                           max_requests: int = 60, probe_delay: float = 1.0,
+                           include_login: bool = True,
+                           seed_candidates: list[dict] | tuple = ()) -> dict:
     """Discover a registration endpoint + field hints, without submitting registration data.
 
     Only HTTPS origins in ``allowed_origins`` (exact netloc match, already
     observed in program scope) are contacted. Requests are bounded by
     ``max_requests`` and spaced by ``probe_delay`` seconds; the run aborts on
     WAF/rate-limit responses. Identity fields are never sent.
+
+    ``seed_candidates`` are sanitized, previously browser-observed signup forms
+    (action URL + field NAMES only, persisted from DOM recon). Each seed is
+    verified with one non-creating GET before use, so observed form structure
+    beats blind path sweeps; verified candidates also survive budget
+    exhaustion instead of being discarded by a late abort.
     """
     origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
     origins = {o for o in origins if o}
@@ -183,7 +194,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     if not origins:
         result["evidence"].append("no in-scope origins supplied")
         return result
-    budget = {"left": max(4, min(int(max_requests), 60))}
+    budget = {"left": max(4, min(int(max_requests), 96))}
+    candidates: list[dict] = []
 
     def spend() -> bool:
         if budget["left"] <= 0:
@@ -199,15 +211,50 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         result["status"] = reason
         return result
 
-    candidates: list[dict] = []
+    def finalize(fallback_status: str) -> dict:
+        ranked = sorted(candidates, key=lambda c: (_SOURCE_RANK.get(c["source"], 4),
+                                                   -len(c["fields"])))
+        if ranked:
+            best = ranked[0]
+            result["status"] = "DISCOVERED"
+            result["endpoint"] = best["endpoint"]
+            result["fields"] = best["fields"]
+            result["alternatives"] = [c["endpoint"] for c in ranked[1:5]]
+            return result
+        result["status"] = fallback_status
+        return result
+
+    # Stage 0: verify browser-observed signup candidates (highest fidelity).
+    # One non-creating GET per seed; the form itself was seen in rendered DOM,
+    # so verification only confirms the action URL is live.
+    for seed in list(seed_candidates or ())[:4]:
+        if not isinstance(seed, dict):
+            continue
+        url = str(seed.get("endpoint") or "")
+        if not _origin_allowed(url, origins):
+            continue
+        if not spend():
+            return finalize("BUDGET_EXHAUSTED")
+        response = _fetch(url)
+        if response["status"] in {403, 429}:
+            return abort("ABORTED_BLOCKED")
+        if _classify_probe(response) in {"ALIVE", "ALIVE_JSON"}:
+            candidates.append({
+                "endpoint": url,
+                "fields": [str(f)[:80] for f in (seed.get("fields") or [])[:10]
+                           if str(f).strip()],
+                "source": "browser_form_observed",
+            })
+            result["evidence"].append("browser-observed form verified: " + url)
+
     # Stage 1: published OpenAPI/Swagger documents (plain documentation GETs).
-    for origin in sorted(origins):
+    for origin in sorted(origins) if not candidates else ():
         for doc_path in OPENAPI_DOC_PATHS:
             url = "https://" + origin + doc_path
             if not _origin_allowed(url, origins):
                 continue
             if not spend():
-                return abort("BUDGET_EXHAUSTED")
+                return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
             if response["status"] in {403, 429}:
                 return abort("ABORTED_BLOCKED")
@@ -215,18 +262,15 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             for entry in _openapi_registration_endpoints(document, "https://" + origin):
                 candidates.append(entry)
                 result["evidence"].append("openapi: " + entry["endpoint"])
-    if result["status"] in {"ABORTED_BLOCKED", "BUDGET_EXHAUSTED"}:
-        return result
 
     # Stage 2: signup page HTML forms (same-origin actions only; never submitted here).
-    # Skipped when documentation already produced candidates.
     for origin in sorted(origins) if not candidates else ():
         for page_path in SIGNUP_PAGE_PATHS:
             url = "https://" + origin + page_path
             if not _origin_allowed(url, origins):
                 continue
             if not spend():
-                return abort("BUDGET_EXHAUSTED")
+                return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
             if response["status"] in {403, 429}:
                 return abort("ABORTED_BLOCKED")
@@ -243,11 +287,9 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                         result["evidence"].append("html form: " + workflow.action_url)
                 if len(candidates) >= 3:
                     break
-    if result["status"] in {"ABORTED_BLOCKED", "BUDGET_EXHAUSTED"}:
-        return result
 
     # Stage 3: conventional REST paths, confirmed with non-creating probes.
-    # Only when no documentation- or form-derived candidate exists.
+    # Only when no documentation-, form-, or browser-derived candidate exists.
     for origin in sorted(origins) if not candidates else ():
         for path in CONVENTIONAL_SIGNUP_PATHS:
             if len(candidates) >= 8:
@@ -258,7 +300,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if any(c["endpoint"] == url for c in candidates):
                 continue
             if not spend():
-                return abort("BUDGET_EXHAUSTED")
+                return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url, method="POST", body=b"", content_type="application/json")
             verdict = _classify_probe(response)
             if verdict == "BLOCKED":
@@ -291,17 +333,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                     result["login_candidates"].append(url)
                     result["evidence"].append(f"login probe {url}: HTTP {response['status']}")
 
-    ranked = sorted(candidates, key=lambda c: (
-        0 if c["source"] == "openapi" else 1 if c["source"] == "html_form" else 2,
-        -len(c["fields"]),
-    ))
-    if ranked:
-        best = ranked[0]
-        result["status"] = "DISCOVERED"
-        result["endpoint"] = best["endpoint"]
-        result["fields"] = best["fields"]
-        result["alternatives"] = [c["endpoint"] for c in ranked[1:5]]
-    return result
+    return finalize("NO_CANDIDATE")
 
 
 def probe_verification_enforcement(login_endpoint: str, username: str, password: str, *,

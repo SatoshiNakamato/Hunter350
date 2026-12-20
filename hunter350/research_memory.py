@@ -1223,6 +1223,60 @@ class ResearchMemory:
         row = self.state.get("registration_discovery", {}).get(str(program or ""), {})
         return dict(row) if isinstance(row, dict) else {}
 
+    def record_registration_candidates(self, program: str, rows: list[dict]) -> dict:
+        """Persist sanitized browser-observed signup-form candidates (metadata only).
+
+        Only https action URLs and form field NAMES are stored — no form values,
+        no submissions. These seed signup-endpoint discovery so observed form
+        structure survives cycles where browser recon is resource-deferred.
+        """
+        handle = str(program or "").strip()[:120]
+        if not handle:
+            raise MemoryError("Program handle is required for registration candidates.")
+        root = self.state.setdefault("registration_candidates", {}).setdefault(handle, {})
+        if not isinstance(root, dict):
+            root = {}
+            self.state["registration_candidates"][handle] = root
+        recorded = 0
+        for row in rows or []:
+            if not isinstance(row, dict):
+                continue
+            try:
+                parsed = urlsplit(str(row.get("endpoint") or ""))
+                _ = parsed.port  # ValueError on invalid port -> row rejected
+            except ValueError:
+                continue
+            endpoint = parsed._replace(query="", fragment="").geturl()[:500]
+            if (parsed.scheme != "https" or not parsed.hostname or parsed.username
+                    or parsed.password or not endpoint):
+                continue
+            fields = sorted({str(f).strip()[:80] for f in (row.get("fields") or [])
+                             if str(f).strip()})[:10]
+            key = hashlib.sha256(
+                (parsed.netloc.lower() + parsed.path).encode("utf-8")).hexdigest()[:32]
+            existing = root.get(key)
+            if isinstance(existing, dict):
+                existing["fields"] = sorted(
+                    set(existing.get("fields") or []) | set(fields))[:10]
+                existing["last_seen"] = _now()
+            elif len(root) >= 12:
+                continue
+            else:
+                root[key] = {"endpoint": endpoint, "fields": fields,
+                             "source": str(row.get("source") or "browser_form")[:40],
+                             "first_seen": _now(), "last_seen": _now()}
+                recorded += 1
+        if recorded:
+            self.save()
+        return {"recorded": recorded, "candidates": len(root)}
+
+    def registration_candidates(self, program: str) -> list[dict]:
+        """Return persisted browser-observed registration candidates for discovery seeding."""
+        root = self.state.get("registration_candidates", {}).get(str(program or ""), {})
+        if not isinstance(root, dict):
+            return []
+        return [dict(row) for row in root.values() if isinstance(row, dict)]
+
     def record_registration_discovery(self, program: str, data: dict) -> None:
         """Persist non-secret discovery metadata (endpoint, field hints, evidence).
 
