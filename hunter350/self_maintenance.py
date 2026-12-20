@@ -58,8 +58,12 @@ def allowed_change(path_text: str, action: str) -> Path:
     if not parts:
         raise MaintenanceError("An approved repository path is required.")
     if parts[0] == "resources":
-        if len(parts) != 3 or parts[1] != "poc_intelligence":
-            raise MaintenanceError("Only resources/poc_intelligence/*.json may be created.")
+        if len(parts) != 3 or parts[1] not in {"poc_intelligence", "research_tips"}:
+            raise MaintenanceError(
+                "Only resources/poc_intelligence/*.json and resources/research_tips/*.json may be created."
+            )
+        if parts[1] == "research_tips" and candidate.suffix != ".json":
+            raise MaintenanceError("Research tips must be JSON learning artifacts.")
     elif len(parts) != 2:
         raise MaintenanceError("Only approved top-level repository directories are writable.")
     if parts[0] == "hunter350":
@@ -77,7 +81,8 @@ def allowed_change(path_text: str, action: str) -> Path:
             raise MaintenanceError("The agent may create new Markdown documentation only.")
     elif parts[0] == "resources":
         if (candidate.suffix != ".json" or action != "create"
-                or not candidate.as_posix().startswith("resources/poc_intelligence/")):
+                or not candidate.as_posix().startswith(
+                    ("resources/poc_intelligence/", "resources/research_tips/"))):
             raise MaintenanceError("The agent may create new public learning JSON files only.")
     else:
         raise MaintenanceError("Only approved source, test, documentation and learning-data paths are writable.")

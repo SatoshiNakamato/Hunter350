@@ -303,6 +303,20 @@ def _environment_rows(scan_result: dict) -> list[dict]:
     return rows[:20]
 
 
+def _operator_tips_section(endpoints: list[dict]) -> str:
+    """Operator research tips filtered by this page's candidate classes."""
+    try:
+        from .research_tips import tips_prompt_block
+        classes: list[str] = []
+        for row in (endpoints or [])[:40]:
+            hints = row.get("class_hints") if isinstance(row, dict) else None
+            if isinstance(hints, list):
+                classes.extend(str(h).lower() for h in hints[:8] if str(h).strip())
+        return tips_prompt_block(classes) + "\n"
+    except Exception:  # noqa: BLE001 - tips are enhancement material, never a triage blocker
+        return ""
+
+
 def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
             feedback: list[dict] | None = None,
             contextual_dependencies: list[dict] | None = None,
@@ -385,7 +399,9 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
         "leak) into composed impact. AI/LLM surfaces: chat, summarize and compose endpoints are attack "
         "surface like any other input (direct and indirect prompt injection, tool abuse). Prefer proofs "
         "that execute minimal, non-destructive checks on researcher-controlled accounts and synthetic "
-        "records; a cross-identity diff is stronger evidence than a guess.\nInventory JSON:\n"
+        "records; a cross-identity diff is stronger evidence than a guess.\n"
+        + _operator_tips_section(endpoints)
+        + "Inventory JSON:\n"
         + json.dumps([
             {key: value for key, value in row.items() if not key.startswith("_")}
             for row in endpoints
