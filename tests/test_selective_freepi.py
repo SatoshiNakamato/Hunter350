@@ -68,3 +68,23 @@ class SelectiveFreePITests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class CompoundHintCanonicalizationTests(unittest.TestCase):
+    """Compound hints must fund triage for their canonical high-impact class."""
+
+    def test_compound_csrf_hint_funds_triage(self):
+        self.assertTrue(_selective_freepi_required([{
+            "url": "https://target.example.com/session",
+            "class_hints": ["csrf-token-reflection"],
+        }]))
+
+    def test_canonical_and_unrelated_hints_unchanged(self):
+        self.assertTrue(_selective_freepi_required([{
+            "url": "https://target.example.com/session",
+            "class_hints": ["csrf"],
+        }]))
+        self.assertFalse(_selective_freepi_required([{
+            "url": "https://target.example.com/info",
+            "class_hints": ["clickjacking"],
+        }]))

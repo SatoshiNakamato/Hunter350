@@ -16,6 +16,78 @@ AUTH_CLASSES = {"authorization", "authentication", "api_exposure", "idor",
                 "privilege_escalation", "oauth", "websocket", "csrf"}
 TWO_ACCOUNT_CLASSES = {"authorization", "authentication", "idor", "privilege_escalation", "oauth", "websocket"}
 
+_AUTH_CLASS_ALIASES = {
+    "auth_bypass": "authentication",
+    "authn": "authentication",
+    "broken_authentication": "authentication",
+    "account_takeover": "authentication",
+    "authz": "authorization",
+    "access_control": "authorization",
+    "broken_access_control": "authorization",
+    "object_level_authorization": "authorization",
+    "bola": "idor",
+    "privesc": "privilege_escalation",
+    "priv_esc": "privilege_escalation",
+}
+
+
+def canonical_auth_class(name: str, classes: set[str] | frozenset[str] = AUTH_CLASSES) -> str:
+    """Map a check label or compound hint onto the canonical class it exercises.
+
+    Retained leads carry check labels (for example CSRF_TOKEN_REFLECTION) and
+    surface hints can be compound (for example csrf-token-reflection); both must
+    map onto a canonical entry of ``classes`` for readiness and triage gates to
+    recognize them. Returns "" when nothing in the vocabulary is recognized.
+    """
+    value = str(name or "").strip().lower().replace("-", "_").replace(" ", "_")
+    if not value:
+        return ""
+    if value in classes:
+        return value
+    alias = _AUTH_CLASS_ALIASES.get(value)
+    if alias and alias in classes:
+        return alias
+    for alias_key, alias_class in sorted(_AUTH_CLASS_ALIASES.items(), key=lambda i: len(i[0]), reverse=True):
+        if alias_key in value and alias_class in classes:
+            return alias_class
+    for canonical in sorted(classes, key=len, reverse=True):
+        if canonical in value:
+            return canonical
+    return ""
+
+
+def retained_auth_request_tasks(chain_rows=(), lead_rows=(), hint_pairs=()) -> list[dict]:
+    """Build canonical authorization task rows from retained research state.
+
+    Chain components, leads, and surface class hints survive upstream task-list
+    degradation (for example when selective-AI defers triage); each label is
+    canonicalized so account_request_summary recognizes the authorization
+    surface. Rows are deduplicated and restricted to https endpoints.
+    """
+    request_tasks: list[dict] = []
+    seen: set[tuple[str, str]] = set()
+    candidate: list[tuple[str, str]] = []
+    for row in chain_rows or ():
+        if isinstance(row, dict):
+            candidate.append((str(row.get("class") or ""), str(row.get("endpoint") or "")))
+    for row in lead_rows or ():
+        if isinstance(row, dict):
+            candidate.append((str(row.get("class") or row.get("check") or ""),
+                              str(row.get("target") or row.get("endpoint")
+                                  or row.get("target_url") or "")))
+    for hint, endpoint in hint_pairs or ():
+        candidate.append((str(hint), str(endpoint)))
+    for raw_class, endpoint in candidate:
+        parsed = urlsplit(endpoint)
+        if parsed.scheme != "https" or not parsed.netloc:
+            continue
+        auth_class = canonical_auth_class(raw_class)
+        key = (auth_class, endpoint)
+        if auth_class and key not in seen:
+            seen.add(key)
+            request_tasks.append({"class": auth_class, "endpoint": endpoint})
+    return request_tasks
+
 def credential_env_names(program_handle: str) -> dict[str, str]:
     raw_handle = str(program_handle or "").strip()
     handle = re.sub(r"[^A-Z0-9]+", "_", raw_handle.upper()).strip("_")[:36].strip("_")
