@@ -1,0 +1,162 @@
+{
+  "schema_version": 1,
+  "source": "Operator-supplied field research tips (recorded 2026-12-20); the operator adds more over time.",
+  "usage_rules": "Tips are hypothesis-generation methodology for in-scope assets only. They never constitute authorization or proof. Every technique is applied non-destructively against researcher-owned accounts, synthetic records, or the operator's own identifiers; never against third-party accounts or data. Rate limits, lockouts, and program restrictions are always honored: probes are bounded, single-attempt, and stopped on any 429/403. Evidence is captured before any impact claim.",
+  "tips": [
+    {
+      "id": "TIP-001-graphql-alias-otp",
+      "title": "GraphQL operation-count rate limits miss alias-batched attempts",
+      "category": "rate-limit-bypass-graphql",
+      "classes": ["graphql", "authentication", "authorization"],
+      "technique": "A rate limiter that counts HTTP requests does not count the operations packed inside one request. GraphQL aliases run the same field many times in a single request, so N verification attempts arrive as one request.",
+      "how_to_test": [
+        "Only against a verification code issued to the operator's own researcher-owned account.",
+        "Probe the verification resolver's alias behavior with 2-3 harmless codes in one request (e.g. a: verify(code:\"0001\"){ok} b: verify(code:\"0002\"){ok}) and observe whether each alias result is evaluated independently.",
+        "Measure whether any request-count limiter fires; if not, the server-side bound on verification attempts is the finding.",
+        "Keep total attempts tiny and stop immediately on any lockout or rate-limit signal; never test against accounts you do not own."
+      ],
+      "impact_signals": ["many alias operations processed with no per-operation limiter", "no lockout after bounded multi-code probe on the owned account"],
+      "guardrails": "Owned account only; a handful of codes maximum; never enumerate other users' codes; stop on lockout or 429."
+    },
+    {
+      "id": "TIP-002-mass-assignment-response-objects",
+      "title": "Response objects reveal writable fields for mass assignment",
+      "category": "mass-assignment",
+      "classes": ["mass_assignment", "authorization", "api_exposure"],
+      "technique": "A \"user\": { ... } object (or any rich object) in a response advertises the server's writable surface. Search sitemaps and API traffic for more fields of that object, then try submitting those fields where the object is returned.",
+      "how_to_test": [
+        "Collect every field the user/object returns across endpoints (profile, export, admin views, JWT payload claims).",
+        "On the researcher-owned account only, attempt role/plan/verified-style fields in normal update requests with harmless synthetic values.",
+        "Confirm server-side persistence by re-reading the object (not by client echo)."
+      ],
+      "impact_signals": ["a privileged or security-relevant field persists from a normal user request"],
+      "guardrails": "Owned account only; revert any changed value immediately; never target other users' objects."
+    },
+    {
+      "id": "TIP-003-business-logic-negative-quantity",
+      "title": "Negative quantity signals break checkout business logic",
+      "category": "business-logic",
+      "classes": ["business_logic", "authorization"],
+      "technique": "Cart and checkout endpoints that accept quantity or units from the request may lack server-side lower bounds.",
+      "how_to_test": [
+        "On a researcher-owned cart with one ordinary paid item, submit quantity=-5 (and other bounded out-of-range values such as 0 or huge values) for a second synthetic item owned by the researcher.",
+        "Observe totals and any credits/refunds computed server-side; a decreasing total or credited balance is the flaw.",
+        "Abandon the cart afterward; never complete a real payment."
+      ],
+      "impact_signals": ["server-computed total decreases with a negative quantity", "balance or refund credited without a corresponding real purchase"],
+      "guardrails": "Synthetic/cart items only; never finalize checkout; revert state; single attempts."
+    },
+    {
+      "id": "TIP-004-feature-flags-in-javascript",
+      "title": "Feature flags in shipped JavaScript expose unreleased server features",
+      "category": "exposed-feature-flags",
+      "classes": ["authorization", "api_exposure", "dom_xss"],
+      "technique": "Frontend bundles ship flags (isBeta, enableNewBilling, showAdminPanel) months before launch and only hide the UI. If the server never checks entitlement, the hidden button was the only lock.",
+      "how_to_test": [
+        "Enumerate flag names from first-party JS bundles and sourcemaps.",
+        "For each candidate, call the backing API path directly as the researcher-owned normal-privilege user (the UI toggle is only a hint; the real test is the server).",
+        "A successful privileged action without entitlement is the finding; treat any changed state as revert-immediately."
+      ],
+      "impact_signals": ["server executes an unreleased or privileged feature for an entitled-less researcher-owned session"],
+      "guardrails": "Read-only demonstrations first; no data modification beyond a revert; no other users' features."
+    },
+    {
+      "id": "TIP-005-idor-unpredictable-ids-leak",
+      "title": "A random ID is not access control - find where it leaks",
+      "category": "idor",
+      "classes": ["idor", "authorization", "api_exposure"],
+      "technique": "Unguessable identifiers (/api/invoices/8f3c2a91-...) are treated as authorization, so the real check is often missing. You do not need to guess the ID; you need to find where it leaks: shared links, invite emails, public profiles, search and autocomplete, comments and mentions, exports, and list responses that return more than asked.",
+      "how_to_test": [
+        "Collect identifiers exposed to the researcher's own account through those channels (own objects only).",
+        "Request another identity's leaked object using the researcher's OWN second account (A/B) with the ID captured from A's owned/synthetic record.",
+        "The cross-identity response diff with both researcher-owned accounts is the evidence."
+      ],
+      "impact_signals": ["account B reads account A's object with no ownership check despite an unguessable ID"],
+      "guardrails": "Both identities are researcher-owned; identifiers come from the researcher's own records or synthetic ones; never harvest other users' IDs; read-only."
+    },
+    {
+      "id": "TIP-006-exposed-admin-console-fingerprints",
+      "title": "Fingerprint exposed setup/admin consoles before deeper testing",
+      "category": "recon-fingerprinting",
+      "classes": ["api_exposure", "authentication"],
+      "technique": "Known banner/title fingerprints identify exposed consoles and installers: Docker Registry (port:5000), OneinStack congratulations page, setup wizards, WordPress first-run language selection, Jenkins unlock, Grafana welcome, phpMyAdmin 200, GitLab register page, Nextcloud setup, Rancher, Zabbix, Confluence sign-up, bare Apache2 \"It works!\". Each maps to a known default-credential or setup-state weakness class.",
+      "how_to_test": [
+        "Match observed in-scope hosts against these fingerprints from already-collected recon metadata (banners, titles, HTML) - passive first.",
+        "Only where the asset is in scope and the program allows active validation, check the exact setup-state weakness (e.g. installer reachable, unlock page exposed) with a single non-destructive request.",
+        "Report exposure; never run destructive console actions or register on the target's behalf."
+      ],
+      "impact_signals": ["installer/unlock/setup endpoint reachable unauthenticated on an in-scope host"],
+      "guardrails": "Passive fingerprinting first; one confirming request per console; never default-credential stuffing against third-party services."
+    },
+    {
+      "id": "TIP-007-jwt-signature-verification",
+      "title": "Check whether anyone verifies the JWT signature at all",
+      "category": "jwt",
+      "classes": ["jwt", "authentication"],
+      "technique": "Before attacking a JWT, decode it, change your own user ID or role claim in the payload, keep the old signature, and send it. If the server accepts it, the signature is decoration: the token is a note that says who you are, and you wrote it.",
+      "how_to_test": [
+        "Use only the researcher's own token from the researcher's own account.",
+        "Change a claim to the researcher's OTHER owned account's identifier (A/B), keep the original signature, send once.",
+        "Acceptance with cross-identity effect is the finding; also test alg=none and kid-confusion variants in the same bounded way where the parser is exposed."
+      ],
+      "impact_signals": ["server honors a tampered-payload token", "alg none accepted", "role/user claim change alters server-side authorization decisions"],
+      "guardrails": "Own tokens only; single attempts; revert account state if any change persisted."
+    },
+    {
+      "id": "TIP-008-wayback-parameter-fuzzing-pipeline",
+      "title": "Archive-harvested parameter URLs are a fuzzing queue",
+      "category": "recon-fuzzing",
+      "classes": ["xss", "sqli", "ssrf", "open_redirect", "dom_xss"],
+      "technique": "Enumerate in-scope PHP/legacy endpoints, pull archive URLs for subdomains, keep those with query strings, dedupe them, and run the fuzzing template set against them: XSS, SQLi, SSRF, open redirect and friends surface disproportionately on old parameterized URLs.",
+      "how_to_test": [
+        "site:*.target ext:php style discovery and archive URL harvesting are passive recon against in-scope hosts only.",
+        "Feed the deduped parameter URLs to the existing bounded Nuclei fuzzing templates and passive validation - respect the resource guard and rate limits.",
+        "Treat any template hit as a lead requiring the standard independent validation and evidence capture."
+      ],
+      "impact_signals": ["fuzzing template hit on an archived parameter URL confirmed by independent minimal validation"],
+      "guardrails": "In-scope hosts only; use the existing bounded scanner; no aggressive fuzzing waves; stop on 429/403."
+    },
+    {
+      "id": "TIP-009-ssti-profile-name-canary",
+      "title": "The profile name field is a template-injection test case",
+      "category": "template-injection",
+      "classes": ["template_injection", "xss"],
+      "technique": "Set the profile name (or any self-controlled field) to {{7*7}} and read everything the application sends back: emails, invoices, PDFs, notifications. Server-side templates that render that input as code turn your name into 49 - that is server-side template injection.",
+      "how_to_test": [
+        "Set the harmless arithmetic canary in the researcher's OWN profile field.",
+        "Enumerate every surface the app renders or emails back and look for evaluated output.",
+        "Escalate only to a harmless arithmetic/attribute-read proof; never destructive template payloads."
+      ],
+      "impact_signals": ["evaluated arithmetic (49) in server-generated email/PDF/notification from a self-controlled field"],
+      "guardrails": "Owned fields only; inert arithmetic canaries only; no file reads, no RCE attempts, no destructive payloads."
+    },
+    {
+      "id": "TIP-010-password-reset-host-header",
+      "title": "Password-reset links may trust the Host header",
+      "category": "host-header-injection",
+      "classes": ["authentication", "csrf", "authorization"],
+      "technique": "Some apps build the password-reset link domain from the request's Host header. Change the header, request a reset for your OWN account, and read the email: if the link points at the domain you sent, reset emails can hand the token to an attacker-controlled domain - one header, full account takeover.",
+      "how_to_test": [
+        "Request a reset for the researcher's OWN account with a benign attacker-controlled marker domain (a domain the researcher owns, or an inert placeholder).",
+        "Read the researcher's own mailbox and check the link's domain.",
+        "A reset link pointing at the injected domain is the finding; do not click through to actually rotate the password against a foreign host."
+      ],
+      "impact_signals": ["password-reset email contains a link on the injected Host domain"],
+      "guardrails": "Own account and own mailbox only; single attempt; no third-party domains used as targets; no actual credential rotation against the injected host."
+    },
+    {
+      "id": "TIP-011-web-cache-deception",
+      "title": "A fake .css suffix turns private pages into cached public pages",
+      "category": "web-cache-deception",
+      "classes": ["cache_deception", "authorization"],
+      "technique": "Append a fake .css path segment to a private page (/account/settings -> /account/settings/nothing.css). If the app still serves the settings page and the CDN caches anything ending in .css, the private page is cached for everyone (Omer Gil, PayPal 2017). Cache rules look at extensions; apps look at routes; the bug lives between.",
+      "how_to_test": [
+        "Request the researcher's OWN private page with the fake extension while authenticated.",
+        "Check whether the same unauthenticated request (or a second owned identity's session) retrieves cached private content.",
+        "Confirm cacheability with response headers (cache-status/age) and a single repeat fetch; nothing beyond the researcher's own data is ever cached or fetched."
+      ],
+      "impact_signals": ["unauthenticated or cross-identity retrieval of the researcher's own cached private page"],
+      "guardrails": "Own pages only; purge/expire naturally; never cache another user's data; single confirms."
+    }
+  ]
+}

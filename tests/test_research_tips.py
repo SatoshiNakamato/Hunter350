@@ -1,0 +1,123 @@
+"""Operator research tips: loader validation, class filtering, prompt wiring."""
+
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from hunter350.ai_analysis import _operator_tips_section
+from hunter350.research_tips import (
+    load_research_tips,
+    tips_for_classes,
+    tips_prompt_block,
+)
+
+COMMITTED = json.loads(
+    (Path(__file__).resolve().parents[1] / "resources" / "research_tips" / "tips.json")
+    .read_text(encoding="utf-8"))
+
+
+class CommittedTipsFileTests(unittest.TestCase):
+    def test_eleven_operator_tips_are_committed_and_valid(self):
+        self.assertEqual(len(COMMITTED["tips"]), 11)
+        for tip in COMMITTED["tips"]:
+            self.assertTrue(tip["id"])
+            self.assertTrue(tip["title"])
+            self.assertTrue(tip["technique"])
+            self.assertTrue(tip["guardrails"], tip["id"])
+            self.assertTrue(tip["classes"], tip["id"])
+
+    def test_every_tip_has_explicit_safety_guardrails(self):
+        for tip in COMMITTED["tips"]:
+            self.assertTrue(len(str(tip["guardrails"]).strip()) >= 20, tip["id"])
+
+
+class LoaderTests(unittest.TestCase):
+    def test_committed_file_loads_through_the_loader(self):
+        tips = load_research_tips()
+        self.assertEqual(len(tips), 11)
+        identifiers = {t["id"] for t in tips}
+        self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
+        self.assertIn("TIP-011-web-cache-deception", identifiers)
+
+    def test_dedupes_by_id_across_files(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "a.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
+            (root / "b.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
+            with patch("hunter350.research_tips.TIPS_DIR", root):
+                self.assertEqual(len(load_research_tips()), 11)
+
+    def test_corrupt_or_invalid_files_fail_closed_but_do_not_block(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "broken.json").write_text("{not json", encoding="utf-8")
+            (root / "invalid.json").write_text(json.dumps(
+                {"tips": [{"id": "X", "title": "t", "technique": "y"}]}), encoding="utf-8")
+            (root / "good.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
+            with patch("hunter350.research_tips.TIPS_DIR", root):
+                tips = load_research_tips()
+        self.assertEqual(len(tips), 11)  # only the valid, guarded tips survive
+
+    def test_class_filtering_prefers_overlapping_tips(self):
+        graphql = tips_for_classes(["graphql"], limit=3)
+        self.assertTrue(graphql)
+        self.assertIn("graphql", [c for t in graphql for c in t["classes"]][:3])
+        cache = tips_for_classes(["cache_deception"], limit=2)
+        self.assertTrue(any("cache" in t["id"] or "cache" in t["category"] for t in cache))
+
+    def test_unknown_class_falls_back_to_general_tips(self):
+        fallback = tips_for_classes(["totally_unknown_class"], limit=4)
+        self.assertEqual(len(fallback), 4)
+
+    def test_prompt_block_includes_guardrails_and_is_bounded(self):
+        block = tips_prompt_block(limit=12)
+        self.assertIn("LEADS ONLY", block)
+        self.assertIn("guardrails", block)
+        rows = json.loads(block.split(":\n", 1)[1])
+        self.assertEqual(len(rows), 11)
+
+
+class PromptWiringTests(unittest.TestCase):
+    def test_prompt_injects_tips_for_matching_class_hints(self):
+        from hunter350.ai_analysis import _prompt
+        endpoint = {"url": "https://app.example/api/graphql", "scope_reference": "s1",
+                    "class_hints": ["graphql"]}
+        prompt = _prompt([endpoint])
+        self.assertIn("Operator-supplied technique tips", prompt)
+        self.assertIn("TIP-001-graphql-alias-otp", prompt)
+
+    def test_prompt_without_tips_directory_material_still_builds(self):
+        from hunter350 import ai_analysis
+        with tempfile.TemporaryDirectory() as directory:
+            empty = Path(directory)
+            with patch("hunter350.research_tips.TIPS_DIR", empty):
+                prompt = ai_analysis._prompt([{"url": "https://app.example/", "scope_reference": "s1"}])
+        self.assertIn("Inventory JSON", prompt)
+
+    def test_tips_section_is_empty_when_directory_missing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            with patch("hunter350.research_tips.TIPS_DIR", Path(directory)):
+                self.assertEqual(_operator_tips_section([{"class_hints": ["graphql"]}]).strip(), "")
+
+
+class SelfMaintenanceTipFilesTests(unittest.TestCase):
+    def test_engineering_bot_may_create_tip_files(self):
+        from hunter350.self_maintenance import allowed_change
+        approved = allowed_change("resources/research_tips/more-tips.json", "create")
+        self.assertIsNotNone(approved)
+
+    def test_non_json_tip_paths_are_rejected(self):
+        from hunter350.self_maintenance import MaintenanceError, allowed_change
+        with self.assertRaises(MaintenanceError):
+            allowed_change("resources/research_tips/malware.py", "create")
+
+    def test_other_resources_directories_stay_blocked(self):
+        from hunter350.self_maintenance import MaintenanceError, allowed_change
+        with self.assertRaises(MaintenanceError):
+            allowed_change("resources/wordlists/new.txt", "create")
+
+
+if __name__ == "__main__":
+    unittest.main()
