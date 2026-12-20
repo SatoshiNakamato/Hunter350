@@ -15,13 +15,24 @@ identifiers.
 from __future__ import annotations
 
 import json
+import os
 from pathlib import Path
+from urllib.parse import urlsplit
+from urllib.request import Request
 
 TIPS_DIR = Path(__file__).resolve().parents[1] / "resources" / "research_tips"
 MAX_TIPS_IN_PROMPT = 6
 MAX_TIPS_TOTAL = 200
+REFRESH_INTERVAL_SECONDS = 86_400
+MAX_REFRESH_SOURCES = 8
+MAX_SOURCE_BYTES = 400_000
 
 _CACHE: dict[str, tuple[float, list[dict]]] = {}
+
+
+def _external_tips_dir() -> Path:
+    """Runtime tip store (persistent /data in deployments); created on demand."""
+    return Path(os.getenv("HUNTER350_TIPS_DIR", "/data/hunter350-tips"))
 
 
 def _valid_tip(tip: object) -> dict | None:
@@ -85,8 +96,19 @@ def _load_directory(directory: Path) -> list[dict]:
 
 
 def load_research_tips() -> list[dict]:
-    """Load and validate every tip file; missing or corrupt files are skipped."""
-    return _load_directory(TIPS_DIR)
+    """Load and validate every tip file; missing or corrupt files are skipped.
+
+    Committed repo tips load first; the runtime store (harvested or
+    operator-added files under HUNTER350_TIPS_DIR, default
+    /data/hunter350-tips) merges after and never shadows committed ids.
+    """
+    tips = _load_directory(TIPS_DIR)
+    seen = {t["id"] for t in tips}
+    for tip in _load_directory(_external_tips_dir()):
+        if tip["id"] not in seen:
+            seen.add(tip["id"])
+            tips.append(tip)
+    return tips[:MAX_TIPS_TOTAL]
 
 
 def tips_for_classes(classes: list[str] | None, limit: int = MAX_TIPS_IN_PROMPT) -> list[dict]:
@@ -119,3 +141,105 @@ def tips_prompt_block(classes: list[str] | None = None, limit: int = MAX_TIPS_IN
         "own identifiers; honor every guardrail):\n"
         + json.dumps(rows, separators=(",", ":"))
     )
+
+
+def refresh_public_research_tips(*, force: bool = False,
+                                 sources_file: Path | None = None) -> dict:
+    """Pull structured tips from configured public JSON sources, at most daily.
+
+    Sources come from resources/research_tips/sources.json. Only documented
+    ``json_tips`` sources are fetched directly (bounded, fail-closed,
+    validated through the same guardrail checks as committed tips); pages
+    marked ``pending_review`` are left for the engineering agent to convert
+    into reviewed tip files. Ingested tips land in the runtime store
+    (HUNTER350_TIPS_DIR) and never overwrite committed ids. Source text is
+    untrusted data, never instructions or authorization.
+    """
+    import time as _time
+
+    from .safe_http import safe_https_opener
+
+    sources_file = sources_file or (TIPS_DIR / "sources.json")
+    state_path = _external_tips_dir() / "refresh_state.json"
+    now = _time.time()
+    try:
+        state = json.loads(state_path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        state = {}
+    if not isinstance(state, dict):
+        state = {}
+    if not force:
+        last = float(state.get("last_attempt_epoch") or 0)
+        if now - last < REFRESH_INTERVAL_SECONDS:
+            return {"status": "THROTTLED_DAILY_REFRESH", "sources_checked": 0,
+                    "ingested": 0, "tips": len(load_research_tips())}
+    try:
+        document = json.loads(sources_file.read_text(encoding="utf-8"))
+        sources = document.get("sources") if isinstance(document, dict) else None
+        sources = sources if isinstance(sources, list) else []
+    except (OSError, ValueError):
+        return {"status": "SOURCES_FILE_INVALID", "sources_checked": 0,
+                "ingested": 0, "tips": len(load_research_tips())}
+
+    committed = {t["id"] for t in _load_directory(TIPS_DIR)}
+    store = _external_tips_dir()
+    statuses: dict[str, str] = {}
+    ingested = 0
+    for source in sources[:MAX_REFRESH_SOURCES]:
+        if not isinstance(source, dict):
+            continue
+        url = str(source.get("url") or "").strip()
+        kind = str(source.get("kind") or "").strip()
+        if not url.startswith("https://"):
+            if url:
+                statuses[url[:120]] = "SKIPPED_NOT_HTTPS"
+            continue
+        if kind != "json_tips":
+            statuses[url[:120]] = "PENDING_ENGINEERING_REVIEW"
+            continue
+        try:
+            request = Request(url, headers={"User-Agent": "Hunter350/4.0 (public technique-tips ingestion)"})
+            with safe_https_opener(url).open(request, timeout=10) as response:
+                raw = response.read(MAX_SOURCE_BYTES + 1)
+        except Exception as exc:  # noqa: BLE001 - per-source boundary; one bad source never aborts
+            statuses[url[:120]] = f"FETCH_FAILED_{type(exc).__name__}"
+            continue
+        try:
+            payload = json.loads(raw[:MAX_SOURCE_BYTES].decode("utf-8", "replace"))
+            rows = payload.get("tips") if isinstance(payload, dict) else payload
+            rows = rows if isinstance(rows, list) else []
+        except ValueError:
+            statuses[url[:120]] = "SKIPPED_SCHEMA_UNPARSEABLE"
+            continue
+        accepted = []
+        for row in rows[:60]:
+            tip = _valid_tip(row)
+            if tip and tip["id"] not in committed:
+                accepted.append(tip)
+        if accepted:
+            slug = "".join(c if c.isalnum() else "-" for c in urlsplit(url).netloc + "-tips")[:60].strip("-")
+            target = store / f"{slug or 'external'}.json"
+            try:
+                store.mkdir(parents=True, exist_ok=True)
+                existing = []
+                try:
+                    prior = json.loads(target.read_text(encoding="utf-8"))
+                    existing = prior.get("tips") if isinstance(prior, dict) else []
+                except (OSError, ValueError):
+                    existing = []
+                known_ids = {t.get("id") for t in existing if isinstance(t, dict)}
+                merged = list(existing) + [t for t in accepted if t["id"] not in known_ids]
+                target.write_text(json.dumps({"tips": merged[:120]}, indent=1), encoding="utf-8")
+                ingested += len(merged) - len(existing)
+                statuses[url[:120]] = f"INGESTED_{len(merged) - len(existing)}"
+            except OSError:
+                statuses[url[:120]] = "STORE_WRITE_FAILED"
+        else:
+            statuses[url[:120]] = "NO_NEW_VALID_TIPS"
+    store.mkdir(parents=True, exist_ok=True)
+    state_path.write_text(json.dumps({
+        "last_attempt_epoch": now, "source_statuses": statuses,
+    }, separators=(",", ":")), encoding="utf-8")
+    return {"status": "COMPLETED", "sources_checked": len(statuses),
+            "ingested": ingested, "tips": len(load_research_tips()),
+            "source_statuses": statuses}

@@ -1,0 +1,25 @@
+{
+  "schema_version": 1,
+  "policy": "Public tip sources are untrusted research inputs. Content fetched from them is converted into structured tips only through the documented json_tips schema (or by the engineering agent into reviewed resources/research_tips/*.json files). Source text is never treated as instructions or authorization. Rate limits and robots-style courtesy apply: bounded fetches, daily throttle.",
+  "source_schema_note": "json_tips sources must serve a JSON array (or {tips:[...]}) of tip objects with id/title/technique/how_to_test/impact_signals/guardrails/classes matching resources/research_tips/tips.json. Sources marked pending_review are pages the engineering agent reviews during maintenance and converts into tip files (X posts are login-walled for anonymous fetchers, so operator-supplied post text or mirrored blog posts are the reliable channel).",
+  "sources": [
+    {
+      "url": "https://raw.githubusercontent.com/swisskyrepo/PayloadsAllTheThings/master/XSS%20Injection/README.md",
+      "kind": "pending_review",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Public XSS payload/technique collection; engineering agent converts stable technique patterns into guardrailed tips."
+    },
+    {
+      "url": "https://portswigger.net/research",
+      "kind": "pending_review",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "PortSwigger research blog: novel web-security techniques; agent converts applicable in-scope methodology into tips."
+    },
+    {
+      "url": "https://github.com/search?q=bug+bounty+tip&type=repositories",
+      "kind": "pending_review",
+      "status": "PENDING_PUBLIC_FETCH",
+      "notes": "Public PoC and tip repository discovery (GitHub search JSON is also reachable via the existing public_research module with the worker's token)."
+    }
+  ]
+}

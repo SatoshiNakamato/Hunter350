@@ -2134,6 +2134,15 @@ def run_autonomous_hunt() -> int:
         print("Public PoC intelligence refresh unavailable: " + type(exc).__name__ +
               "; error_at=" + error_at +
               "; existing research continues without external learning context.", flush=True)
+    try:
+        from .research_tips import refresh_public_research_tips
+        tips_learning = refresh_public_research_tips()
+        print("Public technique tips: " + str(tips_learning.get("status")) +
+              "; checked=" + str(tips_learning.get("sources_checked", 0)) +
+              "; ingested=" + str(tips_learning.get("ingested", 0)) +
+              "; library=" + str(tips_learning.get("tips", 0)) + " tips.", flush=True)
+    except Exception as exc:  # noqa: BLE001 - optional learning subsystem is isolated from research
+        print(f"Public technique-tips refresh failed safely: {type(exc).__name__}.", flush=True)
     # Enumerate every page visible to this API account; do not truncate inventory.
     programs = _discover_program_inventory()
     if not programs:
