@@ -1,5 +1,6 @@
 """Template bucketing: bounded Nuclei memory with rotating full coverage."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -109,6 +110,122 @@ class TemplateBucketTests(unittest.TestCase):
             self.assertEqual(_advance_template_bucket(root, 1), 0)
             self.assertFalse((root / "template-bucket.json").exists())
 
+
+SAFE_TEMPLATE = "\n".join([
+    "id: safe-template",
+    "info:",
+    "  name: Safe test template",
+    "  author: Hunter350 tests",
+    "  severity: info",
+    "  tags: intrusive, xss",
+    "http:",
+    "  - method: GET",
+    "    path:",
+    '      - "{{BaseURL}}/"',
+])
+
+
+class StaleStageRestageTests(unittest.TestCase):
+    """Staged trees from older deployments must restage into the current bucket."""
+
+    def _run_batch(self, home: Path, templates: Path, program: dict,
+                   targets: list, asset):
+        from unittest.mock import patch as mock_patch
+
+        from hunter350.nuclei_runner import run_nuclei_batch
+        env = {
+            "HOME": str(home),
+            "HUNTER350_NUCLEI_TEMPLATE_DIR": str(templates),
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_RATE_LIMIT": "1",
+            "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "60",
+        }
+        with mock_patch.dict(os.environ, env, clear=False), \
+             mock_patch("hunter350.nuclei_runner.automation_policy_status",
+                        return_value="AUTOMATION_ALLOWED"), \
+             mock_patch("hunter350.nuclei_runner._safe_targets",
+                        return_value=(targets, [asset])), \
+             mock_patch("hunter350.nuclei_runner._current_assets", return_value=[asset]), \
+             mock_patch("hunter350.nuclei_runner.shutil.which",
+                        return_value="/usr/bin/nuclei"), \
+             mock_patch("hunter350.nuclei_runner._template_update",
+                        return_value={"status": "CURRENT", "updated_at": 1}), \
+             mock_patch("hunter350.nuclei_runner._validate_scope_safe_templates",
+                        return_value=False):
+            return run_nuclei_batch(program, targets, max_targets=1)
+
+    @staticmethod
+    def _staged_dir(home: Path) -> Path:
+        return next(
+            (home / ".hunter350" / "nuclei-state").glob("*/scope-safe-templates")
+        )
+
+    def _fixture(self, tmp: str, template_count: int, buckets: int):
+        from hunter350.scope import ScopedAsset
+        home = Path(tmp, "home")
+        home.mkdir()
+        templates = Path(tmp, "nuclei-templates")
+        templates.mkdir()
+        for index in range(template_count):
+            (templates / f"t-{index:03d}.yaml").write_text(SAFE_TEMPLATE, encoding="utf-8")
+        program = {
+            "handle": "sample-program",
+            "policy": "automated security testing is permitted",
+            "research_eligible": True,
+        }
+        asset = ScopedAsset(
+            identifier="https://example.com", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical", scope_reference="scope-a",
+            program_handle="sample-program",
+        )
+        targets = [{"url": "https://example.com/api/users", "scope_reference": "scope-a"}]
+        os.environ["HUNTER350_NUCLEI_TEMPLATE_BUCKETS"] = str(buckets)
+        self.addCleanup(os.environ.pop, "HUNTER350_NUCLEI_TEMPLATE_BUCKETS", None)
+        return home, templates, program, targets, asset
+
+    def test_stale_pre_bucketing_stage_is_restaged_to_the_current_bucket(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, templates, program, targets, asset = self._fixture(tmp, 420, 8)
+            result = self._run_batch(home, templates, program, targets, asset)
+            self.assertEqual(result["status"], "NUCLEI_TEMPLATE_VALIDATION_FAILED")
+            staged = self._staged_dir(home)
+            marker = staged.parent / "scope-safe-templates.ready"
+            marker_text = marker.read_text(encoding="utf-8").strip()
+            self.assertTrue(marker_text.startswith("v2:8:"))
+            count = len(list(staged.rglob("*.yaml")))
+            self.assertGreater(count, 0)
+            self.assertLess(count, 420)
+            # A valid v2 stage is reused untouched by the next cycle.
+            sentinel = staged / "sentinel.yaml"
+            sentinel.write_text(SAFE_TEMPLATE, encoding="utf-8")
+            self._run_batch(home, templates, program, targets, asset)
+            self.assertTrue(sentinel.exists())
+            self.assertEqual(marker.read_text(encoding="utf-8").strip(), marker_text)
+            # A pre-bucketing stage (old marker format) is stale: restaged.
+            marker.write_text(marker_text.split(":")[-1], encoding="utf-8")
+            self._run_batch(home, templates, program, targets, asset)
+            self.assertFalse(sentinel.exists())
+            self.assertTrue(
+                marker.read_text(encoding="utf-8").strip().startswith("v2:8:")
+            )
+            self.assertEqual(len(list(staged.rglob("*.yaml"))), count)
+
+    def test_small_inventories_are_staged_whole_without_buckets(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            home, templates, program, targets, asset = self._fixture(tmp, 20, 8)
+            result = self._run_batch(home, templates, program, targets, asset)
+            self.assertEqual(result["status"], "NUCLEI_TEMPLATE_VALIDATION_FAILED")
+            staged = self._staged_dir(home)
+            marker = staged.parent / "scope-safe-templates.ready"
+            self.assertTrue(
+                marker.read_text(encoding="utf-8").strip().startswith("v2:1:0:")
+            )
+            self.assertEqual(len(list(staged.rglob("*.yaml"))), 20)
+
+
+if __name__ == "__main__":
+    unittest.main()
 
 if __name__ == "__main__":
     unittest.main()
