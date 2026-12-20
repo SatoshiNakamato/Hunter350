@@ -19,7 +19,7 @@ COMMITTED = json.loads(
 
 
 class CommittedTipsFileTests(unittest.TestCase):
-    def test_seventeen_operator_tips_are_committed_and_valid(self):
+    def test_eighteen_operator_tips_are_committed_and_valid(self):
         self.assertEqual(len(COMMITTED["tips"]), 18)
         for tip in COMMITTED["tips"]:
             self.assertTrue(tip["id"])
@@ -37,7 +37,7 @@ class CommittedTipsFileTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_committed_file_loads_through_the_loader(self):
         tips = load_research_tips()
-        self.assertEqual(len(tips), 18)
+        self.assertEqual(len(tips), 20)
         identifiers = {t["id"] for t in tips}
         self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
         self.assertIn("TIP-017-sqli-json-xml-function-injection", identifiers)
@@ -65,7 +65,7 @@ class LoaderTests(unittest.TestCase):
         graphql = tips_for_classes(["graphql"], limit=3)
         self.assertTrue(graphql)
         self.assertIn("graphql", [c for t in graphql for c in t["classes"]][:3])
-        cache = tips_for_classes(["cache_deception"], limit=2)
+        cache = tips_for_classes(["cache_deception"], limit=3)
         self.assertTrue(any("cache" in t["id"] or "cache" in t["category"] for t in cache))
 
     def test_unknown_class_falls_back_to_general_tips(self):
@@ -79,6 +79,17 @@ class LoaderTests(unittest.TestCase):
         rows = json.loads(block.split(":\n", 1)[1])
         self.assertEqual(len(rows), 12)  # capped at the prompt limit
 
+    def test_cross_domain_and_reportability_skills_are_always_included(self):
+        selected = tips_for_classes(["graphql"], limit=6)
+        identifiers = {tip["id"] for tip in selected}
+        self.assertIn("CORE-SKILL-ISSUE-DOMAIN-SWEEP", identifiers)
+        self.assertIn("CORE-SKILL-PROGRAM-RULES-REPORTABILITY", identifiers)
+        block = tips_prompt_block(["graphql"], limit=6)
+        for domain in ("functional correctness", "business rules", "data correctness", "UX and accessibility",
+                       "performance and reliability", "integrations and contracts",
+                       "content accuracy"):
+            self.assertIn(domain, block)
+
 
 class PromptWiringTests(unittest.TestCase):
     def test_prompt_injects_tips_for_matching_class_hints(self):
@@ -88,6 +99,23 @@ class PromptWiringTests(unittest.TestCase):
         prompt = _prompt([endpoint])
         self.assertIn("Operator-supplied technique tips", prompt)
         self.assertIn("TIP-001-graphql-alias-otp", prompt)
+
+    def test_prompt_includes_current_rules_and_advisory_reportability_fields(self):
+        from hunter350.ai_analysis import _prompt
+
+        prompt = _prompt(
+            [{"url": "https://app.example/api", "scope_reference": "s1"}],
+            program_policy_context={
+                "handle": "sample", "program_url": "https://hackerone.com/sample",
+                "snapshot_at": "2026-12-20T00:00:00Z",
+                "policy": "Reports about accessibility regressions are accepted.",
+            },
+        )
+        self.assertIn("Reports about accessibility regressions are accepted", prompt)
+        self.assertIn("issue_domain", prompt)
+        self.assertIn("reportability_rule_basis", prompt)
+        self.assertIn("POLICY_UNCLEAR", prompt)
+        self.assertIn("never proof, authorization, or permission to submit", prompt)
 
     def test_prompt_without_tips_directory_material_still_builds(self):
         from hunter350 import ai_analysis

@@ -13,7 +13,7 @@ from hunter350.research_tips import (
     tips_prompt_block,
 )
 
-COMMITTED_COUNT = 18
+COMMITTED_COUNT = 20
 
 GOOD_TIP = {
     "id": "EXT-001-sample-technique",
@@ -135,7 +135,7 @@ class RefreshTests(unittest.TestCase):
 
 
 class PromptWiringTests(unittest.TestCase):
-    def test_committed_library_now_has_seventeen_tips_with_guardrails(self):
+    def test_committed_library_includes_core_skills_with_guardrails(self):
         tips = load_research_tips()
         self.assertEqual(len(tips), COMMITTED_COUNT)
         self.assertTrue(all(t["guardrails"] for t in tips))

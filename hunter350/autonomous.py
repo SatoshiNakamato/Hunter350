@@ -404,6 +404,13 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     cursor = memory.work_cursor_for(handle, phase)
     analysis_inventory = dict(inventory)
     analysis_inventory["ai_usage_policy"] = "selective"
+    analysis_inventory["program_policy_context"] = {
+        "handle": handle[:120],
+        "program_url": str(program.get("url") or "")[:500],
+        "snapshot_at": datetime.now(UTC).isoformat(),
+        "offers_bounties": program.get("offers_bounties") is True,
+        "policy": str(program.get("policy") or "")[:12000],
+    }
     pending_phase = (
         "PRIMARY_ANALYSIS_PENDING" if phase.startswith("ai_triage_")
         else "FEEDBACK_ANALYSIS_PENDING"

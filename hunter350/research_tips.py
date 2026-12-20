@@ -136,9 +136,12 @@ def tips_for_classes(classes: list[str] | None, limit: int = MAX_TIPS_IN_PROMPT)
     wanted = {str(c).strip().lower() for c in (classes or []) if str(c).strip()}
     tips = load_research_tips()
     if wanted:
-        matched = [t for t in tips if wanted.intersection(t["classes"])]
-        if matched:
-            tips = matched
+        core = [t for t in tips if "universal" in t["classes"]]
+        matched = [t for t in tips if t not in core and wanted.intersection(t["classes"])]
+        if matched or core:
+            # Cross-domain coverage and reportability guidance are always present;
+            # reserve remaining prompt slots for class-specific techniques.
+            tips = core + matched + [t for t in tips if t not in core and t not in matched]
     return tips[:max(1, min(int(limit), 12))]
 
 

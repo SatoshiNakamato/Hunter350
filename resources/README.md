@@ -23,6 +23,7 @@ This directory contains Hunter350-owned, reviewable starter resources. It is int
 - `wordlists/api_parameters.txt`: parameter-name candidates only; values are not guessed.
 - `payloads/payload_catalog.json`: class-tagged benign validation markers and test procedures.
 - `payloads/custom_payloads.json`: user-maintained extension point. Add entries here; do not edit upstream files.
+- `research_tips/00_core_bug_bounty_skills.json`: always-on, cross-domain bug-bounty coverage and current-program reportability preflight skills. Details and source review: [BUG_BOUNTY_SKILLS.md](../docs/BUG_BOUNTY_SKILLS.md).
 
 ## Important execution contract
 
