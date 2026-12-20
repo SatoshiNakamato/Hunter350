@@ -170,10 +170,15 @@ def account_request_summary(program: dict, tasks: list[dict]) -> dict:
     if credentials_ready and resource_ready:
         return {"needed": False, "reason": "PROGRAM_CREDENTIALS_AND_RESOURCE_CONFIGURED",
                 "credentials": status, "origins": origins}
+    permission = signup_permission_status(str(program.get("policy") or ""))
+    if permission == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
+        from .registration import operator_authorization
+        if operator_authorization():
+            permission = "OPERATOR_AUTHORIZED_SIGNUP_AND_MULTIPLE_ACCOUNTS"
     return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
             "origins": origins, "classes": classes, "requires_two_accounts": needs_two,
             "credentials_ready": credentials_ready, "resource_ready": resource_ready,
-            "signup_permission": signup_permission_status(str(program.get("policy") or "")),
+            "signup_permission": permission,
             "secret_names": status["required_secret_names"], "credentials": status,
             "reason": ("RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED" if credentials_ready
                        else "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED")}

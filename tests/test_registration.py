@@ -1,7 +1,9 @@
 """Tests for registration discovery and fail-closed provisioning."""
 import json
 import os
+import tempfile
 import unittest
+from pathlib import Path
 from unittest.mock import patch
 
 from hunter350 import account_access, autonomous_validation
@@ -398,7 +400,9 @@ class SignupAttestationTests(unittest.TestCase):
             key: value for key, value in self._env().items()
             if not key.endswith("_ATTESTATION")
         }
-        with patch.dict(os.environ, env, clear=False):
+        with patch("hunter350.registration._OPERATOR_AUTH_PATH",
+                   Path(tempfile.gettempdir()) / "absent-operator-auth.json"), \
+             patch.dict(os.environ, env, clear=False):
             result = provision_configured_program_accounts(program)
         self.assertEqual(
             result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED"
