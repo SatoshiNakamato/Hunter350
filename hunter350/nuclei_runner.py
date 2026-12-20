@@ -1127,7 +1127,7 @@ def _validate_scope_safe_templates(
         except OSError as exc:
             return record_failure({"validation_error": type(exc).__name__})
         if result.returncode == 0:
-            for staged, content_digest in pending:
+            for _staged, content_digest in pending:
                 _write_validation_cache_status(cache_dir, content_digest, "ok")
             ok_entries.extend(pending)
             pending = []
