@@ -163,6 +163,39 @@ def tips_prompt_block(classes: list[str] | None = None, limit: int = MAX_TIPS_IN
     )
 
 
+def record_runtime_tip(tip: dict) -> bool:
+    """Merge a generated tip into the runtime store (never shadows committed ids).
+
+    Used by self-evolution to persist techniques proven on the operator's own
+    targets, and available to any subsystem producing structured tips. Fails
+    closed (False) without raising: tip storage is never a research blocker.
+    """
+    validated = _valid_tip(tip)
+    if not validated:
+        return False
+    try:
+        store = _external_tips_dir()
+        store.mkdir(parents=True, exist_ok=True)
+        target = store / "auto-generated.json"
+        existing: list[dict] = []
+        try:
+            prior = json.loads(target.read_text(encoding="utf-8"))
+            existing = prior.get("tips") if isinstance(prior, dict) and isinstance(prior.get("tips"), list) else []
+        except (OSError, ValueError):
+            existing = []
+        if any(isinstance(row, dict) and row.get("id") == validated["id"] for row in existing):
+            return False
+        committed = {t["id"] for t in _load_directory(TIPS_DIR)}
+        if validated["id"] in committed:
+            return False
+        merged = [*existing, validated][-120:]
+        target.write_text(json.dumps({"tips": merged}, indent=1), encoding="utf-8")
+        _CACHE.clear()
+        return True
+    except OSError:
+        return False
+
+
 def refresh_public_research_tips(*, force: bool = False,
                                  sources_file: Path | None = None) -> dict:
     """Pull structured tips from configured public JSON sources, at most daily.
