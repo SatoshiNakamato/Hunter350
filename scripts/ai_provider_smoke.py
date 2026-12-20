@@ -19,6 +19,18 @@ import urllib.request
 ON_ACTIONS = os.getenv("GITHUB_ACTIONS") == "true"
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
 DEFAULT_WORKER_MODEL = "deepseek-v4.1-flash"
+_REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _REPO_ROOT not in sys.path:
+    sys.path.insert(0, _REPO_ROOT)
+
+
+def _note_mvp_limit(body: str) -> None:
+    if "model_not_supported" in body:
+        note("FreePI Inference API MVP limit hit: only deepseek-v4.1-flash is "
+             "callable through the API today. particle-1 / glm-5.3-flash are "
+             "CLI/Desktop /model picker lanes only. Fix: clear "
+             "HUNTER350_ENGINEERING_MODEL / HUNTER350_AI_MODEL_FALLBACK or set "
+             "them to an API-supported ID confirmed by this script.")
 
 
 def emit(level: str, message: str) -> None:
@@ -117,6 +129,7 @@ def check_output_length(key: str, model: str, effort: str) -> None:
                  f"{summary['finish_reason']}) - repeat with a longer prompt.")
     except urllib.error.HTTPError as exc:
         body = exc.read().decode(errors="replace")[:200]
+        _note_mvp_limit(body)
         fail(f"long-output request -> HTTP {exc.code}: {body}")
 
 
@@ -132,8 +145,9 @@ def check_code(key: str, model: str, effort: str) -> bool:
             return True
         fail(f"code capability [{model}]: FAIL - no code returned (see reply above).")
     except urllib.error.HTTPError as exc:
-        fail(f"code request [{model}] -> HTTP {exc.code}: "
-             + exc.read().decode(errors="replace")[:200])
+        body = exc.read().decode(errors="replace")[:200]
+        _note_mvp_limit(body)
+        fail(f"code request [{model}] -> HTTP {exc.code}: " + body)
     return False
 
 
@@ -155,6 +169,8 @@ def main() -> int:
              "there and regenerate the key at freepi.ai/dashboard/api.")
         return 1
 
+    ok = True
+
     # 1. Key + free-unlimited model ID check.
     try:
         req = urllib.request.Request(
@@ -168,10 +184,13 @@ def main() -> int:
         targets = [worker] + [m for m in (brain, fallback) if m]
         for target in targets:
             if ids and target not in ids:
+                ok = False
                 fail(f"model '{target}' is NOT in the list above - fix the env var. "
-                     "The free-unlimited lane is usually: particle-1, "
-                     "deepseek-v4.1-flash, glm-5.3-flash.")
+                     "The Inference API currently serves: deepseek-v4.1-flash.")
     except urllib.error.HTTPError as exc:
+        body = (exc.read().decode(errors="replace")[:200]
+                if hasattr(exc, "read") else "")
+        _note_mvp_limit(body)
         fail(f"GET /v1/models -> HTTP {exc.code} ({exc.reason}) - "
              + ("key rejected; recreate it at freepi.ai/dashboard/api" if exc.code in (401, 403)
                 else "check the FreePI service status"))
@@ -179,8 +198,6 @@ def main() -> int:
     except Exception as exc:  # noqa: BLE001
         fail(f"GET /v1/models failed: {type(exc).__name__}: {str(exc)[:200]}")
         return 1
-
-    ok = True
 
     # 2. Worker model: JSON contract + output length + code capability.
     ok = check_json_contract(key, worker, effort) and ok
@@ -202,9 +219,10 @@ def main() -> int:
             summarize(f"fallback[{fallback}]", envelope)
             note(f"fallback model {fallback}: PASS")
         except urllib.error.HTTPError as exc:
+            body = exc.read().decode(errors="replace")[:200]
+            _note_mvp_limit(body)
             ok = False
-            fail(f"fallback model {fallback} -> HTTP {exc.code}: "
-                 + exc.read().decode(errors="replace")[:200])
+            fail(f"fallback model {fallback} -> HTTP {exc.code}: " + body)
 
     # 5. Our real code path (only when the repo is importable).
     try:

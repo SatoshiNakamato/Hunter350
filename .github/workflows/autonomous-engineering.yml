@@ -74,9 +74,9 @@ jobs:
           HUNTER350_AI_STATE_PERSISTENT: "true"
           FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
           FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
-          HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || 'glm-5.3-flash' }}
+          HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || '' }}
           HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
-          HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || 'particle-1' }}
+          HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || '' }}
         run: python -m hunter350.engineering_agent propose
 
       - name: Compile and run the complete test suite without provider credentials
@@ -90,9 +90,9 @@ jobs:
           HUNTER350_AI_STATE_PATH: ${{ runner.temp }}/hunter350-ai-provider-state.json
           HUNTER350_AI_STATE_PERSISTENT: "true"
           FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
-          HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || 'glm-5.3-flash' }}
+          HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || '' }}
           HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
-          HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || 'particle-1' }}
+          HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || '' }}
         run: python -m hunter350.engineering_agent review
 
       - name: Save persistent LLM provider quota state
