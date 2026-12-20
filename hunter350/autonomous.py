@@ -210,6 +210,73 @@ def _account_setup_email_suppressed(account_request: dict) -> bool:
     return str(account_request.get("signup_permission") or "").startswith("OPERATOR_AUTHORIZED")
 
 
+def _discover_registration_configuration(handle: str, account_request: dict) -> dict:
+    """Autonomously discover a signup endpoint within the observed in-scope origins.
+
+    Probes are non-creating (no identity fields are ever sent), bounded, and
+    restricted to origins already observed in program scope; the guarded
+    adapter re-validates the discovered endpoint against LIVE scope before
+    any registration submission.
+    """
+    origins = [str(o) for o in (account_request.get("origins") or [])[:10] if str(o).strip()]
+    if not origins:
+        return {"status": "DISCOVERY_NO_ORIGINS", "endpoint": "", "fields": []}
+    try:
+        from .registration_discovery import discover_signup_config
+        result = discover_signup_config(set(origins), max_requests=24, probe_delay=1.0)
+    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        return {"status": "DISCOVERY_ERROR", "endpoint": "", "fields": [],
+                "error": type(exc).__name__}
+    print(f"Signup endpoint discovery @{handle}: {result.get('status')} "
+          f"requests={result.get('requests', 0)} endpoint={str(result.get('endpoint') or '')[:120]}",
+          flush=True)
+    return result
+
+
+def _run_verification_enforcement_probe(handle: str, registration_result: dict,
+                                        memory, account_request: dict) -> None:
+    """Research whether 'verification required' is actually enforced server-side.
+
+    Registration responses that report verification (or that created an
+    account without issuing a token) leave the operator's own account in a
+    state worth testing: does the application still issue a working session
+    to the unverified account? One single login attempt with the account's
+    own credentials answers that. Nothing is bypassed or retried; the
+    credentials exist in memory only and are dropped immediately; the
+    evidence (never the credentials) is recorded in the research state.
+    """
+    probe = registration_result.get("probe")
+    if not isinstance(probe, dict) or not probe.get("username"):
+        return
+    if registration_result.get("status") not in {"CREATED_NO_TOKEN", "VERIFICATION_REQUIRED"}:
+        registration_result.pop("probe", None)
+        return
+    try:
+        registration_result.pop("probe", None)
+        cached = memory.registration_discovery_cache(handle)
+        login_candidates = [str(x) for x in (cached.get("login_candidates") or [])[:2]
+                            if str(x).startswith("https://")]
+        if not login_candidates:
+            print(f"Verification-enforcement probe @{handle}: no discovered login endpoint; skipped.", flush=True)
+            return
+        from .registration_discovery import probe_verification_enforcement
+        origins = {str(o) for o in (account_request.get("origins") or [])[:10] if str(o).strip()}
+        outcome = probe_verification_enforcement(
+            login_candidates[0], str(probe.get("username")), str(probe.get("password")),
+            allowed_origins=origins)
+        enforced = outcome.get("enforced")
+        verdict = {True: "ENFORCED (control is real)", False: "NOT_ENFORCED (vulnerability candidate)",
+                   None: "INCONCLUSIVE"}[enforced]
+        print(f"Verification-enforcement probe @{handle}: {verdict} "
+              f"(HTTP {outcome.get('status')}; {outcome.get('reason')})", flush=True)
+        cached["verification_enforcement"] = verdict
+        cached.setdefault("evidence", []).append(
+            f"verification probe {login_candidates[0]}: {verdict}")
+        memory.record_registration_discovery(handle, cached)
+    except Exception as exc:  # noqa: BLE001 - research probe must never break provisioning
+        print(f"Verification-enforcement probe @{handle} stopped safely: {type(exc).__name__}.", flush=True)
+
+
 def _dispatch_account_setup_email(memory, handle: str, account_request: dict) -> None:
     """Persist the notification attempt BEFORE sending, then email once.
 
@@ -893,7 +960,23 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 and not account_request.get("credentials_ready")):
             try:
                 from .registration import provision_configured_program_accounts
-                registration_result = provision_configured_program_accounts(selected)
+                # Autonomous discovery first (operator standing authorization):
+                # if no endpoint is configured, discover one in live scope with
+                # non-creating probes and cache the configuration on /data.
+                discovered = memory.registration_discovery_cache(handle)
+                registration_result = provision_configured_program_accounts(
+                    selected, discovered=discovered or None)
+                if registration_result.get("status") == "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED":
+                    discovered = _discover_registration_configuration(handle, account_request)
+                    if discovered.get("status") == "DISCOVERED":
+                        memory.record_registration_discovery(handle, discovered)
+                        registration_result = provision_configured_program_accounts(
+                            selected, discovered=discovered)
+                    else:
+                        registration_result = {"status": discovered.get("status") or "DISCOVERY_NO_CANDIDATE",
+                                               "created": 0,
+                                               "hint": "autonomous discovery found no in-scope registration endpoint"}
+                _run_verification_enforcement_probe(handle, registration_result, memory, account_request)
                 if registration_result.get("status") != "REGISTRATION_NOT_ENABLED":
                     hint = str(registration_result.get("hint") or "")
                     print(

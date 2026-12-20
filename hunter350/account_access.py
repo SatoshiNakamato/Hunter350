@@ -148,6 +148,22 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
         return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 
+def signup_permission_resolved(program_policy: str, asset_instruction: str = "") -> str:
+    """Signup permission with the operator's standing grant applied.
+
+    The published policy (and any per-asset instruction) stays primary. A
+    published prohibition always wins. An UNCLEAR policy may be resolved to
+    explicit permission only by the operator's recorded standing
+    authorization (config/operator_authorization.json, fail-closed loader).
+    """
+    status = signup_permission_status(program_policy, asset_instruction)
+    if status == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
+        from .registration import operator_authorization
+        if operator_authorization() is not None:
+            return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+    return status
+
+
 def account_request_summary(program: dict, tasks: list[dict]) -> dict:
     handle = str(program.get("handle") or "").strip()
     if not handle:

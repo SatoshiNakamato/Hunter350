@@ -1,0 +1,263 @@
+"""Provisioning autonomy: operator-resolved permissions, auto field maps,
+discovered endpoints, and the verification-enforcement research probe."""
+
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from cryptography.fernet import Fernet
+
+from hunter350 import registration
+from hunter350.account_access import signup_permission_resolved
+from hunter350.autonomous import (
+    _discover_registration_configuration,
+    _run_verification_enforcement_probe,
+)
+from hunter350.policy import activity_policy_allows
+from hunter350.registration import (
+    RegistrationResult,
+    _program_env_handle,
+    _registration_opted_in,
+)
+
+VALID_DOC = {
+    "document": "operator_authorization",
+    "authorized_by": "operator",
+    "scope": "all_in_scope_targets",
+    "grants": ["signup", "multiple_accounts", "autonomous_discovery"],
+    "attestation_text": "Account registration is permitted by the operator; multiple test accounts are allowed.",
+    "invariants": [
+        "A published policy prohibition (ACCOUNT_CREATION_PROHIBITED) always wins.",
+        "CAPTCHA, MFA, and email/phone verification are never bypassed.",
+        "Discovery probes are non-creating and in-scope only.",
+        "Discovered endpoints are re-validated by the guarded adapter.",
+    ],
+}
+SAMPLE = _program_env_handle("sample-program")
+
+
+def _with_operator_doc():
+    return patch("hunter350.registration._OPERATOR_AUTH_PATH", _operator_doc_path())
+
+
+def _operator_doc_path() -> Path:
+    path = Path(tempfile.gettempdir()) / "operator-auth-for-autonomy-tests.json"
+    path.write_text(json.dumps(VALID_DOC), encoding="utf-8")
+    return path
+
+
+class ResolvedPermissionTests(unittest.TestCase):
+    def test_unclear_policy_resolves_with_operator_authorization(self):
+        with _with_operator_doc():
+            self.assertEqual(
+                signup_permission_resolved("no statement about accounts"),
+                "ACCOUNT_CREATION_EXPLICITLY_ALLOWED")
+
+    def test_published_prohibition_wins_over_operator_authorization(self):
+        with _with_operator_doc():
+            self.assertEqual(
+                signup_permission_resolved("account registration is prohibited"),
+                "ACCOUNT_CREATION_PROHIBITED")
+
+    def test_asset_level_prohibition_wins(self):
+        with _with_operator_doc():
+            self.assertEqual(
+                signup_permission_resolved("no statement", "never create accounts here"),
+                "ACCOUNT_CREATION_PROHIBITED")
+
+    def test_unclear_stays_unclear_without_operator_authorization(self):
+        with patch("hunter350.registration._OPERATOR_AUTH_PATH",
+                   Path(tempfile.gettempdir()) / "absent.json"):
+            self.assertEqual(
+                signup_permission_resolved("no statement about accounts"),
+                "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+
+    def test_activity_policy_account_creation_resolves_with_operator(self):
+        with _with_operator_doc():
+            self.assertTrue(activity_policy_allows("no statement about accounts",
+                                                   activity="account_creation"))
+
+
+class OptInTests(unittest.TestCase):
+    def test_explicit_true_and_false(self):
+        with patch.dict(os.environ, {f"H350_REG_{SAMPLE}_ENABLED": "true"}):
+            self.assertTrue(_registration_opted_in(SAMPLE))
+        with patch.dict(os.environ, {f"H350_REG_{SAMPLE}_ENABLED": "false"}):
+            self.assertFalse(_registration_opted_in(SAMPLE))
+
+    def test_unset_defers_to_operator_authorization(self):
+        with _with_operator_doc():
+            self.assertTrue(_registration_opted_in(SAMPLE))
+        with patch("hunter350.registration._OPERATOR_AUTH_PATH",
+                   Path(tempfile.gettempdir()) / "absent.json"):
+            self.assertFalse(_registration_opted_in(SAMPLE))
+
+
+class AutoFieldMapTests(unittest.TestCase):
+    def setUp(self):
+        self.program = {"handle": "sample-program", "research_eligible": True,
+                        "policy": "Account registration is allowed. Multiple test accounts are allowed."}
+        self.endpoint = "https://admin.example.com/api/v1/users"
+
+    def test_email_envs_build_computed_field_maps_for_the_adapter(self):
+        env = {
+            f"H350_REG_{SAMPLE}_ENABLED": "true",
+            f"H350_REG_{SAMPLE}_A_EMAIL": "researcher-a@example.com",
+            f"H350_REG_{SAMPLE}_B_EMAIL": "researcher-b@example.com",
+            f"H350_REG_{SAMPLE}_ENDPOINT": self.endpoint,
+        }
+        captured = {}
+
+        def fake_provision(**kwargs):
+            captured[kwargs["account_label"]] = dict(kwargs)
+            return RegistrationResult("CREATED_EPHEMERAL", "explicit_rest_json",
+                                      kwargs["account_label"], token="tok-" + kwargs["account_label"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            vault_env = {"HUNTER350_ACCOUNT_VAULT_KEY": Fernet.generate_key().decode(),
+                         "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin")}
+            with patch.dict(os.environ, {**env, **vault_env}, clear=False), \
+                 patch("hunter350.hackerone.fetch_program_details",
+                       return_value=dict(self.program)), \
+                 patch("hunter350.registration._registration_endpoint_is_currently_allowed",
+                       return_value=True), \
+                 patch.object(registration.ExplicitRestJsonAdapter, "provision",
+                              side_effect=fake_provision), \
+                 patch("hunter350.registration._eligible_registration_assets",
+                       return_value=[object()]):
+                result = registration.provision_configured_program_accounts(self.program)
+        self.assertEqual(result["status"], "ACCOUNTS_READY")
+        self.assertEqual(captured["A"]["field_map"]["email"], "$ENV:" + f"H350_REG_{SAMPLE}_A_EMAIL")
+        self.assertEqual(captured["A"]["sibling_map"]["email"], "$ENV:" + f"H350_REG_{SAMPLE}_B_EMAIL")
+        self.assertEqual(captured["A"]["field_map"]["username"], "$GENERATE:USERNAME")
+        self.assertEqual(captured["B"]["field_map"]["email"], "$ENV:" + f"H350_REG_{SAMPLE}_B_EMAIL")
+
+    def test_discovered_endpoint_used_when_env_endpoint_absent(self):
+        env = {
+            f"H350_REG_{SAMPLE}_ENABLED": "true",
+            f"H350_REG_{SAMPLE}_A_EMAIL": "researcher-a@example.com",
+            f"H350_REG_{SAMPLE}_B_EMAIL": "researcher-b@example.com",
+        }
+        captured = {}
+
+        def fake_provision(**kwargs):
+            captured.update(kwargs)
+            return RegistrationResult("CREATED_EPHEMERAL", "explicit_rest_json",
+                                      kwargs["account_label"], token="tok-" + kwargs["account_label"])
+
+        with tempfile.TemporaryDirectory() as directory:
+            vault_env = {"HUNTER350_ACCOUNT_VAULT_KEY": Fernet.generate_key().decode(),
+                         "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin")}
+            with patch.dict(os.environ, {**env, **vault_env}, clear=False), \
+                 patch("hunter350.hackerone.fetch_program_details",
+                       return_value=dict(self.program)), \
+                 patch("hunter350.registration._registration_endpoint_is_currently_allowed",
+                       return_value=True), \
+                 patch.object(registration.ExplicitRestJsonAdapter, "provision",
+                              side_effect=fake_provision), \
+                 patch("hunter350.registration._eligible_registration_assets",
+                       return_value=[object()]):
+                result = registration.provision_configured_program_accounts(
+                    self.program,
+                    discovered={"endpoint": self.endpoint, "fields": ["email", "password"]})
+        self.assertEqual(result["status"], "ACCOUNTS_READY")
+        self.assertEqual(captured["endpoint"], self.endpoint)
+
+
+class VerificationProbeTests(unittest.TestCase):
+    def test_probe_runs_once_records_evidence_and_never_stores_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory_path = str(Path(directory) / "state.json")
+
+            class FakeMemory:
+                def __init__(self):
+                    self.inner = _StubMemory(memory_path)
+
+                def registration_discovery_cache(self, handle):
+                    return self.inner.registration_discovery_cache(handle)
+
+                def record_registration_discovery(self, handle, data):
+                    self.inner.record_registration_discovery(handle, data)
+
+            memory = FakeMemory()
+            memory.record_registration_discovery("sample-program", {
+                "status": "DISCOVERED", "endpoint": "https://admin.example.com/api/v1/users",
+                "fields": ["email", "password"],
+                "login_candidates": ["https://admin.example.com/api/v1/auth/login"],
+            })
+            result = {
+                "status": "CREATED_NO_TOKEN", "created": 0,
+                "accounts": {"A": "CREATED_NO_TOKEN"},
+                "probe": {"username": "h350-a-secret", "password": "pw-secret",
+                          "label": "A", "result_status": "CREATED_NO_TOKEN"},
+            }
+            captured = {}
+
+            def fake_probe(endpoint, username, password, *, allowed_origins):
+                captured.update({"endpoint": endpoint, "username": username,
+                                 "password": password, "origins": allowed_origins})
+                return {"enforced": False, "status": 200, "reason": "session issued"}
+
+            account_request = {"origins": ["admin.example.com"]}
+            with patch("hunter350.registration_discovery.probe_verification_enforcement",
+                       side_effect=fake_probe):
+                _run_verification_enforcement_probe("sample-program", result, memory, account_request)
+            self.assertEqual(captured["username"], "h350-a-secret")
+            self.assertEqual(captured["password"], "pw-secret")
+            self.assertIn("admin.example.com", captured["origins"])
+            self.assertNotIn("probe", result)
+            cached = memory.registration_discovery_cache("sample-program")
+            self.assertIn("NOT_ENFORCED", cached["verification_enforcement"])
+            # Credentials must never reach the persisted state.
+            state_text = Path(memory_path).read_text()
+            self.assertNotIn("h350-a-secret", state_text)
+            self.assertNotIn("pw-secret", state_text)
+
+    def test_ready_accounts_skip_the_probe(self):
+        result = {"status": "ACCOUNTS_READY", "created": 2, "accounts": {}}
+        with patch("hunter350.registration_discovery.probe_verification_enforcement") as probe:
+            _run_verification_enforcement_probe("sample-program", result, None, {"origins": []})
+        probe.assert_not_called()
+
+
+class DiscoveryDispatchTests(unittest.TestCase):
+    def test_no_origins_short_circuits_without_network(self):
+        result = _discover_registration_configuration("sample-program", {"origins": []})
+        self.assertEqual(result["status"], "DISCOVERY_NO_ORIGINS")
+
+    def test_discovery_dispatch_passes_observed_origins(self):
+        captured = {}
+
+        def fake_discover(origins, **kwargs):
+            captured.update({"origins": set(origins), **kwargs})
+            return {"status": "DISCOVERED", "endpoint": "https://admin.example.com/api/v1/users",
+                    "fields": ["email"], "evidence": [], "requests": 3}
+
+        with patch("hunter350.registration_discovery.discover_signup_config",
+                   side_effect=fake_discover):
+            result = _discover_registration_configuration(
+                "sample-program", {"origins": ["admin.example.com"]})
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(captured["origins"], {"admin.example.com"})
+        self.assertLessEqual(captured["max_requests"], 30)
+
+
+class _StubMemory:
+    """Minimal stand-in exposing only the discovery-cache surface."""
+
+    def __init__(self, path: str):
+        from hunter350.research_memory import ResearchMemory
+        self._memory = ResearchMemory(path)
+
+    def registration_discovery_cache(self, handle):
+        return self._memory.registration_discovery_cache(handle)
+
+    def record_registration_discovery(self, handle, data):
+        self._memory.record_registration_discovery(handle, data)
+
+
+if __name__ == "__main__":
+    unittest.main()

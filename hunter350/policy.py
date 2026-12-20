@@ -91,8 +91,8 @@ def activity_policy_allows(
     if selected in {"scope_inventory", "owned_fixture"}:
         return True
     if selected == "account_creation":
-        from .account_access import signup_permission_status
-        return signup_permission_status(
+        from .account_access import signup_permission_resolved
+        return signup_permission_resolved(
             program_policy, asset_instruction,
         ) == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
 
