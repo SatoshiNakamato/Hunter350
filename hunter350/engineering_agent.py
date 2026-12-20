@@ -368,34 +368,53 @@ def propose() -> int:
         "return an empty files array.\n\nREPOSITORY:\n" + context
     )
     proposal, provider = _propose_provider_call(prompt)
-    files = proposal.get("files")
-    if not isinstance(files, list) or len(files) > MAX_FILES:
-        raise EngineeringError("Proposal has invalid file list or exceeds eight files.")
-    summary = re.sub(r"[\r\n\x00-\x1f]+", " ", str(proposal.get("summary") or "Engineering proposal"))[:240]
     changed = [research_path.relative_to(ROOT).as_posix()]
     seen = set(changed)
-    for item in files:
-        if not isinstance(item, dict):
-            raise EngineeringError("Invalid proposed file entry.")
-        name = item.get("path")
-        if name in seen:
-            raise EngineeringError("Duplicate proposed path.")
-        seen.add(name)
-        target = _allowed_path(name)
-        if name.startswith("tests/") and target.exists():
-            raise EngineeringError("The agent may create new tests but cannot rewrite existing tests.")
-        if name.startswith("research/") and target.exists():
-            raise EngineeringError("Research artifacts are append-only; existing learning files cannot be overwritten.")
-        content = item.get("content")
-        if not isinstance(content, str) or not content.strip() or len(content) > MAX_FILE:
-            raise EngineeringError(f"Empty or oversized content for {name}.")
-        if name.startswith("tests/"):
-            _validate_generated_test(content)
-        if target.exists() and target.read_text(encoding="utf-8") == content.rstrip() + "\n":
-            continue
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content.rstrip() + "\n", encoding="utf-8")
-        changed.append(name)
+    try:
+        files = proposal.get("files")
+        if not isinstance(files, list) or len(files) > MAX_FILES:
+            raise EngineeringError("Proposal has invalid file list or exceeds eight files.")
+        summary = re.sub(r"[\r\n\x00-\x1f]+", " ", str(proposal.get("summary") or "Engineering proposal"))[:240]
+        for item in files:
+            if not isinstance(item, dict):
+                raise EngineeringError("Invalid proposed file entry.")
+            name = item.get("path")
+            if name in seen:
+                raise EngineeringError("Duplicate proposed path.")
+            seen.add(name)
+            target = _allowed_path(name)
+            if name.startswith("tests/") and target.exists():
+                raise EngineeringError("The agent may create new tests but cannot rewrite existing tests.")
+            if name.startswith("research/") and target.exists():
+                raise EngineeringError("Research artifacts are append-only; existing learning files cannot be overwritten.")
+            content = item.get("content")
+            if not isinstance(content, str) or not content.strip() or len(content) > MAX_FILE:
+                raise EngineeringError(f"Empty or oversized content for {name}.")
+            if name.startswith("tests/"):
+                _validate_generated_test(content)
+            if target.exists() and target.read_text(encoding="utf-8") == content.rstrip() + "\n":
+                continue
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_text(content.rstrip() + "\n", encoding="utf-8")
+            changed.append(name)
+    except EngineeringError as exc:
+        # A proposal violating a content/policy guard is a healthy gate
+        # outcome (like a review rejection): discard it, publish nothing,
+        # and keep the run green so the next cycle can propose afresh.
+        _emit_annotation(
+            "notice",
+            f"proposal discarded by a propose-time policy guard: {exc} "
+            "Nothing published this run.",
+        )
+        print(f"Proposal discarded by a propose-time policy guard: {exc}", flush=True)
+        metadata = {
+            "summary": "proposal discarded by a propose-time policy guard",
+            "provider": provider, "changes": [], "tests_to_run": [],
+            "risks": [], "expected_behavior": "",
+            "validated": False, "reviewed": False,
+        }
+        METADATA.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        return 0
     metadata = {
         "summary": summary, "provider": provider, "changes": changed,
         "tests_to_run": proposal.get("tests_to_run", []),
@@ -460,6 +479,13 @@ def validate() -> int:
 
 def review() -> int:
     metadata = _metadata()
+    if not metadata.get("changes"):
+        _emit_annotation(
+            "notice",
+            "review skipped: no proposed changes (proposal discarded earlier).",
+        )
+        print("No proposed changes; review is a no-op.")
+        return 0
     if not metadata.get("validated"):
         raise EngineeringError("Diff review requires successful validation.")
     diff = _run(["git", "diff", "--no-ext-diff", "--unified=3", "HEAD"])

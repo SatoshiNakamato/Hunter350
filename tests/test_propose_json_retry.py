@@ -75,3 +75,67 @@ class ReviewPromptFactTests(unittest.TestCase):
         self.assertIn("research/public-research-run-*.json", captured["prompt"])
         self.assertIn("written by the propose pipeline itself", captured["prompt"])
         self.assertIn("still review any model-authored changes", captured["prompt"])
+
+class ProposeDiscardTests(unittest.TestCase):
+    def _propose_env(self, tmp, files):
+        import json as _json
+        from pathlib import Path
+        proposal = {"summary": "try", "provider": "stub", "files": files,
+                    "tests_to_run": [], "risks": [], "expected_behavior": ""}
+        responses = iter([
+            ("unparseable junk", "freepi"),
+            (_json.dumps(proposal), "freepi"),
+        ])
+
+        def fake_call(prompt):
+            return next(responses)
+
+        meta_path = Path(tmp) / "m.json"
+        return fake_call, meta_path
+
+    def test_protected_path_proposal_is_discarded_not_fatal(self):
+        import tempfile
+        from pathlib import Path
+        annotations = []
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            fake_call, meta_path = self._propose_env(root, [
+                {"path": "hunter350/autonomous.py", "content": "x = 1\n"}])
+            with tempfile.TemporaryDirectory() as rtmp:
+                research_dir = Path(rtmp) / "research"
+                research_dir.mkdir()
+                with patch.dict(agent.os.environ, {"GITHUB_RUN_ID": "pp1"}, clear=False), \
+                     patch.object(agent, "ROOT", Path(rtmp)), \
+                     patch.object(agent, "METADATA", meta_path), \
+                     patch.object(agent, "_task", return_value="fix"), \
+                     patch.object(agent, "_repository_context", return_value="ctx"), \
+                     patch("hunter350.public_research.search_public_research",
+                           return_value={"results": []}), \
+                     patch.object(agent, "_provider_call", side_effect=fake_call), \
+                     patch.object(agent, "_emit_annotation",
+                                  lambda *a: annotations.append(a)):
+                    exit_code = agent.propose()
+                import json
+                metadata = json.loads(meta_path.read_text())
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(metadata["changes"], [])
+        self.assertFalse(metadata["reviewed"])
+        guard = [a for a in annotations if "propose-time policy guard" in a[1]]
+        self.assertTrue(guard)
+        self.assertEqual(guard[0][0], "notice")
+
+    def test_review_skips_when_no_changes(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        annotations = []
+        with tempfile.TemporaryDirectory() as tmp:
+            metadata = {"summary": "s", "changes": [], "validated": False}
+            meta_path = Path(tmp) / "m.json"
+            meta_path.write_text(json.dumps(metadata))
+            with patch.object(agent, "METADATA", meta_path), \
+                 patch.object(agent, "_emit_annotation",
+                              lambda *a: annotations.append(a)):
+                exit_code = agent.review()
+        self.assertEqual(exit_code, 0)
+        self.assertIn("review skipped", annotations[0][1])
