@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import pathlib
 import signal
 import sys
 import threading
@@ -197,8 +198,32 @@ def _startup_vault_healthcheck() -> None:
             flush=True,
         )
     except AccountVaultError:
-        print("Account vault: UNAVAILABLE; key or stored vault could not be validated. "
-              "Credential values and encryption key are never logged.", flush=True)
+        # Diagnose without secrets: which input failed (key missing/invalid)
+        # versus storage (mount/writable), so misconfiguration is visible.
+        key_present = bool(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip())
+        fernet_valid = False
+        if key_present:
+            try:
+                from cryptography.fernet import Fernet
+                Fernet(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").encode("ascii"))
+                fernet_valid = True
+            except ValueError:  # malformed key material / non-ascii
+                fernet_valid = False
+        mount_active = pathlib.Path("/data").is_mount()
+        vault_parent_writable = os.access("/data", os.W_OK) if mount_active else None
+        key_len = len(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()) if key_present else 0
+        print(
+            "Account vault: UNAVAILABLE; key or stored vault could not be validated. "
+            f"diagnostic=key_present={key_present}; key_length={key_len} "
+            f"(valid Fernet keys are 44 chars); fernet_valid={fernet_valid}; "
+            f"data_mount_active={mount_active}; data_writable={vault_parent_writable}. "
+            "Credential values and encryption key are never logged.", flush=True)
+        if key_present and not fernet_valid:
+            print(
+                "Account vault fix: replace HUNTER350_ACCOUNT_VAULT_KEY with the output of "
+                "python3 -c \"from cryptography.fernet import Fernet; "
+                "print(Fernet.generate_key().decode())\" (no quotes, no spaces, no newline).",
+                flush=True)
 
 
 def _startup_browser_healthcheck() -> bool:

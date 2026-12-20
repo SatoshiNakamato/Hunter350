@@ -201,6 +201,7 @@ class ResearchMemory:
                 safe[str(key)[:80]] = value if not isinstance(value, str) else value[:300]
         pending[task_id] = {
             "program": handle, "phase": phase, "updated_at": _now(),
+            "updated_epoch": datetime.now(UTC).timestamp(),
             "attempts": int(row.get("attempts", 0)) + 1, "details": safe,
         }
         self.save()
@@ -224,13 +225,48 @@ class ResearchMemory:
         if keys:
             self.save()
 
-    def pending_ai_tasks(self) -> list[dict]:
+    PENDING_AI_MAX_AGE_SECONDS = 3 * 86_400
+
+    def pending_ai_tasks(self, *, now: float | None = None) -> list[dict]:
+        """Deferred AI tasks; entries untouched for 3 days drain automatically.
+
+        Deferred work is re-recorded (with a fresh timestamp) on every new
+        deferral, so expiry only removes genuinely stale reminders - for
+        example tasks deferred before a fix landed, whose status the live
+        cycle now answers directly.
+        """
+        import time as _time
+        current = _time.time() if now is None else float(now)
+        pending = self.state.setdefault("ai_pending", {})
         tasks = []
-        for task_id, row in self.state.setdefault("ai_pending", {}).items():
+        expired = []
+        for task_id, row in pending.items():
             if not isinstance(row, dict):
+                expired.append(task_id)
+                continue
+            updated = 0.0
+            try:
+                updated = float(row.get("updated_epoch") or row.get("deferred_epoch") or 0)
+            except (TypeError, ValueError):
+                updated = 0.0
+            if not updated:
+                try:
+                    from datetime import UTC, datetime
+                    updated = datetime.fromisoformat(
+                        str(row.get("updated_at") or "")).replace(tzinfo=UTC).timestamp()
+                except (TypeError, ValueError):
+                    updated = 0.0
+            # Only timestamped entries can expire; entries with no timestamp
+            # information at all predate instrumentation and stay readable.
+            if updated and current - updated > self.PENDING_AI_MAX_AGE_SECONDS:
+                expired.append(task_id)
                 continue
             program = str(row.get("program") or task_id.split("::", 1)[0])
             tasks.append({"task_id": task_id, "program": program, **dict(row)})
+        if expired:
+            for task_id in expired:
+                pending.pop(task_id, None)
+            self.save()
         return tasks
 
     def record_failure(self, program: dict, error_type: str, *, base_delay_minutes: int = 5,

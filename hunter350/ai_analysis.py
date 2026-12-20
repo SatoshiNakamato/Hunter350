@@ -911,6 +911,7 @@ def _selective_freepi_required(endpoints: list[dict], feedback: list[dict] | Non
         "command_injection", "rce", "remote_code_execution", "xxe", "ssti",
         "deserialization", "auth_bypass", "authorization", "access_control",
         "file_upload", "business_logic", "account_takeover", "privilege_escalation",
+        "csrf", "authentication", "mass_assignment", "push_token_registration",
     }
     sensitive_routes = {
         "admin", "account", "accounts", "users", "user", "payments", "billing",
