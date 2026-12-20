@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import time
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -27,12 +28,26 @@ REFRESH_INTERVAL_SECONDS = 86_400
 MAX_REFRESH_SOURCES = 8
 MAX_SOURCE_BYTES = 400_000
 
-_CACHE: dict[str, tuple[float, list[dict]]] = {}
+_CACHE: dict[str, tuple[tuple[float, int], list[dict]]] = {}
 
 
 def _external_tips_dir() -> Path:
-    """Runtime tip store (persistent /data in deployments); created on demand."""
-    return Path(os.getenv("HUNTER350_TIPS_DIR", "/data/hunter350-tips"))
+    """Runtime tip store (persistent /data in deployments); created on demand.
+
+    Falls back to the OS temp directory when the default /data location is
+    unavailable (local runs, CI) so tip ingestion never crashes a cycle.
+    """
+    default = Path(os.getenv("HUNTER350_TIPS_DIR", "/data/hunter350-tips"))
+    try:
+        default.mkdir(parents=True, exist_ok=True)
+        probe = default / ".writable"
+        probe.write_text("1", encoding="utf-8")
+        probe.unlink(missing_ok=True)
+        return default
+    except OSError:
+        fallback = Path(os.getenv("HUNTER350_RUNTIME_TMP", "")) or Path("/tmp/hunter350-tips")
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback
 
 
 def _valid_tip(tip: object) -> dict | None:
@@ -69,15 +84,15 @@ def _load_directory(directory: Path) -> list[dict]:
     seen: set[str] = set()
     if not directory.is_dir():
         return tips
+    now = time.time()
     for path in sorted(directory.glob("*.json")):
         try:
             signature = (path.stat().st_mtime, path.stat().st_size)
             document = json.loads(path.read_text(encoding="utf-8"))
         except (OSError, ValueError):
             continue
-        cache_key = f"{path}|{signature[0]}|{signature[1]}"
-        cached = _CACHE.get(cache_key)
-        rows = cached[1] if cached else None
+        cached = _CACHE.get(str(path))
+        rows = cached[1] if cached and cached[0] == signature else None
         if rows is None:
             if not isinstance(document, dict) or not isinstance(document.get("tips"), list):
                 continue
@@ -87,8 +102,12 @@ def _load_directory(directory: Path) -> list[dict]:
                 if tip and tip["id"] not in seen:
                     seen.add(tip["id"])
                     rows.append(tip)
-            _CACHE.clear()  # keep the cache small; only the newest signature matters per file
-            _CACHE[cache_key] = (signature[0], rows)
+            _CACHE[str(path)] = (signature, rows)
+        # Keep the cache bounded: drop stale entries past a short horizon.
+        if len(_CACHE) > 32:
+            for key, (sig, _) in list(_CACHE.items()):
+                if sig[0] < now - 3600:
+                    _CACHE.pop(key, None)
         tips.extend(rows)
         if len(tips) >= MAX_TIPS_TOTAL:
             break
