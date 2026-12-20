@@ -8,7 +8,7 @@ import re
 import time
 from datetime import UTC, datetime
 
-from .account_access import account_request_summary
+from .account_access import AUTH_CLASSES, account_request_summary
 from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
 from .ai_analysis import analyze_surface
 from .alerts import send_account_setup_request
@@ -991,7 +991,20 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 endpoint["class_hints"] = sorted(hints)
         # Ask for program-scoped credentials when authorization research needs them.
         # Secrets are never persisted in research memory or included in the email.
-        account_request = account_request_summary(selected, tasks)
+        # When the per-cycle task list is empty (for example the selective-AI
+        # policy deferred triage), retained leads still represent the program's
+        # authorization-relevant surface and keep provisioning evaluation alive.
+        request_tasks = tasks
+        if not request_tasks:
+            request_tasks = [
+                {"class": str(row.get("class") or row.get("check") or ""),
+                 "endpoint": str(row.get("endpoint") or row.get("target_url") or "")}
+                for row in prior_leads
+                if isinstance(row, dict)
+                and (str(row.get("class") or row.get("check") or "").strip().lower()
+                     in AUTH_CLASSES)
+            ]
+        account_request = account_request_summary(selected, request_tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
         if _account_setup_skip_enabled(handle):
             # Operator opt-out (H350_ACCT_SETUP_SKIP[_HANDLE]): no provisioning
@@ -1222,6 +1235,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 memory, handle, program_policy=str(selected.get("policy") or ""))
             if scope_watch.get("changed"):
                 print(f"Scope watch @{handle}: {scope_watch.get('summary')}", flush=True)
+            elif scope_watch.get("first_snapshot"):
+                print(f"Scope watch @{handle}: baseline captured; future scope "
+                      "changes will be reported here.", flush=True)
+            elif scope_watch.get("error"):
+                print(f"Scope watch @{handle} skipped safely: {scope_watch.get('error')}.", flush=True)
         except Exception as scope_watch_exc:  # noqa: BLE001 - scope watch is optional
             print(f"Scope watch skipped safely: {type(scope_watch_exc).__name__}.", flush=True)
         # Adaptive reasoning pass: feed only sanitized outcomes back to the configured

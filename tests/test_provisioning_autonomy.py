@@ -342,3 +342,58 @@ class ReadinessLineTests(unittest.TestCase):
         self.assertNotIn("secret-inbox", line)
         self.assertNotIn("super-secret-key-value", line)
         self.assertIn("NOT_READY", line)
+
+
+class RetainedLeadsFallbackTests(unittest.TestCase):
+    """Regression: with selective-AI triage skipped (empty per-cycle tasks),
+    retained auth-class leads must still drive the account provisioning
+    evaluation - wickr (csrf-only) sat with needed=False for many cycles."""
+
+    def test_account_request_uses_retained_leads_when_tasks_empty(self):
+        from hunter350.account_access import account_request_summary
+        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
+                   "policy": "no statement about accounts"}
+        task = {"class": "csrf", "endpoint": "https://admin.example.com/api/transfer"}
+        leads = [{"class": "csrf", "endpoint": "https://admin.example.com/api/transfer",
+                  "investigation_status": "OPEN"}]
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "absent.json"
+            with patch("hunter350.registration._OPERATOR_AUTH_PATH", missing):
+                from_tasks = account_request_summary(program, [task])
+                from_leads = account_request_summary(program, [])
+                fallback = account_request_summary(program, leads)
+        self.assertEqual(from_tasks["needed"], True)
+        self.assertEqual(from_leads["needed"], False)  # empty tasks -> not needed (old behavior)
+        self.assertEqual(fallback["needed"], True)     # retained leads keep it alive
+        self.assertEqual(fallback["classes"], ["csrf"])
+
+    def test_lead_rows_without_auth_classes_do_not_trigger(self):
+        from hunter350.account_access import account_request_summary
+        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
+                   "policy": "no statement about accounts"}
+        leads = [{"class": "clickjacking", "endpoint": "https://admin.example.com/"}]
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "absent.json"
+            with patch("hunter350.registration._OPERATOR_AUTH_PATH", missing):
+                request = account_request_summary(program, leads)
+        self.assertEqual(request["needed"], False)
+
+
+class StalePendingAIExpiryTests(unittest.TestCase):
+    def test_untouched_pending_tasks_expire_after_three_days(self):
+        import time as time_module
+
+        from hunter350.research_memory import ResearchMemory
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "state.json"))
+            memory.record_ai_pending("sample-program", "PRIMARY_ANALYSIS_PENDING",
+                                     {"status": "ALL_PROVIDERS_COOLDOWN"})
+            # A fresh deferral is retained.
+            self.assertEqual(len(memory.pending_ai_tasks()), 1)
+            # An old deferral (pre-dating updated_epoch) is drained.
+            stale = memory.state["ai_pending"]
+            for row in stale.values():
+                row.pop("updated_epoch", None)
+            memory.save()
+            drained = memory.pending_ai_tasks(now=time_module.time() + 10 * 86_400)
+        self.assertEqual(drained, [])
