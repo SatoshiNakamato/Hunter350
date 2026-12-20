@@ -60,13 +60,31 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(ready["file_mode"], 0o600)
             self.assertNotIn("private-token", str(ready))
 
-    def test_health_status_flags_unrestricted_vault_file_permissions(self):
+    def test_health_status_repairs_group_read_write_vault_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
-            vault = AccountVault(path=path, key=Fernet.generate_key().decode())
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=path, key=key)
             vault.put("sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
-            os.chmod(path, 0o644)
-            self.assertEqual(vault.health_status()["status"], "INSECURE_FILE_PERMISSIONS")
+            os.chmod(path, 0o660)
+            status = vault.health_status()
+            self.assertEqual(status["status"], "READY")
+            self.assertEqual(status["file_mode"], 0o600)
+            self.assertEqual(AccountVault(path=path, key=key).get("sample-program", "A")["access_token"],
+                             "private-token")
+
+    def test_vault_refuses_to_follow_symlinked_vault_path(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real = root / "real.bin"
+            link = root / "vault.bin"
+            key = Fernet.generate_key().decode()
+            AccountVault(path=str(real), key=key).put(
+                "sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
+            link.symlink_to(real)
+            vault = AccountVault(path=str(link), key=key)
+            with self.assertRaisesRegex(AccountVaultError, "regular file"):
+                vault.get("sample-program", "A")
 
     def test_health_status_rejects_wrong_key_for_existing_vault(self):
         with tempfile.TemporaryDirectory() as directory:
