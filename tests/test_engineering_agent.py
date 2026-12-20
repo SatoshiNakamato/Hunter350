@@ -78,3 +78,38 @@ class EngineeringAgentTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+class PublishSkipTests(unittest.TestCase):
+    def _metadata_file(self, tmp, **overrides):
+        import json
+        from pathlib import Path
+        metadata = {
+            "summary": "s", "provider": "stub", "changes": ["research/n.json"],
+            "tests_to_run": [], "risks": [], "expected_behavior": "",
+            "validated": True, "reviewed": False, "review_provider": "stub",
+            "review_summary": "rejected", "review_findings": [],
+        }
+        metadata.update(overrides)
+        path = Path(tmp) / "proposal.json"
+        path.write_text(json.dumps(metadata), encoding="utf-8")
+        return path
+
+    def test_publish_skips_cleanly_when_review_rejected(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            captured = []
+            with patch.object(agent, "METADATA", self._metadata_file(tmp)), \
+                 patch.object(agent, "_emit_annotation", lambda *a: captured.append(a)), \
+                 patch.object(agent, "_run", return_value="") as run_mock:
+                exit_code = agent.publish()
+            self.assertEqual(exit_code, 0)
+            self.assertEqual(captured[0][0], "notice")
+            self.assertIn("publish skipped", captured[0][1])
+            run_mock.assert_not_called()
+
+    def test_publish_still_requires_validation(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            with patch.object(agent, "METADATA", self._metadata_file(tmp, reviewed=True, validated=False)):
+                with self.assertRaises(agent.EngineeringError):
+                    agent.publish()

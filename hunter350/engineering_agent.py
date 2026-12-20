@@ -466,7 +466,14 @@ def review() -> int:
 
 def publish() -> int:
     metadata = _metadata()
-    if not metadata.get("validated") or not metadata.get("reviewed"):
+    if not metadata.get("reviewed"):
+        # The review step rejected the proposal and skipped cleanly (exit 0),
+        # so the workflow still runs this publish step. That outcome is a
+        # deliberate no-op, not a failure: nothing is published.
+        _emit_annotation("notice", "publish skipped: proposal was not approved by review; nothing published.")
+        print("Proposal was not approved by independent review; no PR created.")
+        return 0
+    if not metadata.get("validated"):
         raise EngineeringError("Both validation and independent diff review are required.")
     changed = metadata["changes"]
     if not changed:
