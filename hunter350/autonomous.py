@@ -199,6 +199,46 @@ def _local_account_notification_due(handle: str, cooldown_hours: int) -> bool:
     return last is None or (time.time() - last) >= cooldown_hours * 3600
 
 
+def _provisioning_readiness_line(handle: str, memory) -> str:
+    """One-line readiness matrix for account provisioning inputs.
+
+    Answers 'what is missing?' directly in the logs whenever provisioning is
+    attempted: opt-in, operator authorization, vault health, emails, endpoint
+    source, and field-map mode. Never includes secret values.
+    """
+    from .registration import (
+        _program_env_handle,
+        _registration_opted_in,
+        operator_authorization,
+    )
+    env_handle = _program_env_handle(handle)
+    opted_in = _registration_opted_in(env_handle)
+    operator_auth = "loaded" if operator_authorization() else "absent"
+    try:
+        from .account_vault import AccountVault
+        vault_status = AccountVault().health_status().get("status") or "UNKNOWN"
+        vault = f"ready({vault_status})" if vault_status == "READY" else f"NOT_READY({vault_status})"
+    except Exception as exc:  # noqa: BLE001 - readiness reporting never raises
+        vault = f"NOT_READY({type(exc).__name__})"
+    emails = ",".join(
+        label for label in ("A", "B")
+        if os.getenv(f"H350_REG_{env_handle}_{label}_EMAIL", "").strip()
+    ) or "none"
+    endpoint_env = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
+    if endpoint_env:
+        endpoint = "env"
+    elif memory.registration_discovery_cache(handle).get("endpoint"):
+        endpoint = "discovered-cache"
+    else:
+        endpoint = "none(discovery-will-run)"
+    fields = ("env" if os.getenv(f"H350_REG_{env_handle}_A_FIELDS_JSON", "").strip()
+              else "auto-from-emails")
+    return (
+        f"Provisioning readiness @{handle}: opt_in={opted_in}; operator_auth={operator_auth}; "
+        f"vault={vault}; emails={emails}; endpoint={endpoint}; field_maps={fields}."
+    )
+
+
 def _provisioning_needed(account_request: dict) -> bool:
     """True when an authorization-dependent program still lacks credentials.
 
@@ -971,6 +1011,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         elif memory.program_rate_limited(handle):
             registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
         elif _provisioning_needed(account_request):
+            try:
+                print(_provisioning_readiness_line(handle, memory), flush=True)
+            except Exception as readiness_exc:  # noqa: BLE001 - readiness reporting never blocks
+                print(f"Provisioning readiness line unavailable: {type(readiness_exc).__name__}.", flush=True)
             # Any authorization-dependent program attempts provisioning, not
             # just two-account classes: csrf-only programs (for example wickr)
             # previously never reached this branch because requires_two_accounts
