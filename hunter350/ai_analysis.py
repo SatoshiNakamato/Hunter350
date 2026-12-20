@@ -459,111 +459,42 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
 
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
 FREEPI_MODEL = "deepseek-v4.1-flash"
-CUSTOM_PROVIDER_NAME = "custom"
-KITTY_PROVIDER_NAME = "kitty"
-KITTY_BASE_URL = "https://kitty.jellyo.us/v1"
+
+# Free-unlimited FreePI lane models (no daily credit cost, limited time,
+# server-controlled; verify current IDs via GET /v1/models):
+#   particle-1          DeepSeek V4.1 Flash post-trained for coding
+#   deepseek-v4.1-flash DeepSeek V4.1 Flash 1214 (default worker model)
+#   glm-5.3-flash       GLM 5.3 Flash (fastest, lightest verification)
+FREEPI_REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
 
 
-def _custom_ai_settings() -> tuple[str, str, str]:
-    """Return (base_url, key, model) for the opt-in OpenAI-compatible provider."""
-    base_url = os.getenv("HUNTER350_AI_BASE_URL", "").strip()
-    key = os.getenv("HUNTER350_AI_API_KEY", "").strip()
-    model = os.getenv("HUNTER350_AI_MODEL", "").strip()
-    return base_url, key, model
+def _reasoning_effort() -> str:
+    """Thinking level requested from FreePI (e.g. 'max'); empty disables."""
+    effort = os.getenv("HUNTER350_AI_REASONING_EFFORT", "").strip().lower()
+    return effort if effort in FREEPI_REASONING_LEVELS else ""
 
 
 def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL) -> str:
     """Call FreePI using its documented OpenAI-compatible API."""
-    return _call_openai_compatible(
-        prompt, key, model, base_url=FREEPI_BASE_URL, provider_name="FreePI"
-    )
-
-
-_CUSTOM_REASONING_LEVELS = {"none", "minimal", "low", "medium", "high", "xhigh", "max"}
-
-
-def _custom_reasoning_effort() -> str:
-    """Thinking level requested from the custom endpoint (e.g. 'max'); empty disables."""
-    effort = os.getenv("HUNTER350_AI_REASONING_EFFORT", "").strip().lower()
-    return effort if effort in _CUSTOM_REASONING_LEVELS else ""
-
-
-def _call_custom(prompt: str, key: str, model: str) -> str:
-    """Call the operator-configured OpenAI-compatible endpoint (HTTPS, public hosts only)."""
-    base_url, _configured_key, _configured_model = _custom_ai_settings()
     extra_body = {}
-    effort = _custom_reasoning_effort()
+    effort = _reasoning_effort()
     if effort:
         extra_body["reasoning_effort"] = effort
     return _call_openai_compatible(
-        prompt, key, model, base_url=base_url, provider_name="Custom",
-        extra_body=extra_body,
-    )
-
-
-def _kitty_ai_settings() -> tuple[str, str, str]:
-    """Return (base_url, key, model) for the kitty router alternative.
-
-    The endpoint is fixed to the kitty service; HUNTER350_AI_BASE_URL is
-    deliberately ignored here so a custom-provider override can never
-    redirect kitty traffic somewhere else.
-    """
-    key = os.getenv("HUNTER350_AI_API_KEY", "").strip()
-    model = os.getenv("HUNTER350_AI_MODEL", "").strip()
-    return KITTY_BASE_URL, key, model
-
-
-def _call_kitty(prompt: str, key: str, model: str) -> str:
-    """Call the kittyrouter OpenAI-compatible endpoint.
-
-    Note: kittyrouter's "cats" reply in cat language (meows) by design, so
-    structured-output consumers will reject the reply. The rejection is
-    handled upstream like any other invalid model output.
-    """
-    base_url, _configured_key, _configured_model = _kitty_ai_settings()
-    extra_body = {}
-    effort = _custom_reasoning_effort()
-    if effort:
-        extra_body["reasoning_effort"] = effort
-    return _call_openai_compatible(
-        prompt, key, model, base_url=base_url, provider_name="Kitty",
+        prompt, key, model, base_url=FREEPI_BASE_URL, provider_name="FreePI",
         extra_body=extra_body,
     )
 
 
 def test_ai_provider_connections() -> str:
-    """Make one minimal live request to verify the configured primary provider."""
-    mode = os.getenv("HUNTER350_AI_PROVIDER", "auto").strip().lower()
-    if mode == "openai_compatible":
-        mode = CUSTOM_PROVIDER_NAME
-    base_url, custom_key, custom_model = _custom_ai_settings()
-    if mode == KITTY_PROVIDER_NAME:
-        _kitty_base, kitty_key, kitty_model = _kitty_ai_settings()
-        label = KITTY_PROVIDER_NAME
-        key, model = kitty_key, kitty_model
-        if not (key and model):
-            raise RuntimeError("AI provider preflight failed: kitty=NOT_CONFIGURED")
-    elif mode == CUSTOM_PROVIDER_NAME or (
-        mode not in {"freepi"} and (base_url and custom_key and custom_model)
-    ):
-        label = CUSTOM_PROVIDER_NAME
-        key, model = custom_key, custom_model
-        if not (base_url and key and model):
-            raise RuntimeError("AI provider preflight failed: custom=NOT_CONFIGURED")
-    else:
-        label = "freepi"
-        key = os.getenv("FREEPI_API_KEY", "").strip()
-        if not key:
-            raise RuntimeError("AI provider preflight failed: freepi=NOT_CONFIGURED")
-        model = os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()
+    """Make one minimal live request to verify the configured FreePI provider."""
+    key = os.getenv("FREEPI_API_KEY", "").strip()
+    if not key:
+        raise RuntimeError("AI provider preflight failed: freepi=NOT_CONFIGURED")
+    model = os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()
     probe = 'Return exactly this JSON object: {"recommendations":[]}'
     try:
-        if label == KITTY_PROVIDER_NAME:
-            raw = _call_kitty(probe, key, model)
-        elif label == CUSTOM_PROVIDER_NAME:
-            raw = _call_custom(probe, key, model)
-        else:
-            raw = _call_freepi(probe, key, model)
+        raw = _call_freepi(probe, key, model)
         parsed = json.loads(raw)
         if not isinstance(parsed, dict) or not isinstance(
             parsed.get("recommendations"), list
@@ -572,9 +503,9 @@ def test_ai_provider_connections() -> str:
     except Exception as exc:  # surface actionable provider diagnostics
         detail = str(exc).replace(key, "[REDACTED]")[:180]
         raise RuntimeError(
-            f"AI provider preflight failed: {label}=FAIL ({type(exc).__name__}: {detail})"
+            f"AI provider preflight failed: freepi=FAIL ({type(exc).__name__}: {detail})"
         ) from exc
-    return f"AI provider preflight passed: {label}=PASS ({model})"
+    return f"AI provider preflight passed: freepi=PASS ({model})"
 
 def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
     if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
@@ -640,18 +571,14 @@ def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
 def configured_ai_provider_status() -> dict:
     """Report configured provider names only; never make a billable startup ping."""
     configured_mode = os.getenv("HUNTER350_AI_PROVIDER", "auto").strip().lower()
-    if configured_mode in {"random", "groq", "gemini", "lebrel"}:
+    # Stale selections from removed providers resolve to the only active provider.
+    if configured_mode in {"random", "groq", "gemini", "lebrel", "custom",
+                           "kitty", "openai_compatible"}:
         configured_mode = "freepi"
-    if configured_mode == "openai_compatible":
-        configured_mode = CUSTOM_PROVIDER_NAME
     return {
         "mode": configured_mode,
         "configured": [
-            name for name, env_name in (
-                ("freepi", "FREEPI_API_KEY"),
-                (CUSTOM_PROVIDER_NAME, "HUNTER350_AI_API_KEY"),
-                (KITTY_PROVIDER_NAME, "HUNTER350_AI_API_KEY"),
-            )
+            name for name, env_name in (("freepi", "FREEPI_API_KEY"),)
             if os.getenv(env_name, "").strip()
         ],
     }
@@ -662,7 +589,7 @@ def provider_runtime_status(now: float | None = None) -> dict:
     configured = configured_ai_provider_status()
     state = _load_provider_state()
     providers = {}
-    for name in ("freepi", CUSTOM_PROVIDER_NAME, KITTY_PROVIDER_NAME):
+    for name in ("freepi",):
         row = state.get("providers", {}).get(name, {})
         retry_at = float(row.get("retry_at", 0) or 0)
         providers[name] = {
@@ -687,7 +614,7 @@ _AI_STATE_LOCK = threading.RLock()
 _PROVIDER_FAILURE_POLICY_VERSION = "configuration-errors-not-cooldowns-v1"
 _AI_STATE_CACHE = {
     "providers": {}, "daily_usage": {},
-    "provider_pool_version": "freepi-only-v1",
+    "provider_pool_version": "freepi-only-v2",
     "provider_failure_policy_version": _PROVIDER_FAILURE_POLICY_VERSION,
 }
 
@@ -711,9 +638,10 @@ def _load_provider_state() -> dict:
                     usage = data.get("daily_usage")
                     if isinstance(usage, dict):
                         _AI_STATE_CACHE["daily_usage"] = usage
-                    pool_changed = data.get("provider_pool_version") != "freepi-only-v1"
+                    pool_changed = data.get("provider_pool_version") != "freepi-only-v2"
                     if pool_changed:
-                        for retired_provider in ("gemini", "lebrel", "groq"):
+                        for retired_provider in ("gemini", "lebrel", "groq",
+                                                 "custom", "kitty"):
                             _AI_STATE_CACHE["providers"].pop(retired_provider, None)
                     policy_changed = (
                         data.get("provider_failure_policy_version")
@@ -729,7 +657,7 @@ def _load_provider_state() -> dict:
                         ):
                             if provider_state.get("last_error") in obsolete_errors:
                                 _AI_STATE_CACHE["providers"].pop(provider_name, None)
-                    _AI_STATE_CACHE["provider_pool_version"] = "freepi-only-v1"
+                    _AI_STATE_CACHE["provider_pool_version"] = "freepi-only-v2"
                     _AI_STATE_CACHE["provider_failure_policy_version"] = (
                         _PROVIDER_FAILURE_POLICY_VERSION
                     )
@@ -765,7 +693,7 @@ def _provider_config_fingerprint(key: str, model: str) -> str:
 def _provider_available(
     name: str, now: float | None = None, *, key: str = "", model: str = ""
 ) -> bool:
-    if name not in {"freepi", CUSTOM_PROVIDER_NAME, KITTY_PROVIDER_NAME}:
+    if name not in {"freepi"}:
         return False
     state = _load_provider_state()["providers"].get(name, {})
     if state.get("configuration_blocked"):
@@ -854,36 +782,18 @@ def _clear_provider_failure(name: str) -> None:
 
 def _configured_ai_providers(api_key: str | None, model: str | None,
                              groq_api_key: str | None, provider: str | None) -> tuple[list[tuple[str, str, str]], str]:
-    mode = (provider or os.getenv("HUNTER350_AI_PROVIDER", "auto")).strip().lower()
-    # Ignore stale selections from providers removed from the active runtime.
-    if mode in {"gemini", "lebrel", "groq", "random"}:
-        mode = "freepi"
-    if mode == "openai_compatible":
-        mode = CUSTOM_PROVIDER_NAME
-    custom = _custom_ai_settings()
-    custom_ready = bool(custom[0] and custom[1] and custom[2])
-    kitty = _kitty_ai_settings()
-    kitty_ready = bool(kitty[1] and kitty[2])
+    # Stale HUNTER350_AI_PROVIDER selections from providers removed from the
+    # active runtime (gemini/lebrel/groq/random/custom/kitty/openai_compatible)
+    # resolve to FreePI, the only active provider.
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
-    if mode in {"auto", "freepi", CUSTOM_PROVIDER_NAME, KITTY_PROVIDER_NAME}:
-        ordered = []
-        if mode in {"auto", CUSTOM_PROVIDER_NAME} and custom_ready:
-            ordered.append((CUSTOM_PROVIDER_NAME, custom[1], custom[2]))
-        if mode == KITTY_PROVIDER_NAME and kitty_ready:
-            ordered.append((KITTY_PROVIDER_NAME, kitty[1], kitty[2]))
-        if mode in {"auto", "freepi"} and freepi_key:
-            ordered.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
-        if ordered:
-            # A caller-supplied model (e.g. the engineering brain model)
-            # overrides the configured worker model per request.
-            override = (model or "").strip()
-            if override:
-                ordered = [(name, key, override) for name, key, _ in ordered]
-            return ordered, ordered[0][0]
-    if mode == CUSTOM_PROVIDER_NAME:
-        return [], CUSTOM_PROVIDER_NAME
-    if mode == KITTY_PROVIDER_NAME:
-        return [], KITTY_PROVIDER_NAME
+    if freepi_key:
+        ordered = [("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip())]
+        # A caller-supplied model (e.g. the engineering brain model)
+        # overrides the configured worker model per request.
+        override = (model or "").strip()
+        if override:
+            ordered = [(name, key, override) for name, key, _ in ordered]
+        return ordered, ordered[0][0]
     return [], "freepi"
 
 
@@ -906,14 +816,9 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
             attempts += 1
             total_attempts += 1
             try:
-                if name == "freepi":
-                    raw = _call_freepi(prompt, key, selected_model)
-                elif name == CUSTOM_PROVIDER_NAME:
-                    raw = _call_custom(prompt, key, selected_model)
-                elif name == KITTY_PROVIDER_NAME:
-                    raw = _call_kitty(prompt, key, selected_model)
-                else:
+                if name != "freepi":
                     raise ValueError(f"Unsupported AI provider: {name}")
+                raw = _call_freepi(prompt, key, selected_model)
                 usage: dict = {}
                 if selected_model != model_name:
                     usage = {"model": selected_model, "model_fallback_from": model_name}
@@ -1201,8 +1106,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                 "endpoint_count": len(processed_endpoints),
                 "provider": name,
                 "model": model_name,
-                "base_url": (_custom_ai_settings()[0] if name == CUSTOM_PROVIDER_NAME
-                            else FREEPI_BASE_URL),
+                "base_url": FREEPI_BASE_URL,
                 "providers_attempted": attempted,
                 "provider_attempts": attempts_by_provider,
                 "provider_errors": errors,
