@@ -292,8 +292,8 @@ def _discover_registration_configuration(handle: str, account_request: dict,
         return {"status": "DISCOVERY_ERROR", "endpoint": "", "fields": [],
                 "error": type(exc).__name__}
     print(f"Signup endpoint discovery @{handle}: {result.get('status')} "
-          f"requests={result.get('requests', 0)} endpoint={str(result.get('endpoint') or '')[:120]}",
-          flush=True)
+          f"requests={result.get('requests', 0)}/{budget} "
+          f"endpoint={str(result.get('endpoint') or '')[:120]}", flush=True)
     return result
 
 
@@ -1070,15 +1070,33 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 registration_result = provision_configured_program_accounts(
                     selected, discovered=discovered or None)
                 if registration_result.get("status") == "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED":
-                    discovered = _discover_registration_configuration(handle, account_request, memory)
-                    if discovered.get("status") == "DISCOVERED":
-                        memory.record_registration_discovery(handle, discovered)
-                        registration_result = provision_configured_program_accounts(
-                            selected, discovered=discovered)
+                    discovery_backoff = memory.work_rate_limit_info(handle, "signup_discovery")
+                    if discovery_backoff.get("rate_limited"):
+                        discovered = {"status": "DISCOVERY_BACKOFF_ACTIVE"}
+                        registration_result = {
+                            "status": "DISCOVERY_BACKOFF_ACTIVE", "created": 0,
+                            "hint": ("discovery paused after a prior blocked/budget-limited run; "
+                                     f"retry in {discovery_backoff['retry_after_seconds']}s"),
+                        }
                     else:
-                        registration_result = {"status": discovered.get("status") or "DISCOVERY_NO_CANDIDATE",
-                                               "created": 0,
-                                               "hint": "autonomous discovery found no in-scope registration endpoint"}
+                        discovered = _discover_registration_configuration(
+                            handle, account_request, memory)
+                        if discovered.get("status") == "DISCOVERED":
+                            memory.record_registration_discovery(handle, discovered)
+                            registration_result = provision_configured_program_accounts(
+                                selected, discovered=discovered)
+                        else:
+                            discovery_status = str(discovered.get("status") or "DISCOVERY_NO_CANDIDATE")
+                            if discovery_status in {"ABORTED_BLOCKED", "BUDGET_EXHAUSTED"}:
+                                retry_seconds = 21600 if discovery_status == "ABORTED_BLOCKED" else 3600
+                                memory.set_work_rate_limit(
+                                    handle, "signup_discovery", retry_seconds,
+                                    reason=discovery_status,
+                                )
+                            registration_result = {
+                                "status": discovery_status, "created": 0,
+                                "hint": "autonomous discovery found no in-scope registration endpoint",
+                            }
                 _run_verification_enforcement_probe(handle, registration_result, memory, account_request)
                 if registration_result.get("status") != "REGISTRATION_NOT_ENABLED":
                     hint = str(registration_result.get("hint") or "")

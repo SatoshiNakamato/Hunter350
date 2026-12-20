@@ -1271,11 +1271,17 @@ class ResearchMemory:
         return {"recorded": recorded, "candidates": len(root)}
 
     def registration_candidates(self, program: str) -> list[dict]:
-        """Return persisted browser-observed registration candidates for discovery seeding."""
+        """Return persisted browser-observed registration candidates for discovery seeding.
+
+        Sorted most-recently-seen first so fresh browser observations win
+        the limited seed-verification budget over stale forms.
+        """
         root = self.state.get("registration_candidates", {}).get(str(program or ""), {})
         if not isinstance(root, dict):
             return []
-        return [dict(row) for row in root.values() if isinstance(row, dict)]
+        rows = [dict(row) for row in root.values() if isinstance(row, dict)]
+        rows.sort(key=lambda row: str(row.get("last_seen") or ""), reverse=True)
+        return rows
 
     def record_registration_discovery(self, program: str, data: dict) -> None:
         """Persist non-secret discovery metadata (endpoint, field hints, evidence).
@@ -1290,6 +1296,8 @@ class ResearchMemory:
         store[handle[:120]] = {
             "status": str(data.get("status") or "")[:60],
             "endpoint": str(data.get("endpoint") or "")[:300],
+            "alternatives": [str(x)[:300] for x in (data.get("alternatives") or [])[:4]],
+            "source": str(data.get("source") or "")[:60],
             "fields": [str(x)[:60] for x in (data.get("fields") or [])[:20]],
             "login_candidates": [str(x)[:300] for x in (data.get("login_candidates") or [])[:4]],
             "evidence": [str(x)[:300] for x in (data.get("evidence") or [])[:12]],

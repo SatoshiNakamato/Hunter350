@@ -197,9 +197,12 @@ def _startup_vault_healthcheck() -> None:
             "Credential values and encryption key are never logged.",
             flush=True,
         )
-    except AccountVaultError:
+    except AccountVaultError as exc:
         # Diagnose without secrets: which input failed (key missing/invalid)
         # versus storage (mount/writable), so misconfiguration is visible.
+        # AccountVault reads the environment on every construction; a mismatch
+        # here means the active process has not received the right key or the
+        # persisted ciphertext was created under a different key.
         key_present = bool(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip())
         fernet_valid = False
         if key_present:
@@ -214,7 +217,7 @@ def _startup_vault_healthcheck() -> None:
         key_len = len(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()) if key_present else 0
         print(
             "Account vault: UNAVAILABLE; key or stored vault could not be validated. "
-            f"diagnostic=key_present={key_present}; key_length={key_len} "
+            f"diagnostic={str(exc)[:120]}; key_present={key_present}; key_length={key_len} "
             f"(valid Fernet keys are 44 chars); fernet_valid={fernet_valid}; "
             f"data_mount_active={mount_active}; data_writable={vault_parent_writable}. "
             "Credential values and encryption key are never logged.", flush=True)

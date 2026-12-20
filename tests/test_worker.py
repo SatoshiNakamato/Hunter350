@@ -32,6 +32,35 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(calls, ["ai", "vault", "browser", "notifications"])
 
+    def test_vault_startup_log_distinguishes_key_rotation_mismatch(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        from cryptography.fernet import Fernet
+
+        from hunter350.account_vault import AccountVaultError
+
+        output = StringIO()
+        key = Fernet.generate_key().decode()
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.dict("os.environ", {
+                "HUNTER350_ACCOUNT_VAULT_KEY": key,
+                "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin"),
+            }),
+            patch.object(worker.AccountVault, "health_status",
+                         side_effect=AccountVaultError(
+                             "Account vault key does not match the stored vault.")),
+            redirect_stdout(output),
+        ):
+            worker._startup_vault_healthcheck()
+
+        log = output.getvalue()
+        self.assertIn("key does not match the stored vault", log)
+        self.assertIn("key_length=44", log)
+        self.assertIn("fernet_valid=True", log)
+        self.assertNotIn(key, log)
+
     def test_browser_startup_log_distinguishes_unprobed_navigation_from_disabled_navigation(self):
         from contextlib import redirect_stdout
         from io import StringIO
