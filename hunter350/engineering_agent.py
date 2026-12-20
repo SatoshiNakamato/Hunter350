@@ -151,11 +151,19 @@ def _provider_call(prompt: str) -> tuple[str, str]:
     if not candidates:
         raise EngineeringError("No configured AI provider is available.")
     errors = []
+    # Engineering proposals are long-form generations; the 90s worker default
+    # read timeout is too tight for them (live dispatch timed out twice).
+    try:
+        read_timeout = int(os.getenv("HUNTER350_AI_TIMEOUT_SECONDS", "240") or 240)
+    except ValueError:
+        read_timeout = 240
+    read_timeout = max(30, min(read_timeout, 1500))
     for name, key, model in candidates:
         if not _provider_available(name):
             continue
         try:
-            raw, _attempts, _usage = _call_provider_with_retry(name, prompt, key, model)
+            raw, _attempts, _usage = _call_provider_with_retry(
+                name, prompt, key, model, timeout=read_timeout, max_attempts=3)
             _clear_provider_failure(name)
             return str(raw or ""), name
         except Exception as exc:  # noqa: BLE001 - provider failover boundary

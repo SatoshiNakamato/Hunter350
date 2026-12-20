@@ -423,7 +423,8 @@ def _ai_max_tokens() -> int:
 
 
 def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
-                            provider_name: str, extra_body: dict | None = None) -> str:
+                            provider_name: str, extra_body: dict | None = None,
+                            timeout: int = 90) -> str:
     """Call a provider's OpenAI-compatible Chat Completions endpoint."""
     payload = {
         "model": model,
@@ -444,7 +445,7 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
         method="POST",
     )
-    with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=90) as response:
+    with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=timeout) as response:
         envelope = json.loads(response.read(1_000_000).decode())
     choices = envelope.get("choices") if isinstance(envelope, dict) else None
     choice = choices[0] if isinstance(choices, list) and choices else None
@@ -476,7 +477,7 @@ def _reasoning_effort() -> str:
     return effort if effort in FREEPI_REASONING_LEVELS else ""
 
 
-def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL) -> str:
+def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL, timeout: int = 90) -> str:
     """Call FreePI using its documented OpenAI-compatible API."""
     extra_body = {}
     effort = _reasoning_effort()
@@ -484,7 +485,7 @@ def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL) -> str:
         extra_body["reasoning_effort"] = effort
     return _call_openai_compatible(
         prompt, key, model, base_url=FREEPI_BASE_URL, provider_name="FreePI",
-        extra_body=extra_body,
+        extra_body=extra_body, timeout=timeout,
     )
 
 
@@ -799,7 +800,9 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
     return [], "freepi"
 
 
-def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str) -> tuple[str, int, dict]:
+def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str,
+                              timeout: int = 90,
+                              max_attempts: int | None = None) -> tuple[str, int, dict]:
     """Call the configured provider, retrying transient failures once.
 
     When the primary model keeps failing with transient 5xx errors (for example
@@ -807,6 +810,7 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
     model, that model is tried before giving up. The original error is re-raised
     when no call succeeds so provider cooldown recording stays accurate.
     """
+    attempts_max = PROVIDER_MAX_ATTEMPTS if max_attempts is None else max(1, max_attempts)
     fallback = os.getenv("HUNTER350_AI_MODEL_FALLBACK", "").strip()
     last_error: Exception | None = None
     total_attempts = 0
@@ -814,13 +818,13 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
         if not selected_model:
             continue
         attempts = 0
-        while attempts < PROVIDER_MAX_ATTEMPTS:
+        while attempts < attempts_max:
             attempts += 1
             total_attempts += 1
             try:
                 if name != "freepi":
                     raise ValueError(f"Unsupported AI provider: {name}")
-                raw = _call_freepi(prompt, key, selected_model)
+                raw = _call_freepi(prompt, key, selected_model, timeout=timeout)
                 usage: dict = {}
                 if selected_model != model_name:
                     usage = {"model": selected_model, "model_fallback_from": model_name}
@@ -830,12 +834,12 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str)
                     raise
                 last_error = exc
                 transient = exc.code in {500, 502, 503, 504}
-                if not transient or attempts >= PROVIDER_MAX_ATTEMPTS:
+                if not transient or attempts >= attempts_max:
                     break
                 time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
             except (URLError, TimeoutError, OSError) as exc:
                 last_error = exc
-                if attempts >= PROVIDER_MAX_ATTEMPTS:
+                if attempts >= attempts_max:
                     break
                 time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
     if last_error is not None:
