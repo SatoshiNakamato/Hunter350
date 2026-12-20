@@ -76,6 +76,7 @@ jobs:
           FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
           HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || '' }}
           HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
+          HUNTER350_AI_MAX_TOKENS: ${{ vars.HUNTER350_AI_MAX_TOKENS || '8192' }}
           HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || '' }}
         run: python -m hunter350.engineering_agent propose
 
