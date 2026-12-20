@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # isort: off
 import datetime
+import fcntl
 import json
 import os
 import pathlib
@@ -14,6 +15,8 @@ import tempfile
 
 MAX_RESEARCHER_TEST_ACCOUNTS = 2
 ACCOUNT_LABELS = ("A", "B")
+RECOVERY_ENV = "HUNTER350_ACCOUNT_VAULT_RECOVERY"
+RECOVERY_CONFIRMATION = "ARCHIVE_AND_INITIALIZE"
 
 
 class AccountVaultError(RuntimeError):
@@ -22,6 +25,7 @@ class AccountVaultError(RuntimeError):
 
 class AccountVault:
     """Fernet-encrypted account state; plaintext secrets never reach research.json."""
+
     def __init__(self, path: str | None = None, key: str | None = None):
         key = key if key is not None else os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "")
         if not key:
@@ -34,6 +38,113 @@ class AccountVault:
             raise AccountVaultError("Account vault encryption is unavailable or the key is invalid.") from exc
         self.path = pathlib.Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
         self.path.parent.mkdir(parents=True, exist_ok=True)
+        self._recovery_marker = self.path.with_name(self.path.name + ".recovery-complete")
+        self.recovery_info: dict | None = None
+        self._recover_if_explicitly_requested()
+        self._load_recovery_info()
+
+    def _load_recovery_info(self) -> None:
+        if not self._recovery_marker.exists():
+            return
+        try:
+            value = json.loads(self._recovery_marker.read_text(encoding="utf-8"))
+            self.recovery_info = value if isinstance(value, dict) else {"status": "RECOVERY_MARKER_INVALID"}
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+            self.recovery_info = {"status": "RECOVERY_MARKER_UNREADABLE"}
+
+    def _sync_parent_directory(self) -> None:
+        fd = os.open(self.path.parent, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+    def _write_recovery_marker(self, value: dict) -> None:
+        fd, temporary = tempfile.mkstemp(prefix=".account-vault-recovery-", dir=str(self.path.parent))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                json.dump(value, stream, sort_keys=True)
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, self._recovery_marker)
+            os.chmod(self._recovery_marker, 0o600)
+            self._sync_parent_directory()
+        finally:
+            try:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+            except OSError:
+                pass
+
+    def _recover_if_explicitly_requested(self) -> None:
+        """Archive a key-mismatched vault once, but only after explicit operator opt-in."""
+        if os.getenv(RECOVERY_ENV, "").strip() != RECOVERY_CONFIRMATION:
+            return
+
+        lock_path = self.path.with_name(self.path.name + ".recovery.lock")
+        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.fchmod(lock_fd, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            # The persistent marker makes the operation one-shot even if the
+            # deployment variable is accidentally left configured on restarts.
+            if self._recovery_marker.exists():
+                return
+
+            backup_path = None
+            if self.path.exists():
+                try:
+                    self._read()
+                    result = {
+                        "status": "SKIPPED_ALREADY_DECRYPTABLE",
+                        "completed_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                        "backup_path": None,
+                    }
+                    self._write_recovery_marker(result)
+                    return
+                except AccountVaultError as exc:
+                    if "key does not match the stored vault" not in str(exc):
+                        raise
+
+                stamp = datetime.datetime.now(datetime.UTC).strftime("%Y%m%dT%H%M%S%fZ")
+                backup_path = self.path.with_name(self.path.name + ".recovery-backup-" + stamp)
+                suffix = 1
+                while backup_path.exists():
+                    backup_path = self.path.with_name(
+                        self.path.name + ".recovery-backup-" + stamp + "-" + str(suffix)
+                    )
+                    suffix += 1
+                os.replace(self.path, backup_path)
+                os.chmod(backup_path, 0o600)
+                self._sync_parent_directory()
+
+            try:
+                self._write({"version": 1, "programs": {}})
+                verified = self._read()
+                if verified != {"version": 1, "programs": {}}:
+                    raise AccountVaultError("Fresh account vault verification failed.")
+            except Exception:
+                # Restore the original ciphertext if fresh-vault creation fails.
+                if backup_path is not None and backup_path.exists():
+                    try:
+                        if self.path.exists():
+                            self.path.unlink()
+                        os.replace(backup_path, self.path)
+                        self._sync_parent_directory()
+                    except OSError:
+                        pass
+                raise
+
+            result = {
+                "status": "ARCHIVED_AND_INITIALIZED" if backup_path else "INITIALIZED_EMPTY_VAULT",
+                "completed_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                "backup_path": str(backup_path) if backup_path else None,
+            }
+            self._write_recovery_marker(result)
+        finally:
+            fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            os.close(lock_fd)
 
     def health_status(self) -> dict:
         """Check key, persistent mount, permissions and existing ciphertext without writing."""
@@ -49,6 +160,8 @@ class AccountVault:
             "parent_exists": parent_exists, "writable": writable,
             "vault_file_exists": file_exists,
         }
+        if self.recovery_info:
+            base["recovery"] = self.recovery_info
         if requires_mount and not mount_active:
             return {**base, "decryptable": None, "file_mode": None, "status": "PERSISTENT_VOLUME_NOT_MOUNTED"}
         if not parent_exists or not writable:

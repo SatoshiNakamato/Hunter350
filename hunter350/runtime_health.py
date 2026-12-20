@@ -49,8 +49,14 @@ def health_status() -> dict:
         result["heartbeat_fresh"] = False
     if os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip():
         try:
-            from .account_vault import AccountVault
+            from .account_vault import AccountVault, AccountVaultError
             result["account_vault_status"] = AccountVault().health_status().get("status", "UNKNOWN")
+        except AccountVaultError as exc:
+            result["account_vault_status"] = (
+                "VAULT_KEY_MISMATCH"
+                if "key does not match the stored vault" in str(exc)
+                else "VAULT_UNREADABLE"
+            )
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             result["account_vault_status"] = "ERROR_" + type(exc).__name__
     else:
