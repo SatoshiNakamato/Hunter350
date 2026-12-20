@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import json
 import os
+import tempfile
 import time
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -45,7 +46,7 @@ def _external_tips_dir() -> Path:
         probe.unlink(missing_ok=True)
         return default
     except OSError:
-        fallback = Path(os.getenv("HUNTER350_RUNTIME_TMP", "")) or Path("/tmp/hunter350-tips")
+        fallback = Path(os.getenv("HUNTER350_RUNTIME_TMP", "")) or Path(tempfile.gettempdir()) / "hunter350-tips"
         fallback.mkdir(parents=True, exist_ok=True)
         return fallback
 
