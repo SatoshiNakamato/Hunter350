@@ -86,6 +86,11 @@ def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
                           already_queued: set[tuple[str, str, str]] | None = None,
                           limit: int = 40) -> list[dict]:
     """Keep only new hypotheses bound to endpoints already present in the observed inventory."""
+    try:
+        bounded_limit = max(1, min(int(limit), 100))
+    except (TypeError, ValueError):
+        bounded_limit = 40
+    known_endpoints = known_endpoints or set()
     seen = set(already_queued or ())
     selected = []
     for task in tasks or []:
@@ -104,6 +109,8 @@ def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
         seen.add(key)
         selected.append({**task, "endpoint": endpoint, "adaptive_source": "validation_feedback",
                          "proof_status": "NOT_PROVEN"})
+        if len(selected) >= bounded_limit:
+            break
     return selected
 
 
