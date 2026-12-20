@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 # isort: off
+import base64
+import binascii
 import datetime
 import fcntl
 import json
@@ -178,6 +180,20 @@ class AccountVault:
             return {"version": 1, "programs": {}}
         try:
             encrypted = self.path.read_bytes()
+            try:
+                token = base64.b64decode(encrypted, altchars=b"-_", validate=True)
+            except (binascii.Error, ValueError) as exc:
+                raise AccountVaultError(
+                    "Account vault is unreadable: ciphertext envelope is malformed; no credentials were loaded."
+                ) from exc
+            # Fernet: version + timestamp + IV + one or more AES blocks + HMAC.
+            # This catches plainly truncated/non-Fernet files before the recovery
+            # path considers a key mismatch. A valid-looking token with a bad MAC
+            # remains cryptographically indistinguishable from a wrong key.
+            if len(token) < 73 or token[0] != 0x80 or (len(token) - 57) % 16:
+                raise AccountVaultError(
+                    "Account vault is unreadable: ciphertext envelope is malformed; no credentials were loaded."
+                )
             plaintext = self._fernet.decrypt(encrypted)
             value = json.loads(plaintext.decode("utf-8"))
         except self._invalid_token as exc:
