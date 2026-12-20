@@ -10,7 +10,7 @@ on:
   issues:
     types: [labeled]
   schedule:
-    - cron: "17 4 * * 1"
+    - cron: "17 4 * * *"
 
 permissions:
   contents: write

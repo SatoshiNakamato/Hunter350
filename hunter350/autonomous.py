@@ -1131,6 +1131,36 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         memory.record_application_context(handle, combined_live_results)
         memory.record_validation_outcomes(handle, combined_live_results)
         contextual_learning = memory.record_contextual_outcomes(handle, combined_live_results)
+        # Self-evolution: coverage visibility, proven-technique tip drafting,
+        # and daily scope-change watching. Each capability is isolated - a
+        # failure here never breaks the research cycle.
+        try:
+            from .self_evolution import (
+                coverage_heatmap,
+                draft_tips_from_proven_findings,
+            )
+            auto_tips = draft_tips_from_proven_findings(memory, handle, combined_live_results)
+            if auto_tips:
+                print(f"Self-evolution @{handle}: drafted {auto_tips} technique tip(s) "
+                      "from captured evidence into the runtime tips library.", flush=True)
+            coverage = coverage_heatmap(memory, handle, research_inventory)
+            print(
+                f"Coverage @{handle}: endpoints={coverage.get('endpoints', 0)} "
+                f"tested={coverage.get('tested', 0)} ({coverage.get('coverage_pct', 0)}%); "
+                f"ledger_tests={coverage.get('ledger_tests', 0)}; "
+                f"classes={len(coverage.get('by_class', {}))}.",
+                flush=True,
+            )
+        except Exception as evolution_exc:  # noqa: BLE001 - self-evolution is optional
+            print(f"Self-evolution step skipped safely: {type(evolution_exc).__name__}.", flush=True)
+        try:
+            from .self_evolution import watch_scope_changes
+            scope_watch = watch_scope_changes(
+                memory, handle, program_policy=str(selected.get("policy") or ""))
+            if scope_watch.get("changed"):
+                print(f"Scope watch @{handle}: {scope_watch.get('summary')}", flush=True)
+        except Exception as scope_watch_exc:  # noqa: BLE001 - scope watch is optional
+            print(f"Scope watch skipped safely: {type(scope_watch_exc).__name__}.", flush=True)
         # Adaptive reasoning pass: feed only sanitized outcomes back to the configured
         # AI provider. It may revise hypotheses and remediation, never authorize probes.
         feedback_inventory = {
