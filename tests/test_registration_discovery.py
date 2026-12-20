@@ -245,7 +245,8 @@ class SeedCandidateTests(unittest.TestCase):
                 "email": {"type": "string"}, "password": {"type": "string"}}}}}}}}}}).encode()
 
         def script(url, method):
-            if url.endswith("/openapi.json") and url.startswith("https://a.example.com"):
+            parsed = urlsplit(url)
+            if parsed.netloc == "a.example.com" and parsed.path.endswith("/openapi.json"):
                 return _FakeResponse(200, doc)
             return _FakeResponse(200)
 
