@@ -209,9 +209,11 @@ def _json_response(raw: str) -> dict:
             continue
         if isinstance(value, dict):
             return value
-    detail = " ".join(text.split())[:200]
+    detail_head = " ".join(text.split())[:150]
+    detail_tail = " ".join(text.split())[-150:]
     raise EngineeringError(
-        f"LLM returned invalid JSON (head: {detail!r})"
+        f"LLM returned invalid JSON (len={len(text)}; head: {detail_head!r}; "
+        f"tail: {detail_tail!r})"
     ) from last_error
 
 
@@ -297,6 +299,36 @@ def _task() -> str:
     return task[:8000]
 
 
+def _propose_provider_call(prompt: str) -> tuple[dict, str]:
+    """Call the provider and parse the proposal, retrying once on bad JSON.
+
+    FreePI occasionally emits quote-desynced JSON (an unescaped double quote
+    inside a value) with finish_reason=stop; that corrupts the whole brace
+    structure so no repair candidate can exist. One strict-format retry is
+    cheaper than failing the whole run.
+    """
+    reminder = (
+        "\n\nSTRICT FORMAT REMINDER: Output exactly one valid JSON object and "
+        "nothing else. Escape every double quote inside string values as \\\". "
+        "Do not restate the schema and do not wrap the JSON in prose."
+    )
+    last_error: EngineeringError | None = None
+    for attempt in (1, 2):
+        raw, provider = _provider_call(prompt if attempt == 1 else prompt + reminder)
+        try:
+            return _json_response(raw), provider
+        except EngineeringError as exc:
+            last_error = exc
+            if attempt == 1:
+                _emit_annotation(
+                    "notice",
+                    "propose: provider JSON unparseable (attempt 1/2); "
+                    "retrying with strict format reminder.",
+                )
+    assert last_error is not None
+    raise last_error
+
+
 def propose() -> int:
     task = _task()
     context = _repository_context()
@@ -335,8 +367,7 @@ def propose() -> int:
         "Return complete file contents, no markdown fences. If no justified improvement exists, "
         "return an empty files array.\n\nREPOSITORY:\n" + context
     )
-    raw, provider = _provider_call(prompt)
-    proposal = _json_response(raw)
+    proposal, provider = _propose_provider_call(prompt)
     files = proposal.get("files")
     if not isinstance(files, list) or len(files) > MAX_FILES:
         raise EngineeringError("Proposal has invalid file list or exceeds eight files.")
