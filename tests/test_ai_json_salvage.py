@@ -48,6 +48,14 @@ class JsonSalvageTests(unittest.TestCase):
         self.assertTrue(salvaged)
         self.assertEqual(parsed["recommendations"], [{"note": 'say "hi" now'}])
 
+    def test_raw_control_characters_inside_strings_are_tolerated(self):
+        parsed, salvaged = _loads_with_salvage(
+            '{"recommendations": [{"note": "line1\nline2"}]}'
+        )
+        self.assertFalse(salvaged)
+        self.assertEqual(parsed["recommendations"][0]["note"], "line1\nline2")
+
+
     def test_repair_candidates_prefer_the_longest_prefix(self):
         candidates = _json_repair_candidates('{"a": [1, 2], "b": {"c": 3}')
         self.assertEqual(candidates[0], '{"a": [1, 2], "b": {"c": 3}}')

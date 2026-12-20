@@ -196,7 +196,7 @@ def _json_response(raw: str) -> dict:
     from .ai_analysis import _json_repair_candidates
     for candidate in _json_repair_candidates(text):
         try:
-            value = json.loads(candidate)
+            value = json.loads(candidate, strict=False)
         except json.JSONDecodeError:
             continue
         if isinstance(value, dict):

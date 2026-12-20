@@ -20,6 +20,14 @@ class JsonResponseTests(unittest.TestCase):
         raw = '{"summary": "trunc", "files": [{"path": "research/notes.md", "content": "x"}], "risks": ["a", "b"'
         self.assertEqual(_json_response(raw)["summary"], "trunc")
 
+    def test_raw_control_character_inside_strings_parses(self):
+        # Live failure shape: the model emitted a literal newline inside the
+        # summary string, which strict JSON parsing rejects.
+        raw = '{"summary": "line1\nline2 rest", "files": []}'
+        self.assertEqual(_json_response(raw)["summary"], "line1\nline2 rest")
+        raw_tab = '{"summary": "col1\tcol2", "files": []}'
+        self.assertEqual(_json_response(raw_tab)["summary"], "col1\tcol2")
+
     def test_unparseable_response_raises_with_a_bounded_head(self):
         with self.assertRaisesRegex(Exception, "LLM returned invalid JSON"):
             _json_response("not json at all, sorry")
