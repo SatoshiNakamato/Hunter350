@@ -504,7 +504,10 @@ def publish() -> int:
             + "\n\n**Draft only. Human review and normal required CI checks are mandatory. This workflow never merges.**"
         ),
     }
-    with HTTPSConnection("api.github.com", timeout=30) as connection:
+    # http.client.HTTPSConnection does not support the context-manager
+    # protocol; close it explicitly on every path.
+    connection = HTTPSConnection("api.github.com", timeout=30)
+    try:
         connection.request(
             "POST",
             f"/repos/{repository}/pulls",
@@ -523,6 +526,8 @@ def publish() -> int:
                 f"GitHub draft PR creation failed with HTTP {response.status}: {response_body[:1000]}"
             )
         created = json.loads(response_body)
+    finally:
+        connection.close()
     print(f"Draft pull request created: {created.get('html_url')}")
     return 0
 
