@@ -179,7 +179,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
         self.addCleanup(self.program_patcher.stop)
 
     def test_disabled_registration_does_not_fetch_scope_or_contact_target(self):
-        with patch.dict(os.environ, {}, clear=False):
+        with patch("hunter350.registration._OPERATOR_AUTH_PATH",
+                   Path(tempfile.gettempdir()) / "absent-operator-auth.json"), \
+             patch.dict(os.environ, {}, clear=False):
             os.environ.pop(f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED", None)
             with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
                 result = provision_configured_program_accounts({
@@ -230,7 +232,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
         env = {f"H350_REG_{SAMPLE_REG_PREFIX}_ENABLED": "true"}
         program = {"handle": "sample-program", "research_eligible": True,
                    "policy": "Automated testing is allowed."}
-        with patch.dict(os.environ, env, clear=False):
+        with patch("hunter350.registration._OPERATOR_AUTH_PATH",
+                   Path(tempfile.gettempdir()) / "absent-operator-auth.json"), \
+             patch.dict(os.environ, env, clear=False):
             with patch("hunter350.hackerone.fetch_structured_scopes") as scopes:
                 result = provision_configured_program_accounts(program)
         self.assertEqual(result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED")

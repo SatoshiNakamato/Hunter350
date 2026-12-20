@@ -16,6 +16,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Protocol
 from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
@@ -454,6 +455,46 @@ def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: s
         return False
 
 
+_OPERATOR_AUTH_PATH = Path(__file__).resolve().parents[1] / "config" / "operator_authorization.json"
+
+
+def operator_authorization() -> dict | None:
+    """Load the operator's standing authorization document, fail-closed.
+
+    The repository owner (operator) may record an explicit, written standing
+    grant in ``config/operator_authorization.json``. The document is honored
+    only when structurally valid: it must grant signup AND multiple accounts,
+    scope them to all in-scope targets, carry a substantive attestation note,
+    and restate the non-negotiable invariants (published prohibitions win,
+    CAPTCHA/MFA/verification never bypassed, explicit REST endpoints only).
+    A missing, corrupt, or partial document returns None so every gate stays
+    closed. Per-target environment variables remain the stronger, more
+    specific source and an explicit per-target ``false`` always disables.
+    """
+    path = _OPERATOR_AUTH_PATH
+    try:
+        document = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(document, dict):
+        return None
+    grants = {str(g).strip().lower() for g in document.get("grants", []) if isinstance(g, str)}
+    invariants = [str(x).strip() for x in document.get("invariants", []) if isinstance(x, str) and str(x).strip()]
+    if not {"signup", "multiple_accounts"}.issubset(grants):
+        return None
+    if document.get("scope") != "all_in_scope_targets":
+        return None
+    if len(invariants) < 4:
+        return None
+    if not any("PROHIBITED" in x for x in invariants):
+        return None
+    if not any("CAPTCHA" in x for x in invariants):
+        return None
+    if len(str(document.get("attestation_text") or "").strip()) < 12:
+        return None
+    return document
+
+
 def signup_permission_with_attestation(policy_text: str, attestation: str) -> str:
     """Resolve signup permission, honoring an explicit researcher attestation.
 
@@ -495,7 +536,9 @@ def provision_configured_program_accounts(program: dict) -> dict:
     vault_a, vault_b = load_program_bearer_tokens(handle)
     if vault_a and vault_b:
         return {"status": "ACCOUNTS_ALREADY_CONFIGURED", "created": 0}
-    if os.getenv(f"H350_REG_{env_handle}_ENABLED", "").lower() != "true":
+    operator_auth = operator_authorization()
+    enabled_env = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
+    if enabled_env != "true" and not (operator_auth and enabled_env != "false"):
         return {"status": "REGISTRATION_NOT_ENABLED", "created": 0}
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
@@ -503,6 +546,8 @@ def provision_configured_program_accounts(program: dict) -> dict:
     from .account_vault import AccountVault, AccountVaultError
 
     attestation = os.getenv(f"H350_REG_{env_handle}_ATTESTATION", "").strip()
+    if not attestation and operator_auth:
+        attestation = str(operator_auth.get("attestation_text") or "").strip()
     if attestation and signup_permission_status(
         str(program.get("policy") or "")
     ) == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
@@ -526,7 +571,8 @@ def provision_configured_program_accounts(program: dict) -> dict:
             ),
             "created": 0,
         }
-    if os.getenv(f"H350_REG_{env_handle}_CONSENT", "").lower() != "true":
+    consent_env = os.getenv(f"H350_REG_{env_handle}_CONSENT", "").strip().lower()
+    if consent_env != "true" and not (operator_auth and consent_env != "false"):
         return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
     endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
     if not endpoint:

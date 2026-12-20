@@ -1,0 +1,16 @@
+{
+  "document": "operator_authorization",
+  "authorized_by": "Repository owner and system operator (Hunter-350), directive recorded 2026-12-20",
+  "operator_directive": "The bot can create 2 test accounts itself. No permission-request emails. Autonomous operation for all in-scope targets.",
+  "scope": "all_in_scope_targets",
+  "grants": ["signup", "multiple_accounts"],
+  "attestation_text": "Account registration is permitted by the operator for all in-scope targets; multiple test accounts are allowed.",
+  "invariants": [
+    "A published policy prohibition (ACCOUNT_CREATION_PROHIBITED) always wins over this authorization.",
+    "CAPTCHA, MFA, and email/phone verification are never bypassed.",
+    "Only explicitly configured REST JSON signup endpoints are used; browser forms, OAuth discovery, and OpenAPI discovery are never auto-submitted.",
+    "Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
+    "Credentials live only in the encrypted persistent vault; never in email, source, research.json, logs, or report content.",
+    "These are accounts on target applications only, never additional HackerOne accounts."
+  ]
+}

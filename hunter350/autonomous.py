@@ -160,7 +160,7 @@ def _positive_int(name: str, default: int, low: int) -> int:
 
 def _account_request_cooldown_hours() -> int:
     """Hours between test-account setup notifications per program (bounded 1-720)."""
-    return max(1, min(_positive_int("HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS", 24, 1), 720))
+    return max(1, min(_positive_int("HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS", 168, 1), 720))
 
 
 def _account_setup_skip_enabled(program_handle: str) -> bool:
@@ -197,6 +197,35 @@ _ACCOUNT_NOTIFICATION_LAST_ATTEMPT: dict[str, float] = {}
 def _local_account_notification_due(handle: str, cooldown_hours: int) -> bool:
     last = _ACCOUNT_NOTIFICATION_LAST_ATTEMPT.get(handle)
     return last is None or (time.time() - last) >= cooldown_hours * 3600
+
+
+def _account_setup_email_suppressed(account_request: dict) -> bool:
+    """True when the operator's standing authorization removes the email ask.
+
+    With config/operator_authorization.json recorded by the repository owner,
+    signup permission is no longer an open question and the operator has
+    explicitly opted out of repeated setup-request emails. Setup progress is
+    surfaced through worker logs instead; nothing stalls and nothing spams.
+    """
+    return str(account_request.get("signup_permission") or "").startswith("OPERATOR_AUTHORIZED")
+
+
+def _dispatch_account_setup_email(memory, handle: str, account_request: dict) -> None:
+    """Persist the notification attempt BEFORE sending, then email once.
+
+    Recording the ledger entry first means a crash or SMTP failure between
+    cycles can never turn into a resend loop (previously the ledger was only
+    updated after a successful send, so every worker restart re-emailed).
+    """
+    try:
+        memory.record_account_setup_request(account_request)
+    except Exception as ledger_exc:  # noqa: BLE001 - a broken state ledger must not cause email spam
+        print(f"Account-setup notification ledger update failed for @{handle}: {type(ledger_exc).__name__}; notifications remain rate-limited in this process.", flush=True)
+    try:
+        send_account_setup_request(account_request)
+        print(f"Researcher test-account credentials requested for @{handle}; unauthenticated research continues.", flush=True)
+    except Exception as account_alert_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry after the notification cooldown.", flush=True)
 
 
 def _bounded_float(name: str, default: float, low: float, high: float) -> float:
@@ -886,15 +915,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 and _local_account_notification_due(handle, cooldown_hours)
                 and memory.account_setup_request_due(handle, cooldown_hours=cooldown_hours)):
             _ACCOUNT_NOTIFICATION_LAST_ATTEMPT[handle] = time.time()
-            try:
-                send_account_setup_request(account_request)
-                print(f"Researcher test-account credentials requested for @{handle}; unauthenticated research continues.", flush=True)
-            except Exception as account_alert_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                print(f"Test-account request email failed for @{handle}: {type(account_alert_exc).__name__}; it will retry after the notification cooldown.", flush=True)
-            try:
-                memory.record_account_setup_request(account_request)
-            except Exception as ledger_exc:  # noqa: BLE001 - a broken state ledger must not cause email spam
-                print(f"Account-setup notification ledger update failed for @{handle}: {type(ledger_exc).__name__}; notifications remain rate-limited in this process.", flush=True)
+            if _account_setup_email_suppressed(account_request):
+                print(
+                    f"Account setup for @{handle} proceeds under operator authorization "
+                    f"({account_request.get('signup_permission')}); no setup email sent "
+                    "(operator opted out); unauthenticated research continues.",
+                    flush=True,
+                )
+            else:
+                _dispatch_account_setup_email(memory, handle, account_request)
         # The validator refreshes structured scope and policy before every follow-up probe.
         followup_validation = {"status": "NO_RETAINED_ENDPOINTS", "checks_run": 0, "results": [],
                                "coverage_complete": True}
