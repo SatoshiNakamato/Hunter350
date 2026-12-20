@@ -169,12 +169,14 @@ def _loads_with_salvage(raw: str) -> tuple[object, bool]:
     prefix remain usable; anything unparseable still raises JSONDecodeError so
     the caller's retry/deferral machinery sees the failure.
     """
+    # strict=False tolerates raw control characters (newlines/tabs) inside
+    # strings - a common model defect that strict JSON rejects outright.
     try:
-        return json.loads(raw), False
+        return json.loads(raw, strict=False), False
     except json.JSONDecodeError as original:
         for candidate in _json_repair_candidates(raw):
             try:
-                return json.loads(candidate), True
+                return json.loads(candidate, strict=False), True
             except json.JSONDecodeError:
                 continue
         raise original
