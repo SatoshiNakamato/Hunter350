@@ -35,6 +35,7 @@ HINTS = (
     ("graphql_or_api", re.compile(r"/(?:api|rest|graphql|gql|v[0-9]+)(?:/|$)", re.IGNORECASE)),
     ("file_handling", re.compile(r"/(?:upload|download|files?|export|import)(?:/|$)", re.IGNORECASE)),
     ("business_workflow", re.compile(r"/(?:orders?|invoices?|payments?|checkout|refunds?)(?:/|$)", re.IGNORECASE)),
+    ("push_token_registration", re.compile(r"/(?:push|notifications?|devices?|device-token|register-device|fcm|apns|gcm)(?:/|$)", re.IGNORECASE)),
 )
 
 

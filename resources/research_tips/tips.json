@@ -336,6 +336,31 @@
         "database error or response diff revealing the injected subquery's evaluated result"
       ],
       "guardrails": "Authorized in-scope targets only; single injection attempts; read-only metadata extraction maximum; never dump tables, never destructive statements."
+    },
+    {
+      "id": "TIP-018-push-notification-hijacking-idor",
+      "title": "Critical IDOR: hijack push notifications by binding your token to another account",
+      "category": "push-token-hijacking",
+      "classes": [
+        "idor",
+        "authentication",
+        "authorization",
+        "push_token_registration"
+      ],
+      "technique": "Push-notification infrastructure is a critical IDOR surface. Device-token registration endpoints (FCM/GCM/APNs tokens, /devices, /push/register, pre-login anonymous registration) often lack ownership binding or work without login. If you can register YOUR device token onto ANOTHER user's account (POST /users/{id}/devices with your token, cross-identity), you receive their push notifications: password resets, 2FA approvals, messages. Variants: (1) anonymous pre-auth registration that persists after login; (2) cross-identity token binding; (3) token enumeration via GET device lists; (4) send-endpoint IDOR pushing to someone else's token.",
+      "how_to_test": [
+        "Discover push/device surfaces (path hints: /push, /devices, /fcm, /apns, /notifications) and register one SYNTHETIC, inert token with NO credentials: a 2xx means anonymous registration is accepted - the precondition lead.",
+        "With the researcher's two owned accounts (A/B): while authenticated as A, attempt to bind a synthetic token owned by the researcher to account B's identifier; confirm persistence by reading B's device list as B.",
+        "A confirmed cross-identity binding is the critical evidence: A's token now receives B's notifications. The witnessed delivery lands on the researcher's OWN device/token - server-side acceptance plus the persisted misbinding are captured automatically.",
+        "Also probe GET /users/{B}/devices with A's session for token enumeration (read-only)."
+      ],
+      "impact_signals": [
+        "anonymous device-token registration accepted without credentials",
+        "cross-identity token binding persists (B's device list shows A's synthetic token)",
+        "device/token list readable across identities",
+        "send endpoint accepts a push bound to another identity's token"
+      ],
+      "guardrails": "Synthetic inert tokens only (never real FCM/APNs credentials); both identities researcher-owned; no third-party device or token ever targeted; read-only enumeration; a single binding attempt reverted immediately; witnessed delivery only on the researcher's own device; stop at evidence."
     }
   ]
 }

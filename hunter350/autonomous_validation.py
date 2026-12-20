@@ -805,6 +805,71 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "credentials_sent": False, "shared_cache_modified": False,
             })
 
+        # 0d. Push/device-token registration boundary: for endpoints that look
+        # like push-notification or device-token registration surfaces, send
+        # ONE synthetic, inert device token with NO credentials. This probes
+        # whether the application accepts device registration without login -
+        # the precondition for push-notification hijacking (critical IDOR class:
+        # binding an attacker-controlled token to another user's account).
+        # The synthetic token is never a real FCM/APNs credential, targets no
+        # third-party device, and the response body is parsed for shape only
+        # (field names, never values). A 2xx is a LEAD: the critical proof
+        # (cross-identity binding) requires the researcher's own two accounts
+        # and runs only through the owned-fixture path.
+        if (("push_token_registration" in {str(h).lower() for h in endpoint.get("class_hints", []) or []})
+                and requests < request_limit and permitted(endpoint)):
+            synthetic_token = safe_payload_marker("push-token-boundary", "H350-SYNTH-") + secrets.token_hex(8)
+            push_probe = _request(url, method="POST", timeout=8,
+                body=json.dumps({
+                    "device_token": synthetic_token,
+                    "platform": "hunter350-synthetic",
+                }).encode("utf-8"),
+                headers={"Content-Type": "application/json", "Cache-Control": "no-store"},
+            )
+            requests += 1
+            retry_after_seconds = _retry_after_seconds(push_probe)
+            if retry_after_seconds:
+                rate_limited = True
+                results.append({"url": url, "check": "RATE_LIMIT_GUARD",
+                                "status": "RATE_LIMITED_STOP", "http_status": push_probe.get("status"),
+                                "retry_after_seconds": retry_after_seconds})
+                break
+            push_status = push_probe.get("status")
+            body_keys: list[str] = []
+            raw_body = push_probe.get("body")
+            if isinstance(raw_body, str) and raw_body:
+                try:
+                    parsed_body = json.loads(raw_body)
+                    if isinstance(parsed_body, dict):
+                        body_keys = [str(k)[:60] for k in parsed_body.keys()][:12]
+                except ValueError:
+                    body_keys = []
+            binding_fields = [k for k in body_keys if re.search(
+                r"user|account|owner|identifier|uid", k, re.IGNORECASE)]
+            anonymous_accepted = isinstance(push_status, int) and 200 <= push_status < 300
+            push_signals = []
+            if anonymous_accepted:
+                push_signals.append("ANONYMOUS_DEVICE_REGISTRATION_ACCEPTED")
+            if binding_fields:
+                push_signals.append("RESPONSE_EXPOSES_IDENTITY_BINDING_FIELDS")
+            results.append({
+                "url": url, "scope_reference": endpoint["scope_reference"],
+                "check": "PUSH_TOKEN_REGISTRATION_BOUNDARY",
+                "http_status": push_status,
+                "anonymous_registration_accepted": anonymous_accepted,
+                "binding_fields_observed": binding_fields,
+                "synthetic_token_used": True,
+                "credentials_sent": False,
+                "real_push_sent": False,
+                "third_party_device_touched": False,
+                "signals": push_signals,
+                "status": "PUSH_BOUNDARY_SIGNAL_ONLY" if push_signals else "NOT_OBSERVED",
+                "proof_status": "NOT_PROVEN",
+                "note": "Lead only: cross-identity binding proof requires the researcher's "
+                        "own two accounts and a witnessed delivery on the researcher's device.",
+            })
+            time.sleep(pause)
+
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
         if requests < request_limit and permitted(endpoint):
