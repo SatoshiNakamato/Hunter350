@@ -199,6 +199,20 @@ def _local_account_notification_due(handle: str, cooldown_hours: int) -> bool:
     return last is None or (time.time() - last) >= cooldown_hours * 3600
 
 
+def _provisioning_needed(account_request: dict) -> bool:
+    """True when an authorization-dependent program still lacks credentials.
+
+    Applies to every auth-dependent program, not just two-account classes:
+    csrf-only programs previously never reached provisioning because
+    requires_two_accounts was False, so registration and autonomous discovery
+    never ran for them. The vault pair satisfies both one-account and
+    two-account readiness; the two-account cap stays enforced by the vault
+    labels.
+    """
+    return bool(account_request.get("needed")) and not bool(
+        account_request.get("credentials_ready"))
+
+
 def _account_setup_email_suppressed(account_request: dict) -> bool:
     """True when the operator's standing authorization removes the email ask.
 
@@ -956,8 +970,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             )
         elif memory.program_rate_limited(handle):
             registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
-        elif (account_request.get("needed") and account_request.get("requires_two_accounts")
-                and not account_request.get("credentials_ready")):
+        elif _provisioning_needed(account_request):
+            # Any authorization-dependent program attempts provisioning, not
+            # just two-account classes: csrf-only programs (for example wickr)
+            # previously never reached this branch because requires_two_accounts
+            # was False, so registration and autonomous discovery never ran for
+            # them. The vault pair satisfies both one-account and two-account
+            # readiness; the two-account cap stays enforced by the vault labels.
             try:
                 from .registration import provision_configured_program_accounts
                 # Autonomous discovery first (operator standing authorization):
