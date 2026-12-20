@@ -32,7 +32,7 @@ class AnnotationTests(unittest.TestCase):
                 "error",
                 "HTTP 401 for ak-secret-value\nwith gh-token-value present",
             )
-        emitted = output.getvalue()
+        emitted = output.getvalue().rstrip("\n")
         self.assertNotIn("ak-secret-value", emitted)
         self.assertNotIn("gh-token-value", emitted)
         self.assertIn("[FREEPI_API_KEY REDACTED]", emitted)
