@@ -183,9 +183,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
 
     ``seed_candidates`` are sanitized, previously browser-observed signup forms
     (action URL + field NAMES only, persisted from DOM recon). Each seed is
-    verified with one non-creating GET before use, so observed form structure
-    beats blind path sweeps; verified candidates also survive budget
-    exhaustion instead of being discarded by a late abort.
+    verified with non-creating probes (GET, then empty POST fallback for
+    POST-only APIs) before use, so observed form structure beats blind path
+    sweeps; verified candidates also survive budget exhaustion instead of
+    being discarded by a late abort. Seeds are tried most-recently-seen
+    first, up to the persistence cap (12).
     """
     origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
     origins = {o for o in origins if o}
@@ -219,33 +221,60 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             result["status"] = "DISCOVERED"
             result["endpoint"] = best["endpoint"]
             result["fields"] = best["fields"]
+            result["source"] = best["source"]
             result["alternatives"] = [c["endpoint"] for c in ranked[1:5]]
             return result
         result["status"] = fallback_status
         return result
 
     # Stage 0: verify browser-observed signup candidates (highest fidelity).
-    # One non-creating GET per seed; the form itself was seen in rendered DOM,
-    # so verification only confirms the action URL is live.
-    for seed in list(seed_candidates or ())[:4]:
-        if not isinstance(seed, dict):
-            continue
+    # The form itself was seen in rendered DOM, so verification only confirms
+    # the action URL is live. GET first (1 request for HTML-form actions);
+    # empty-POST fallback for POST-only JSON APIs that 404 on GET but 422
+    # on empty POST. Most-recently-seen seeds first, up to the cap (12).
+    ordered_seeds = sorted(
+        [s for s in (seed_candidates or ()) if isinstance(s, dict)],
+        key=lambda s: str(s.get("last_seen") or ""), reverse=True)
+    for seed in ordered_seeds[:12]:
         url = str(seed.get("endpoint") or "")
         if not _origin_allowed(url, origins):
             continue
+        seed_fields = [str(f)[:80] for f in (seed.get("fields") or [])[:10]
+                       if str(f).strip()]
         if not spend():
             return finalize("BUDGET_EXHAUSTED")
         response = _fetch(url)
         if response["status"] in {403, 429}:
             return abort("ABORTED_BLOCKED")
-        if _classify_probe(response) in {"ALIVE", "ALIVE_JSON"}:
+        verdict = _classify_probe(response)
+        if verdict in {"ALIVE", "ALIVE_JSON"}:
             candidates.append({
                 "endpoint": url,
-                "fields": [str(f)[:80] for f in (seed.get("fields") or [])[:10]
-                           if str(f).strip()],
+                "fields": seed_fields,
                 "source": "browser_form_observed",
             })
             result["evidence"].append("browser-observed form verified: " + url)
+            continue
+        # POST-only API fallback: empty body only, never identity fields.
+        if verdict in {"DEAD", "UNKNOWN"} and budget["left"] > 0:
+            if not spend():
+                return finalize("BUDGET_EXHAUSTED")
+            post_response = _fetch(url, method="POST", body=b"",
+                                   content_type="application/json")
+            if post_response["status"] in {403, 429}:
+                return abort("ABORTED_BLOCKED")
+            # Accept validation/method errors only: a success status could
+            # indicate an unexpectedly permissive handler created an account.
+            if int(post_response.get("status") or 0) in {400, 409, 415, 422}:
+                merged = sorted(set(seed_fields)
+                                | set(_field_hints_from_error(post_response["body"])))[:10]
+                candidates.append({
+                    "endpoint": url,
+                    "fields": merged,
+                    "source": "browser_form_observed",
+                })
+                result["evidence"].append(
+                    "browser-observed form verified via empty POST: " + url)
 
     # Stage 1: published OpenAPI/Swagger documents (plain documentation GETs).
     for origin in sorted(origins) if not candidates else ():

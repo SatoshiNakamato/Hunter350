@@ -176,6 +176,8 @@ class DiscoveryCacheTests(unittest.TestCase):
             memory.record_registration_discovery("wickr", {
                 "status": "DISCOVERED",
                 "endpoint": "https://admin.example.com/api/v1/users",
+                "alternatives": ["https://admin.example.com/register"],
+                "source": "openapi",
                 "fields": ["email", "password"],
                 "login_candidates": ["https://admin.example.com/api/v1/auth/login"],
                 "evidence": ["openapi: https://admin.example.com/api/v1/users"],
@@ -183,6 +185,8 @@ class DiscoveryCacheTests(unittest.TestCase):
             })
             cached = memory.registration_discovery_cache("wickr")
             self.assertEqual(cached["endpoint"], "https://admin.example.com/api/v1/users")
+            self.assertEqual(cached["alternatives"], ["https://admin.example.com/register"])
+            self.assertEqual(cached["source"], "openapi")
             self.assertEqual(cached["fields"], ["email", "password"])
             # Reload from disk: persistence survives restarts.
             reloaded = ResearchMemory(str(Path(directory) / "state.json"))
@@ -214,6 +218,37 @@ class SeedCandidateTests(unittest.TestCase):
         self.assertEqual(result["fields"], ["email", "password"])
         self.assertEqual(result["requests"], 1)
         self.assertTrue(any("browser-observed form verified" in line for line in result["evidence"]))
+
+    def test_post_only_seed_verified_by_empty_post_fallback(self):
+        def script(url, method):
+            if method == "GET":
+                return _FakeResponse(404)
+            return _FakeResponse(422, b'{"errors":{"email":["required"]}}')
+
+        opener = _FakeOpener(script)
+        patcher = patch("hunter350.registration_discovery.safe_https_opener",
+                        return_value=opener)
+        with patcher:
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, seed_candidates=[self._seed()],
+                include_login=False)
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(result["endpoint"], self._seed()["endpoint"])
+        self.assertEqual(result["requests"], 2)
+        self.assertEqual([request["method"] for request in opener.requests], ["GET", "POST"])
+        self.assertEqual(opener.requests[1]["data"], b"")
+        self.assertIn("empty POST", result["evidence"][-1])
+
+    def test_post_fallback_does_not_accept_success_response(self):
+        opener = _FakeOpener(lambda url, method: _FakeResponse(
+            404 if method == "GET" else 201))
+        patcher = patch("hunter350.registration_discovery.safe_https_opener",
+                        return_value=opener)
+        with patcher:
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, seed_candidates=[self._seed()],
+                include_login=False)
+        self.assertNotEqual(result.get("endpoint"), self._seed()["endpoint"])
 
     def test_dead_seed_falls_through_and_budget_holds(self):
         opener = _FakeOpener(lambda url, method: _FakeResponse(404))
@@ -280,6 +315,20 @@ class SeedCandidateTests(unittest.TestCase):
 
 
 class RegistrationCandidatePersistenceTests(unittest.TestCase):
+    def test_registration_candidates_are_sorted_by_recent_sighting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.record_registration_candidates("sample-program", [
+                {"endpoint": "https://a.example.com/old", "fields": ["email"]},
+                {"endpoint": "https://a.example.com/new", "fields": ["email"]},
+            ])
+            root = memory.state["registration_candidates"]["sample-program"]
+            rows_by_endpoint = {row["endpoint"]: row for row in root.values()}
+            rows_by_endpoint["https://a.example.com/old"]["last_seen"] = "2026-01-01T00:00:00+00:00"
+            rows_by_endpoint["https://a.example.com/new"]["last_seen"] = "2026-12-20T00:00:00+00:00"
+            rows = memory.registration_candidates("sample-program")
+        self.assertEqual(rows[0]["endpoint"], "https://a.example.com/new")
+
     def test_roundtrip_sanitization_and_cap(self):
         with tempfile.TemporaryDirectory() as directory:
             memory = ResearchMemory(str(Path(directory) / "research.json"))
