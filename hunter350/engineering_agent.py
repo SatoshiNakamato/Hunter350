@@ -116,6 +116,22 @@ def _repository_context() -> str:
     )
 
 
+def _emit_annotation(level: str, message: str) -> None:
+    """Surface workflow outcomes as GitHub annotations (readable via the API).
+
+    Messages are single-line, secret-redacted, and bounded so they remain
+    useful in the checks/annotations channel even when the log archive is not
+    accessible.
+    """
+    sanitized = " ".join(str(message).split())[:500]
+    for secret_name in ("FREEPI_API_KEY", "GH_TOKEN"):
+        secret = os.getenv(secret_name, "")
+        if secret:
+            sanitized = sanitized.replace(secret, f"[{secret_name} REDACTED]")
+    if os.getenv("GITHUB_ACTIONS") == "true" and sanitized:
+        print(f"::{level}::{sanitized}", flush=True)
+
+
 def _provider_call(prompt: str) -> tuple[str, str]:
     from .ai_analysis import (
         _call_provider_with_retry,
@@ -323,6 +339,7 @@ def propose() -> int:
     if changed:
         _run(["git", "-c", "core.hooksPath=/dev/null", "add", "--", *changed])
     print(f"Provider {provider}; proposed {len(changed)} file(s).")
+    _emit_annotation("notice", f"propose OK: provider={provider}; files={len(changed)}: {summary[:200]}")
     if not changed:
         print("No changes proposed; stopping without a pull request.")
     return 0
@@ -475,10 +492,15 @@ def main() -> int:
 
 if __name__ == "__main__":
     try:
-        raise SystemExit(main())
+        result = main()
+        if result == 0:
+            _emit_annotation("notice", f"{main.__doc__ or 'workflow'} step completed OK")
+        raise SystemExit(result)
     except EngineeringError as exc:
         print(f"ENGINEERING_WORKFLOW_BLOCKED: {exc}", file=sys.stderr)
+        _emit_annotation("error", f"engineering blocked: {exc}")
         raise SystemExit(2) from exc
     except Exception as exc:
         print(f"ENGINEERING_WORKFLOW_ERROR: {type(exc).__name__}: {str(exc)[:500]}", file=sys.stderr)
+        _emit_annotation("error", f"engineering error: {type(exc).__name__}: {str(exc)[:400]}")
         raise SystemExit(2) from exc
