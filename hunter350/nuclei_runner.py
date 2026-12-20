@@ -905,17 +905,74 @@ def _failing_template_files(*outputs: object, template_dir: Path) -> list[Path]:
     return list(found.values())
 
 
+def _validation_chunk_size() -> int:
+    """Templates validated per call (bounded 25-2000; default 400)."""
+    return _int_setting("HUNTER350_NUCLEI_VALIDATE_CHUNK", 400, 25, 2000)
+
+
+def _validation_cache_dir(template_dir: Path) -> Path:
+    """Content-keyed validation cache shared across per-pagination staging keys."""
+    return template_dir.parent.parent / "template-validation-cache"
+
+
+def _template_content_digest(path: Path) -> str:
+    digest = hashlib.sha256()
+    try:
+        with open(path, "rb") as handle:
+            for block in iter(lambda: handle.read(65536), b""):
+                digest.update(block)
+    except OSError:
+        return ""
+    return digest.hexdigest()
+
+
+def _cached_validation_status(cache_dir: Path, content_digest: str) -> str:
+    if not content_digest:
+        return ""
+    try:
+        entry = json.loads(
+            (cache_dir / f"{content_digest}.json").read_text(encoding="utf-8")
+        )
+    except (OSError, ValueError, TypeError):
+        return ""
+    status = str(entry.get("status") or "") if isinstance(entry, dict) else ""
+    return status if status in {"ok", "failed"} else ""
+
+
+def _write_validation_cache_status(
+    cache_dir: Path, content_digest: str, status: str, detail: str = "",
+) -> None:
+    if not content_digest:
+        return
+    payload = {"status": status}
+    if detail:
+        payload["detail"] = str(detail)[:200]
+    try:
+        cache_dir.mkdir(parents=True, exist_ok=True)
+        temporary = cache_dir / f".{content_digest}.tmp"
+        temporary.write_text(json.dumps(payload), encoding="utf-8")
+        os.replace(temporary, cache_dir / f"{content_digest}.json")
+    except OSError:
+        pass
+
+
 def _validate_scope_safe_templates(
     binary: str, template_dir: Path, validation_digest: str, home: str,
     diagnostics: dict | None = None,
 ) -> bool:
-    """Validate staged templates once per exact inventory without requiring writable HOME state.
+    """Validate staged templates with content-keyed, resumable chunked runs.
 
-    The success marker is only a performance optimization and stays in process
-    memory. Failures are recorded next to the staged template directory (never
-    under $HOME) with a retry cooldown: the stage stays fail-closed — no scan
-    runs without validation — but a deterministically failing validation does
-    not burn its full timeout every worker cycle.
+    Validation progress is cached per template content digest in a shared cache
+    directory, so pagination-induced staging keys, template repository updates
+    and worker restarts never restart validation from zero. Each call validates
+    at most HUNTER350_NUCLEI_VALIDATE_CHUNK unvalidated templates (bounded
+    25-2000; default 400), keeping one attempt well inside the validation
+    timeout even on small-vCPU workers; repeated calls make monotonic progress
+    until every staged template is validated. After a chunk timeout the next
+    chunk is halved so slow workers still advance instead of stalling at the
+    same wall. Nuclei-rejected templates are excluded from the staged tree and
+    remembered as failed by content digest. Scanning still runs exclusively
+    with validated templates - the stage stays fail-closed.
     """
     stats = diagnostics if diagnostics is not None else {}
     try:
@@ -933,6 +990,48 @@ def _validate_scope_safe_templates(
     cache_key = (resolved_binary, resolved_dir, str(validation_digest))
     if cache_key in _TEMPLATE_VALIDATION_CACHE:
         return True
+    cache_dir = _validation_cache_dir(template_dir)
+    staged_files = sorted(
+        item for item in template_dir.rglob("*")
+        if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
+    )
+    ok_entries: list[tuple[Path, str]] = []
+    unknown: list[tuple[Path, str]] = []
+    excluded_failed = 0
+    blocking_failed = 0
+    for staged in staged_files:
+        content_digest = _template_content_digest(staged)
+        status = _cached_validation_status(cache_dir, content_digest)
+        if status == "ok":
+            ok_entries.append((staged, content_digest))
+        elif status == "failed":
+            # Remembered-rejected content: drop it from this staged tree so a
+            # scan never receives an unvalidated template.
+            try:
+                staged.unlink()
+                excluded_failed += 1
+            except OSError:
+                blocking_failed += 1
+        else:
+            unknown.append((staged, content_digest))
+    if excluded_failed:
+        stats["validation_templates_excluded"] = excluded_failed
+    total = len(ok_entries) + len(unknown) + excluded_failed + blocking_failed
+    if not unknown:
+        if blocking_failed:
+            stats["validation_error"] = "VALIDATION_EXCLUSION_FAILED"
+            stats["validation_progress_validated"] = len(ok_entries)
+            stats["validation_progress_total"] = total
+            return False
+        if staged_files:
+            _TEMPLATE_VALIDATION_CACHE.add(cache_key)
+        try:
+            (template_dir.parent / "template-validation.state.json").unlink(missing_ok=True)
+        except OSError:
+            pass
+        stats["validation_progress_validated"] = len(ok_entries)
+        stats["validation_progress_total"] = total
+        return True
     state_file = template_dir.parent / "template-validation.state.json"
     try:
         previous_state = json.loads(state_file.read_text(encoding="utf-8"))
@@ -947,7 +1046,16 @@ def _validate_scope_safe_templates(
         if time.time() - failed_at < _validation_retry_seconds():
             stats.update(previous_state.get("diagnostics") or {})
             stats["validation_deferred"] = True
+            stats["validation_progress_validated"] = len(ok_entries)
+            stats["validation_progress_total"] = total
             return False
+    try:
+        next_chunk_state = int(previous_state.get("next_chunk") or 0)
+    except (TypeError, ValueError):
+        next_chunk_state = 0
+    chunk_limit = _validation_chunk_size()
+    if next_chunk_state:
+        chunk_limit = max(25, min(chunk_limit, next_chunk_state))
 
     def record_failure(extra: dict) -> bool:
         stats.update(extra)
@@ -955,6 +1063,7 @@ def _validate_scope_safe_templates(
             "digest": str(validation_digest),
             "status": "FAILED",
             "failed_at": int(time.time()),
+            "next_chunk": int(stats.get("validation_next_chunk") or 0),
             "diagnostics": {key: str(value)[:400] for key, value in stats.items()},
         }
         try:
@@ -965,17 +1074,17 @@ def _validate_scope_safe_templates(
             pass
         return False
 
-    def run_validate() -> subprocess.CompletedProcess:
+    def run_validate(chunk_files: list[Path]) -> subprocess.CompletedProcess:
         # Nuclei initializes its own config/cache directories even for -validate.
         # Isolate that initialization in a fresh writable temporary HOME instead
         # of depending on ownership of nested directories on the persistent volume.
-        # Validation is read-only against staged templates; nothing from this HOME
-        # is needed by a later scan or worker restart. -duc is essential: without
-        # it nuclei runs its own template installer on every invocation (fresh
-        # HOME -> FreshInstallIfNotExists downloads the whole template repository
-        # over the network), which made validation stall until the timeout. The
-        # empty default-templates directory is belt-and-braces: nuclei's installer
-        # treats any existing directory as "installed".
+        # -duc is essential: without it nuclei runs its own template installer on
+        # every invocation (fresh HOME -> FreshInstallIfNotExists downloads the
+        # whole template repository over the network), which made validation
+        # stall until the timeout. The empty default-templates directory is
+        # belt-and-braces: nuclei's installer treats any existing directory as
+        # "installed". -validate accepts repeated -t flags, which enables
+        # resumable per-chunk validation of individual template files.
         with tempfile.TemporaryDirectory(prefix="hunter350-nuclei-validate-") as validation_home:
             validation_root = Path(validation_home)
             config_home = validation_root / ".config"
@@ -987,88 +1096,96 @@ def _validate_scope_safe_templates(
             process_env["HOME"] = validation_home
             process_env["XDG_CONFIG_HOME"] = str(config_home)
             process_env["XDG_CACHE_HOME"] = str(cache_home)
+            command = [resolved_binary, "-validate", "-duc", "-no-color"]
+            for chunk_file in chunk_files:
+                command += ["-t", str(Path(chunk_file).resolve())]
             return subprocess.run(
-                [resolved_binary, "-validate", "-t", resolved_dir,
-                 "-include-templates", resolved_dir, "-duc", "-no-color"],
+                command,
                 capture_output=True, text=True,
                 timeout=_int_setting("HUNTER350_NUCLEI_VALIDATE_TIMEOUT", 900, 60, 3600),
                 check=False,
                 env=process_env, cwd=validation_home,
             )
 
-    try:
-        result = run_validate()
-    except subprocess.TimeoutExpired as exc:
-        return record_failure({
-            "validation_error": "TIMEOUT",
-            "validation_diagnostic": _sanitize_template_update_diagnostic(
-                getattr(exc, "stdout", ""), getattr(exc, "stderr", ""), str(exc),
-            ),
-        })
-    except OSError as exc:
-        return record_failure({"validation_error": type(exc).__name__})
-    excluded: list[str] = []
-    if result.returncode != 0:
-        # Salvage pass: drop only the templates nuclei itself rejected, then
-        # re-validate the remainder. Scanning still runs exclusively with
-        # validated templates; a handful of unparseable files must not
-        # paralyze the entire scan stage. Structural failures (no resolvable
-        # template paths, or widespread breakage) stay fail-closed.
-        staged_files = [
-            item for item in template_dir.rglob("*")
-            if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
-        ]
-        failing = _failing_template_files(result.stdout, result.stderr, template_dir=template_dir)
-        budget = max(1, len(staged_files) // 2)
-        if not failing or len(failing) > budget:
-            return record_failure({
-                "validation_error": "VALIDATE_EXIT_NONZERO",
-                "validation_returncode": int(result.returncode),
-                "validation_diagnostic": _sanitize_template_update_diagnostic(
-                    getattr(result, "stdout", ""), getattr(result, "stderr", ""),
-                ),
-            })
-        for path in failing:
-            try:
-                path.unlink()
-            except OSError:
-                continue
-            excluded.append(path.name)
+    chunk_entries = unknown[:chunk_limit]
+    pending = list(chunk_entries)
+    excluded_now: list[str] = []
+    while pending:
         try:
-            result = run_validate()
+            result = run_validate([staged for staged, _digest in pending])
         except subprocess.TimeoutExpired as exc:
             return record_failure({
                 "validation_error": "TIMEOUT",
                 "validation_diagnostic": _sanitize_template_update_diagnostic(
                     getattr(exc, "stdout", ""), getattr(exc, "stderr", ""), str(exc),
                 ),
-                "validation_templates_excluded": len(excluded),
+                "validation_chunk_size": len(pending),
+                "validation_next_chunk": max(25, len(chunk_entries) // 2),
+                "validation_progress_validated": len(ok_entries),
+                "validation_progress_total": total,
             })
         except OSError as exc:
+            return record_failure({"validation_error": type(exc).__name__})
+        if result.returncode == 0:
+            for _staged, content_digest in pending:
+                _write_validation_cache_status(cache_dir, content_digest, "ok")
+            ok_entries.extend(pending)
+            pending = []
+            break
+        try:
+            reported = _failing_template_files(
+                result.stdout, result.stderr, template_dir=template_dir
+            )
+        except Exception:  # noqa: BLE001 - diagnostic parsing must not crash validation
+            reported = []
+        pending_paths = {str(staged) for staged, _digest in pending}
+        failing: dict[str, Path] = {
+            str(candidate): candidate for candidate in reported
+            if str(candidate) in pending_paths
+        }
+        if not failing or len(failing) > len(pending) // 2:
             return record_failure({
-                "validation_error": type(exc).__name__,
-                "validation_templates_excluded": len(excluded),
+                "validation_error": "VALIDATE_EXIT_NONZERO",
+                "validation_returncode": int(result.returncode),
+                "validation_diagnostic": _sanitize_template_update_diagnostic(
+                    getattr(result, "stdout", ""), getattr(result, "stderr", ""),
+                ),
+                "validation_chunk_size": len(pending),
+                "validation_progress_validated": len(ok_entries),
+                "validation_progress_total": total,
             })
-    if result.returncode != 0:
-        return record_failure({
-            "validation_error": "VALIDATE_EXIT_NONZERO",
-            "validation_returncode": int(result.returncode),
-            "validation_diagnostic": _sanitize_template_update_diagnostic(
-                getattr(result, "stdout", ""), getattr(result, "stderr", ""),
-            ),
-            "validation_templates_excluded": len(excluded),
-            "validation_exclusion_sample": ";".join(excluded[:10]),
-        })
-    if excluded:
-        stats["validation_templates_excluded"] = len(excluded)
-        stats["validation_exclusion_sample"] = ";".join(excluded[:10])
+        for path in failing.values():
+            content_digest = next(
+                digest for staged, digest in pending if str(staged) == str(path)
+            )
+            _write_validation_cache_status(
+                cache_dir, content_digest, "failed", detail="nuclei rejected template",
+            )
+            try:
+                path.unlink()
+                excluded_now.append(path.name)
+            except OSError:
+                pass
+        pending = [
+            (staged, digest) for staged, digest in pending
+            if str(staged) not in failing
+        ]
+    if excluded_now:
+        stats["validation_templates_excluded"] = excluded_failed + len(excluded_now)
+        stats["validation_exclusion_sample"] = ";".join(excluded_now[:10])
+    remaining = len(unknown) - len(chunk_entries)
+    stats["validation_progress_validated"] = len(ok_entries)
+    stats["validation_progress_total"] = total
+    if remaining > 0:
+        stats["validation_error"] = "VALIDATION_IN_PROGRESS"
+        stats["validation_remaining"] = remaining
+        return False
     _TEMPLATE_VALIDATION_CACHE.add(cache_key)
     try:
         state_file.unlink(missing_ok=True)
     except OSError:
         pass
     return True
-
 
 
 def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:

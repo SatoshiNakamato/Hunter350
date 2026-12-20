@@ -454,6 +454,26 @@ def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: s
         return False
 
 
+def signup_permission_with_attestation(policy_text: str, attestation: str) -> str:
+    """Resolve signup permission, honoring an explicit researcher attestation.
+
+    The published policy text stays the primary source. An attestation - a
+    short researcher-recorded note that the program team explicitly granted
+    test-account creation (for example confirmed via HackerOne triage) - may
+    resolve an UNCLEAR published policy to explicit permission, with the note
+    logged as provenance. A published prohibition always wins: an attestation
+    never overrides ACCOUNT_CREATION_PROHIBITED.
+    """
+    from .account_access import signup_permission_status
+    status = signup_permission_status(policy_text)
+    if status == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        return status
+    note = str(attestation or "").strip()
+    if status == "ACCOUNT_CREATION_PERMISSION_UNCLEAR" and len(note) >= 12:
+        return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+    return status
+
+
 def provision_configured_program_accounts(program: dict) -> dict:
     """Create explicitly authorized REST accounts once and store tokens encrypted.
 
@@ -482,10 +502,30 @@ def provision_configured_program_accounts(program: dict) -> dict:
     from .account_access import signup_permission_status
     from .account_vault import AccountVault, AccountVaultError
 
+    attestation = os.getenv(f"H350_REG_{env_handle}_ATTESTATION", "").strip()
+    if attestation and signup_permission_status(
+        str(program.get("policy") or "")
+    ) == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
+        print(
+            f"Registration permission for {env_handle} attested by the researcher "
+            f"(program-team grant recorded: {attestation[:80]!r}). Published policy "
+            "prohibitions always take precedence.",
+            flush=True,
+        )
     policy = str(program.get("policy") or "")
 
-    if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
-        return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
+    if signup_permission_with_attestation(
+        policy, attestation
+    ) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        return {
+            "status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED",
+            "hint": (
+                f"set H350_REG_{env_handle}_ATTESTATION to a short note recording "
+                "the program team's explicit grant, or configure the signup "
+                "endpoint once permission is published"
+            ),
+            "created": 0,
+        }
     if os.getenv(f"H350_REG_{env_handle}_CONSENT", "").lower() != "true":
         return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
     endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
@@ -501,8 +541,18 @@ def provision_configured_program_accounts(program: dict) -> dict:
         return {"status": "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE", "created": 0}
     policy = str(program.get("policy") or "")
 
-    if signup_permission_status(policy) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
-        return {"status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED", "created": 0}
+    if signup_permission_with_attestation(
+        policy, attestation
+    ) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        return {
+            "status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED",
+            "hint": (
+                f"set H350_REG_{env_handle}_ATTESTATION to a short note recording "
+                "the program team's explicit grant, or configure the signup "
+                "endpoint once permission is published"
+            ),
+            "created": 0,
+        }
     try:
         vault = AccountVault()
     except AccountVaultError:

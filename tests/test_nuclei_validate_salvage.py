@@ -16,15 +16,22 @@ log.write_text(
     encoding="utf-8",
 )
 args = sys.argv[1:]
-target = None
+targets = []
 for i, token in enumerate(args):
     if token in ("-t", "-templates"):
-        target = args[i + 1]
-if target is None:
+        targets.append(args[i + 1])
+if not targets:
     print("missing target")
     raise SystemExit(2)
+candidates = []
+for target in targets:
+    path = pathlib.Path(target)
+    if path.is_dir():
+        candidates.extend(sorted(path.rglob("*.yaml")))
+    elif path.suffix.lower() in {".yaml", ".yml"}:
+        candidates.append(path)
 bad = []
-for path in sorted(pathlib.Path(target).rglob("*.yaml")):
+for path in candidates:
     if "BROKEN" in path.read_text(encoding="utf-8", errors="replace"):
         bad.append(path)
 if bad:
@@ -54,8 +61,8 @@ class ValidateSalvageTests(unittest.TestCase):
     def test_unparseable_template_is_excluded_and_remainder_validates(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            templates = root / "staged"
-            templates.mkdir()
+            templates = root / "state-key" / "scope-safe-templates"
+            templates.mkdir(parents=True)
             (templates / "good-one.yaml").write_text("id: good-one\n", encoding="utf-8")
             (templates / "good-two.yaml").write_text("id: good-two\n", encoding="utf-8")
             (templates / "broken.yaml").write_text("id: broken\nBROKEN\n", encoding="utf-8")
@@ -79,8 +86,8 @@ class ValidateSalvageTests(unittest.TestCase):
     def test_structural_failure_stays_fail_closed_with_diagnostic(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            templates = root / "staged"
-            templates.mkdir()
+            templates = root / "state-key" / "scope-safe-templates"
+            templates.mkdir(parents=True)
             (templates / "good.yaml").write_text("id: good\n", encoding="utf-8")
             binary = self._fake_binary(root, ALWAYS_FAIL)
             stats: dict = {}
@@ -94,8 +101,8 @@ class ValidateSalvageTests(unittest.TestCase):
     def test_widespread_breakage_fails_closed_without_pruning(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
-            templates = root / "staged"
-            templates.mkdir()
+            templates = root / "state-key" / "scope-safe-templates"
+            templates.mkdir(parents=True)
             for name in ("broken-one.yaml", "broken-two.yaml"):
                 (templates / name).write_text("BROKEN\n", encoding="utf-8")
             binary = self._fake_binary(root, FAKE_NUCLEI)

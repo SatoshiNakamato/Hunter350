@@ -162,6 +162,32 @@ def _account_request_cooldown_hours() -> int:
     return max(1, min(_positive_int("HUNTER350_ACCOUNT_REQUEST_COOLDOWN_HOURS", 24, 1), 720))
 
 
+def _account_setup_skip_enabled(program_handle: str) -> bool:
+    """Operator opt-out: skip account provisioning and setup requests.
+
+    Accepts a global switch (H350_ACCT_SETUP_SKIP), a plain per-program name
+    (H350_ACCT_SETUP_SKIP_WICKR) and the program-suffixed secret-style name
+    used in setup-request emails. Skipped programs keep every other validation
+    path running; account-dependent checks stay deferred fail-closed.
+    """
+    truthy = {"true", "1", "yes"}
+    if os.getenv("H350_ACCT_SETUP_SKIP", "").strip().lower() in truthy:
+        return True
+    sanitized = re.sub(r"[^A-Z0-9]+", "_", str(program_handle or "").upper()).strip("_")
+    if sanitized and os.getenv(
+        f"H350_ACCT_SETUP_SKIP_{sanitized}", ""
+    ).strip().lower() in truthy:
+        return True
+    try:
+        from .registration import _program_env_handle
+        suffixed = _program_env_handle(program_handle)
+    except Exception:  # noqa: BLE001 - naming helper must never break the cycle
+        return False
+    return os.getenv(
+        f"H350_ACCT_SETUP_SKIP_{suffixed}", ""
+    ).strip().lower() in truthy
+
+
 # Process-local notification ledger. A flaky SMTP send or a research-state save
 # failure must never turn the account-setup request into per-cycle email spam.
 _ACCOUNT_NOTIFICATION_LAST_ATTEMPT: dict[str, float] = {}
@@ -804,7 +830,22 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         # Secrets are never persisted in research memory or included in the email.
         account_request = account_request_summary(selected, tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
-        if memory.program_rate_limited(handle):
+        if _account_setup_skip_enabled(handle):
+            # Operator opt-out (H350_ACCT_SETUP_SKIP[_HANDLE]): no provisioning
+            # attempts and no setup-request emails for this program. Account-
+            # dependent live checks stay deferred fail-closed; every other
+            # validation path and the fair queue keep moving.
+            account_request = {**account_request, "needed": False,
+                               "skipped_by_operator": True,
+                               "registration_status": "SKIPPED_BY_OPERATOR"}
+            registration_result = {"status": "SKIPPED_BY_OPERATOR"}
+            print(
+                f"Account setup for @{handle} skipped by operator; provisioning and "
+                "setup emails are disabled. Account-dependent checks stay deferred; "
+                "other research continues.",
+                flush=True,
+            )
+        elif memory.program_rate_limited(handle):
             registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
         elif (account_request.get("needed") and account_request.get("requires_two_accounts")
                 and not account_request.get("credentials_ready")):
@@ -812,9 +853,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 from .registration import provision_configured_program_accounts
                 registration_result = provision_configured_program_accounts(selected)
                 if registration_result.get("status") != "REGISTRATION_NOT_ENABLED":
+                    hint = str(registration_result.get("hint") or "")
                     print(
                         f"Target test-account provisioning @{handle}: "
-                        f"{registration_result.get('status')}; created={registration_result.get('created', 0)}.",
+                        f"{registration_result.get('status')}; created={registration_result.get('created', 0)}."
+                        + (f" {hint}" if hint else ""),
                         flush=True,
                     )
             except Exception as registration_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
@@ -899,6 +942,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"template_rejections={nuclei_validation.get('template_rejection_count', 'unknown')}; "
             f"template_filter={nuclei_validation.get('template_filter', {})}; "
             f"template_validation_error={(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_error', 'none')}; "
+            f"template_validation_progress="
+            f"{(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_progress_validated', 'unknown')}/"
+            f"{(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_progress_total', 'unknown')}; "
             f"template_validation_diagnostic={str((nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_diagnostic', ''))[:300] or 'none'}; "
             f"template_update_status={(nuclei_validation.get('template_update') or {}).get('status', 'unknown')}; "
             f"template_update_returncode={(nuclei_validation.get('template_update') or {}).get('returncode', 'none')}; "

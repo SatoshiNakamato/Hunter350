@@ -12,7 +12,9 @@ from hunter350.registration import (
     _program_env_handle,
     discover_browser_form_metadata,
     discover_registration_workflows,
+    provision_configured_program_accounts,
     registration_capability_summary,
+    signup_permission_with_attestation,
 )
 
 SAMPLE_PREFIX = _program_env_handle("sample-program")
@@ -323,6 +325,85 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
     def test_registration_token_is_not_in_result_repr(self):
         result = RegistrationResult("CREATED_EPHEMERAL", "test", "A", token="secret-token")
         self.assertNotIn("secret-token", repr(result))
+
+
+class SignupAttestationTests(unittest.TestCase):
+    NOTE = "triage confirmed test accounts 2026-12-20"
+
+    def test_attestation_resolves_an_unclear_policy_only(self):
+        unclear = "we have not decided whether test accounts are acceptable"
+        self.assertEqual(
+            signup_permission_with_attestation(unclear, self.NOTE),
+            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+        )
+        # A too-short note is not a provenance record and changes nothing.
+        self.assertEqual(
+            signup_permission_with_attestation(unclear, "ok"),
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+        )
+        # A published prohibition always wins, attestation or not.
+        prohibited = "multiple accounts are not allowed"
+        self.assertEqual(
+            signup_permission_with_attestation(prohibited, self.NOTE),
+            "ACCOUNT_CREATION_PROHIBITED",
+        )
+        # Explicit published permission (signup AND multiple accounts) needs
+        # no attestation at all.
+        self.assertEqual(
+            signup_permission_with_attestation(
+                "account registration is permitted; multiple test accounts are allowed",
+                "",
+            ),
+            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+        )
+
+    def _env(self):
+        return {
+            f"H350_REG_{_program_env_handle('sample-program')}_ENABLED": "true",
+            f"H350_REG_{_program_env_handle('sample-program')}_CONSENT": "true",
+            f"H350_REG_{_program_env_handle('sample-program')}_ATTESTATION": self.NOTE,
+        }
+
+    def test_attestation_unlocks_the_permission_gate_before_endpoint_setup(self):
+        program = {
+            "handle": "sample-program",
+            "research_eligible": True,
+            "policy": "we have not decided whether test accounts are acceptable",
+        }
+        with patch.dict(os.environ, self._env(), clear=False):
+            result = provision_configured_program_accounts(program)
+        # Permission is attested, so provisioning advances to the next gate:
+        # the signup endpoint itself is not configured yet.
+        self.assertEqual(result["status"], "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED")
+
+    def test_provisioning_stays_blocked_for_published_prohibitions(self):
+        program = {
+            "handle": "sample-program",
+            "research_eligible": True,
+            "policy": "multiple accounts are not allowed",
+        }
+        with patch.dict(os.environ, self._env(), clear=False):
+            result = provision_configured_program_accounts(program)
+        self.assertEqual(
+            result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED"
+        )
+
+    def test_unclear_policy_without_attestation_stays_blocked_with_a_hint(self):
+        program = {
+            "handle": "sample-program",
+            "research_eligible": True,
+            "policy": "we have not decided whether test accounts are acceptable",
+        }
+        env = {
+            key: value for key, value in self._env().items()
+            if not key.endswith("_ATTESTATION")
+        }
+        with patch.dict(os.environ, env, clear=False):
+            result = provision_configured_program_accounts(program)
+        self.assertEqual(
+            result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED"
+        )
+        self.assertIn("_ATTESTATION", str(result.get("hint")))
 
 
 if __name__ == "__main__":
