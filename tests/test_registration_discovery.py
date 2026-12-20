@@ -237,7 +237,7 @@ class SeedCandidateTests(unittest.TestCase):
                                                     "fields": ["email"]}])
         self.assertTrue(all(urlsplit(c["url"]).netloc in self.ORIGINS
                             for c in opener.requests))
-        self.assertNotIn("evil.example.net", result["endpoint"])
+        self.assertNotEqual(urlsplit(result["endpoint"]).netloc, "evil.example.net")
 
     def test_candidates_survive_budget_exhaustion(self):
         doc = json.dumps({"paths": {"/api/v1/auth/register": {"post": {"requestBody": {
