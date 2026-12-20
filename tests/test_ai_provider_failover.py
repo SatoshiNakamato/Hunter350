@@ -174,7 +174,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         )
         self.assertEqual(
             set(ai_analysis.provider_runtime_status()["providers"]),
-            {"freepi", "custom", "kitty"},
+            {"freepi"},
         )
 
     def test_explicit_groq_selection_is_safely_redirected_to_freepi(self):
@@ -291,6 +291,8 @@ class AIProviderFailoverTests(unittest.TestCase):
                     "gemini": {"failures": 2, "retry_at": time.time() + 20000},
                     "lebrel": {"failures": 1, "retry_at": time.time() + 20000},
                     "groq": {"failures": 1, "retry_at": time.time() + 300},
+                    "custom": {"failures": 1, "retry_at": time.time() + 300},
+                    "kitty": {"failures": 1, "retry_at": time.time() + 300},
                     "freepi": {"failures": 0, "retry_at": 0},
                 },
                 "daily_usage": {},
@@ -300,7 +302,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(set(state["providers"]), {"freepi"})
         with open(state_path, encoding="utf-8") as handle:
             persisted = json.load(handle)
-        self.assertEqual(persisted["provider_pool_version"], "freepi-only-v1")
+        self.assertEqual(persisted["provider_pool_version"], "freepi-only-v2")
         self.assertEqual(set(persisted["providers"]), {"freepi"})
 
     def test_auth_error_blocks_only_the_unchanged_key_and_is_not_a_cooldown(self):

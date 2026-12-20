@@ -27,18 +27,12 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 35
     env:
-      HUNTER350_AI_PROVIDER: auto
       HUNTER350_AI_STATE_PATH: .hunter350-state/ai_provider_state.json
-      GROQ_API_KEY: ${{ secrets.GROQ_API_KEY }}
-      GROQ_MODEL: ${{ vars.GROQ_MODEL || 'openai/gpt-oss-20b' }}
       FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
       FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
-      HUNTER350_FREEPI_TERMS_ACCEPTED: ${{ vars.HUNTER350_FREEPI_TERMS_ACCEPTED || 'false' }}
-      HUNTER350_AI_BASE_URL: ${{ vars.HUNTER350_AI_BASE_URL || '' }}
-      HUNTER350_AI_API_KEY: ${{ secrets.HUNTER350_AI_API_KEY }}
-      HUNTER350_AI_MODEL: ${{ vars.HUNTER350_AI_MODEL || '' }}
+      HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || 'glm-5.3-flash' }}
       HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
-      HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || '' }}
+      HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || 'particle-1' }}
       H350_OWNER_TOKEN: ${{ secrets.H350_OWNER_TOKEN }}
       H350_ACCOUNT_A_TOKEN: ${{ secrets.H350_ACCOUNT_A_TOKEN }}
       H350_ACCOUNT_B_TOKEN: ${{ secrets.H350_ACCOUNT_B_TOKEN }}

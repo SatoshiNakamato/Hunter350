@@ -1,6 +1,6 @@
 # Hunter350 LLM research and engineering rules
 
-These instructions apply to the configured AI provider (FreePI by default, or an explicitly configured OpenAI-compatible endpoint) and to legacy Groq usage. The governing target boundary and research-depth requirements are in [the scope-first research rule](RESEARCH_SCOPE_RULE.md).
+These instructions apply to the configured AI provider (FreePI, the only active provider; key from freepi.ai/dashboard/api). The governing target boundary and research-depth requirements are in [the scope-first research rule](RESEARCH_SCOPE_RULE.md).
 
 ## Research thoroughly
 

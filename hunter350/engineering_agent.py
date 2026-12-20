@@ -127,7 +127,7 @@ def _provider_call(prompt: str) -> tuple[str, str]:
 
     # The engineering agent is the "brain" role: when HUNTER350_ENGINEERING_MODEL
     # is set it runs on that model while bulk research triage keeps using the
-    # cheaper worker model (HUNTER350_AI_MODEL). Falls back to the worker model.
+    # cheaper worker model (FREEPI_MODEL). Falls back to the worker model.
     engineering_model = os.getenv("HUNTER350_ENGINEERING_MODEL", "").strip()
     candidates, _mode = _configured_ai_providers(
         None, engineering_model or None, None, None
