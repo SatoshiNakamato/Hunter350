@@ -24,8 +24,9 @@ class AccountVaultRecoveryTests(unittest.TestCase):
         ciphertext = self.path.read_bytes()
 
         with patch.dict(os.environ, {}, clear=True):
+            wrong_key_vault = AccountVault(path=str(self.path), key=self.new_key)
             with self.assertRaisesRegex(AccountVaultError, "key does not match"):
-                AccountVault(path=str(self.path), key=self.new_key)
+                wrong_key_vault.health_status()
         self.assertEqual(self.path.read_bytes(), ciphertext)
         self.assertFalse(list(self.path.parent.glob("account_vault.bin.recovery-backup-*")))
 
@@ -67,8 +68,9 @@ class AccountVaultRecoveryTests(unittest.TestCase):
         corrupted = self.path.read_bytes()
 
         with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_RECOVERY": "ARCHIVE_AND_INITIALIZE"}):
+            corrupt_vault = AccountVault(path=str(self.path), key=self.new_key)
             with self.assertRaisesRegex(AccountVaultError, "unreadable"):
-                AccountVault(path=str(self.path), key=self.new_key)
+                corrupt_vault.health_status()
         self.assertEqual(self.path.read_bytes(), corrupted)
         self.assertFalse(list(self.path.parent.glob("account_vault.bin.recovery-backup-*")))
 
