@@ -20,7 +20,7 @@ class JsonResponseTests(unittest.TestCase):
         raw = '{"summary": "trunc", "files": [{"path": "research/notes.md", "content": "x"}], "risks": ["a", "b"'
         self.assertEqual(_json_response(raw)["summary"], "trunc")
 
-def test_raw_control_character_inside_strings_parses(self):
+    def test_raw_control_character_inside_strings_parses(self):
         # Live failure shape: the model emitted a literal newline inside the
         # summary string, which strict JSON parsing rejects.
         raw = '{"summary": "line1\nline2 rest", "files": []}'
