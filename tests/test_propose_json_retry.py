@@ -139,3 +139,35 @@ class ProposeDiscardTests(unittest.TestCase):
                 exit_code = agent.review()
         self.assertEqual(exit_code, 0)
         self.assertIn("review skipped", annotations[0][1])
+
+class NoModelChangesTests(unittest.TestCase):
+    def test_research_only_proposal_publishes_nothing(self):
+        import json
+        import tempfile
+        from pathlib import Path
+        annotations = []
+        proposal = {"summary": "no justified improvement", "files": [],
+                    "tests_to_run": [], "risks": [], "expected_behavior": ""}
+        responses = iter([(json.dumps(proposal), "freepi")])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            with tempfile.TemporaryDirectory() as rtmp:
+                (Path(rtmp) / "research").mkdir()
+                meta_path = root / "m.json"
+                with patch.dict(agent.os.environ, {"GITHUB_RUN_ID": "pp2"}, clear=False), \
+                     patch.object(agent, "ROOT", Path(rtmp)), \
+                     patch.object(agent, "METADATA", meta_path), \
+                     patch.object(agent, "_task", return_value="fix"), \
+                     patch.object(agent, "_repository_context", return_value="ctx"), \
+                     patch("hunter350.public_research.search_public_research",
+                           return_value={"results": []}), \
+                     patch.object(agent, "_provider_call",
+                                  side_effect=lambda p: next(responses)), \
+                     patch.object(agent, "_emit_annotation",
+                                  lambda *a: annotations.append(a)), \
+                     patch.object(agent, "_run", return_value=""):
+                    exit_code = agent.propose()
+                metadata = json.loads(meta_path.read_text())
+        self.assertEqual(exit_code, 0)
+        self.assertEqual(metadata["changes"], [])
+        self.assertTrue(any("no model-authored changes" in a[1] for a in annotations))

@@ -415,6 +415,23 @@ def propose() -> int:
         }
         METADATA.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
         return 0
+    if changed == [research_path.relative_to(ROOT).as_posix()]:
+        # The model found no justified improvement (empty files array is the
+        # documented healthy outcome). A PR containing only the pipeline's
+        # research artifact would be noise: publish nothing this run.
+        _emit_annotation(
+            "notice",
+            "no model-authored changes proposed; nothing to publish this run.",
+        )
+        print("No model-authored changes proposed; nothing to publish.")
+        metadata = {
+            "summary": "no justified improvement proposed this cycle",
+            "provider": provider, "changes": [], "tests_to_run": [],
+            "risks": [], "expected_behavior": "",
+            "validated": False, "reviewed": False,
+        }
+        METADATA.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
+        return 0
     metadata = {
         "summary": summary, "provider": provider, "changes": changed,
         "tests_to_run": proposal.get("tests_to_run", []),
