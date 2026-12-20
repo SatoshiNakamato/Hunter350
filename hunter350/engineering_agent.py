@@ -165,17 +165,46 @@ def _provider_call(prompt: str) -> tuple[str, str]:
 
 
 def _json_response(raw: str) -> dict:
+    """Parse the proposal JSON tolerantly: fences, prose wrappers, truncated tails.
+
+    Models may wrap the proposal in prose ("Here is my proposal: {...}") or
+    stop mid-string without flagging finish_reason=length. Strip fences, try
+    direct parsing, then the shared salvage parser, then the first balanced
+    {...} region before giving up with a bounded diagnostic.
+    """
     text = raw.strip()
     if text.startswith("```"):
         lines = text.splitlines()
         text = "\n".join(lines[1:-1]) if len(lines) > 2 else text
-    try:
-        value = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise EngineeringError("LLM returned invalid JSON.") from exc
-    if not isinstance(value, dict):
-        raise EngineeringError("LLM response must be a JSON object.")
-    return value
+    candidates = [text]
+    start = text.find("{")
+    if start > 0:
+        candidates.append(text[start:])
+    from .ai_analysis import _loads_with_salvage
+    last_error: Exception | None = None
+    for candidate in candidates:
+        try:
+            value, _salvaged = _loads_with_salvage(candidate)
+        except json.JSONDecodeError as exc:
+            last_error = exc
+            continue
+        except ValueError as exc:  # recursive structures degenerate
+            last_error = exc
+            continue
+        if isinstance(value, dict):
+            return value
+    from .ai_analysis import _json_repair_candidates
+    for candidate in _json_repair_candidates(text):
+        try:
+            value = json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+        if isinstance(value, dict):
+            return value
+    detail = " ".join(text.split())[:200]
+    raise EngineeringError(
+        f"LLM returned invalid JSON (head: {detail!r})"
+    ) from last_error
 
 
 def _validate_generated_test(source: str) -> None:
