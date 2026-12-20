@@ -438,7 +438,23 @@ def review() -> int:
     raw, provider = _provider_call(prompt)
     result = _json_response(raw)
     if result.get("decision") != "approve":
-        raise EngineeringError("Independent LLM review rejected the proposal: " + json.dumps(result)[:3000])
+        # A rejected proposal is a healthy gate outcome, not a workflow
+        # failure: the proposed change is discarded and nothing is published.
+        # The next cycle proposes afresh; the run stays green.
+        findings = result.get("findings")
+        finding_count = len(findings) if isinstance(findings, list) else 0
+        print(
+            f"Independent review by {provider} rejected the proposal; discarding "
+            f"it without publishing. Findings reported: {finding_count}.",
+            flush=True,
+        )
+        _emit_annotation(
+            "notice",
+            f"review rejected the proposal (clean skip, nothing published); "
+            f"findings={finding_count}; findings head: "
+            + " ".join(json.dumps(result.get("findings") or "").split())[:300],
+        )
+        return 0
     metadata["reviewed"] = True
     metadata["review_provider"] = provider
     metadata["review_summary"] = str(result.get("summary") or "")[:1500]
