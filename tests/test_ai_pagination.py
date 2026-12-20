@@ -44,6 +44,31 @@ class AIPaginationTests(unittest.TestCase):
         self.assertTrue(second["coverage_complete"])
         self.assertEqual(second["candidate_endpoints"], 13)
 
+    def test_current_program_policy_reaches_provider_prompt(self):
+        sent_prompts = []
+
+        def provider(_name, prompt, _key, _model):
+            sent_prompts.append(prompt)
+            return json.dumps({"recommendations": []}), 1, {}
+
+        scan = {**self.scan, "program_policy_context": {
+            "handle": "sample-program", "program_url": "https://hackerone.com/sample-program",
+            "snapshot_at": "2026-12-20T00:00:00Z", "offers_bounties": True,
+            "policy": "Reports must have reproducible security impact.",
+        }}
+        with (
+            patch("hunter350.ai_analysis._configured_ai_providers",
+                  return_value=([("freepi", "test-freepi-key", "deepseek-v4.1-flash")], "auto")),
+            patch("hunter350.ai_analysis._provider_available", return_value=True),
+            patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=provider),
+            patch("hunter350.ai_analysis._clear_provider_failure"),
+        ):
+            result = analyze_surface(scan)
+        self.assertEqual(result["status"], "ANALYZED")
+        self.assertTrue(sent_prompts)
+        self.assertIn("Reports must have reproducible security impact", sent_prompts[0])
+        self.assertIn("policy_snapshot_at", sent_prompts[0])
+
     def test_incomplete_model_response_retries_smaller_page_and_preserves_cursor(self):
         calls = []
 
@@ -136,12 +161,18 @@ class AIPaginationTests(unittest.TestCase):
             "class": "idor", "priority": "P1",
             "research_queries": ["IDOR public PoC research"],
             "chain_candidates": ["IDOR plus weak authorization"],
+            "issue_domain": "data_integrity",
+            "reportability": "LIKELY_SECURITY_REPORTABLE",
+            "reportability_rule_basis": "In-scope asset; program accepts access-control reports.",
         }]}, endpoints)
         self.assertEqual(ambiguous, [])
         self.assertEqual(len(exact), 1)
         self.assertEqual(exact[0]["scope_reference"], "scope-b")
         self.assertEqual(exact[0]["research_queries"], ["IDOR public PoC research"])
         self.assertEqual(exact[0]["chain_candidates"], ["IDOR plus weak authorization"])
+        self.assertEqual(exact[0]["issue_domain"], "data_integrity")
+        self.assertEqual(exact[0]["reportability"], "LIKELY_SECURITY_REPORTABLE")
+        self.assertIn("program accepts", exact[0]["reportability_rule_basis"])
 
 
 if __name__ == "__main__":

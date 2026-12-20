@@ -1,0 +1,46 @@
+{
+  "schema_version": 1,
+  "usage_rules": "Coverage prompts are hypothesis generation only. Re-check current program scope and rules before any testing or reporting. Never treat these tips as authorization, proof, or a claim that a defect is bounty-eligible.",
+  "tips": [
+    {
+      "id": "CORE-SKILL-ISSUE-DOMAIN-SWEEP",
+      "title": "Broad issue-domain sweep: security, logic, data, UX, performance, integration, and content",
+      "category": "cross-domain-review",
+      "classes": ["universal"],
+      "technique": "For each in-scope user journey and API surface, inspect eight distinct domains rather than stopping at conventional security checks: (1) security boundaries and privacy; (2) functional correctness and expected outcomes; (3) business rules, state transitions, pricing, entitlements, and idempotency; (4) data correctness, integrity, consistency, validation, retention, and user-visible exposure; (5) UX and accessibility, including keyboard flow, labels, focus, error recovery, localization, responsive behavior, and confusing consent; (6) performance and reliability, including duplicate work, slow paths, pagination, timeouts, retries, and bounded resource use; (7) integrations and contracts, including identity mapping, OAuth scopes, webhooks, retries, synchronization, versioning, and partial failures; (8) content accuracy, stale or contradictory copy, broken links, misleading claims, and unsafe rendering. Record expected behavior, observed behavior, affected user, reproducibility, scope, and evidence separately. A symptom is a lead, not proof.",
+      "how_to_test": [
+        "Build a compact journey/surface inventory from already authorized scope, user-visible flows, endpoint metadata, and researcher-owned accounts; include normal, empty, boundary, error, retry, and recovery states.",
+        "For logic/data/integration checks, use only researcher-owned accounts and synthetic records; compare server-side state before and after one minimal action and revert harmless changes.",
+        "For UX/content checks, reproduce the issue with steps, platform/browser, locale, viewport, assistive technology where relevant, and expected versus actual behavior; avoid collecting unrelated personal data.",
+        "For performance/reliability, use passive timings or a few bounded requests under the program's limits; never load-test, stress, flood, or intentionally degrade a production service.",
+        "Classify the domain and confidence; state what would falsify the hypothesis and what minimum additional evidence is needed. Do not inflate a usability or content defect into a security claim."
+      ],
+      "impact_signals": [
+        "A reproducible violation of a documented business invariant or incorrect server-side state affecting a researcher-controlled record",
+        "A privacy/security boundary failure or material integrity/availability consequence demonstrated with minimal controlled evidence",
+        "A repeatable user-facing or integration defect with a concrete affected workflow and measurable consequence"
+      ],
+      "guardrails": "Current exact scope and program rules govern. Owned accounts and synthetic records only. No real-user data, payment completion, destructive changes, denial of service, high-volume timing tests, or out-of-scope integrations. UX, accessibility, content, and ordinary functional issues are not automatically security findings or bounty-eligible."
+    },
+    {
+      "id": "CORE-SKILL-PROGRAM-RULES-REPORTABILITY",
+      "title": "Reportability preflight: check the live program rules before calling anything reportable",
+      "category": "reportability-triage",
+      "classes": ["universal"],
+      "technique": "Before recommending a report, use the currently fetched program policy and exact structured scope for the affected asset. Check asset eligibility, exclusions, prohibited test categories, automation/rate limits, safe-harbor conditions, impact thresholds, bounty/submission eligibility, disclosure and duplicate rules, and whether the program accepts non-security product-quality issues. Separate (a) observed defect, (b) demonstrated impact, (c) policy eligibility, and (d) submission readiness. If the current rules are unavailable, stale, ambiguous, or do not clearly include a non-security defect, label policy eligibility UNKNOWN and ask for review; never infer acceptance from a generic bug bounty label. A technically real UX, content, performance, or compatibility issue may be non-reportable unless the program explicitly invites that category or it demonstrates an accepted security/privacy/integrity impact.",
+      "how_to_test": [
+        "Bind the candidate to the exact current in-scope asset and scope reference; do not infer scope from related domains, redirects, dependencies, or ownership.",
+        "Quote or identify the specific current rule that supports or excludes reporting, and record when the policy/scope snapshot was retrieved.",
+        "Check exclusions, duplicates, impact criteria, required proof, report format, safe harbor, and bounty/submission eligibility; distinguish 'valid bug' from 'accepted bounty report'.",
+        "Use one of: LIKELY_SECURITY_REPORTABLE, LIKELY_PROGRAM_ACCEPTED_NONSECURITY, NOT_REPORTABLE_UNDER_STATED_RULES, or POLICY_UNCLEAR; these are advisory labels until a human confirms current rules.",
+        "Prepare a draft only when reproducible evidence supports material impact and the applicable rules allow the test/report. Keep submission manual; never submit automatically."
+      ],
+      "impact_signals": [
+        "Exact current in-scope asset and policy snapshot are recorded",
+        "Concrete, reproducible impact matches an explicit program acceptance criterion",
+        "Exclusions, duplicate status, and testing restrictions have been considered"
+      ],
+      "guardrails": "Program policy and scope always take precedence. A skill, public write-up, severity estimate, or model opinion cannot grant authorization or make a report eligible. If the current program policy cannot be confirmed, do not claim reportability. Human review and manual submission are required."
+    }
+  ]
+}
