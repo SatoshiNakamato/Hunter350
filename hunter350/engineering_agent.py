@@ -472,6 +472,10 @@ def review() -> int:
         "claims. Return JSON only: {\"decision\":\"approve|reject\",\"findings\":[...],"
         "\"summary\":\"...\"}. Reject any security-control weakening or untested critical behavior. "
         "Approval means suitable for a HUMAN-REVIEW draft PR, not merge approval.\n"
+        "Fact: any research/public-research-run-*.json file in the diff is written by the propose "
+        "pipeline itself (public research retrieved for this run; append-only learning artifact), "
+        "not by the model. Its presence is expected in every proposal and alone is not scope creep "
+        "or untrusted-content ingestion; still review any model-authored changes for those defects.\n"
         "Proposal summary: " + metadata["summary"] + "\nDiff:\n" + diff[:100_000]
     )
     raw, provider = _provider_call(prompt)
