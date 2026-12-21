@@ -317,8 +317,9 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
-            if response["status"] in {403, 429}:
-                return abort("ABORTED_BLOCKED")
+            blocked = abort_for_response(response)
+            if blocked:
+                return blocked
             document = _parse_json(response["body"]) if response["status"] == 200 else None
             for entry in _openapi_registration_endpoints(document, "https://" + origin):
                 candidates.append(entry)
@@ -333,8 +334,9 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
-            if response["status"] in {403, 429}:
-                return abort("ABORTED_BLOCKED")
+            blocked = abort_for_response(response)
+            if blocked:
+                return blocked
             if response["status"] != 200:
                 continue
             for workflow in discover_html_registration_forms(url, response["body"].decode("utf-8", "replace")):
@@ -367,13 +369,16 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             blocked = abort_for_response(response)
             if blocked:
                 return blocked
-            if verdict in {"ALIVE", "ALIVE_JSON"}:
+            # Empty POSTs are intended to be non-creating. A 2xx response
+            # could mean a permissive endpoint created a default account, so
+            # only validation/method errors can confirm a candidate here.
+            if int(response.get("status") or 0) in {400, 409, 415, 422}:
                 candidates.append({
                     "endpoint": url,
                     "fields": _field_hints_from_error(response["body"]),
                     "source": "conventional_probe",
                 })
-                result["evidence"].append(f"probe {url}: HTTP {response['status']}")
+                result["evidence"].append(f"empty POST validation response {url}: HTTP {response['status']}")
                 break  # one confirmed conventional candidate is enough
 
     # Stage 4: ask FreePI for additional endpoint hypotheses when deterministic
