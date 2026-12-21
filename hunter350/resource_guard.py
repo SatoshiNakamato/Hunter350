@@ -56,12 +56,18 @@ def memory_snapshot() -> dict:
         snapshot["current_mb"] = current // (1024 * 1024)
     if limit is not None:
         snapshot["limit_mb"] = limit // (1024 * 1024)
-        snapshot["available_mb"] = max(0, snapshot["limit_mb"] - snapshot["current_mb"])
+        # Cgroup free memory is only meaningful when both values are known.
+        # Never subtract None, and do not substitute host MemAvailable for a
+        # missing cgroup current value: it can overstate this container's headroom.
+        if snapshot["current_mb"] is not None:
+            snapshot["available_mb"] = max(
+                0, snapshot["limit_mb"] - snapshot["current_mb"]
+            )
     elif snapshot["current_mb"] is not None:
         fallback = _meminfo_available_mb()
         if fallback is not None:
             snapshot["available_mb"] = fallback
-    if snapshot["available_mb"] is None:
+    if snapshot["available_mb"] is None and limit is None:
         fallback = _meminfo_available_mb()
         if fallback is not None:
             snapshot["available_mb"] = fallback
