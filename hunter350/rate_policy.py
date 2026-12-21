@@ -11,13 +11,13 @@ def policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
     A policy limit is a ceiling, never permission to exceed other authorization
     or safety checks.
     """
-    text = re.sub(r"\\s+", " ", str(policy or "").lower())
+    text = re.sub(r"\s+", " ", str(policy or "").lower())
     pattern = re.compile(
-        r"(?:(?:rate[\\s-]*limit(?:\\s*(?:of|:))?\\s*)?"
-        r"(?:maximum|max|no more than|not exceed|up to|at most)\\s*)?"
-        r"(\\d+)\\s*(?:http\\s*)?(?:requests?|reqs?)\\s*"
-        r"(?:per|/|every)\\s*(?:(\\d+)\\s*)?"
-        r"(second|seconds|sec|s|minute|minutes|min|m)\\b"
+        r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
+        r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
+        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*"
+        r"(?:per|/|every)\s*(?:(\d+)\s*)?"
+        r"(second|seconds|sec|s|minute|minutes|min|m)\b"
     )
     limits = []
     for match in pattern.finditer(text):
