@@ -5,6 +5,7 @@ import copy
 import hashlib
 import os
 import re
+import shutil
 import time
 from datetime import UTC, datetime
 
@@ -41,6 +42,14 @@ from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
+
+def _nuclei_stage_enabled() -> bool:
+    """Nuclei is opt-in and requires its binary to be present in the image."""
+    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    return enabled and shutil.which("nuclei") is not None
 
 
 class _NucleiStageError(RuntimeError):
@@ -1158,70 +1167,79 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 max_checks=_positive_int("HUNTER350_MAX_LIVE_CHECKS", 100, 1),
                 delay=delay,
             )
-        try:
-            nuclei_candidate_count = len(_nuclei_target_inventory(scan_result))
-        except Exception:  # noqa: BLE001 - diagnostics must never mask the original failure
-            nuclei_candidate_count = 0
-        nuclei_deferred, nuclei_guard_reason = heavy_stage_deferred("nuclei")
-        if nuclei_deferred:
-            nuclei_validation = {
-                "status": "RESOURCE_GUARD_DEFERRED", "reason": nuclei_guard_reason,
-                "results": [], "checks_run": 0,
-                "candidate_endpoints": nuclei_candidate_count,
-                "processed_endpoints": 0, "cycle_complete": False,
-                "coverage_complete": False,
-            }
-            print(
-                f"Resource guard deferred Nuclei @{handle}: {nuclei_guard_reason}; "
-                "it resumes next cycle.",
-                flush=True,
-            )
-        else:
+        if _nuclei_stage_enabled():
             try:
-                nuclei_validation = _run_resumable_nuclei(
-                    memory, selected, scan_result,
-                    max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
-                )
-            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                nuclei_candidate_count = len(_nuclei_target_inventory(scan_result))
+            except Exception:  # noqa: BLE001 - diagnostics must never mask the original failure
+                nuclei_candidate_count = 0
+            nuclei_deferred, nuclei_guard_reason = heavy_stage_deferred("nuclei")
+            if nuclei_deferred:
                 nuclei_validation = {
-                    "status": "NUCLEI_RUNTIME_ERROR",
-                    "error_type": getattr(exc, "cause_type", type(exc).__name__),
-                    "error_stage": getattr(exc, "stage", "unclassified"),
-                    "error_errno": getattr(exc, "errno", None),
-                    "error_filename": getattr(exc, "filename", None),
-                    "error_strerror": getattr(exc, "strerror", None),
+                    "status": "RESOURCE_GUARD_DEFERRED", "reason": nuclei_guard_reason,
                     "results": [], "checks_run": 0,
                     "candidate_endpoints": nuclei_candidate_count,
                     "processed_endpoints": 0, "cycle_complete": False,
                     "coverage_complete": False,
                 }
-        print(
-            f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
-            f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
-            f"{nuclei_validation.get('candidate_endpoints', 0)}; "
-            f"matches={nuclei_validation.get('template_matches', 0)}; "
-            f"error_type={nuclei_validation.get('error_type', 'none')}; "
-            f"error_stage={nuclei_validation.get('error_stage', 'none')}; "
-            f"error_errno={nuclei_validation.get('error_errno', 'none')}; "
-            f"error_filename={nuclei_validation.get('error_filename', 'none')}; "
-            f"error_detail={nuclei_validation.get('error_strerror', 'none')}; "
-            f"returncode={nuclei_validation.get('returncode', 'none')}; "
-            f"error_diagnostic={str(nuclei_validation.get('error_diagnostic', ''))[:600] or 'none'}; "
-            f"templates={nuclei_validation.get('templates_accepted', 'unknown')}/"
-            f"{nuclei_validation.get('templates_discovered', 'unknown')}; "
-            f"template_rejections={nuclei_validation.get('template_rejection_count', 'unknown')}; "
-            f"template_filter={nuclei_validation.get('template_filter', {})}; "
-            f"template_validation_error={(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_error', 'none')}; "
-            f"template_validation_progress="
-            f"{(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_progress_validated', 'unknown')}/"
-            f"{(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_progress_total', 'unknown')}; "
-            f"template_validation_diagnostic={str((nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_diagnostic', ''))[:300] or 'none'}; "
-            f"template_update_status={(nuclei_validation.get('template_update') or {}).get('status', 'unknown')}; "
-            f"template_update_returncode={(nuclei_validation.get('template_update') or {}).get('returncode', 'none')}; "
-            f"template_update_available={(nuclei_validation.get('template_update') or {}).get('templates_available', 'unknown')}; "
-            f"template_update_diagnostic={str((nuclei_validation.get('template_update') or {}).get('diagnostic', ''))[:600] or 'none'}.",
-            flush=True,
-        )
+                print(
+                    f"Resource guard deferred Nuclei @{handle}: {nuclei_guard_reason}; "
+                    "it resumes next cycle.",
+                    flush=True,
+                )
+            else:
+                try:
+                    nuclei_validation = _run_resumable_nuclei(
+                        memory, selected, scan_result,
+                        max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
+                    )
+                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                    nuclei_validation = {
+                        "status": "NUCLEI_RUNTIME_ERROR",
+                        "error_type": getattr(exc, "cause_type", type(exc).__name__),
+                        "error_stage": getattr(exc, "stage", "unclassified"),
+                        "error_errno": getattr(exc, "errno", None),
+                        "error_filename": getattr(exc, "filename", None),
+                        "error_strerror": getattr(exc, "strerror", None),
+                        "results": [], "checks_run": 0,
+                        "candidate_endpoints": nuclei_candidate_count,
+                        "processed_endpoints": 0, "cycle_complete": False,
+                        "coverage_complete": False,
+                    }
+            print(
+                f"Nuclei validation for @{handle}: status={nuclei_validation.get('status')}; "
+                f"targets={nuclei_validation.get('processed_endpoints', 0)}/"
+                f"{nuclei_validation.get('candidate_endpoints', 0)}; "
+                f"matches={nuclei_validation.get('template_matches', 0)}; "
+                f"error_type={nuclei_validation.get('error_type', 'none')}; "
+                f"error_stage={nuclei_validation.get('error_stage', 'none')}; "
+                f"error_errno={nuclei_validation.get('error_errno', 'none')}; "
+                f"error_filename={nuclei_validation.get('error_filename', 'none')}; "
+                f"error_detail={nuclei_validation.get('error_strerror', 'none')}; "
+                f"returncode={nuclei_validation.get('returncode', 'none')}; "
+                f"error_diagnostic={str(nuclei_validation.get('error_diagnostic', ''))[:600] or 'none'}; "
+                f"templates={nuclei_validation.get('templates_accepted', 'unknown')}/"
+                f"{nuclei_validation.get('templates_discovered', 'unknown')}; "
+                f"template_rejections={nuclei_validation.get('template_rejection_count', 'unknown')}; "
+                f"template_filter={nuclei_validation.get('template_filter', {})}; "
+                f"template_validation_error={(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_error', 'none')}; "
+                f"template_validation_progress="
+                f"{(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_progress_validated', 'unknown')}/"
+                f"{(nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_progress_total', 'unknown')}; "
+                f"template_validation_diagnostic={str((nuclei_validation.get('template_validation_diagnostics') or {}).get('validation_diagnostic', ''))[:300] or 'none'}; "
+                f"template_update_status={(nuclei_validation.get('template_update') or {}).get('status', 'unknown')}; "
+                f"template_update_returncode={(nuclei_validation.get('template_update') or {}).get('returncode', 'none')}; "
+                f"template_update_available={(nuclei_validation.get('template_update') or {}).get('templates_available', 'unknown')}; "
+                f"template_update_diagnostic={str((nuclei_validation.get('template_update') or {}).get('diagnostic', ''))[:600] or 'none'}.",
+                flush=True,
+            )
+        else:
+            nuclei_validation = {
+                "status": "DISABLED_BY_CONFIGURATION", "results": [],
+                "checks_run": 0, "candidate_endpoints": 0,
+                "processed_endpoints": 0, "cycle_complete": True,
+                "coverage_complete": False,
+            }
+            print("Nuclei validation: disabled by configuration; stage skipped.", flush=True)
         if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],

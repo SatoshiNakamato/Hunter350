@@ -181,11 +181,16 @@ class NucleiRunnerTests(unittest.TestCase):
             for index in range(25):
                 self.assertTrue((template_dir / f"t{index:03d}.yaml").exists())
 
-    def test_container_entrypoint_sets_writable_home_for_nuclei_validation_cache(self):
+    def test_container_entrypoint_keeps_shared_runtime_paths_without_nuclei_storage(self):
         entrypoint = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
         content = entrypoint.read_text(encoding="utf-8")
         self.assertIn("export HOME=/data", content)
-        self.assertIn('NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation', content)
+        self.assertIn("RUNTIME_CONFIG_DIR=/data/.config", content)
+        self.assertIn("RUNTIME_CACHE_DIR=/data/.cache", content)
+        self.assertIn('export XDG_CONFIG_HOME="$RUNTIME_CONFIG_DIR"', content)
+        self.assertIn('export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"', content)
+        self.assertNotIn("NUCLEI_VALIDATION_DIR", content)
+        self.assertNotIn("/data/nuclei-templates", content)
 
     def test_nuclei_subprocess_environment_pins_writable_xdg_roots(self):
         from hunter350.nuclei_runner import _nuclei_process_env
@@ -697,7 +702,6 @@ http:
       - "{{BaseURL}}/?next=https://outside.example/"
 """, encoding="utf-8")
             self.assertTrue(_template_is_scope_safe(path, owned_oast=False))
-
     def test_private_ip_literal_is_allowed_only_when_exact_url_is_scoped(self):
         private_asset = ScopedAsset(
             identifier="http://10.20.30.40/",
@@ -1509,4 +1513,3 @@ class DiagnosticSanitizationTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
-
