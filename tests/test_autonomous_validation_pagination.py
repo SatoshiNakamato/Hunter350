@@ -31,6 +31,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                     "inventory_truncated": False,
                     "endpoints": [
                         {"url": f"https://example.com/api/resource-{i}",
+                         "declared_methods": ["GET"],
                          "query_parameter_names": [], "class_hints": []}
                         for i in range(3)
                     ],
@@ -162,6 +163,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
                 "url": "https://example.com/auth/reset",
+                "declared_methods": ["GET"],
                 "query_parameter_names": [], "class_hints": ["authentication"],
             }]},
         }]}
@@ -190,6 +192,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
                 "url": "https://example.com/account/profile",
+                "declared_methods": ["GET"],
                 "query_parameter_names": [], "class_hints": ["authorization"],
             }]},
         }]}
