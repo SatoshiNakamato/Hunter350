@@ -290,7 +290,7 @@ def _discover_registration_configuration(handle: str, account_request: dict,
     if not origins:
         return {"status": "DISCOVERY_NO_ORIGINS", "endpoint": "", "fields": []}
     raw_budget = str(os.getenv("H350_DISCOVERY_MAX_REQUESTS", "") or "").strip()
-    budget = max(8, min(int(raw_budget), 96)) if raw_budget.isdigit() else 60
+    budget = max(8, min(int(raw_budget), 96)) if raw_budget.isdigit() else 96
     seeds: list[dict] = []
     if memory is not None:
         try:
@@ -1126,13 +1126,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                                 )
                             elif discovery_status == "POLICY_BLOCKED":
                                 # A 403 blocks this discovery pass, not the whole
-                                # program forever. Retry conservatively next cycle.
+                                # program forever. Retry conservatively after 15m.
                                 memory.set_work_rate_limit(
                                     handle, "signup_discovery", 900,
                                     reason="HTTP_403_POLICY_OR_WAF_BLOCK",
                                 )
-                            # Local request-budget exhaustion and transient network
-                            # failures are resumable; neither earns a long cooldown.
+                            elif discovery_status == "TRANSIENT_NETWORK_FAILURE":
+                                memory.set_work_rate_limit(
+                                    handle, "signup_discovery", 120,
+                                    reason="TRANSIENT_NETWORK_FAILURE",
+                                )
+                            # Local request-budget exhaustion remains resumable
+                            # and does not earn a cooldown.
                             registration_result = {
                                 "status": discovery_status, "created": 0,
                                 "hint": "autonomous discovery found no in-scope registration endpoint",
