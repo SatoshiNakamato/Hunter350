@@ -2184,6 +2184,38 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ssrf_chain_validation_complete": ssrf_chain_validation.get("coverage_complete") is True,
         "ssrf_fetcher_candidates": int(ssrf_chain_validation.get("candidate_fetchers", 0) or 0),
     })
+    if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE" and coverage.get("scope_digest"):
+        eligible_targets = int(coverage.get("total_eligible_targets", 0) or 0)
+        no_findings = research_disposition == "NO_REPORTABLE_FINDING" and eligible_targets > 0
+        try:
+            memory.mark_program_completed(handle, {
+                "policy_digest": _program_policy_digest(selected),
+                "scope_digest": str(coverage.get("scope_digest") or ""),
+                "disposition": research_disposition,
+                "coverage_status": coverage_status,
+                "program_name": str(selected.get("name") or handle),
+                "program_url": str(selected.get("url") or ""),
+                "eligible_targets": eligible_targets,
+                "validated_reports": validated_report_count,
+                "no_findings": no_findings,
+                "scope_checked_epoch": time.time(),
+            })
+            print(
+                f"Program research terminally complete @{handle}: "
+                f"no_findings={no_findings}; repeat scans paused until policy or scope changes.",
+                flush=True,
+            )
+            queued = _queue_completed_program_notifications(memory)
+            if queued:
+                from .email_outbox import deliver_pending
+                delivery = deliver_pending(limit=3)
+                print(f"Completed-program notification delivery: {delivery}.", flush=True)
+        except Exception as completion_exc:  # noqa: BLE001 - completion bookkeeping must not hide research results
+            print(
+                f"Completed-program state/notification update failed @{handle}: "
+                f"{type(completion_exc).__name__}.",
+                flush=True,
+            )
     memory.record_run("SEQUENTIAL_PROGRAM_RESEARCHED", {
         "discovered_programs": discovered_count, "due_programs": due_count,
         "sequence_number": sequence_number, "selected_program": handle,
@@ -2290,6 +2322,151 @@ def _research_eligible_programs(programs: list[dict]) -> list[dict]:
     return eligible
 
 
+def _program_policy_digest(program: dict) -> str:
+    """Fingerprint the exact current public program policy text."""
+    policy = str(program.get("policy") or "")
+    return hashlib.sha256(policy.encode("utf-8")).hexdigest()
+
+
+def _current_program_scope_digest(program: dict) -> str:
+    """Fetch and fingerprint structured scope using engine.scan_program's digest contract."""
+    from .hackerone import fetch_structured_scopes
+    from .scope import safe_scope_identifier, scope_asset_from_api
+
+    handle = str(program.get("handle") or "")
+    context_assets = []
+    scope_inventory_gaps = []
+    for raw in fetch_structured_scopes(handle):
+        asset = scope_asset_from_api(raw, handle)
+        if asset is None:
+            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
+            attrs = attrs if isinstance(attrs, dict) else {}
+            scope_inventory_gaps.append({
+                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
+                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
+                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
+            })
+            continue
+        if not asset.eligible_for_submission:
+            continue
+        context_assets.append(asset)
+    material = "\n".join(
+        sorted(
+            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
+            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
+            for asset in context_assets
+        )
+        + sorted(
+            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
+            for row in scope_inventory_gaps
+        )
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
+
+def _completed_scope_recheck_interval_seconds() -> int:
+    """Revalidate completed-program scope periodically without repeating target scans."""
+    return min(
+        604800,
+        _positive_int("HUNTER350_COMPLETED_SCOPE_RECHECK_SECONDS", 21600, 3600),
+    )
+
+
+def _filter_completed_programs(
+    memory: ResearchMemory, programs: list[dict], *, now: float | None = None,
+) -> tuple[list[dict], int, int]:
+    """Skip terminal programs until their published policy or structured scope changes."""
+    timestamp = time.time() if now is None else float(now)
+    interval = _completed_scope_recheck_interval_seconds()
+    active = []
+    completed_count = 0
+    deferred_count = 0
+    for program in programs or []:
+        if not isinstance(program, dict):
+            continue
+        handle = str(program.get("handle") or "")
+        marker = memory.program_completion(handle)
+        if not marker:
+            active.append(program)
+            continue
+        if marker.get("policy_digest") != _program_policy_digest(program):
+            memory.clear_program_completion(handle)
+            print(f"Completed research reopened @{handle}: published policy changed.", flush=True)
+            active.append(program)
+            continue
+        try:
+            last_check = float(marker.get("scope_checked_epoch") or 0)
+        except (TypeError, ValueError):
+            last_check = 0.0
+        if last_check and timestamp - last_check < interval:
+            completed_count += 1
+            continue
+        try:
+            current_scope_digest = _current_program_scope_digest(program)
+        except Exception as exc:  # noqa: BLE001 - never assume a failed refresh means unchanged scope
+            deferred_count += 1
+            print(
+                f"Completed research scope recheck deferred @{handle}: "
+                f"{type(exc).__name__}; no repeated target scan will run until scope can be verified.",
+                flush=True,
+            )
+            continue
+        if current_scope_digest != marker.get("scope_digest"):
+            memory.clear_program_completion(handle)
+            print(f"Completed research reopened @{handle}: structured scope changed.", flush=True)
+            active.append(program)
+            continue
+        memory.update_program_completion(handle, {"scope_checked_epoch": timestamp})
+        completed_count += 1
+    return active, completed_count, deferred_count
+
+
+def _queue_completed_program_notifications(memory: ResearchMemory) -> int:
+    """Queue one durable no-findings email per completed coverage fingerprint."""
+    from .email_outbox import enqueue_report
+
+    queued = 0
+    for handle, row in memory.completed_program_records().items():
+        if row.get("no_findings") is not True or row.get("notification_key"):
+            continue
+        name = str(row.get("program_name") or handle)[:160]
+        url = str(row.get("program_url") or f"https://hackerone.com/{handle}")[:500]
+        eligible_targets = int(row.get("eligible_targets", 0) or 0)
+        completed_at = str(row.get("completed_at") or "unknown")
+        scope_digest = str(row.get("scope_digest") or "")[:16]
+        subject = f"[Hunter-350] No reportable bugs found — @{handle}"
+        body = "\n".join([
+            "HUNTER-350 — COMPLETED PROGRAM RESEARCH",
+            "",
+            f"Program: {name} (@{handle})",
+            f"Program page: {url}",
+            f"Completed at: {completed_at}",
+            f"Eligible in-scope targets covered: {eligible_targets}",
+            f"Scope fingerprint: {scope_digest}",
+            "",
+            "Result: No reportable vulnerability was independently validated in the completed current in-scope coverage.",
+            "",
+            "This is not a guarantee that the program has no vulnerabilities. It means the worker completed its configured research and validation coverage without proving a reportable issue.",
+            "Hunter-350 has paused repeated scans of this unchanged completed program so it does not keep cycling through the same work.",
+            "",
+            "NEXT STEP: Add another public HackerOne program URL to config/hackerone_program_urls.txt in the Hunter350 repository, then redeploy the updated main branch. The worker will leave this completed program paused and begin researching the newly added eligible program.",
+            "",
+            "No HackerOne report was submitted.",
+        ])
+        try:
+            key = enqueue_report(subject, body)
+            memory.update_program_completion(handle, {"notification_key": key})
+            queued += 1
+            print(f"Completed-program no-findings notification queued @{handle}.", flush=True)
+        except Exception as exc:  # noqa: BLE001 - keep retryable when outbox is unavailable
+            print(
+                f"Completed-program notification could not be queued @{handle}: "
+                f"{type(exc).__name__}; it will retry without repeating target research.",
+                flush=True,
+            )
+    return queued
+
+
 def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
     """Select every due program in the persisted rotating order.
 
@@ -2323,6 +2500,8 @@ def run_autonomous_hunt() -> int:
         print("Research paused: persistent storage is unavailable or /data is not mounted. No program discovered or target contacted.")
         return 0
 
+    # Recover any completion notice whose previous queue attempt was interrupted.
+    _queue_completed_program_notifications(memory)
     # Retry only definitely-undelivered report emails from the durable outbox.
     # Ambiguous SMTP outcomes are quarantined and never resent automatically.
     try:
@@ -2369,19 +2548,39 @@ def run_autonomous_hunt() -> int:
     # is deferred to the individual activity: scope inventory and passive recon
     # continue, while scanner/active-validation adapters check their own rules.
     researchable_programs = _research_eligible_programs(programs)
+    active_programs, completed_program_count, completion_recheck_deferred = (
+        _filter_completed_programs(memory, researchable_programs)
+    )
     selected_batch, due, rate_limited_handles = _select_due_programs(
-        memory, researchable_programs,
+        memory, active_programs,
     )
     selection_reason = "FAIR_ROTATING_DUE_QUEUE"
     if not due:
-        waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_DUE_RESEARCH_PROGRAMS"
+        if not active_programs and completed_program_count and not completion_recheck_deferred:
+            waiting_status = "ALL_CONFIGURED_PROGRAMS_COMPLETED"
+        elif not active_programs and completion_recheck_deferred:
+            waiting_status = "COMPLETED_PROGRAM_SCOPE_RECHECK_DEFERRED"
+        else:
+            waiting_status = "WAITING_FOR_SERVER_RATE_LIMIT" if rate_limited_handles else "NO_DUE_RESEARCH_PROGRAMS"
         memory.record_run(waiting_status, {
             "discovered_programs": len(programs),
             "researchable_programs": len(researchable_programs),
+            "active_programs": len(active_programs),
+            "completed_programs": completed_program_count,
+            "completion_scope_rechecks_deferred": completion_recheck_deferred,
             "rate_limited_programs": len(rate_limited_handles),
             "target_requests": 0, "hackerone_submissions": 0,
         })
-        if rate_limited_handles:
+        if waiting_status == "ALL_CONFIGURED_PROGRAMS_COMPLETED":
+            print(
+                f"All {completed_program_count} configured eligible program(s) have completed coverage. "
+                "No repeat scans will run; add another program URL to config/hackerone_program_urls.txt "
+                "and redeploy to continue research.",
+                flush=True,
+            )
+        elif waiting_status == "COMPLETED_PROGRAM_SCOPE_RECHECK_DEFERRED":
+            print("Completed program scope could not be refreshed; target scans remain paused until a safe recheck succeeds.", flush=True)
+        elif rate_limited_handles:
             print(f"{len(rate_limited_handles)} eligible program(s) are waiting for their server rate-limit window; no targets contacted.")
         else:
             print("No due research programs; no targets contacted.")
@@ -2397,6 +2596,8 @@ def run_autonomous_hunt() -> int:
     print(
         "Program queue state: "
         f"discovered={len(programs)}; researchable={len(researchable_programs)}; "
+        f"active={len(active_programs)}; completed={completed_program_count}; "
+        f"completion_recheck_deferred={completion_recheck_deferred}; "
         f"rate_limited={len(rate_limited_handles)}; due={len(due)}; "
         f"selected={len(selected_batch)}; remaining_after_selection={max(0, len(due) - len(selected_batch))}; "
         f"selection_reason={selection_reason}; "
@@ -2420,6 +2621,9 @@ def run_autonomous_hunt() -> int:
     summary = {
         "discovered_programs": len(programs),
         "researchable_programs": len(researchable_programs),
+        "active_programs": len(active_programs),
+        "completed_programs": completed_program_count,
+        "completion_scope_rechecks_deferred": completion_recheck_deferred,
         "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
         "program_batch_limit": None, "outcomes": [row["status"] for row in outcomes],
