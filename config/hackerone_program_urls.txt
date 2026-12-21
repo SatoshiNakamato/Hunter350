@@ -1,6 +1,4 @@
-# ACTIVE: only Wickr is currently scheduled for research.
+# ACTIVE: focus programs are queued in ascending configured order; live policy and scope are rechecked before every active action.
 https://hackerone.com/wickr?type=team
-
-# PAUSED: re-enable manually by uncommenting when ready.
-# https://hackerone.com/stripchat?type=team
-# https://hackerone.com/shopify?type=team
+https://hackerone.com/stripchat?type=team
+https://hackerone.com/shopify?type=team
