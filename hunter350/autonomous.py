@@ -416,7 +416,9 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, phase)
     analysis_inventory = dict(inventory)
-    analysis_inventory["ai_usage_policy"] = "selective"
+    # The operator selected FreePI as the worker's general research model.
+    # Run it for every endpoint page rather than only high-impact heuristics.
+    analysis_inventory["ai_usage_policy"] = "always"
     analysis_inventory["program_policy_context"] = {
         "handle": handle[:120],
         "program_url": str(program.get("url") or "")[:500],
@@ -1107,12 +1109,23 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                                 selected, discovered=discovered)
                         else:
                             discovery_status = str(discovered.get("status") or "DISCOVERY_NO_CANDIDATE")
-                            if discovery_status in {"ABORTED_BLOCKED", "BUDGET_EXHAUSTED"}:
-                                retry_seconds = 21600 if discovery_status == "ABORTED_BLOCKED" else 3600
+                            if discovery_status == "RATE_LIMITED":
+                                retry_seconds = max(60, min(
+                                    int(discovered.get("retry_after_seconds") or 900), 3600
+                                ))
                                 memory.set_work_rate_limit(
                                     handle, "signup_discovery", retry_seconds,
-                                    reason=discovery_status,
+                                    reason="HTTP_429",
                                 )
+                            elif discovery_status == "POLICY_BLOCKED":
+                                # A 403 blocks this discovery pass, not the whole
+                                # program forever. Retry conservatively next cycle.
+                                memory.set_work_rate_limit(
+                                    handle, "signup_discovery", 900,
+                                    reason="HTTP_403_POLICY_OR_WAF_BLOCK",
+                                )
+                            # Local request-budget exhaustion and transient network
+                            # failures are resumable; neither earns a long cooldown.
                             registration_result = {
                                 "status": discovery_status, "created": 0,
                                 "hint": "autonomous discovery found no in-scope registration endpoint",
