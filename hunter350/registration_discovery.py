@@ -8,9 +8,9 @@ origin-restricted:
 
 - Candidate sources: published OpenAPI/Swagger documents, same-origin signup
   page HTML form metadata, and conventional REST JSON paths.
-- Probes never submit registration data: OPTIONS requests and empty-body
-  POSTs only classify whether a path exists and speaks JSON. No identity
-  fields, usernames, emails, or passwords are ever sent during discovery.
+- Discovery uses GET and OPTIONS only. It never sends POST requests or
+  registration data, so even permissive endpoints cannot create default
+  accounts during discovery.
 - Every request is restricted to origins already observed in program scope,
   and the whole run aborts on WAF blocks (403) or rate limits (429).
 - Discovered configuration is advisory only: the existing guarded adapter
@@ -286,27 +286,26 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             })
             result["evidence"].append("browser-observed form verified: " + url)
             continue
-        # POST-only API fallback: empty body only, never identity fields.
+        # For POST-only APIs, inspect OPTIONS metadata instead of sending
+        # even an empty POST: a permissive handler could create a default user.
         if verdict in {"DEAD", "UNKNOWN"} and budget["left"] > 0:
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
-            post_response = _fetch(url, method="POST", body=b"",
-                                   content_type="application/json")
-            blocked = abort_for_response(post_response)
+            options_response = _fetch(url, method="OPTIONS")
+            blocked = abort_for_response(options_response)
             if blocked:
                 return blocked
-            # Accept validation/method errors only: a success status could
-            # indicate an unexpectedly permissive handler created an account.
-            if int(post_response.get("status") or 0) in {400, 409, 415, 422}:
-                merged = sorted(set(seed_fields)
-                                | set(_field_hints_from_error(post_response["body"])))[:10]
+            allow = str((options_response.get("headers") or {}).get("allow") or "").upper()
+            if int(options_response.get("status") or 0) in {200, 204, 405} and "POST" in {
+                method.strip() for method in allow.split(",")
+            }:
                 candidates.append({
                     "endpoint": url,
-                    "fields": merged,
+                    "fields": seed_fields,
                     "source": "browser_form_observed",
                 })
                 result["evidence"].append(
-                    "browser-observed form verified via empty POST: " + url)
+                    "browser-observed form verified via OPTIONS Allow: POST: " + url)
 
     # Stage 1: published OpenAPI/Swagger documents (plain documentation GETs).
     for origin in sorted(origins) if not candidates else ():
@@ -364,21 +363,20 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 continue
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
-            response = _fetch(url, method="POST", body=b"", content_type="application/json")
-            verdict = _classify_probe(response)
+            response = _fetch(url, method="OPTIONS")
             blocked = abort_for_response(response)
             if blocked:
                 return blocked
-            # Empty POSTs are intended to be non-creating. A 2xx response
-            # could mean a permissive endpoint created a default account, so
-            # only validation/method errors can confirm a candidate here.
-            if int(response.get("status") or 0) in {400, 409, 415, 422}:
+            allow = str((response.get("headers") or {}).get("allow") or "").upper()
+            if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
+                method.strip() for method in allow.split(",")
+            }:
                 candidates.append({
                     "endpoint": url,
-                    "fields": _field_hints_from_error(response["body"]),
+                    "fields": [],
                     "source": "conventional_probe",
                 })
-                result["evidence"].append(f"empty POST validation response {url}: HTTP {response['status']}")
+                result["evidence"].append(f"OPTIONS Allow: POST confirmed {url}")
                 break  # one confirmed conventional candidate is enough
 
     # Stage 4: ask FreePI for additional endpoint hypotheses when deterministic
@@ -431,14 +429,16 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                     continue
                 if not spend():
                     break
-                response = _fetch(url, method="POST", body=b"", content_type="application/json")
-                verdict = _classify_probe(response)
+                response = _fetch(url, method="OPTIONS")
                 blocked = abort_for_response(response)
                 if blocked:
                     return blocked
-                if verdict in {"ALIVE", "ALIVE_JSON"}:
+                allow = str((response.get("headers") or {}).get("allow") or "").upper()
+                if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
+                    method.strip() for method in allow.split(",")
+                }:
                     result["login_candidates"].append(url)
-                    result["evidence"].append(f"login probe {url}: HTTP {response['status']}")
+                    result["evidence"].append(f"login OPTIONS Allow: POST confirmed {url}")
 
     if not candidates and result.get("transient_errors"):
         return finalize("TRANSIENT_NETWORK_FAILURE")
