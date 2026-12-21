@@ -74,6 +74,21 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertNotIn("secret123", repr(rows))
         self.assertNotIn("user%40example.com", repr(rows))
 
+    def test_stale_scope_reference_rebinds_only_to_current_eligible_asset(self):
+        rows = _safe_endpoints({
+            "observations": [{
+                "scope_reference": "old-scope-reference",
+                "surface_manifest": {"endpoints": [{
+                    "url": "https://example.com/api/health",
+                    "query_parameter_names": [],
+                    "declared_methods": ["GET"],
+                }]},
+            }],
+        }, [self.asset], 10)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["scope_reference"], "scope-a")
+        self.assertIs(rows[0]["asset"], self.asset)
+
     def test_current_assets_includes_submission_eligible_non_bounty_vdp_assets(self):
         from hunter350.autonomous_validation import _current_assets
         raw = {
