@@ -110,6 +110,10 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "coverage_complete": False, "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
+            # This component was visited, but the asset-level cooldown means
+            # its revalidation is still outstanding. Keep the cycle incomplete
+            # so the persisted cursor cannot report a clean pass.
+            retryable_pending = True
             processed += 1
             continue
         parameter_names = [

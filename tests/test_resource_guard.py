@@ -58,6 +58,19 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertEqual(snapshot["limit_mb"], 512)
         self.assertEqual(snapshot["available_mb"], 32)
 
+    def test_missing_cgroup_current_does_not_subtract_or_use_host_headroom(self):
+        # A known container limit with an unreadable current value must remain
+        # unknown; host MemAvailable is not a safe proxy for cgroup headroom.
+        (self.cgroup.root / "memory.max").write_text(
+            str(512 * 1024 * 1024), encoding="utf-8"
+        )
+        with patch.dict(os.environ, self._env()), \
+             patch("hunter350.resource_guard._meminfo_available_mb", return_value=400):
+            snapshot = resource_guard.memory_snapshot()
+        self.assertIsNone(snapshot["current_mb"])
+        self.assertEqual(snapshot["limit_mb"], 512)
+        self.assertIsNone(snapshot["available_mb"])
+
     def test_high_memory_usage_defers_the_stage_with_a_cooldown(self):
         self.cgroup.set_memory(current_mb=505, limit_mb=512)
         with patch.dict(os.environ, self._env()):
