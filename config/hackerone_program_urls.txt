@@ -1,4 +1,2 @@
-# ACTIVE: focus programs are queued in ascending configured order; live policy and scope are rechecked before every active action.
+# ACTIVE: only explicitly configured programs are discovered; live policy and exact scope are rechecked before every active action.
 https://hackerone.com/wickr?type=team
-https://hackerone.com/stripchat?type=team
-https://hackerone.com/shopify?type=team
