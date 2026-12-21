@@ -568,9 +568,9 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         str(program.get("policy") or "")
     ) == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
         print(
-            f"Registration permission for {env_handle} attested by the researcher "
-            f"(program-team grant recorded: {attestation[:80]!r}). Published policy "
-            "prohibitions always take precedence.",
+            f"Operator signup attestation exists for {env_handle}, but the current "
+            "published HackerOne policy is unclear; attestation does not grant "
+            "program permission and account creation remains blocked.",
             flush=True,
         )
     policy = str(program.get("policy") or "")
