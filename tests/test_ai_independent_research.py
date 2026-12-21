@@ -9,10 +9,13 @@ from hunter350.autonomous import _run_resumable_ai_analysis
 class FakeMemory:
     def __init__(self):
         self.cursors = {}
+
     def work_cursor_for(self, handle, phase):
         return self.cursors.get((handle, phase), {})
+
     def pending_ai_tasks(self):
         return []
+
     def set_work_cursor(self, handle, phase, digest, next_offset, count, *, cycle_complete):
         self.cursors[(handle, phase)] = {
             "inventory_digest": digest,
