@@ -89,14 +89,16 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result["endpoint"], "https://admin.example.com/api/v1/auth/register")
         self.assertEqual(result["fields"], [])
 
-    def test_403_is_classified_as_policy_or_waf_block(self):
+    def test_403_is_access_denied_not_a_program_policy_verdict(self):
         def script(url, method):
             return _FakeResponse(403)
 
         patcher, _ = _install_opener(script)
         with patcher:
             result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=60)
-        self.assertEqual(result["status"], "POLICY_BLOCKED")
+        self.assertEqual(result["status"], "ACCESS_DENIED")
+        self.assertEqual(result["http_status"], 403)
+        self.assertEqual(result["block_type"], "HTTP_ACCESS_DENIED_OR_WAF")
 
     def test_429_preserves_bounded_retry_after(self):
         def script(url, method):
