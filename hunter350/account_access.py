@@ -180,8 +180,8 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
         r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
         r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
         r"(?:only|limited to) (?:one|1|a single) (?:test |dummy )?account",
-        r"(?:maximum|max)(?:imum)?(?: of)?\\s*(?:one|1)\\s+(?:researcher-owned |test |dummy )?accounts?",
-        r"(?:up to|no more than|limited to)\\s+(?:one|1)\\s+(?:researcher-owned |test |dummy )?accounts?",
+        r"(?:maximum|max)(?:imum)?(?: of)?\s*(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
+        r"(?:up to|no more than|limited to)\s+(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
     )
     if any(re.search(p, text) for p in prohibited):
         return "ACCOUNT_CREATION_PROHIBITED"
