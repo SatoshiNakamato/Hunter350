@@ -51,7 +51,7 @@ class ResearchMemory:
     def _load(self):
         backup = self.path.with_suffix(self.path.suffix + ".bak")
         if not self.path.exists() and not backup.exists():
-            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "program_queue_cursor": "", "runs": []}
+            return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "completed_programs": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
         except (OSError, json.JSONDecodeError):
@@ -107,6 +107,9 @@ class ResearchMemory:
         state.setdefault("account_requests", {})
         if not isinstance(state["account_requests"], dict):
             raise MemoryError("Account request ledger is invalid; refusing to overwrite it.")
+        state.setdefault("completed_programs", {})
+        if not isinstance(state["completed_programs"], dict):
+            raise MemoryError("Completed-program ledger is invalid; refusing to overwrite it.")
         state.setdefault("knowledge_sync_pending", [])
         if not isinstance(state["knowledge_sync_pending"], list):
             raise MemoryError("Research knowledge sync queue is invalid; refusing to overwrite it.")
@@ -1345,6 +1348,51 @@ class ResearchMemory:
         row["last_attempted"] = _now()
         self.save()
 
+
+    def program_completion(self, handle: str) -> dict:
+        """Return a copy of the durable terminal-coverage record for one program."""
+        row = self.state.setdefault("completed_programs", {}).get(str(handle or ""), {})
+        return dict(row) if isinstance(row, dict) else {}
+
+    def mark_program_completed(self, handle: str, details: dict) -> dict:
+        """Persist a terminal full-coverage record; never infer completion from a partial cycle."""
+        key = str(handle or "").strip()[:120]
+        if not key:
+            raise MemoryError("Completed program handle is required.")
+        safe = {}
+        for name, value in (details or {}).items():
+            field = str(name)[:80]
+            if field in {
+                "policy_digest", "scope_digest", "disposition", "coverage_status",
+                "completed_at", "scope_checked_epoch", "notification_key",
+            } and isinstance(value, (str, int, float, bool)):
+                safe[field] = value if not isinstance(value, str) else value[:300]
+        if not safe.get("policy_digest") or not safe.get("scope_digest"):
+            raise MemoryError("A completed program requires current policy and scope fingerprints.")
+        safe.setdefault("completed_at", _now())
+        safe.setdefault("scope_checked_epoch", datetime.now(UTC).timestamp())
+        self.state.setdefault("completed_programs", {})[key] = safe
+        self.save()
+        return dict(safe)
+
+    def update_program_completion(self, handle: str, details: dict) -> dict:
+        """Update bounded completion metadata, such as a queued notification key."""
+        key = str(handle or "").strip()[:120]
+        row = self.state.setdefault("completed_programs", {}).get(key)
+        if not key or not isinstance(row, dict):
+            raise MemoryError("Completed program record does not exist.")
+        for name, value in (details or {}).items():
+            field = str(name)[:80]
+            if field in {"scope_checked_epoch", "notification_key"} and isinstance(value, (str, int, float)):
+                row[field] = value if not isinstance(value, str) else value[:300]
+        self.save()
+        return dict(row)
+
+    def clear_program_completion(self, handle: str) -> None:
+        """Reopen research when the public policy or structured scope has changed."""
+        key = str(handle or "").strip()[:120]
+        if key and self.state.setdefault("completed_programs", {}).pop(key, None) is not None:
+            self.save()
 
     def record_finding(self, finding: dict) -> dict:
         key = fingerprint_finding(finding)
