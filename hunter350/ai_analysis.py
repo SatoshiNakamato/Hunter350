@@ -964,7 +964,6 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
                              groq_api_key: str | None, provider: str | None) -> tuple[list[tuple[str, str, str]], str]:
     # FreePI is the sole active provider for every research task. Ignore
     # legacy provider arguments and FreeAI credentials even if still configured.
-    requested = str(provider or "").strip().lower()
     ordered = []
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
     if freepi_key:
