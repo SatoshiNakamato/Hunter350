@@ -96,6 +96,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     rate_limited = False
     retry_after_seconds = 0
     retryable_pending = False
+    validator_status_counts = {}
+    nested_status_counts = {}
 
     for component in page:
         endpoint = str(component["endpoint"])
@@ -143,6 +145,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             outcome = validator(program, inventory, max_checks=1, delay=delay)
             checks_run = int(outcome.get("checks_run", 0) or 0)
             validator_status = str(outcome.get("status") or "UNKNOWN").upper()
+            validator_status_counts[validator_status] = validator_status_counts.get(validator_status, 0) + 1
             if outcome.get("rate_limited") is True:
                 rate_limited = True
                 retry_after_seconds = int(outcome.get("retry_after_seconds", 60) or 60)
@@ -240,6 +243,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         "components_processed": processed,
         "candidate_components": total,
         "pending_components": pending,
+        "validator_status_counts": validator_status_counts,
+        "nested_status_counts": nested_status_counts,
         "coverage_complete": cycle_complete and completed == total and not rate_limited,
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
