@@ -1354,6 +1354,14 @@ class ResearchMemory:
         row = self.state.setdefault("completed_programs", {}).get(str(handle or ""), {})
         return dict(row) if isinstance(row, dict) else {}
 
+    def completed_program_records(self) -> dict:
+        """Return copies of every terminal program record."""
+        return {
+            str(handle): dict(row)
+            for handle, row in self.state.setdefault("completed_programs", {}).items()
+            if isinstance(row, dict)
+        }
+
     def mark_program_completed(self, handle: str, details: dict) -> dict:
         """Persist a terminal full-coverage record; never infer completion from a partial cycle."""
         key = str(handle or "").strip()[:120]
@@ -1365,6 +1373,8 @@ class ResearchMemory:
             if field in {
                 "policy_digest", "scope_digest", "disposition", "coverage_status",
                 "completed_at", "scope_checked_epoch", "notification_key",
+                "program_name", "program_url", "eligible_targets", "validated_reports",
+                "no_findings",
             } and isinstance(value, (str, int, float, bool)):
                 safe[field] = value if not isinstance(value, str) else value[:300]
         if not safe.get("policy_digest") or not safe.get("scope_digest"):
