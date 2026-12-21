@@ -9,6 +9,9 @@ import re
 import secrets
 import shutil
 import socket
+import subprocess
+import sys
+import json
 import tempfile
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
@@ -154,12 +157,8 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
     }
 
 
-def browser_runtime_healthcheck() -> dict:
-    """Launch and close an isolated Chromium instance without navigating anywhere.
-
-    This verifies the installed browser can start under the production sandbox
-    setting. It performs no target or external HTTP requests.
-    """
+def _browser_runtime_healthcheck_local() -> dict:
+    """Run the actual Chromium launch probe in a short-lived child process."""
     if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
         return {"status": "DISABLED", "sandbox_requested": True}
     try:
@@ -186,6 +185,56 @@ def browser_runtime_healthcheck() -> dict:
     finally:
         _cleanup_browser_temp_dir()
 
+
+def browser_runtime_healthcheck() -> dict:
+    """Check Chromium in a disposable process so Playwright memory is not retained."""
+    if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
+        return {"status": "DISABLED", "sandbox_requested": True}
+    child_env = {
+        key: os.environ[key]
+        for key in (
+            "PATH", "LANG", "LC_ALL", "TZ", "LD_LIBRARY_PATH",
+            "FONTCONFIG_PATH", "PLAYWRIGHT_BROWSERS_PATH",
+            "PYTHONPATH", "PYTHONHOME", "VIRTUAL_ENV",
+        )
+        if os.environ.get(key)
+    }
+    script = (
+        "import json; "
+        "from hunter350.browser import _browser_runtime_healthcheck_local; "
+        "print(json.dumps(_browser_runtime_healthcheck_local()))"
+    )
+    try:
+        completed = subprocess.run(
+            [sys.executable, "-c", script],
+            cwd=os.getcwd(),
+            env=child_env,
+            capture_output=True,
+            text=True,
+            timeout=45,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        return {"status": "BROWSER_HEALTHCHECK_TIMEOUT", "error_type": "TimeoutExpired",
+                "sandbox_requested": True}
+    except OSError as exc:
+        return {"status": "BROWSER_HEALTHCHECK_FAILED", "error_type": type(exc).__name__,
+                "error_detail": " ".join(str(exc).split())[:500], "sandbox_requested": True}
+    if completed.returncode != 0:
+        return {"status": "BROWSER_HEALTHCHECK_FAILED", "error_type": "HealthcheckProcessError",
+                "error_detail": " ".join((completed.stderr or "").split())[:1000]
+                    or f"child exited with code {completed.returncode}",
+                "sandbox_requested": True}
+    try:
+        result = json.loads((completed.stdout or "").strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return {"status": "BROWSER_HEALTHCHECK_FAILED", "error_type": "InvalidHealthcheckResponse",
+                "error_detail": "The isolated Chromium healthcheck returned no valid JSON.",
+                "sandbox_requested": True}
+    if not isinstance(result, dict):
+        return {"status": "BROWSER_HEALTHCHECK_FAILED", "error_type": "InvalidHealthcheckResponse",
+                "sandbox_requested": True}
+    return result
 
 def _public_host(host: str) -> bool:
     host = (host or "").lower().rstrip(".")
