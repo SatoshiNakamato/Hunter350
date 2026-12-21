@@ -4,6 +4,7 @@ from __future__ import annotations
 import atexit
 import hashlib
 import ipaddress
+import json
 import os
 import re
 import secrets
@@ -11,7 +12,6 @@ import shutil
 import socket
 import subprocess
 import sys
-import json
 import tempfile
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
