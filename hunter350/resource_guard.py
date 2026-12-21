@@ -83,15 +83,20 @@ def memory_ceiling_mb() -> int:
 
 def memory_floor_mb() -> int:
     """Defer heavy stages when free memory (limit - usage) falls below this."""
-    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 60, 0, 4096)
+    # Preserve an emergency reserve but don't block browser work at 40-45 MB
+    # free on a 521 MB container; the 500 MB ceiling remains the hard guard.
+    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 32, 0, 4096)
 
 
 def cpu_ceiling() -> float:
     """Defer heavy stages when measured CPU use reaches this fraction of one core (0 disables)."""
     try:
-        value = float(os.getenv("HUNTER350_RESOURCE_GUARD_CPU_CEILING", "0.18"))
+        # Match the small Northflank worker's 0.2-core quota: recent usage at
+        # 0.18-0.19 is normal near-saturation, not a reason to starve serialized
+        # Nuclei/browser work forever. Memory remains the primary OOM guard.
+        value = float(os.getenv("HUNTER350_RESOURCE_GUARD_CPU_CEILING", "0.20"))
     except (TypeError, ValueError):
-        value = 0.18
+        value = 0.20
     return max(0.0, min(value, 8.0))
 
 

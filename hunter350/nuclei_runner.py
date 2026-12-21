@@ -926,7 +926,7 @@ def _template_bucket_slot(relative_path: str, bucket_count: int) -> int:
 
 
 def _template_bucket_count() -> int:
-    """Template buckets rotated per scan cycle (1 disables bucketing; default 8).
+    """Template buckets rotated per scan cycle (1 disables bucketing; default 32).
 
     Each cycle stages, validates and scans one deterministic ~1/N slice of the
     scope-safe template inventory, bounding Nuclei's in-process template memory
@@ -934,7 +934,7 @@ def _template_bucket_count() -> int:
     full template coverage is reached every N cycles. The content-keyed
     validation cache makes re-visits of a bucket essentially free.
     """
-    return _int_setting("HUNTER350_NUCLEI_TEMPLATE_BUCKETS", 8, 1, 64)
+    return _int_setting("HUNTER350_NUCLEI_TEMPLATE_BUCKETS", 32, 1, 64)
 
 
 def _template_bucket_state(state_base: Path, bucket_count: int) -> int:
@@ -1402,8 +1402,10 @@ def run_nuclei_batch(
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
     # Keep the default worker footprint appropriate for small 0.2-vCPU containers;
     # operators may raise these explicitly when CPU capacity is available.
-    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 2, 1)
-    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 2, 1)
+    # One worker and one target per batch keep scans responsive under the
+    # common 0.2-vCPU service quota; higher values remain operator-configurable.
+    concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 1, 1)
+    bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 1, 1)
     retries = _int_setting("HUNTER350_NUCLEI_RETRIES", 1, 0, 5)
     results = []
     # Keep inputs, staged templates, sanitized matches and resume state on the
@@ -1637,6 +1639,8 @@ def run_nuclei_batch(
                         "processed_endpoints": 0, "next_offset": offset,
                         "inventory_digest": digest, "cycle_complete": False,
                         "coverage_complete": False, "resume_state_saved": True,
+                        "returncode": process.returncode,
+                        "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
                         "template_update": update}
             return {"status": "NUCLEI_TIMEOUT", "results": [], "checks_run": 0,
                     "candidate_endpoints": total, "processed_endpoints": 0,
@@ -1650,7 +1654,9 @@ def run_nuclei_batch(
                     "processed_endpoints": 0, "next_offset": offset,
                     "inventory_digest": digest, "cycle_complete": False,
                     "coverage_complete": False, "resume_state_saved": True,
-                    "returncode": process.returncode, "template_update": update}
+                    "returncode": process.returncode,
+                    "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
+                    "template_update": update}
         if process.returncode != 0:
             _append_sanitized_nuclei_output(raw_output_file, output_file)
             return {"status": "NUCLEI_EXECUTION_FAILED", "results": [],
@@ -1658,6 +1664,7 @@ def run_nuclei_batch(
                     "processed_endpoints": 0, "next_offset": offset,
                     "inventory_digest": digest, "cycle_complete": False,
                     "coverage_complete": False, "returncode": process.returncode,
+                    "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
                     "template_update": update}
         _append_sanitized_nuclei_output(raw_output_file, output_file)
         # This bucket's slice was fully scanned; the next newly staged tree

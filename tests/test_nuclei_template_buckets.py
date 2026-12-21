@@ -4,6 +4,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from hunter350.nuclei_runner import (
     _advance_template_bucket,
@@ -14,6 +15,11 @@ from hunter350.nuclei_runner import (
 
 
 class TemplateBucketTests(unittest.TestCase):
+    def test_small_worker_defaults_to_32_template_buckets(self):
+        with patch.dict(os.environ, {}, clear=True):
+            from hunter350.nuclei_runner import _template_bucket_count
+            self.assertEqual(_template_bucket_count(), 32)
+
     TEMPLATE = (
         "id: bucket-template-{index}\n"
         "info:\n  name: bucket check\n  severity: low\n"

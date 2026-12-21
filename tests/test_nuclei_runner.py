@@ -1005,6 +1005,8 @@ http:
                 result = run_nuclei_batch(self.program, self.targets, start_offset=0, max_targets=1)
             self.assertEqual(result["status"], "NUCLEI_INTERRUPTED_RESUMABLE")
             self.assertTrue(result["resume_state_saved"])
+            self.assertEqual(result["returncode"], 1)
+            self.assertEqual(result["error_diagnostic"], "")
             self.assertEqual(result["next_offset"], 0)
             self.assertFalse(result["coverage_complete"])
 
@@ -1492,6 +1494,17 @@ class DiagnosticSanitizationTests(unittest.TestCase):
         for secret in ("abc.def.ghi", "dXNlcjpwYXNz", "standalone-token", "private-key"):
             self.assertNotIn(secret, diagnostic)
         self.assertIn("[REDACTED]", diagnostic)
+
+    def test_failure_diagnostics_redact_urls_and_are_bounded(self):
+        from hunter350.nuclei_runner import _sanitize_template_update_diagnostic
+
+        diagnostic = _sanitize_template_update_diagnostic(
+            "ERR request https://host.example/path?token=secret failed: connection refused"
+        )
+        self.assertNotIn("host.example", diagnostic)
+        self.assertNotIn("secret", diagnostic)
+        self.assertIn("[URL_REDACTED]", diagnostic)
+        self.assertLessEqual(len(diagnostic), 600)
 
 
 if __name__ == "__main__":
