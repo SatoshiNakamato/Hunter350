@@ -529,6 +529,18 @@ FREEPI_MODEL = "deepseek-v4.1-flash"
 FREEAI_BASE_URL = "https://www.freeai.com/api/v1"
 FREEAI_MODEL = "auto/reasoning:free"
 
+
+def _freeai_base_url() -> str:
+    """Read the operator-configured FreeAI API base URL and require HTTPS."""
+    value = os.getenv("FREEAI_BASE_URL", FREEAI_BASE_URL).strip().rstrip("/")
+    parsed = urlsplit(value)
+    if (
+        parsed.scheme.lower() != "https" or not parsed.hostname
+        or parsed.username or parsed.password or parsed.query or parsed.fragment
+    ):
+        raise ValueError("FREEAI_BASE_URL must be an HTTPS base URL without credentials, query, or fragment.")
+    return value
+
 # Free-unlimited FreePI lane models (no daily credit cost, limited time,
 # server-controlled; verify current IDs via GET /v1/models):
 #   particle-1          DeepSeek V4.1 Flash post-trained for coding
@@ -558,7 +570,7 @@ def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL, timeout: int 
 def _call_freeai(prompt: str, key: str, model: str = FREEAI_MODEL, timeout: int = 90) -> str:
     """Call FreeAI.com through its documented OpenAI-compatible Chat Completions API."""
     return _call_openai_compatible(
-        prompt, key, model, base_url=FREEAI_BASE_URL, provider_name="FreeAI",
+        prompt, key, model, base_url=_freeai_base_url(), provider_name="FreeAI",
         timeout=timeout,
     )
 
@@ -641,7 +653,9 @@ def test_ai_provider_connections() -> str:
     if freeai_key:
         configured.append(("freeai", freeai_key, os.getenv("HUNTER350_FREEAI_MODEL", FREEAI_MODEL).strip(), _call_freeai))
     if not configured:
-        raise RuntimeError("AI provider preflight failed: no provider API keys configured")
+        raise RuntimeError(
+            "AI provider preflight failed: freepi=NOT_CONFIGURED; freeai=NOT_CONFIGURED"
+        )
     probe = 'Return exactly this JSON object: {"recommendations":[]}'
     passed, failures = [], []
     for name, key, model, caller in configured:
@@ -651,8 +665,8 @@ def test_ai_provider_connections() -> str:
             if not isinstance(parsed, dict) or not isinstance(parsed.get("recommendations"), list):
                 raise ValueError("provider returned an invalid structured response")
             passed.append(f"{name}=PASS ({model})")
-        except Exception as exc:  # never expose configured credentials
-            detail = str(exc).replace(key, "[REDACTED]")[:180]
+        except (HTTPError, URLError, TimeoutError, ValueError, OSError, TypeError) as exc:
+            detail = str(exc).replace(key, "[REDACTED]")[:180
             failures.append(f"{name}=FAIL ({type(exc).__name__}: {detail})")
     if failures:
         raise RuntimeError("AI provider preflight failed: " + "; ".join(failures))
