@@ -1,4 +1,4 @@
-"""Offline tests for the FreePI-only AI provider router."""
+"""Offline tests for the independent FreePI and FreeAI provider router."""
 import json
 import os
 import tempfile
@@ -294,16 +294,17 @@ class AIProviderFailoverTests(unittest.TestCase):
                     "custom": {"failures": 1, "retry_at": time.time() + 300},
                     "kitty": {"failures": 1, "retry_at": time.time() + 300},
                     "freepi": {"failures": 0, "retry_at": 0},
+                    "freeai": {"failures": 0, "retry_at": 0},
                 },
                 "daily_usage": {},
             }, handle)
         ai_analysis._AI_STATE_CACHE["providers"] = {}
         state = ai_analysis._load_provider_state()
-        self.assertEqual(set(state["providers"]), {"freepi"})
+        self.assertEqual(set(state["providers"]), {"freepi", "freeai"})
         with open(state_path, encoding="utf-8") as handle:
             persisted = json.load(handle)
-        self.assertEqual(persisted["provider_pool_version"], "freepi-only-v2")
-        self.assertEqual(set(persisted["providers"]), {"freepi"})
+        self.assertEqual(persisted["provider_pool_version"], "freepi-freeai-independent-v1")
+        self.assertEqual(set(persisted["providers"]), {"freepi", "freeai"})
 
     def test_auth_error_blocks_only_the_unchanged_key_and_is_not_a_cooldown(self):
         error = HTTPError("https://provider.test", 403, "access denied", {}, None)
@@ -342,6 +343,87 @@ class AIProviderFailoverTests(unittest.TestCase):
             candidates, _mode = ai_analysis._configured_ai_providers(None, None, None, provider)
             self.assertEqual([row[0] for row in candidates], ["freepi"])
             self.assertEqual(_mode, "freepi")
+
+
+    def test_freeai_is_a_separate_independent_provider(self):
+        with patch.dict(os.environ, {
+            "FREEPI_API_KEY": "primary-key",
+            "FREEAI_API_KEY": "secondary-key",
+            "HUNTER350_FREEAI_MODEL": "auto/reasoning:free",
+        }):
+            candidates, mode = ai_analysis._configured_ai_providers(None, None, None, None)
+            self.assertEqual([row[0] for row in candidates], ["freepi", "freeai"])
+            self.assertEqual(mode, "independent")
+            secondary, selected = ai_analysis._configured_ai_providers(
+                None, None, None, "freeai"
+            )
+            self.assertEqual(selected, "freeai")
+            self.assertEqual(secondary, [("freeai", "secondary-key", "auto/reasoning:free")])
+            status = ai_analysis.provider_runtime_status()
+            self.assertEqual(status["configured"], ["freepi", "freeai"])
+            self.assertTrue(status["providers"]["freeai"]["configured"])
+
+    def test_freeai_uses_official_chat_completions_endpoint(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1):
+                return json.dumps({"choices": [{"message": {"content": VALID_RESPONSE}}]}).encode()
+
+        opener = Mock()
+        opener.open.return_value = Response()
+        with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            self.assertEqual(
+                ai_analysis._call_freeai("prompt", "freeai-secret", "auto/reasoning:free"),
+                VALID_RESPONSE,
+            )
+        request = opener.open.call_args.args[0]
+        self.assertEqual(
+            request.full_url,
+            "https://www.freeai.com/api/v1/chat/completions",
+        )
+        self.assertEqual(request.get_header("Authorization"), "Bearer freeai-secret")
+        self.assertNotIn("freeai-secret", request.full_url)
+
+    def test_freeai_base_url_uses_environment_override(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1):
+                return json.dumps({"choices": [{"message": {"content": VALID_RESPONSE}}]}).encode()
+
+        opener = Mock()
+        opener.open.return_value = Response()
+        with patch.dict(os.environ, {"FREEAI_BASE_URL": "https://gateway.example/v2"}):
+            with patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+                ai_analysis._call_freeai("prompt", "freeai-secret", "auto/reasoning:free")
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://gateway.example/v2/chat/completions")
+
+    def test_freeai_base_url_rejects_non_https_and_embedded_credentials(self):
+        for value in ("http://freeai.example/v1", "https://user:pass@freeai.example/v1",
+                      "https://freeai.example/v1?token=secret"):
+            with self.subTest(value=value), patch.dict(os.environ, {"FREEAI_BASE_URL": value}):
+                with self.assertRaisesRegex(ValueError, "FREEAI_BASE_URL must be an HTTPS"):
+                    ai_analysis._freeai_base_url()
+
+    def test_freeai_preflight_runs_when_only_freeai_is_configured(self):
+        with patch.dict(os.environ, {
+            "FREEPI_API_KEY": "",
+            "FREEAI_API_KEY": "secondary-key",
+            "HUNTER350_FREEAI_MODEL": "auto/reasoning:free",
+        }), patch("hunter350.ai_analysis._call_freeai", return_value=VALID_RESPONSE) as freeai:
+            result = ai_analysis.test_ai_provider_connections()
+        self.assertIn("freeai=PASS", result)
+        freeai.assert_called_once()
+
+    def test_freeai_prompt_has_an_independent_research_assignment(self):
+        prompt = ai_analysis._prompt(
+            [{"url": "https://example.test/api", "scope_reference": "scope-a"}],
+            research_track="freeai",
+        )
+        self.assertIn("independent secondary researcher", prompt)
+        self.assertIn("multi-step state transitions", prompt)
 
 
 if __name__ == "__main__":
