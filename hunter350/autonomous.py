@@ -460,7 +460,7 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     """Run FreePI and FreeAI as independent researchers and merge only hypotheses."""
     providers = [
         name for name, variable in (
-            ("freepi", "FREEPI_API_KEY"), ("freeai", "FREEAI_API_KEY"),
+            ("freepi", "FREEPI_API_KEY"),
         ) if os.getenv(variable, "").strip()
     ]
     if not providers:
