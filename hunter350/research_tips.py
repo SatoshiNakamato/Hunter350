@@ -143,7 +143,7 @@ def tips_for_classes(classes: list[str] | None, limit: int | None = None) -> lis
         matched = [t for t in tips if t not in core and wanted.intersection(t["classes"])]
         if matched or core:
             # Put universal and matching guidance first, but never discard other tips.
-            tips = core + matched + [t for t in tips if t not in core and t not in matched]
+            tips = matched + core + [t for t in tips if t not in core and t not in matched]
     if limit is not None:
         tips = tips[:max(1, int(limit))]
     return tips
