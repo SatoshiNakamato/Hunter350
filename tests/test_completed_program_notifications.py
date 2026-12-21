@@ -101,7 +101,9 @@ class CompletedProgramNotificationTests(unittest.TestCase):
         self.assertEqual(self.memory.program_completion("wickr")["notification_key"], "outbox-key")
 
     def test_program_with_findings_does_not_receive_no_findings_email(self):
-        self._complete(no_findings=False, disposition="EVIDENCE_BACKED_FINDING", validated_reports=1)
+        self._complete(
+            no_findings=False, disposition="EVIDENCE_BACKED_FINDING", validated_reports=1,
+        )
         with patch("hunter350.email_outbox.enqueue_report") as enqueue:
             queued = autonomous._queue_completed_program_notifications(self.memory)
         self.assertEqual(queued, 0)
