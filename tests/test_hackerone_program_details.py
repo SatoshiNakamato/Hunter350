@@ -1,6 +1,8 @@
 """Tests for the anonymous HackerOne GraphQL public-program contract."""
 import unittest
-from unittest.mock import patch
+from contextlib import nullcontext
+from urllib.error import HTTPError
+from unittest.mock import MagicMock, patch
 
 from hunter350 import hackerone
 from hunter350.hackerone import (
@@ -85,10 +87,6 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         self.assertIsNone(program["minimum_bounty"])
 
     def test_public_graphql_retries_transient_502_then_succeeds(self):
-        from contextlib import nullcontext
-        from urllib.error import HTTPError
-        from unittest.mock import MagicMock
-
         response = MagicMock()
         response.status = 200
         response.read.return_value = b'{"data": {"team": {"handle": "sample-program"}}}'
@@ -105,9 +103,6 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         sleep.assert_called_once_with(1)
 
     def test_public_graphql_does_not_retry_permanent_http_error(self):
-        from urllib.error import HTTPError
-        from unittest.mock import MagicMock
-
         opener = MagicMock()
         opener.open.side_effect = HTTPError(
             "https://hackerone.com/graphql", 403, "Forbidden", {}, None
