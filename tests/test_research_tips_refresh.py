@@ -13,7 +13,7 @@ from hunter350.research_tips import (
     tips_prompt_block,
 )
 
-COMMITTED_COUNT = 20
+COMMITTED_COUNT = 21
 
 GOOD_TIP = {
     "id": "EXT-001-sample-technique",
