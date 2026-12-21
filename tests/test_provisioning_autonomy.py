@@ -255,7 +255,7 @@ class DiscoveryDispatchTests(unittest.TestCase):
                 "sample-program", {"origins": ["admin.example.com"]})
         self.assertEqual(result["status"], "DISCOVERED")
         self.assertEqual(captured["origins"], {"admin.example.com"})
-        self.assertEqual(captured["max_requests"], 60)  # raised default (was 24)
+        self.assertEqual(captured["max_requests"], 96)  # bounded default discovery budget
         self.assertEqual(captured["seed_candidates"], [])
 
 
