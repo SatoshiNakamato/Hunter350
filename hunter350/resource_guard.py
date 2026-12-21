@@ -12,6 +12,8 @@ setting a ceiling to 0 disables that check.
 """
 from __future__ import annotations
 
+import ctypes
+import gc
 import os
 import time
 
@@ -187,6 +189,24 @@ def reset_resource_guard_state() -> None:
     _CPU_SAMPLE["wall"] = None
 
 
+def release_process_memory() -> bool:
+    """Collect unreachable objects and return free glibc arenas before a heavy stage.
+
+    This is best-effort: non-glibc runtimes simply return False. It never changes
+    cgroup limits or bypasses the memory guard.
+    """
+    gc.collect()
+    try:
+        trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+        if trim is None:
+            return False
+        trim.argtypes = [ctypes.c_size_t]
+        trim.restype = ctypes.c_int
+        return bool(trim(0))
+    except (AttributeError, OSError, TypeError, ValueError):
+        return False
+
+
 def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]:
     """Return (deferred, reason) for a heavy stage such as nuclei or browser_recon.
 
@@ -199,7 +219,11 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         return True, cached[1]
     if cached:
         _COOLDOWNS.pop(stage, None)
-    pressure = measure_pressure() if sample else {}
+    if sample:
+        release_process_memory()
+        pressure = measure_pressure()
+    else:
+        pressure = {}
     reasons: list[str] = []
     ceiling = memory_ceiling_mb()
     current = pressure.get("current_mb")

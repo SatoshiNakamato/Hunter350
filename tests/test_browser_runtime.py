@@ -66,6 +66,51 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertFalse(result["browser_executable_executable"])
         self.assertLessEqual(len(result["error_detail"]), 1600)
 
+    def test_browser_temp_cleanup_removes_only_old_owned_browser_dirs(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from hunter350.browser import _prune_stale_browser_temp_dirs
+
+        with tempfile.TemporaryDirectory() as root:
+            old_dir = Path(root) / "hunter350-browser-old"
+            recent_dir = Path(root) / "hunter350-browser-recent"
+            unrelated_dir = Path(root) / "other-cache"
+            for path in (old_dir, recent_dir, unrelated_dir):
+                path.mkdir()
+            old_time = 1
+            os.utime(old_dir, (old_time, old_time))
+            with patch("tempfile.gettempdir", return_value=root):
+                removed = _prune_stale_browser_temp_dirs(older_than_seconds=3600)
+            self.assertEqual(removed, 1)
+            self.assertFalse(old_dir.exists())
+            self.assertTrue(recent_dir.exists())
+            self.assertTrue(unrelated_dir.exists())
+
+    def test_browser_temp_cleanup_releases_only_its_own_profile(self):
+        import tempfile
+        from pathlib import Path
+
+        from hunter350 import browser
+
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / "hunter350-browser-current"
+            profile.mkdir()
+            (profile / "cache").mkdir()
+            with (
+                patch.object(browser, "_BROWSER_TEMP_DIR", str(profile)),
+                patch("hunter350.resource_guard.release_process_memory") as reclaim,
+            ):
+                browser._cleanup_browser_temp_dir()
+                reclaim.assert_called_once_with()
+            self.assertFalse(profile.exists())
+
+    def test_browser_default_page_budget_is_one_for_small_workers(self):
+        from hunter350.browser import DEFAULT_PAGE_COUNT
+
+        self.assertEqual(DEFAULT_PAGE_COUNT, 1)
+
 
 if __name__ == "__main__":
     unittest.main()

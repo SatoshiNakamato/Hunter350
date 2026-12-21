@@ -19,11 +19,47 @@ from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
 
-DEFAULT_PAGE_COUNT = 10
+DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
 _HOST_CACHE: dict[str, bool] = {}
 _BROWSER_TEMP_DIR: str | None = None
 
+
+def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
+    """Remove only old, current-UID Hunter350 browser temp directories."""
+    root = tempfile.gettempdir()
+    cutoff = __import__("time").time() - max(3600, int(older_than_seconds))
+    removed = 0
+    try:
+        entries = os.scandir(root)
+    except OSError:
+        return 0
+    with entries:
+        for entry in entries:
+            if not entry.name.startswith("hunter350-browser-") or entry.is_symlink():
+                continue
+            try:
+                info = entry.stat(follow_symlinks=False)
+                if (not entry.is_dir(follow_symlinks=False) or info.st_uid != os.geteuid() or info.st_mtime > cutoff):
+                    continue
+                shutil.rmtree(entry.path)
+                removed += 1
+            except OSError:
+                continue
+    return removed
+
+
+def _cleanup_browser_temp_dir() -> None:
+    """Remove this worker's disposable browser profile and reclaim idle memory."""
+    global _BROWSER_TEMP_DIR
+    path, _BROWSER_TEMP_DIR = _BROWSER_TEMP_DIR, None
+    if path:
+        shutil.rmtree(path, ignore_errors=True)
+    try:
+        from .resource_guard import release_process_memory
+        release_process_memory()
+    except Exception:  # noqa: BLE001 - reclamation is best-effort only
+        pass
 
 def _browser_process_env() -> dict[str, str]:
     """Pass only non-secret runtime settings to Chromium child processes."""
@@ -35,6 +71,7 @@ def _browser_process_env() -> dict[str, str]:
     # Give Chromium a private, mode-0700 temporary home instead of shared /tmp.
     global _BROWSER_TEMP_DIR
     if _BROWSER_TEMP_DIR is None:
+        _prune_stale_browser_temp_dirs()
         # Use a unique mode-0700 directory in the configured temporary
         # filesystem; the service UID may not have a writable passwd home.
         _BROWSER_TEMP_DIR = tempfile.mkdtemp(prefix="hunter350-browser-")
@@ -146,6 +183,8 @@ def browser_runtime_healthcheck() -> dict:
                 "sandbox_requested": True,
             }
         return {"status": "BROWSER_LAUNCH_FAILED", **diagnostics}
+    finally:
+        _cleanup_browser_temp_dir()
 
 
 def _public_host(host: str) -> bool:
@@ -258,7 +297,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
-    page_limit = max(1, int(max_pages))
+    try:
+        configured_page_limit = int(os.getenv("HUNTER350_BROWSER_MAX_PAGES", "1"))
+    except (TypeError, ValueError):
+        configured_page_limit = 1
+    page_limit = max(1, min(int(max_pages), max(1, min(configured_page_limit, 3))))
     if eligible_pages:
         offset %= len(eligible_pages)
     else:
@@ -797,6 +840,18 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "pages": page_results, "coverage_complete": False,
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
+    finally:
+        try:
+            if "context" in locals():
+                context.close()
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            if "browser" in locals():
+                browser.close()
+        except Exception:  # noqa: BLE001
+            pass
+        _cleanup_browser_temp_dir()
     next_offset = offset + processed_pages
     cycle_complete = next_offset >= len(eligible_pages)
     if cycle_complete:
