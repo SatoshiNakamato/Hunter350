@@ -751,6 +751,8 @@ def provider_runtime_status(now: float | None = None) -> dict:
     state = _load_provider_state()
     providers = {}
     for name in ("freepi", "freeai"):
+        if name not in configured["configured"] and name not in state.get("providers", {}):
+            continue
         row = state.get("providers", {}).get(name, {})
         retry_at = float(row.get("retry_at", 0) or 0)
         providers[name] = {
@@ -947,7 +949,7 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
     # ignored; an explicit per-call provider selects one independent research lane.
     requested = str(provider or "").strip().lower()
     if requested not in {"freepi", "freeai"}:
-        requested = ""
+        requested = "freepi" if provider else ""
     ordered = []
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
     freeai_key = os.getenv("FREEAI_API_KEY", "").strip()
