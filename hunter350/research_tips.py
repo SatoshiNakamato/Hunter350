@@ -23,8 +23,6 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 TIPS_DIR = Path(__file__).resolve().parents[1] / "resources" / "research_tips"
-MAX_TIPS_IN_PROMPT = 6
-MAX_TIPS_TOTAL = 200
 REFRESH_INTERVAL_SECONDS = 86_400
 MAX_REFRESH_SOURCES = 8
 MAX_SOURCE_BYTES = 400_000
@@ -98,7 +96,7 @@ def _load_directory(directory: Path) -> list[dict]:
             if not isinstance(document, dict) or not isinstance(document.get("tips"), list):
                 continue
             rows = []
-            for raw in document["tips"][:100]:
+            for raw in document["tips"]:
                 tip = _valid_tip(raw)
                 if tip and tip["id"] not in seen:
                     seen.add(tip["id"])
@@ -110,9 +108,14 @@ def _load_directory(directory: Path) -> list[dict]:
                 if sig[0] < now - 3600:
                     _CACHE.pop(key, None)
         tips.extend(rows)
-        if len(tips) >= MAX_TIPS_TOTAL:
-            break
-    return tips[:MAX_TIPS_TOTAL]
+    # Deduplicate across cached and freshly loaded files as well.
+    unique: list[dict] = []
+    seen_ids: set[str] = set()
+    for tip in tips:
+        if tip["id"] not in seen_ids:
+            seen_ids.add(tip["id"])
+            unique.append(tip)
+    return unique
 
 
 def load_research_tips() -> list[dict]:
@@ -128,24 +131,25 @@ def load_research_tips() -> list[dict]:
         if tip["id"] not in seen:
             seen.add(tip["id"])
             tips.append(tip)
-    return tips[:MAX_TIPS_TOTAL]
+    return tips
 
 
-def tips_for_classes(classes: list[str] | None, limit: int = MAX_TIPS_IN_PROMPT) -> list[dict]:
-    """Tips whose class tags overlap the candidate classes; falls back to all."""
+def tips_for_classes(classes: list[str] | None, limit: int | None = None) -> list[dict]:
+    """Return every valid tip, prioritizing relevant ones; limit is opt-in only."""
     wanted = {str(c).strip().lower() for c in (classes or []) if str(c).strip()}
     tips = load_research_tips()
     if wanted:
         core = [t for t in tips if "universal" in t["classes"]]
         matched = [t for t in tips if t not in core and wanted.intersection(t["classes"])]
         if matched or core:
-            # Cross-domain coverage and reportability guidance are always present;
-            # reserve remaining prompt slots for class-specific techniques.
-            tips = core + matched + [t for t in tips if t not in core and t not in matched]
-    return tips[:max(1, min(int(limit), 12))]
+            # Put universal and matching guidance first, but never discard other tips.
+            tips = matched + core + [t for t in tips if t not in core and t not in matched]
+    if limit is not None:
+        tips = tips[:max(1, int(limit))]
+    return tips
 
 
-def tips_prompt_block(classes: list[str] | None = None, limit: int = MAX_TIPS_IN_PROMPT) -> str:
+def tips_prompt_block(classes: list[str] | None = None, limit: int | None = None) -> str:
     """Compact prompt material: technique, test steps, and guardrails per tip."""
     tips = tips_for_classes(classes, limit)
     if not tips:

@@ -1,0 +1,34 @@
+{
+  "schema_version": 1,
+  "source": "Operator-supplied research methodology based on public CSPT2CSRF research; reviewed for bounded, authorized testing.",
+  "usage_rules": "This tip generates hypotheses only. It never grants authorization or proves impact. Re-check exact current program scope and policy. Use only researcher-owned accounts and synthetic records; begin with read-only endpoints and harmless values. Never access another user's data or trigger destructive or irreversible actions.",
+  "tips": [
+    {
+      "id": "TIP-019-cspt-to-csrf-client-path-traversal",
+      "title": "Client-side path traversal can turn trusted browser requests into CSRF",
+      "category": "client-side-path-traversal-csrf",
+      "classes": [
+        "universal",
+        "client_side_path_traversal",
+        "csrf",
+        "authorization",
+        "business_logic",
+        "api"
+      ],
+      "technique": "Inspect first-party JavaScript for API request paths assembled from attacker-influenced values. A value originating from a URL path, query parameter, fragment, deep link, invite/share link, or stored client-side data may be concatenated into a same-origin fetch or XMLHttpRequest URL. Path traversal sequences such as ../ can cause URL/path normalization to redirect the request to a different same-origin endpoint than the developer intended. If the browser automatically attaches the user's session credentials to that request, a vulnerable path sink may expose an authenticated request-forgery primitive. SameSite cookie behavior, CSRF tokens, request method, content type, and server-side authorization still determine whether a state change is possible; do not assume they are bypassed.",
+      "how_to_test": [
+        "On an explicitly in-scope application, review first-party JavaScript and observed browser traffic for fetch, XMLHttpRequest, or URL construction where a user-controlled identifier or path segment is inserted into an API path.",
+        "Trace candidate inputs from location.pathname, location.search, location.hash, deep links, invite/share URLs, and stored client-side values to the final request URL.",
+        "Use a harmless traversal marker against a read-only endpoint or researcher-controlled test record; inspect the browser's resolved request URL and confirm whether path normalization changes the intended endpoint.",
+        "If a state-changing sink is identified, test only with a researcher-owned account and a synthetic, reversible object, using the minimum single request permitted by the program. Record whether the browser attached credentials and whether server-side CSRF defenses rejected or accepted it.",
+        "Capture the input, constructed URL, final request, relevant request headers with secrets redacted, response, and before/after state for the owned test object. Stop once the behavior is established."
+      ],
+      "impact_signals": [
+        "Attacker-influenced path data changes the destination of a same-origin authenticated browser request.",
+        "A request reaches an unintended same-origin endpoint with the researcher's own session credentials.",
+        "A minimal, authorized test demonstrates an unintended state change to a researcher-owned synthetic object despite the application's expected CSRF protections."
+      ],
+      "guardrails": "Exact in-scope asset and program policy required. Use researcher-owned accounts and synthetic records only. Do not access or modify third-party data, send links to other users, or trigger payments, account changes, invitations, messages, deletion, or other irreversible actions. Do not infer CSRF from traversal alone: prove the authenticated request path and a concrete, permitted impact. Respect SameSite, CSRF-token, rate-limit, and automation controls; stop on 403/429 or any policy boundary."
+    }
+  ]
+}
