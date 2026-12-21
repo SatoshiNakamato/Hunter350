@@ -5,6 +5,7 @@ import copy
 import hashlib
 import os
 import re
+import shutil
 import time
 from datetime import UTC, datetime
 
@@ -44,10 +45,11 @@ _PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Nuclei is opt-in; production images keep this stage paused by default."""
-    return os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
+    """Nuclei is opt-in and requires its binary to be present in the image."""
+    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
         "1", "true", "yes", "on",
     }
+    return enabled and shutil.which("nuclei") is not None
 
 
 class _NucleiStageError(RuntimeError):
@@ -346,7 +348,6 @@ def _run_verification_enforcement_probe(handle: str, registration_result: dict,
         memory.record_registration_discovery(handle, cached)
     except Exception as exc:  # noqa: BLE001 - research probe must never break provisioning
         print(f"Verification-enforcement probe @{handle} stopped safely: {type(exc).__name__}.", flush=True)
-
 
 def _dispatch_account_setup_email(memory, handle: str, account_request: dict) -> None:
     """Persist the notification attempt BEFORE sending, then email once.
