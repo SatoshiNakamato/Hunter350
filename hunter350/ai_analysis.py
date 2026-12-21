@@ -666,7 +666,7 @@ def test_ai_provider_connections() -> str:
                 raise ValueError("provider returned an invalid structured response")
             passed.append(f"{name}=PASS ({model})")
         except (HTTPError, URLError, TimeoutError, ValueError, OSError, TypeError) as exc:
-            detail = str(exc).replace(key, "[REDACTED]")[:180
+            detail = str(exc).replace(key, "[REDACTED]")[:180]
             failures.append(f"{name}=FAIL ({type(exc).__name__}: {detail})")
     if failures:
         raise RuntimeError("AI provider preflight failed: " + "; ".join(failures))
