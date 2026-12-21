@@ -111,26 +111,26 @@ def _int_setting(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def memory_ceiling_mb() -> int:
-    """Defer heavy stages when cgroup memory usage reaches this (0 disables)."""
-    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB", 350, 0, 8192)
+    """Optional memory-usage ceiling; disabled by default (0)."""
+    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB", 0, 0, 8192)
 
 
 def memory_floor_mb() -> int:
-    """Defer heavy stages when free memory (limit - usage) falls below this."""
-    # Keep at least 96 MB free on the 512 MB tier. Chromium can briefly spike
-    # after launch; 32-40 MB of headroom is not a safe operating margin.
-    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 96, 0, 4096)
+    """Keep a small emergency headroom reserve before launching heavy stages."""
+    # Retain a modest 64 MB emergency reserve on small containers. The
+    # arbitrary 350 MB usage ceiling is disabled; this reserve only avoids OOM.
+    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 64, 0, 4096)
 
 
 def cpu_ceiling() -> float:
-    """Defer heavy stages when measured CPU use reaches this fraction of one core (0 disables)."""
+    """Optional CPU pressure ceiling; disabled by default (0)."""
     try:
         # Match the small Northflank worker's 0.2-core quota: recent usage at
         # 0.18-0.19 is normal near-saturation, not a reason to starve serialized
         # Nuclei/browser work forever. Memory remains the primary OOM guard.
-        value = float(os.getenv("HUNTER350_RESOURCE_GUARD_CPU_CEILING", "0.20"))
+        value = float(os.getenv("HUNTER350_RESOURCE_GUARD_CPU_CEILING", "0"))
     except (TypeError, ValueError):
-        value = 0.20
+        value = 0.0
     return max(0.0, min(value, 8.0))
 
 
