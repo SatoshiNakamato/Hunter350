@@ -6,10 +6,10 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hunter350.browser import (
+    _browser_runtime_healthcheck_local,
     _chromium_launch_options,
     _launch_chromium,
     browser_runtime_healthcheck,
-    _browser_runtime_healthcheck_local,
 )
 
 
