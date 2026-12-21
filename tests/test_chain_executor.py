@@ -368,6 +368,27 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertFalse(result["cycle_complete"], "retryable pending work keeps the cycle open")
         self.assertEqual(result["status"], "COMPONENTS_PARTIALLY_REVALIDATED")
 
+    def test_asset_rate_limited_component_keeps_cycle_incomplete(self):
+        component = {
+            "program": "sample-program",
+            "endpoint": "https://api.example.test/v1/resource",
+            "scope_reference": "scope-a",
+            "class": "authorization",
+            "severity": "medium",
+        }
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], lambda *args, **kwargs: {},
+            component_inventory=[component],
+            rate_limit_checker=lambda endpoint, scope_ref: True,
+        )
+        self.assertEqual(result["components_processed"], 1)
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["pending_components"][0]["status"],
+                         "DEFERRED_ASSET_RATE_LIMIT")
+        self.assertFalse(result["cycle_complete"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["next_offset"], 0)
+
     def test_rate_limited_component_stops_the_pass_without_advancing_past_it(self):
         components = [{
             "program": "sample-program",
