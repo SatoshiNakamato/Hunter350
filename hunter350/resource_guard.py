@@ -84,14 +84,14 @@ def _int_setting(name: str, default: int, minimum: int, maximum: int) -> int:
 
 def memory_ceiling_mb() -> int:
     """Defer heavy stages when cgroup memory usage reaches this (0 disables)."""
-    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB", 500, 0, 8192)
+    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB", 350, 0, 8192)
 
 
 def memory_floor_mb() -> int:
     """Defer heavy stages when free memory (limit - usage) falls below this."""
-    # Preserve an emergency reserve but don't block browser work at 40-45 MB
-    # free on a 521 MB container; the 500 MB ceiling remains the hard guard.
-    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 32, 0, 4096)
+    # Keep at least 96 MB free on the 512 MB tier. Chromium can briefly spike
+    # after launch; 32-40 MB of headroom is not a safe operating margin.
+    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 96, 0, 4096)
 
 
 def cpu_ceiling() -> float:

@@ -100,14 +100,16 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertTrue(deferred)
         self.assertIn("memory_available=42MB", reason)
 
-    def test_40mb_free_memory_is_usable_under_small_worker_default(self):
+    def test_low_free_memory_defers_browser_under_small_worker_default(self):
         self.cgroup.set_memory(current_mb=472, limit_mb=512)
         env = self._env()
+        env.pop("HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB")
         env.pop("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB")
         env.pop("HUNTER350_RESOURCE_GUARD_CPU_CEILING")
         with patch.dict(os.environ, env, clear=True):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
-        self.assertFalse(deferred, reason)
+        self.assertTrue(deferred)
+        self.assertIn("memory_available=40MB<floor=96MB", reason)
 
     def test_cpu_spike_defers_and_zero_ceilings_disable_all_checks(self):
         self.cgroup.set_memory(current_mb=100, limit_mb=512)
