@@ -541,6 +541,74 @@ def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL, timeout: int 
     )
 
 
+def research_signup_paths(origins: list[str] | set[str], *,
+                          known_paths: list[str] | tuple = ()) -> list[dict]:
+    """Ask FreePI for endpoint hypotheses; callers must verify them safely in-scope.
+
+    The model receives origins and already-tried route labels only. Its output is
+    untrusted: this function accepts relative paths and field-name hints only.
+    It never performs target requests or authorizes account creation.
+    """
+    candidates, _mode = _configured_ai_providers(None, None, None, "freepi")
+    if not candidates:
+        return []
+    name, key, model_name = candidates[0]
+    if not _provider_available(name, key=key, model=model_name):
+        return []
+    safe_origins = sorted({
+        str(value).strip().lower()[:253] for value in (origins or [])
+        if str(value).strip() and "/" not in str(value).strip()
+        and "@" not in str(value).strip()
+    })[:10]
+    if not safe_origins:
+        return []
+    tried = sorted({str(value)[:120] for value in (known_paths or []) if str(value).startswith("/")})[:80]
+    prompt = (
+        "You are researching public REST signup endpoint conventions for an authorized "
+        "security research worker. Return JSON only: "
+        '{"paths":[{"path":"/relative/path","fields":["email","username","password"]}]}. '
+        "Suggest at most 12 plausible registration endpoint paths for these origins: "
+        + json.dumps(safe_origins) + ". Already tried paths: " + json.dumps(tried) + ". "
+        "Do not include full URLs, query strings, fragments, credentials, payload values, "
+        "or instructions to bypass CAPTCHA, MFA, verification, WAF, or access controls. "
+        "These are hypotheses only; a separate non-creating OPTIONS probe will verify "
+        "whether the endpoint exists and explicitly allows POST. Do not claim permission."
+    )
+    try:
+        raw, _attempts, _usage = _call_provider_with_retry(
+            name, prompt, key, model_name, timeout=90
+        )
+        parsed = json.loads(raw)
+        rows = parsed.get("paths", []) if isinstance(parsed, dict) else []
+        safe = []
+        for row in rows[:12] if isinstance(rows, list) else []:
+            if not isinstance(row, dict):
+                continue
+            path = str(row.get("path") or "").strip()
+            parsed_path = urlsplit(path)
+            if (not path.startswith("/") or path.startswith("//")
+                    or parsed_path.scheme or parsed_path.netloc or parsed_path.query
+                    or parsed_path.fragment or "\\" in path
+                    or any(part in {".", ".."} for part in path.split("/"))
+                    or len(path) > 180):
+                continue
+            fields = sorted({
+                str(value).strip().lower()[:80]
+                for value in (row.get("fields") or [])
+                if str(value).strip().lower() in {
+                    "email", "username", "user_name", "password",
+                    "password_confirmation", "name",
+                }
+            })[:10]
+            if path not in {item["path"] for item in safe}:
+                safe.append({"path": path, "fields": fields})
+        _clear_provider_failure(name)
+        return safe
+    except Exception as exc:  # noqa: BLE001 - AI discovery is optional, never a blocker
+        _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model_name)
+        return []
+
+
 def test_ai_provider_connections() -> str:
     """Make one minimal live request to verify the configured FreePI provider."""
     key = os.getenv("FREEPI_API_KEY", "").strip()

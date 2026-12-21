@@ -16,8 +16,8 @@ class EngineeringAgentTests(unittest.TestCase):
 
     def test_allowed_path_accepts_nonprotected_source_and_docs(self):
         self.assertEqual(
-            agent._allowed_path("hunter350/worker.py").name,
-            "worker.py",
+            agent._allowed_path("hunter350/self_evolution.py").name,
+            "self_evolution.py",
         )
         self.assertEqual(agent._allowed_path("docs/new-note.md").name, "new-note.md")
         self.assertEqual(agent._allowed_path("research/new-note.json").name, "new-note.json")
@@ -29,6 +29,7 @@ class EngineeringAgentTests(unittest.TestCase):
             "hunter350/ai_analysis.py",
             "hunter350/public_research.py",
             "hunter350/engineering_agent.py",
+            "hunter350/worker.py",
             "../outside.py",
             ".github/workflows/unsafe.yml",
             "requirements.txt",
@@ -51,6 +52,19 @@ class EngineeringAgentTests(unittest.TestCase):
             task = agent._task()
         self.assertIn("Fix the queue", task)
         self.assertIn("It currently stalls.", task)
+
+    def test_provider_defaults_to_freepi_deepseek_model(self):
+        with patch.dict(os.environ, {"FREEPI_MODEL": "deepseek-v4.1-flash"}, clear=True):
+            with patch("hunter350.ai_analysis._configured_ai_providers",
+                       return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")) as configured, \
+                 patch("hunter350.ai_analysis._provider_available", return_value=True), \
+                 patch("hunter350.ai_analysis._call_provider_with_retry",
+                       return_value=("proposal", 1, {})), \
+                 patch("hunter350.ai_analysis._clear_provider_failure"):
+                response, provider = agent._provider_call("test prompt")
+        self.assertEqual(response, "proposal")
+        self.assertEqual(provider, "freepi")
+        configured.assert_called_once_with(None, "deepseek-v4.1-flash", None, None)
 
     def test_provider_context_redacts_common_credentials(self):
         source = "GEMINI_API_KEY=example-secret-value\nAuthorization: Bearer abc.def.ghi\nsk-abcdefghijklmnopqrstuvwxyz123456"

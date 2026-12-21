@@ -76,11 +76,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result["fields"][:2], ["email", "password"])
         self.assertEqual(result["fields"], ["email", "password", "username", "newsletter"])
 
-    def test_conventional_path_confirmed_by_empty_post_422_with_field_hints(self):
+    def test_conventional_path_requires_options_allow_post(self):
         def script(url, method):
-            if method == "POST" and url.endswith("/api/v1/auth/register"):
-                return _FakeResponse(422, json.dumps(
-                    {"errors": {"email": ["required"], "password": ["required"]}}).encode())
+            if method == "OPTIONS" and url.endswith("/api/v1/auth/register"):
+                return _FakeResponse(204, headers={"Allow": "GET, POST, OPTIONS"})
             return _FakeResponse(404)
 
         patcher, _ = _install_opener(script)
@@ -88,16 +87,50 @@ class DiscoveryTests(unittest.TestCase):
             result = rd.discover_signup_config(self.ORIGINS, probe_delay=0)
         self.assertEqual(result["status"], "DISCOVERED")
         self.assertEqual(result["endpoint"], "https://admin.example.com/api/v1/auth/register")
-        self.assertIn("email", result["fields"])
+        self.assertEqual(result["fields"], [])
 
-    def test_403_aborts_the_whole_run(self):
+    def test_403_is_classified_as_policy_or_waf_block(self):
         def script(url, method):
             return _FakeResponse(403)
 
         patcher, _ = _install_opener(script)
         with patcher:
             result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=60)
-        self.assertEqual(result["status"], "ABORTED_BLOCKED")
+        self.assertEqual(result["status"], "POLICY_BLOCKED")
+
+    def test_429_preserves_bounded_retry_after(self):
+        def script(url, method):
+            return _FakeResponse(429, headers={"Retry-After": "120"})
+        patcher, _ = _install_opener(script)
+        with patcher:
+            result = rd.discover_signup_config(self.ORIGINS, probe_delay=0)
+        self.assertEqual(result["status"], "RATE_LIMITED")
+        self.assertEqual(result["retry_after_seconds"], 120)
+
+    def test_freepi_path_is_only_accepted_after_options_allows_post(self):
+        def script(url, method):
+            if method == "OPTIONS" and url.endswith("/api/v9/create-account"):
+                return _FakeResponse(204, headers={"Allow": "GET, POST, OPTIONS"})
+            return _FakeResponse(404)
+        patcher, opener = _install_opener(script)
+        with patcher, patch("hunter350.ai_analysis.research_signup_paths",
+                            return_value=[{"path": "/api/v9/create-account",
+                                           "fields": ["email", "password"]}]):
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, include_login=False
+            )
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(result["source"], "freepi_research")
+        self.assertTrue(any(row["method"] == "OPTIONS" for row in opener.requests))
+
+    def test_transient_network_failures_are_not_mislabeled_as_policy_blocks(self):
+        from urllib.error import URLError
+        patcher, _ = _install_opener(lambda _url, _method: URLError("temporary DNS failure"))
+        with patcher:
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, include_login=False, max_requests=96
+            )
+        self.assertEqual(result["status"], "TRANSIENT_NETWORK_FAILURE")
 
     def test_requests_stay_within_budget(self):
         def script(url, method):
@@ -108,19 +141,28 @@ class DiscoveryTests(unittest.TestCase):
             result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=6)
         self.assertLessEqual(result["requests"], 6)
 
-    def test_identity_fields_are_never_sent_during_discovery(self):
+    def test_conventional_options_without_allow_post_is_not_accepted(self):
         def script(url, method):
-            return _FakeResponse(422, b'{"errors":{"email":["required"]}}')
+            if method == "POST":
+                raise AssertionError("discovery must never send POST")
+            return _FakeResponse(204 if method == "OPTIONS" else 404)
+        patcher, _ = _install_opener(script)
+        with patcher:
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, include_login=False
+            )
+        self.assertFalse(result.get("endpoint"))
 
-        patcher, opener = _install_opener(script)
+    def test_discovery_never_sends_post_or_identity_fields(self):
+        patcher, opener = _install_opener(
+            lambda _url, _method: _FakeResponse(404)
+        )
         with patcher:
             rd.discover_signup_config(self.ORIGINS, probe_delay=0)
-        for captured in opener.requests:
-            if captured["method"] == "POST":
-                self.assertIn(captured["data"], (b"", None))
-                body = (captured["data"] or b"").decode("utf-8", "replace")
-                self.assertNotIn("email", body.lower())
-                self.assertNotIn("password", body.lower())
+        self.assertTrue(opener.requests)
+        self.assertTrue(all(row["method"] in {"GET", "OPTIONS"}
+                            for row in opener.requests))
+        self.assertTrue(all(row["data"] is None for row in opener.requests))
 
     def test_only_allowed_origins_are_ever_contacted(self):
         def script(url, method):
@@ -219,11 +261,11 @@ class SeedCandidateTests(unittest.TestCase):
         self.assertEqual(result["requests"], 1)
         self.assertTrue(any("browser-observed form verified" in line for line in result["evidence"]))
 
-    def test_post_only_seed_verified_by_empty_post_fallback(self):
+    def test_post_only_seed_verified_by_options_allow_header(self):
         def script(url, method):
             if method == "GET":
                 return _FakeResponse(404)
-            return _FakeResponse(422, b'{"errors":{"email":["required"]}}')
+            return _FakeResponse(204, headers={"Allow": "POST, OPTIONS"})
 
         opener = _FakeOpener(script)
         patcher = patch("hunter350.registration_discovery.safe_https_opener",
@@ -235,13 +277,13 @@ class SeedCandidateTests(unittest.TestCase):
         self.assertEqual(result["status"], "DISCOVERED")
         self.assertEqual(result["endpoint"], self._seed()["endpoint"])
         self.assertEqual(result["requests"], 2)
-        self.assertEqual([request["method"] for request in opener.requests], ["GET", "POST"])
-        self.assertEqual(opener.requests[1]["data"], b"")
-        self.assertIn("empty POST", result["evidence"][-1])
+        self.assertEqual([request["method"] for request in opener.requests], ["GET", "OPTIONS"])
+        self.assertIsNone(opener.requests[1]["data"])
+        self.assertIn("OPTIONS Allow: POST", result["evidence"][-1])
 
-    def test_post_fallback_does_not_accept_success_response(self):
+    def test_seed_options_without_allow_post_is_not_accepted(self):
         opener = _FakeOpener(lambda url, method: _FakeResponse(
-            404 if method == "GET" else 201))
+            404 if method == "GET" else 204))
         patcher = patch("hunter350.registration_discovery.safe_https_opener",
                         return_value=opener)
         with patcher:

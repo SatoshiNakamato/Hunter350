@@ -154,6 +154,24 @@ class FreePIProviderRoutingTests(unittest.TestCase):
                 engineering_agent._provider_call("prompt")
         self.assertEqual(mocked.call_args.args[1], "particle-1")
 
+    def test_signup_path_research_accepts_only_relative_safe_paths(self):
+        raw = json.dumps({"paths": [
+            {"path": "/api/v2/register", "fields": ["email", "password"]},
+            {"path": "https://evil.example/register", "fields": ["email"]},
+            {"path": "/register?next=https://evil.example", "fields": ["email"]},
+            {"path": "/api/../admin", "fields": ["password"]},
+            {"path": "//evil.example/path", "fields": ["email"]},
+        ]})
+        with patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("freepi", "test-freepi", "deepseek-v4.1-flash")], "freepi")), \
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \
+             patch("hunter350.ai_analysis._call_provider_with_retry",
+                   return_value=(raw, 1, {})), \
+             patch("hunter350.ai_analysis._clear_provider_failure"):
+            rows = ai_analysis.research_signup_paths({"app.example.com"})
+        self.assertEqual(rows, [{"path": "/api/v2/register",
+                                 "fields": ["email", "password"]}])
+
     def test_provider_runtime_status_reports_freepi_only(self):
         with patch.dict(os.environ, {"HUNTER350_AI_PROVIDER": "freepi",
                                      "FREEPI_API_KEY": "test-freepi"}, clear=True):

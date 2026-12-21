@@ -66,7 +66,7 @@ class ProvisioningGateTests(unittest.TestCase):
     def _program(self, policy: str) -> dict:
         return {"handle": "sample-program", "research_eligible": True, "policy": policy}
 
-    def test_operator_authorization_satisfies_permission_and_consent_gates(self):
+    def test_operator_authorization_does_not_replace_program_signup_permission(self):
         with tempfile.TemporaryDirectory() as tmp:
             path = _valid_file(Path(tmp))
             with patch.object(registration, "_OPERATOR_AUTH_PATH", path), \
@@ -76,7 +76,7 @@ class ProvisioningGateTests(unittest.TestCase):
                         os.environ.pop(key)
                 result = registration.provision_configured_program_accounts(self._program(
                     "No published statement about test accounts."))
-        self.assertEqual(result["status"], "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED")
+        self.assertEqual(result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED")
 
     def test_published_prohibition_still_wins_over_operator_authorization(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -99,7 +99,7 @@ class ProvisioningGateTests(unittest.TestCase):
 
 
 class SummaryPermissionTests(unittest.TestCase):
-    def test_summary_reports_operator_authorized_permission(self):
+    def test_summary_separates_operator_authorization_from_program_permission(self):
         from hunter350.account_access import account_request_summary
         program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
                    "policy": "No published statement about test accounts."}
@@ -109,7 +109,8 @@ class SummaryPermissionTests(unittest.TestCase):
             with patch.object(registration, "_OPERATOR_AUTH_PATH", path):
                 request = account_request_summary(program, [task])
         self.assertEqual(request["signup_permission"],
-                         "OPERATOR_AUTHORIZED_SIGNUP_AND_MULTIPLE_ACCOUNTS")
+                         "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+        self.assertTrue(request["operator_authorized"])
 
     def test_summary_keeps_unclear_without_operator_authorization(self):
         from hunter350.account_access import account_request_summary
@@ -121,15 +122,18 @@ class SummaryPermissionTests(unittest.TestCase):
             with patch.object(registration, "_OPERATOR_AUTH_PATH", missing):
                 request = account_request_summary(program, [task])
         self.assertEqual(request["signup_permission"], "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+        self.assertFalse(request["operator_authorized"])
 
 
 class SetupEmailDecisionTests(unittest.TestCase):
     def test_operator_authorized_requests_never_email(self):
         from hunter350.autonomous import _account_setup_email_suppressed
         self.assertTrue(_account_setup_email_suppressed(
-            {"signup_permission": "OPERATOR_AUTHORIZED_SIGNUP_AND_MULTIPLE_ACCOUNTS"}))
+            {"signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+             "operator_authorized": True}))
         self.assertFalse(_account_setup_email_suppressed(
-            {"signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR"}))
+            {"signup_permission": "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
+             "operator_authorized": False}))
 
     def test_dispatch_records_before_sending(self):
         from hunter350.autonomous import _dispatch_account_setup_email

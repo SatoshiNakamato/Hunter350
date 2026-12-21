@@ -507,24 +507,14 @@ def operator_authorization() -> dict | None:
     return document
 
 
-def signup_permission_with_attestation(policy_text: str, attestation: str) -> str:
-    """Resolve signup permission, honoring an explicit researcher attestation.
+def signup_permission_with_attestation(policy_text: str, attestation: str = "") -> str:
+    """Compatibility wrapper; only current published program policy grants signup.
 
-    The published policy text stays the primary source. An attestation - a
-    short researcher-recorded note that the program team explicitly granted
-    test-account creation (for example confirmed via HackerOne triage) - may
-    resolve an UNCLEAR published policy to explicit permission, with the note
-    logged as provenance. A published prohibition always wins: an attestation
-    never overrides ACCOUNT_CREATION_PROHIBITED.
+    Researcher/operator attestations may document context but cannot turn an
+    unclear HackerOne policy into permission. A prohibition always wins.
     """
     from .account_access import signup_permission_status
-    status = signup_permission_status(policy_text)
-    if status == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
-        return status
-    note = str(attestation or "").strip()
-    if status == "ACCOUNT_CREATION_PERMISSION_UNCLEAR" and len(note) >= 12:
-        return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
-    return status
+    return signup_permission_status(policy_text)
 
 
 def _registration_opted_in(env_handle: str) -> bool:
@@ -578,9 +568,9 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         str(program.get("policy") or "")
     ) == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
         print(
-            f"Registration permission for {env_handle} attested by the researcher "
-            f"(program-team grant recorded: {attestation[:80]!r}). Published policy "
-            "prohibitions always take precedence.",
+            f"Operator signup attestation exists for {env_handle}, but the current "
+            "published HackerOne policy is unclear; attestation does not grant "
+            "program permission and account creation remains blocked.",
             flush=True,
         )
     policy = str(program.get("policy") or "")
@@ -591,9 +581,9 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         return {
             "status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED",
             "hint": (
-                f"set H350_REG_{env_handle}_ATTESTATION to a short note recording "
-                "the program team's explicit grant, or configure the signup "
-                "endpoint once permission is published"
+                "current HackerOne program policy does not explicitly permit "
+                "researcher account registration and multiple accounts; keep "
+                "discovery non-creating and wait for the published policy to clarify"
             ),
             "created": 0,
         }

@@ -35,7 +35,7 @@ PROTECTED_NAMES = {
     "ai_analysis.py", "public_research.py", "research_resources.py", "research_knowledge.py",
     "account_access.py", "self_maintenance.py", "engineering_agent.py",
     "live_proof_registry.py", "chain_edge_evidence.py", "chain_executor.py",
-    "chain_fixture_adapter.py", "nuclei_runner.py", "terminal.py",
+    "chain_fixture_adapter.py", "nuclei_runner.py", "terminal.py", "worker.py",
 }
 FORBIDDEN_PARTS = {".git", ".venv", "venv", "__pycache__", "node_modules", ".data", "data"}
 SECRET_NAME = re.compile(r"(?i)(secret|credential|token|password|\.env|private|evidence|\.pem|\.key)")
@@ -144,7 +144,11 @@ def _provider_call(prompt: str) -> tuple[str, str]:
     # The engineering agent is the "brain" role: when HUNTER350_ENGINEERING_MODEL
     # is set it runs on that model while bulk research triage keeps using the
     # cheaper worker model (FREEPI_MODEL). Falls back to the worker model.
-    engineering_model = os.getenv("HUNTER350_ENGINEERING_MODEL", "").strip()
+    engineering_model = (
+        os.getenv("HUNTER350_ENGINEERING_MODEL", "").strip()
+        or os.getenv("FREEPI_MODEL", "deepseek-v4.1-flash").strip()
+        or "deepseek-v4.1-flash"
+    )
     candidates, _mode = _configured_ai_providers(
         None, engineering_model or None, None, None
     )
@@ -292,9 +296,11 @@ def _task() -> str:
         task = (task + "\n\nIssue details:\n" + issue_body).strip()
     if not task:
         task = (
-            "Inspect the repository for the highest-impact incomplete engineering capability. "
-            "Implement one concrete, testable improvement that closes a real code gap. "
-            "Do not make cosmetic-only changes. Use existing architecture and tests."
+            "Audit the complete repository manifest and available source context for the highest-impact real engineering gap: "
+            "missing features, incomplete implementations, TODO/stub paths, weak error recovery, and missing regression coverage. "
+            "Implement one concrete, testable improvement that closes the gap rather than merely describing it. "
+            "Use public research and existing architecture; add focused tests and learning notes where useful. "
+            "Do not make cosmetic-only changes."
         )
     return task[:8000]
 

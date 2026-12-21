@@ -180,6 +180,8 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
         r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
         r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
         r"(?:only|limited to) (?:one|1|a single) (?:test |dummy )?account",
+        r"(?:maximum|max)(?:imum)?(?: of)?\s*(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
+        r"(?:up to|no more than|limited to)\s+(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
     )
     if any(re.search(p, text) for p in prohibited):
         return "ACCOUNT_CREATION_PROHIBITED"
@@ -221,19 +223,13 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 
 def signup_permission_resolved(program_policy: str, asset_instruction: str = "") -> str:
-    """Signup permission with the operator's standing grant applied.
+    """Return only permission established by the current program/asset policy.
 
-    The published policy (and any per-asset instruction) stays primary. A
-    published prohibition always wins. An UNCLEAR policy may be resolved to
-    explicit permission only by the operator's recorded standing
-    authorization (config/operator_authorization.json, fail-closed loader).
+    Operator authorization controls whether Hunter350 may attempt provisioning;
+    it cannot grant permission on behalf of a HackerOne program. Unclear policy
+    therefore remains unclear and published prohibitions always remain binding.
     """
-    status = signup_permission_status(program_policy, asset_instruction)
-    if status == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
-        from .registration import operator_authorization
-        if operator_authorization() is not None:
-            return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
-    return status
+    return signup_permission_status(program_policy, asset_instruction)
 
 
 def account_request_summary(program: dict, tasks: list[dict]) -> dict:
@@ -259,14 +255,12 @@ def account_request_summary(program: dict, tasks: list[dict]) -> dict:
         return {"needed": False, "reason": "PROGRAM_CREDENTIALS_AND_RESOURCE_CONFIGURED",
                 "credentials": status, "origins": origins}
     permission = signup_permission_status(str(program.get("policy") or ""))
-    if permission == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
-        from .registration import operator_authorization
-        if operator_authorization():
-            permission = "OPERATOR_AUTHORIZED_SIGNUP_AND_MULTIPLE_ACCOUNTS"
+    from .registration import operator_authorization
+    operator_authorized = operator_authorization() is not None
     return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
             "origins": origins, "classes": classes, "requires_two_accounts": needs_two,
             "credentials_ready": credentials_ready, "resource_ready": resource_ready,
-            "signup_permission": permission,
+            "signup_permission": permission, "operator_authorized": operator_authorized,
             "secret_names": status["required_secret_names"], "credentials": status,
             "reason": ("RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED" if credentials_ready
                        else "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED")}

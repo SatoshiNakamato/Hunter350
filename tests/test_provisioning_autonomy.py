@@ -1,4 +1,4 @@
-"""Provisioning autonomy: operator-resolved permissions, auto field maps,
+"""Provisioning autonomy: policy-gated permissions, auto field maps,
 discovered endpoints, and the verification-enforcement research probe."""
 
 import json
@@ -50,11 +50,24 @@ def _operator_doc_path() -> Path:
 
 
 class ResolvedPermissionTests(unittest.TestCase):
-    def test_unclear_policy_resolves_with_operator_authorization(self):
+    def test_unclear_policy_stays_unclear_with_operator_authorization(self):
         with _with_operator_doc():
             self.assertEqual(
                 signup_permission_resolved("no statement about accounts"),
-                "ACCOUNT_CREATION_EXPLICITLY_ALLOWED")
+                "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+
+    def test_explicit_single_account_limit_blocks_two_account_provisioning(self):
+        from hunter350.account_access import signup_permission_status
+        for policy in (
+            "Account registration is permitted; maximum of one test account.",
+            "Researchers may create up to 1 researcher-owned account.",
+            "One account per researcher.",
+        ):
+            with self.subTest(policy=policy):
+                self.assertEqual(
+                    signup_permission_status(policy),
+                    "ACCOUNT_CREATION_PROHIBITED",
+                )
 
     def test_published_prohibition_wins_over_operator_authorization(self):
         with _with_operator_doc():
@@ -75,10 +88,10 @@ class ResolvedPermissionTests(unittest.TestCase):
                 signup_permission_resolved("no statement about accounts"),
                 "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
 
-    def test_activity_policy_account_creation_resolves_with_operator(self):
+    def test_activity_policy_does_not_treat_operator_auth_as_program_permission(self):
         with _with_operator_doc():
-            self.assertTrue(activity_policy_allows("no statement about accounts",
-                                                   activity="account_creation"))
+            self.assertFalse(activity_policy_allows("no statement about accounts",
+                                                    activity="account_creation"))
 
 
 class OptInTests(unittest.TestCase):
@@ -242,7 +255,7 @@ class DiscoveryDispatchTests(unittest.TestCase):
                 "sample-program", {"origins": ["admin.example.com"]})
         self.assertEqual(result["status"], "DISCOVERED")
         self.assertEqual(captured["origins"], {"admin.example.com"})
-        self.assertEqual(captured["max_requests"], 60)  # raised default (was 24)
+        self.assertEqual(captured["max_requests"], 96)  # bounded default discovery budget
         self.assertEqual(captured["seed_candidates"], [])
 
 

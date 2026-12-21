@@ -8,9 +8,9 @@ origin-restricted:
 
 - Candidate sources: published OpenAPI/Swagger documents, same-origin signup
   page HTML form metadata, and conventional REST JSON paths.
-- Probes never submit registration data: OPTIONS requests and empty-body
-  POSTs only classify whether a path exists and speaks JSON. No identity
-  fields, usernames, emails, or passwords are ever sent during discovery.
+- Discovery uses GET and OPTIONS only. It never sends POST requests or
+  registration data, so even permissive endpoints cannot create default
+  accounts during discovery.
 - Every request is restricted to origins already observed in program scope,
   and the whole run aborts on WAF blocks (403) or rate limits (429).
 - Discovered configuration is advisory only: the existing guarded adapter
@@ -22,6 +22,8 @@ from __future__ import annotations
 import json
 import re
 import time
+from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import Request
@@ -59,15 +61,17 @@ def _fetch(url: str, *, method: str = "GET", body: bytes | None = None,
     })
     try:
         with safe_https_opener(url, _NoRedirect()).open(request, timeout=timeout) as response:
-            return {"status": response.status, "body": response.read(_MAX_DOCUMENT_BYTES + 1)}
+            return {"status": response.status, "body": response.read(_MAX_DOCUMENT_BYTES + 1),
+                    "headers": {str(k).lower(): str(v) for k, v in response.headers.items()}}
     except HTTPError as exc:
         try:
             raw = exc.read(_MAX_DOCUMENT_BYTES + 1)
         except Exception:  # noqa: BLE001 - error body is best-effort only
             raw = b""
-        return {"status": exc.code, "body": raw}
+        return {"status": exc.code, "body": raw,
+                "headers": {str(k).lower(): str(v) for k, v in (exc.headers or {}).items()}}
     except (URLError, TimeoutError, OSError) as exc:
-        return {"status": 0, "body": b"", "error": type(exc).__name__}
+        return {"status": 0, "body": b"", "error": type(exc).__name__, "headers": {}}
 
 
 def _parse_json(raw: bytes) -> object:
@@ -213,6 +217,32 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         result["status"] = reason
         return result
 
+    def abort_for_response(response: dict) -> dict | None:
+        status = int(response.get("status") or 0)
+        if status == 429:
+            value = str((response.get("headers") or {}).get("retry-after") or "").strip()
+            retry = 900
+            if value.isdigit():
+                retry = max(60, min(int(value), 3600))
+            else:
+                try:
+                    retry_at = parsedate_to_datetime(value)
+                    if retry_at.tzinfo is None:
+                        retry_at = retry_at.replace(tzinfo=UTC)
+                    retry = max(60, min(int((retry_at - datetime.now(UTC)).total_seconds()), 3600))
+                except (TypeError, ValueError, OverflowError):
+                    pass
+            result["retry_after_seconds"] = retry
+            return abort("RATE_LIMITED")
+        if status == 403:
+            return abort("POLICY_BLOCKED")
+        if status == 0 or status >= 500:
+            errors = result.setdefault("transient_errors", [])
+            detail = str(response.get("error") or ("HTTP_" + str(status)))[:60]
+            if detail not in errors and len(errors) < 8:
+                errors.append(detail)
+        return None
+
     def finalize(fallback_status: str) -> dict:
         ranked = sorted(candidates, key=lambda c: (_SOURCE_RANK.get(c["source"], 4),
                                                    -len(c["fields"])))
@@ -244,10 +274,15 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         if not spend():
             return finalize("BUDGET_EXHAUSTED")
         response = _fetch(url)
-        if response["status"] in {403, 429}:
-            return abort("ABORTED_BLOCKED")
+        blocked = abort_for_response(response)
+        if blocked:
+            return blocked
         verdict = _classify_probe(response)
-        if verdict in {"ALIVE", "ALIVE_JSON"}:
+        seed_status = int(response.get("status") or 0)
+        seed_allow = str((response.get("headers") or {}).get("allow") or "").upper()
+        if verdict in {"ALIVE", "ALIVE_JSON"} and (
+            seed_status != 405 or "POST" in {method.strip() for method in seed_allow.split(",")}
+        ):
             candidates.append({
                 "endpoint": url,
                 "fields": seed_fields,
@@ -255,26 +290,26 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             })
             result["evidence"].append("browser-observed form verified: " + url)
             continue
-        # POST-only API fallback: empty body only, never identity fields.
+        # For POST-only APIs, inspect OPTIONS metadata instead of sending
+        # even an empty POST: a permissive handler could create a default user.
         if verdict in {"DEAD", "UNKNOWN"} and budget["left"] > 0:
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
-            post_response = _fetch(url, method="POST", body=b"",
-                                   content_type="application/json")
-            if post_response["status"] in {403, 429}:
-                return abort("ABORTED_BLOCKED")
-            # Accept validation/method errors only: a success status could
-            # indicate an unexpectedly permissive handler created an account.
-            if int(post_response.get("status") or 0) in {400, 409, 415, 422}:
-                merged = sorted(set(seed_fields)
-                                | set(_field_hints_from_error(post_response["body"])))[:10]
+            options_response = _fetch(url, method="OPTIONS")
+            blocked = abort_for_response(options_response)
+            if blocked:
+                return blocked
+            allow = str((options_response.get("headers") or {}).get("allow") or "").upper()
+            if int(options_response.get("status") or 0) in {200, 204, 405} and "POST" in {
+                method.strip() for method in allow.split(",")
+            }:
                 candidates.append({
                     "endpoint": url,
-                    "fields": merged,
+                    "fields": seed_fields,
                     "source": "browser_form_observed",
                 })
                 result["evidence"].append(
-                    "browser-observed form verified via empty POST: " + url)
+                    "browser-observed form verified via OPTIONS Allow: POST: " + url)
 
     # Stage 1: published OpenAPI/Swagger documents (plain documentation GETs).
     for origin in sorted(origins) if not candidates else ():
@@ -285,8 +320,9 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
-            if response["status"] in {403, 429}:
-                return abort("ABORTED_BLOCKED")
+            blocked = abort_for_response(response)
+            if blocked:
+                return blocked
             document = _parse_json(response["body"]) if response["status"] == 200 else None
             for entry in _openapi_registration_endpoints(document, "https://" + origin):
                 candidates.append(entry)
@@ -301,8 +337,9 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
-            if response["status"] in {403, 429}:
-                return abort("ABORTED_BLOCKED")
+            blocked = abort_for_response(response)
+            if blocked:
+                return blocked
             if response["status"] != 200:
                 continue
             for workflow in discover_html_registration_forms(url, response["body"].decode("utf-8", "replace")):
@@ -330,18 +367,60 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 continue
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
-            response = _fetch(url, method="POST", body=b"", content_type="application/json")
-            verdict = _classify_probe(response)
-            if verdict == "BLOCKED":
-                return abort("ABORTED_BLOCKED")
-            if verdict in {"ALIVE", "ALIVE_JSON"}:
+            response = _fetch(url, method="OPTIONS")
+            blocked = abort_for_response(response)
+            if blocked:
+                return blocked
+            allow = str((response.get("headers") or {}).get("allow") or "").upper()
+            if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
+                method.strip() for method in allow.split(",")
+            }:
                 candidates.append({
                     "endpoint": url,
-                    "fields": _field_hints_from_error(response["body"]),
+                    "fields": [],
                     "source": "conventional_probe",
                 })
-                result["evidence"].append(f"probe {url}: HTTP {response['status']}")
+                result["evidence"].append(f"OPTIONS Allow: POST confirmed {url}")
                 break  # one confirmed conventional candidate is enough
+
+    # Stage 4: ask FreePI for additional endpoint hypotheses when deterministic
+    # sources found nothing. Model output is only a relative-path shortlist;
+    # every candidate is independently verified with a non-creating OPTIONS
+    # request and exact-origin checks before it can be cached.
+    if not candidates:
+        try:
+            from .ai_analysis import research_signup_paths
+            tried_paths = (
+                list(OPENAPI_DOC_PATHS) + list(SIGNUP_PAGE_PATHS)
+                + list(CONVENTIONAL_SIGNUP_PATHS)
+            )
+            suggestions = research_signup_paths(origins, known_paths=tried_paths)
+        except Exception:  # noqa: BLE001 - AI discovery is optional
+            suggestions = []
+        for origin in sorted(origins):
+            for suggestion in suggestions:
+                path = str(suggestion.get("path") or "")
+                url = "https://" + origin + path
+                if not _origin_allowed(url, origins) or not spend():
+                    continue
+                response = _fetch(url, method="OPTIONS")
+                blocked = abort_for_response(response)
+                if blocked:
+                    return blocked
+                allow = str((response.get("headers") or {}).get("allow") or "").upper()
+                if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
+                    method.strip() for method in allow.split(",")
+                }:
+                    candidates.append({
+                        "endpoint": url,
+                        "fields": suggestion.get("fields") or [],
+                        "source": "freepi_research",
+                    })
+                    result["evidence"].append(
+                        "FreePI path hypothesis verified by OPTIONS Allow: POST: " + url
+                    )
+            if candidates:
+                break
 
     # Login endpoints are recorded for the verification-enforcement research probe.
     if include_login and budget["left"] >= 4:
@@ -354,14 +433,19 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                     continue
                 if not spend():
                     break
-                response = _fetch(url, method="POST", body=b"", content_type="application/json")
-                verdict = _classify_probe(response)
-                if verdict == "BLOCKED":
-                    return abort("ABORTED_BLOCKED")
-                if verdict in {"ALIVE", "ALIVE_JSON"}:
+                response = _fetch(url, method="OPTIONS")
+                blocked = abort_for_response(response)
+                if blocked:
+                    return blocked
+                allow = str((response.get("headers") or {}).get("allow") or "").upper()
+                if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
+                    method.strip() for method in allow.split(",")
+                }:
                     result["login_candidates"].append(url)
-                    result["evidence"].append(f"login probe {url}: HTTP {response['status']}")
+                    result["evidence"].append(f"login OPTIONS Allow: POST confirmed {url}")
 
+    if not candidates and result.get("transient_errors"):
+        return finalize("TRANSIENT_NETWORK_FAILURE")
     return finalize("NO_CANDIDATE")
 
 
