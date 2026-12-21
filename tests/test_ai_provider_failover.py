@@ -294,16 +294,17 @@ class AIProviderFailoverTests(unittest.TestCase):
                     "custom": {"failures": 1, "retry_at": time.time() + 300},
                     "kitty": {"failures": 1, "retry_at": time.time() + 300},
                     "freepi": {"failures": 0, "retry_at": 0},
+                    "freeai": {"failures": 0, "retry_at": 0},
                 },
                 "daily_usage": {},
             }, handle)
         ai_analysis._AI_STATE_CACHE["providers"] = {}
         state = ai_analysis._load_provider_state()
-        self.assertEqual(set(state["providers"]), {"freepi"})
+        self.assertEqual(set(state["providers"]), {"freepi", "freeai"})
         with open(state_path, encoding="utf-8") as handle:
             persisted = json.load(handle)
-        self.assertEqual(persisted["provider_pool_version"], "freepi-only-v2")
-        self.assertEqual(set(persisted["providers"]), {"freepi"})
+        self.assertEqual(persisted["provider_pool_version"], "freepi-freeai-independent-v1")
+        self.assertEqual(set(persisted["providers"]), {"freepi", "freeai"})
 
     def test_auth_error_blocks_only_the_unchanged_key_and_is_not_a_cooldown(self):
         error = HTTPError("https://provider.test", 403, "access denied", {}, None)
