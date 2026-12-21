@@ -135,7 +135,7 @@ def cpu_ceiling() -> float:
 
 
 def cooldown_seconds() -> int:
-    return _int_setting("HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS", 300, 30, 3600)
+    return _int_setting("HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS", 60, 30, 3600)
 
 
 _CPU_SAMPLE: dict = {"usage_usec": None, "wall": None}
