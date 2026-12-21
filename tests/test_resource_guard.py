@@ -80,7 +80,9 @@ class ResourceGuardTests(unittest.TestCase):
     def test_reclaimable_cache_does_not_hide_anonymous_memory_pressure(self):
         self.cgroup.set_memory(current_mb=480, limit_mb=512)
         self.cgroup.set_reclaimable(inactive_file_mb=20)
-        with patch.dict(os.environ, self._env()):
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=450,
+        )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
         self.assertIn("memory=465MB(raw=480MB)", reason)
