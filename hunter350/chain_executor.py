@@ -194,11 +194,13 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 }
                 terminal_skip = (
                     validator_status in terminal_statuses
-                    or bool(nested_statuses) and nested_statuses.issubset(terminal_statuses)
+                    or (bool(nested_statuses) and nested_statuses.issubset(terminal_statuses))
                 )
                 # PARTIAL_DEFERRED is an aggregate status. Its nested results
                 # identify terminal policy/fixture skips versus genuinely
                 # retryable transport, authorization, or response failures.
+                for nested_status in nested_statuses:
+                    nested_status_counts[nested_status] = nested_status_counts.get(nested_status, 0) + 1
                 retryable_nested = any(
                     status in {"RATE_LIMITED_STOP", "DEFERRED_REQUEST_BUDGET",
                                "DEFERRED_ENDPOINT_BUDGET"}
