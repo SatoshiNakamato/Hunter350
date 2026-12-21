@@ -410,6 +410,20 @@ class ResearchMemory:
         return self.work_rate_limit_info(program, phase, asset=asset,
                                          scope_reference=scope_reference).get("rate_limited") is True
 
+    def clear_work_rate_limit(self, program: str, phase: str) -> None:
+        """Clear a phase-wide legacy or obsolete backoff without touching other work."""
+        handle = str(program or "").strip()
+        keys = self._work_rate_limit_keys(phase)
+        if not handle or not keys:
+            return
+        root = self.state.setdefault("work_rate_limits", {}).get(handle, {})
+        if isinstance(root, dict):
+            for key in keys:
+                root.pop(key, None)
+            if not root:
+                self.state["work_rate_limits"].pop(handle, None)
+            self.save()
+
     def record_checkpoint(self, program: str, phase: str, details: dict | None = None):
         """Persist a phase boundary immediately so a worker restart retains progress."""
         handle = str(program or "").strip()
