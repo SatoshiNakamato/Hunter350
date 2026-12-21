@@ -56,6 +56,19 @@ class ResolvedPermissionTests(unittest.TestCase):
                 signup_permission_resolved("no statement about accounts"),
                 "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
 
+    def test_explicit_single_account_limit_blocks_two_account_provisioning(self):
+        from hunter350.account_access import signup_permission_status
+        for policy in (
+            "Account registration is permitted; maximum of one test account.",
+            "Researchers may create up to 1 researcher-owned account.",
+            "One account per researcher.",
+        ):
+            with self.subTest(policy=policy):
+                self.assertEqual(
+                    signup_permission_status(policy),
+                    "ACCOUNT_CREATION_PROHIBITED",
+                )
+
     def test_published_prohibition_wins_over_operator_authorization(self):
         with _with_operator_doc():
             self.assertEqual(
