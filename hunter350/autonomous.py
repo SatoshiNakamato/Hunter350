@@ -2331,7 +2331,7 @@ def _program_policy_digest(program: dict) -> str:
 def _current_program_scope_digest(program: dict) -> str:
     """Fetch and fingerprint structured scope using engine.scan_program's digest contract."""
     from .hackerone import fetch_structured_scopes
-    from .scope import safe_scope_identifier, scope_asset_from_api
+    from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api
 
     handle = str(program.get("handle") or "")
     context_assets = []
@@ -2350,6 +2350,17 @@ def _current_program_scope_digest(program: dict) -> str:
         if not asset.eligible_for_submission:
             continue
         context_assets.append(asset)
+        if asset.asset_type != "WILDCARD":
+            try:
+                observation_targets(asset)
+            except ValueError:
+                scope_inventory_gaps.append({
+                    "scope_reference": asset.scope_reference,
+                    "asset_type": asset.asset_type,
+                    "asset_identifier": asset.identifier,
+                    "reason": "UNSCANNABLE_SCOPE_ASSET",
+                    "active_requests_made": 0,
+                })
     material = "\n".join(
         sorted(
             f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
