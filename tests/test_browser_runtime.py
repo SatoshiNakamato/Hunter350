@@ -9,6 +9,7 @@ from hunter350.browser import (
     _chromium_launch_options,
     _launch_chromium,
     browser_runtime_healthcheck,
+    _browser_runtime_healthcheck_local,
 )
 
 
@@ -53,7 +54,7 @@ class BrowserRuntimeTests(unittest.TestCase):
             patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}),
             patch("hunter350.browser.os.stat", side_effect=FileNotFoundError),
         ):
-            result = browser_runtime_healthcheck()
+            result = _browser_runtime_healthcheck_local()
         self.assertEqual(result["status"], "BROWSER_LAUNCH_FAILED")
         self.assertEqual(result["error_type"], "RuntimeError")
         self.assertIn("TargetClosedError", result["error_detail"])
@@ -65,6 +66,33 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertFalse(result["browser_executable_exists"])
         self.assertFalse(result["browser_executable_executable"])
         self.assertLessEqual(len(result["error_detail"]), 1600)
+
+    def test_public_healthcheck_uses_disposable_child_without_forwarding_secrets(self):
+        import json
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({"status": "READY", "version": "141.0", "sandbox_requested": True}),
+            stderr="",
+        )
+        with patch.dict("os.environ", {
+            "HUNTER350_BROWSER_ENABLED": "true",
+            "HUNTER350_TEST_SECRET": "must-not-be-forwarded",
+            "PATH": "/usr/bin",
+        }, clear=True), patch("hunter350.browser.subprocess.run", return_value=completed) as run:
+            result = browser_runtime_healthcheck()
+        self.assertEqual(result["status"], "READY")
+        kwargs = run.call_args.kwargs
+        self.assertEqual(kwargs["timeout"], 45)
+        self.assertNotIn("HUNTER350_TEST_SECRET", kwargs["env"])
+        self.assertEqual(kwargs["env"]["PATH"], "/usr/bin")
+        self.assertIn("_browser_runtime_healthcheck_local", run.call_args.args[0][2])
+
+    def test_public_healthcheck_reports_timeout_without_crashing_worker(self):
+        import subprocess
+        with patch("hunter350.browser.subprocess.run",
+                   side_effect=subprocess.TimeoutExpired("python", 45)):
+            result = browser_runtime_healthcheck()
+        self.assertEqual(result["status"], "BROWSER_HEALTHCHECK_TIMEOUT")
 
     def test_browser_temp_cleanup_removes_only_old_owned_browser_dirs(self):
         import os
