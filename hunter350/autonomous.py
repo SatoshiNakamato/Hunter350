@@ -406,14 +406,16 @@ def _knowledge_feedback(program: dict, inventory: dict) -> list[dict]:
 
 
 
-def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
-                                inventory: dict, *, phase: str = "ai_triage") -> dict:
-    """Triage every discovered endpoint in resumable provider-sized pages."""
+def _run_resumable_ai_provider_analysis(memory: ResearchMemory, program: dict,
+                                         inventory: dict, *, phase: str,
+                                         provider: str) -> dict:
+    """Run one independent provider over resumable endpoint pages."""
     handle = str(program.get("handle") or "")
-    cursor = memory.work_cursor_for(handle, phase)
+    provider_phase = phase + "_" + provider
+    cursor = memory.work_cursor_for(handle, provider_phase)
     analysis_inventory = dict(inventory)
-    # The operator selected FreePI as the worker's general research model.
-    # Run it for every endpoint page rather than only high-impact heuristics.
+    # Each configured provider receives the same sanitized inventory independently.
+    # FreeAI receives a distinct researcher role in the prompt.
     analysis_inventory["ai_usage_policy"] = "always"
     analysis_inventory["program_policy_context"] = {
         "handle": handle[:120],
@@ -438,19 +440,132 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
         existing_feedback + _knowledge_feedback(program, inventory)
     )[:60]
     outcome = analyze_surface(
-        analysis_inventory,
+        analysis_inventory, provider=provider,
         start_offset=int(cursor.get("next_offset", 0) or 0),
         cursor_digest=str(cursor.get("inventory_digest") or ""),
     )
     digest = str(outcome.get("inventory_digest") or "")
     if digest:
         memory.set_work_cursor(
-            handle, phase, digest,
+            handle, provider_phase, digest,
             int(outcome.get("next_offset", 0) or 0),
             int(outcome.get("candidate_endpoints", 0) or 0),
             cycle_complete=outcome.get("cycle_complete") is True,
         )
     return outcome
+
+
+def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
+                                inventory: dict, *, phase: str = "ai_triage") -> dict:
+    """Run FreePI and FreeAI as independent researchers and merge only hypotheses."""
+    providers = [
+        name for name, variable in (
+            ("freepi", "FREEPI_API_KEY"), ("freeai", "FREEAI_API_KEY"),
+        ) if os.getenv(variable, "").strip()
+    ]
+    if not providers:
+        return {
+            "status": "SKIPPED_NO_API_KEY", "provider": "none",
+            "recommendations": [], "providers_attempted": [],
+            "coverage_complete": True, "cycle_complete": True,
+            "endpoint_count": 0, "candidate_endpoints": 0,
+            "network_actions_from_model": 0,
+        }
+
+    outcomes = {
+        name: _run_resumable_ai_provider_analysis(
+            memory, program, inventory, phase=phase, provider=name,
+        )
+        for name in providers
+    }
+    recommendations = []
+    seen = set()
+    for name, outcome in outcomes.items():
+        for recommendation in outcome.get("recommendations", []):
+            if not isinstance(recommendation, dict):
+                continue
+            row = {**recommendation, "research_provider": name}
+            signature = (
+                str(row.get("endpoint") or ""),
+                str(row.get("scope_reference") or ""),
+                str(row.get("class") or ""),
+                " ".join(str(row.get("root_cause_hypothesis") or "").lower().split()),
+            )
+            if signature in seen:
+                continue
+            seen.add(signature)
+            recommendations.append(row)
+
+    terminal_without_provider_work = {
+        "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER", "SKIPPED_NO_ENDPOINTS",
+    }
+    complete = {
+        name: (
+            outcome.get("coverage_complete") is True
+            or str(outcome.get("status") or "").upper() in terminal_without_provider_work
+        )
+        for name, outcome in outcomes.items()
+    }
+    coverage_complete = all(complete.values())
+    if coverage_complete:
+        status = "ANALYZED"
+    elif any(outcome.get("status") == "ANALYZED" for outcome in outcomes.values()):
+        status = "PARTIAL_ANALYSIS_PENDING"
+    elif all(outcome.get("status") == "ALL_PROVIDERS_COOLDOWN" for outcome in outcomes.values()):
+        status = "ALL_PROVIDERS_COOLDOWN"
+    elif all(outcome.get("status") == "ALL_PROVIDERS_CONFIGURATION_BLOCKED" for outcome in outcomes.values()):
+        status = "ALL_PROVIDERS_CONFIGURATION_BLOCKED"
+    else:
+        status = "ALL_PROVIDERS_FAILED"
+
+    return {
+        "status": status,
+        "provider": "+".join(providers),
+        "recommendations": recommendations,
+        "providers_attempted": [
+            name for name, outcome in outcomes.items()
+            if outcome.get("providers_attempted")
+        ],
+        "provider_attempts": {
+            name: outcome.get("provider_attempts", {}) for name, outcome in outcomes.items()
+        },
+        "provider_errors": {
+            name: outcome.get("errors", outcome.get("provider_errors", []))
+            for name, outcome in outcomes.items()
+        },
+        "providers_skipped_cooldown": [
+            row for outcome in outcomes.values()
+            for row in outcome.get("providers_skipped_cooldown", [])
+        ],
+        "providers_blocked_configuration": [
+            row for outcome in outcomes.values()
+            for row in outcome.get("providers_blocked_configuration", [])
+        ],
+        "provider_results": {
+            name: {
+                "status": outcome.get("status"),
+                "coverage_complete": complete[name],
+                "next_offset": outcome.get("next_offset", 0),
+                "candidate_endpoints": outcome.get("candidate_endpoints", 0),
+            } for name, outcome in outcomes.items()
+        },
+        "coverage_complete": coverage_complete,
+        "cycle_complete": coverage_complete,
+        "candidate_endpoints": max(
+            (int(outcome.get("candidate_endpoints", 0) or 0) for outcome in outcomes.values()),
+            default=0,
+        ),
+        "endpoint_count": max(
+            (int(outcome.get("endpoint_count", 0) or 0) for outcome in outcomes.values()),
+            default=0,
+        ),
+        "next_offset": min(
+            (int(outcome.get("next_offset", 0) or 0) for name, outcome in outcomes.items()
+             if not complete[name]),
+            default=0,
+        ),
+        "network_actions_from_model": 0,
+    }
 
 
 def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory: dict,
@@ -985,7 +1100,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING")
         elif str((ai_result or {}).get("status", "")).upper() in {
-            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
+            "ANALYZED", "PARTIAL_ANALYSIS_PENDING", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
             "ALL_PROVIDERS_FAILED", "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING", {
@@ -1371,7 +1486,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if feedback_ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING")
         elif str((feedback_ai_result or {}).get("status", "")).upper() in {
-            "ANALYZED", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
+            "ANALYZED", "PARTIAL_ANALYSIS_PENDING", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
             "ALL_PROVIDERS_FAILED", "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "FEEDBACK_ANALYSIS_PENDING", {
