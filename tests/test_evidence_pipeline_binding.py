@@ -324,8 +324,8 @@ class EvidencePipelineBindingTests(unittest.TestCase):
             }
             for index in range(2)
         ]
-        with tempfile.TemporaryDirectory() as directory, \\
-             patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": os.path.join(directory, "research.json")}), \\
+        with tempfile.TemporaryDirectory() as directory, \
+             patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": os.path.join(directory, "research.json")}), \
              patch("hunter350.evidence_pipeline.validate_evidence_package") as validate:
             result = process_live_evidence_results(rows, "sample-program")
         self.assertEqual(result["validated"], 0)
