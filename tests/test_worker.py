@@ -1,6 +1,7 @@
 """Regression tests for continuous worker lifecycle and startup resilience."""
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -172,21 +173,43 @@ class WorkerLifecycleTests(unittest.TestCase):
             "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
         }.issubset(set(seen)))
 
-    def test_entrypoint_repairs_persistent_nuclei_runtime_directories_every_start(self):
+    def test_nuclei_stage_is_paused_by_default_and_requires_explicit_opt_in(self):
+        from hunter350.autonomous import _nuclei_stage_enabled
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(_nuclei_stage_enabled())
+        with patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "false"}, clear=True):
+            self.assertFalse(_nuclei_stage_enabled())
+        with patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True):
+            self.assertTrue(_nuclei_stage_enabled())
+
+    def test_docker_image_does_not_install_nuclei_and_defaults_it_off(self):
+        dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
+        source = dockerfile.read_text(encoding="utf-8")
+
+        self.assertIn("HUNTER350_NUCLEI_ENABLED=false", source)
+        self.assertNotIn("projectdiscovery/nuclei/releases", source)
+        self.assertNotIn("NUCLEI_TEMPLATES_DIR", source)
+        self.assertNotIn("NUCLEI_VERSION", source)
+
+    def test_entrypoint_preserves_shared_storage_without_creating_nuclei_directories(self):
         entrypoint = Path(__file__).resolve().parents[1] / "docker-entrypoint.sh"
         source = entrypoint.read_text(encoding="utf-8")
 
         self.assertIn("OWNERSHIP_MARKER=/data/.hunter350-ownership-v1", source)
-        self.assertIn("NUCLEI_STATE_DIR=/data/.hunter350/nuclei-state", source)
-        self.assertIn("NUCLEI_VALIDATION_DIR=/data/.hunter350/nuclei-template-validation", source)
-        self.assertIn('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
-        self.assertIn('chmod 0700 /data/.hunter350 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"', source)
-        self.assertIn('gosu 10001:10001 test -w "$NUCLEI_STATE_DIR"', source)
-        self.assertIn('export HUNTER350_NUCLEI_STATE_DIR="$NUCLEI_STATE_DIR"', source)
-        self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
+        self.assertIn("RUNTIME_CONFIG_DIR=/data/.config", source)
+        self.assertIn("RUNTIME_CACHE_DIR=/data/.cache", source)
+        self.assertIn('export HOME=/data', source)
+        self.assertIn('export XDG_CONFIG_HOME="$RUNTIME_CONFIG_DIR"', source)
+        self.assertIn('export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"', source)
         self.assertIn('chown 10001:10001 /data', source)
+        self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
+        self.assertIn("nuclei=DISABLED", source)
+        self.assertNotIn("NUCLEI_STATE_DIR", source)
+        self.assertNotIn("NUCLEI_VALIDATION_DIR", source)
+        self.assertNotIn("/data/nuclei-templates", source)
         self.assertLess(
-            source.index('chown -R 10001:10001 "$NUCLEI_STATE_DIR" "$NUCLEI_VALIDATION_DIR"'),
+            source.index('chown -R 10001:10001 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"'),
             source.index('exec gosu 10001:10001 "$@"'),
         )
 
