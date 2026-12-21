@@ -413,10 +413,6 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["next_offset"], 0, "resume exactly at the limited component")
 
 
-if __name__ == "__main__":
-    unittest.main()
-
-
     def test_aggregate_partial_deferred_terminal_skips_do_not_deadlock_cycle(self):
         components = [{
             "program": "sample-program",
@@ -454,3 +450,7 @@ if __name__ == "__main__":
         self.assertEqual(result["status"], "COMPONENTS_PROCESSED_WITH_GAPS")
         self.assertEqual(result["validator_status_counts"], {"PARTIAL_DEFERRED": 3})
         self.assertEqual(result["nested_status_counts"], {"SKIPPED_NO_OWNED_FIXTURE": 3})
+
+
+if __name__ == "__main__":
+    unittest.main()
