@@ -255,10 +255,12 @@ def account_request_summary(program: dict, tasks: list[dict]) -> dict:
         return {"needed": False, "reason": "PROGRAM_CREDENTIALS_AND_RESOURCE_CONFIGURED",
                 "credentials": status, "origins": origins}
     permission = signup_permission_status(str(program.get("policy") or ""))
+    from .registration import operator_authorization
+    operator_authorized = operator_authorization() is not None
     return {"needed": True, "program": handle, "program_url": str(program.get("url") or "")[:500],
             "origins": origins, "classes": classes, "requires_two_accounts": needs_two,
             "credentials_ready": credentials_ready, "resource_ready": resource_ready,
-            "signup_permission": permission,
+            "signup_permission": permission, "operator_authorized": operator_authorized,
             "secret_names": status["required_secret_names"], "credentials": status,
             "reason": ("RESEARCHER_SYNTHETIC_RESOURCE_REQUIRED" if credentials_ready
                        else "RESEARCHER_TEST_ACCOUNT_CREDENTIALS_REQUIRED")}
