@@ -90,14 +90,48 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result["endpoint"], "https://admin.example.com/api/v1/auth/register")
         self.assertIn("email", result["fields"])
 
-    def test_403_aborts_the_whole_run(self):
+    def test_403_is_classified_as_policy_or_waf_block(self):
         def script(url, method):
             return _FakeResponse(403)
 
         patcher, _ = _install_opener(script)
         with patcher:
             result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=60)
-        self.assertEqual(result["status"], "ABORTED_BLOCKED")
+        self.assertEqual(result["status"], "POLICY_BLOCKED")
+
+    def test_429_preserves_bounded_retry_after(self):
+        def script(url, method):
+            return _FakeResponse(429, headers={"Retry-After": "120"})
+        patcher, _ = _install_opener(script)
+        with patcher:
+            result = rd.discover_signup_config(self.ORIGINS, probe_delay=0)
+        self.assertEqual(result["status"], "RATE_LIMITED")
+        self.assertEqual(result["retry_after_seconds"], 120)
+
+    def test_freepi_path_is_only_accepted_after_options_allows_post(self):
+        def script(url, method):
+            if method == "OPTIONS" and url.endswith("/api/v9/create-account"):
+                return _FakeResponse(204, headers={"Allow": "GET, POST, OPTIONS"})
+            return _FakeResponse(404)
+        patcher, opener = _install_opener(script)
+        with patcher, patch("hunter350.ai_analysis.research_signup_paths",
+                            return_value=[{"path": "/api/v9/create-account",
+                                           "fields": ["email", "password"]}]):
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, include_login=False
+            )
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(result["source"], "freepi_research")
+        self.assertTrue(any(row["method"] == "OPTIONS" for row in opener.requests))
+
+    def test_transient_network_failures_are_not_mislabeled_as_policy_blocks(self):
+        from urllib.error import URLError
+        patcher, _ = _install_opener(lambda _url, _method: URLError("temporary DNS failure"))
+        with patcher:
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, include_login=False, max_requests=12
+            )
+        self.assertEqual(result["status"], "TRANSIENT_NETWORK_FAILURE")
 
     def test_requests_stay_within_budget(self):
         def script(url, method):
