@@ -6,10 +6,8 @@ import os
 
 from .ai_analysis import test_ai_provider_connections
 from .alerts import send_detailed_report, send_test_email
-from .autonomous import run_autonomous_hunt
 from .branding import AGENT_NAME
 from .engine import run_scan
-from .evidence_pipeline import process_evidence_package
 from .hackerone import discover_programs
 from .operations import send_run_failure
 from .reporting import build_report
@@ -33,6 +31,21 @@ def run_discovery() -> int:
     except Exception as exc:  # noqa: BLE001
         print(f"Discovery blocked: {type(exc).__name__}: {exc}")
         return 1
+
+
+def _run_hunt() -> int:
+    """Import the protected autonomous runner only when --hunt is selected."""
+    from .autonomous import run_autonomous_hunt
+
+    return run_autonomous_hunt()
+
+
+def _process_evidence_package(path: str) -> int:
+    """Import the protected evidence pipeline only when --evidence-package is selected."""
+    from .evidence_pipeline import process_evidence_package
+
+    return process_evidence_package(path)
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=f"{AGENT_NAME} (Hunter350): autonomous HackerOne research and manual-only reporting")
@@ -70,12 +83,12 @@ def main() -> None:
         except Exception as exc:
             raise SystemExit(f"AI provider test failed: {type(exc).__name__}: {exc}") from exc
     elif args.hunt:
-        raise SystemExit(run_autonomous_hunt())
+        raise SystemExit(_run_hunt())
     elif args.worker:
         raise SystemExit(run_worker())
     elif args.evidence_package:
         try:
-            exit_code = process_evidence_package(args.evidence_package)
+            exit_code = _process_evidence_package(args.evidence_package)
         except Exception as exc:  # fail closed with a clear reason, like --report
             raise SystemExit(f"Evidence package blocked: {type(exc).__name__}: {exc}") from exc
         raise SystemExit(exit_code)
@@ -95,6 +108,7 @@ def main() -> None:
             raise SystemExit(f"Recon blocked: {type(exc).__name__}: {exc}") from exc
     else:
         raise SystemExit(run_discovery())
+
 
 if __name__ == "__main__":
     main()
