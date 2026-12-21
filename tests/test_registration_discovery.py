@@ -142,6 +142,19 @@ class DiscoveryTests(unittest.TestCase):
             result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=6)
         self.assertLessEqual(result["requests"], 6)
 
+    def test_conventional_empty_post_success_is_not_accepted_as_safe_discovery(self):
+        def script(url, method):
+            if method == "POST":
+                return _FakeResponse(201, b'{"access_token":"must-not-be-created"}')
+            return _FakeResponse(404)
+        patcher, _ = _install_opener(script)
+        with patcher:
+            result = rd.discover_signup_config(
+                self.ORIGINS, probe_delay=0, include_login=False
+            )
+        self.assertNotEqual(result.get("endpoint"),
+                            "https://admin.example.com/api/v1/users")
+
     def test_identity_fields_are_never_sent_during_discovery(self):
         def script(url, method):
             return _FakeResponse(422, b'{"errors":{"email":["required"]}}')
