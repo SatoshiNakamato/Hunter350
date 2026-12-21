@@ -1,4 +1,4 @@
-"""Tests that the two AI providers run independently with separate cursors."""
+"""Tests that every autonomous AI task is assigned to FreePI only."""
 import os
 import unittest
 from unittest.mock import patch
@@ -25,55 +25,26 @@ class FakeMemory:
         }
 
 
-class IndependentAIResearchTests(unittest.TestCase):
-    def test_freeai_is_paused_by_default_even_when_key_is_present(self):
-        memory = FakeMemory()
-        calls = []
-        with (
-            patch.dict(os.environ, {"FREEPI_API_KEY": "primary", "FREEAI_API_KEY": "secondary"}, clear=True),
-            patch("hunter350.autonomous._knowledge_feedback", return_value=[]),
-            patch("hunter350.autonomous.analyze_surface", side_effect=lambda _inventory, **kw: (
-                calls.append(kw["provider"]) or {
-                    "status": "ANALYZED", "provider": kw["provider"], "recommendations": [],
-                    "candidate_endpoints": 0, "endpoint_count": 0,
-                    "inventory_digest": "digest", "next_offset": 0,
-                    "cycle_complete": True, "coverage_complete": True,
-                }
-            )),
-        ):
-            _run_resumable_ai_analysis(
-                memory, {"handle": "sample"}, {"observations": []}, phase="ai_triage_test",
-            )
-        self.assertEqual(calls, ["freepi"])
-
-    def test_both_providers_run_and_keep_separate_cursors(self):
+class FreePIOnlyResearchTests(unittest.TestCase):
+    def test_all_autonomous_tasks_use_freepi_even_if_freeai_is_configured(self):
         memory = FakeMemory()
         calls = []
 
         def analyze(_inventory, *, provider, start_offset=0, cursor_digest=""):
             calls.append(provider)
             return {
-                "status": "ANALYZED",
-                "provider": provider,
-                "recommendations": [{
-                    "endpoint": "https://example.test/api",
-                    "scope_reference": "scope-a",
-                    "class": "business_logic" if provider == "freeai" else "idor",
-                    "root_cause_hypothesis": provider + " distinct cause",
-                    "rationale": provider + " independent rationale",
-                }],
-                "providers_attempted": [provider],
-                "provider_attempts": {provider: 1},
-                "candidate_endpoints": 1,
-                "endpoint_count": 1,
-                "inventory_digest": "digest-" + provider,
-                "next_offset": 0,
-                "cycle_complete": True,
-                "coverage_complete": True,
+                "status": "ANALYZED", "provider": provider, "recommendations": [],
+                "candidate_endpoints": 0, "endpoint_count": 0,
+                "inventory_digest": "digest", "next_offset": 0,
+                "cycle_complete": True, "coverage_complete": True,
             }
 
         with (
-            patch.dict(os.environ, {"FREEPI_API_KEY": "primary", "FREEAI_API_KEY": "secondary", "HUNTER350_FREEAI_ENABLED": "true"}, clear=True),
+            patch.dict(os.environ, {
+                "FREEPI_API_KEY": "primary",
+                "FREEAI_API_KEY": "secondary",
+                "HUNTER350_FREEAI_ENABLED": "true",
+            }, clear=True),
             patch("hunter350.autonomous._knowledge_feedback", return_value=[]),
             patch("hunter350.autonomous.analyze_surface", side_effect=analyze),
         ):
@@ -81,57 +52,24 @@ class IndependentAIResearchTests(unittest.TestCase):
                 memory, {"handle": "sample"}, {"observations": []}, phase="ai_triage_test",
             )
 
-        self.assertEqual(calls, ["freepi", "freeai"])
-        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(calls, ["freepi"])
+        self.assertEqual(result["provider"], "freepi")
         self.assertEqual(result["status"], "ANALYZED")
-        self.assertEqual(
-            {row["research_provider"] for row in result["recommendations"]},
-            {"freepi", "freeai"},
-        )
+        self.assertTrue(result["coverage_complete"])
         self.assertIn(("sample", "ai_triage_test_freepi"), memory.cursors)
-        self.assertIn(("sample", "ai_triage_test_freeai"), memory.cursors)
+        self.assertNotIn(("sample", "ai_triage_test_freeai"), memory.cursors)
 
-    def test_freeai_receives_freepi_hypotheses_only_as_unproven_context(self):
+    def test_freepi_missing_does_not_fall_back_to_freeai(self):
         memory = FakeMemory()
-        freeai_inventory = {}
-
-        def analyze(inventory, *, provider, start_offset=0, cursor_digest=""):
-            if provider == "freeai":
-                freeai_inventory.update(inventory)
-            return {
-                "status": "ANALYZED",
-                "provider": provider,
-                "recommendations": ([{
-                    "endpoint": "https://example.test/api",
-                    "scope_reference": "scope-a",
-                    "class": "idor",
-                    "root_cause_hypothesis": "possible cross-account object access",
-                    "rationale": "identifier may be insufficiently bound",
-                }] if provider == "freepi" else []),
-                "providers_attempted": [provider],
-                "provider_attempts": {provider: 1},
-                "candidate_endpoints": 1,
-                "endpoint_count": 1,
-                "inventory_digest": "digest-" + provider,
-                "next_offset": 0,
-                "cycle_complete": True,
-                "coverage_complete": True,
-            }
-
         with (
-            patch.dict(os.environ, {"FREEPI_API_KEY": "primary", "FREEAI_API_KEY": "secondary"}, clear=True),
+            patch.dict(os.environ, {"FREEAI_API_KEY": "secondary"}, clear=True),
             patch("hunter350.autonomous._knowledge_feedback", return_value=[]),
-            patch("hunter350.autonomous.analyze_surface", side_effect=analyze),
         ):
-            _run_resumable_ai_analysis(
+            result = _run_resumable_ai_analysis(
                 memory, {"handle": "sample"}, {"observations": []}, phase="ai_triage_test",
             )
-
-        feedback = freeai_inventory["validation_feedback"]
-        prior = next(row for row in feedback if row.get("research_provider") == "freepi")
-        self.assertEqual(prior["proof_status"], "NOT_PROVEN")
-        self.assertEqual(prior["status"], "OTHER_PROVIDER_HYPOTHESIS")
-        self.assertIn("cross-account", prior["root_cause_hypothesis"])
+        self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
+        self.assertEqual(result["provider"], "none")
 
 
 if __name__ == "__main__":
