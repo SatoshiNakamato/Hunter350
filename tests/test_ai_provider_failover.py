@@ -385,6 +385,28 @@ class AIProviderFailoverTests(unittest.TestCase):
         self.assertEqual(request.get_header("Authorization"), "Bearer freeai-secret")
         self.assertNotIn("freeai-secret", request.full_url)
 
+    def test_freeai_base_url_uses_environment_override(self):
+        class Response:
+            def __enter__(self): return self
+            def __exit__(self, *_args): return False
+            def read(self, _size=-1):
+                return json.dumps({"choices": [{"message": {"content": VALID_RESPONSE}}]}).encode()
+
+        opener = Mock()
+        opener.open.return_value = Response()
+        with patch.dict(os.environ, {"FREEAI_BASE_URL": "https://gateway.example/v2"}), \\
+             patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
+            ai_analysis._call_freeai("prompt", "freeai-secret", "auto/reasoning:free")
+        request = opener.open.call_args.args[0]
+        self.assertEqual(request.full_url, "https://gateway.example/v2/chat/completions")
+
+    def test_freeai_base_url_rejects_non_https_and_embedded_credentials(self):
+        for value in ("http://freeai.example/v1", "https://user:pass@freeai.example/v1",
+                      "https://freeai.example/v1?token=secret"):
+            with self.subTest(value=value), patch.dict(os.environ, {"FREEAI_BASE_URL": value}):
+                with self.assertRaisesRegex(ValueError, "FREEAI_BASE_URL must be an HTTPS"):
+                    ai_analysis._freeai_base_url()
+
     def test_freeai_preflight_runs_when_only_freeai_is_configured(self):
         with patch.dict(os.environ, {
             "FREEPI_API_KEY": "",
