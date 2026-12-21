@@ -64,6 +64,25 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             details.assert_called_once_with("sample-program")
             scopes.assert_called_once_with("sample-program")
 
+    def test_current_policy_change_blocks_scanner_and_browser_even_when_discovery_was_allowed(self):
+        for permission in ("AUTOMATED_SCANNING_ALLOWED", "BROWSER_AUTOMATION_ALLOWED"):
+            with self.subTest(permission=permission):
+                guard = ScopeAuthorizationGuard(
+                    dict(self.program, policy="automated testing is permitted"),
+                    self.asset, "https://example.com/api/v1",
+                    required_permission=permission,
+                )
+                with (
+                    patch("hunter350.hackerone.fetch_program_details",
+                          return_value=dict(self.program, policy="manual testing only")) as details,
+                    patch("hunter350.hackerone.fetch_structured_scopes",
+                          return_value=[{"id": "scope-a"}]),
+                    patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
+                ):
+                    self.assertFalse(guard(force=True))
+                    self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
+                    details.assert_called_once_with("sample-program")
+
     def test_scanner_only_guard_blocks_prohibited_discovered_policy(self):
         guard = ScopeAuthorizationGuard(
             dict(self.program, policy="manual testing only"),
