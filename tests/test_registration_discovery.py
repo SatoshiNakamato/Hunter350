@@ -128,7 +128,7 @@ class DiscoveryTests(unittest.TestCase):
         patcher, _ = _install_opener(lambda _url, _method: URLError("temporary DNS failure"))
         with patcher:
             result = rd.discover_signup_config(
-                self.ORIGINS, probe_delay=0, include_login=False, max_requests=12
+                self.ORIGINS, probe_delay=0, include_login=False, max_requests=96
             )
         self.assertEqual(result["status"], "TRANSIENT_NETWORK_FAILURE")
 
