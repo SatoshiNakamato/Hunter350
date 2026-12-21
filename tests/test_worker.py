@@ -180,7 +180,15 @@ class WorkerLifecycleTests(unittest.TestCase):
             self.assertFalse(_nuclei_stage_enabled())
         with patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "false"}, clear=True):
             self.assertFalse(_nuclei_stage_enabled())
-        with patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True):
+        with (
+            patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True),
+            patch("hunter350.autonomous.shutil.which", return_value=None),
+        ):
+            self.assertFalse(_nuclei_stage_enabled())
+        with (
+            patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True),
+            patch("hunter350.autonomous.shutil.which", return_value="/usr/local/bin/nuclei"),
+        ):
             self.assertTrue(_nuclei_stage_enabled())
 
     def test_docker_image_does_not_install_nuclei_and_defaults_it_off(self):
