@@ -93,9 +93,9 @@ class RecoveryAndHealthTests(unittest.TestCase):
         self.assertEqual(rows[0]["static_code_signals"][0]["snippet"], "sample excerpt")
 
     def test_browser_runtime_healthcheck_can_be_disabled_without_launch(self):
-        from hunter350.browser import browser_runtime_healthcheck
+        from hunter350.browser import _browser_runtime_healthcheck_local
         with patch.dict(os.environ, {"HUNTER350_BROWSER_ENABLED": "false"}):
-            result = browser_runtime_healthcheck()
+            result = _browser_runtime_healthcheck_local()
         self.assertEqual(result["status"], "DISABLED")
         self.assertTrue(result["sandbox_requested"])
 
