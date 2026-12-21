@@ -970,9 +970,11 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
     ordered = []
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
     freeai_key = os.getenv("FREEAI_API_KEY", "").strip()
+    freeai_enabled = os.getenv("HUNTER350_FREEAI_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
     if freepi_key:
         ordered.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
-    if freeai_key:
+    # FreeAI is opt-in and remains paused by default after repeated transport timeouts.
+    if freeai_key and freeai_enabled:
         ordered.append(("freeai", freeai_key, os.getenv("HUNTER350_FREEAI_MODEL", FREEAI_MODEL).strip()))
     if requested:
         ordered = [row for row in ordered if row[0] == requested]
