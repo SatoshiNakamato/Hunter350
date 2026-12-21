@@ -647,14 +647,11 @@ def test_ai_provider_connections() -> str:
     """Make one minimal live request per configured provider; optional keys stay optional."""
     configured = []
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
-    freeai_key = os.getenv("FREEAI_API_KEY", "").strip()
     if freepi_key:
         configured.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip(), _call_freepi))
-    if freeai_key:
-        configured.append(("freeai", freeai_key, os.getenv("HUNTER350_FREEAI_MODEL", FREEAI_MODEL).strip(), _call_freeai))
     if not configured:
         raise RuntimeError(
-            "AI provider preflight failed: freepi=NOT_CONFIGURED; freeai=NOT_CONFIGURED"
+            "AI provider preflight failed: freepi=NOT_CONFIGURED"
         )
     probe = 'Return exactly this JSON object: {"recommendations":[]}'
     passed, failures = [], []
@@ -754,11 +751,10 @@ def _clean_recommendations(parsed: dict, endpoints: list[dict]) -> list[dict]:
 def configured_ai_provider_status() -> dict:
     """Report configured provider names only; never make a billable startup ping."""
     configured = [
-        name for name, env_name in (
-            ("freepi", "FREEPI_API_KEY"), ("freeai", "FREEAI_API_KEY"),
-        ) if os.getenv(env_name, "").strip()
+        name for name, env_name in (("freepi", "FREEPI_API_KEY"),)
+        if os.getenv(env_name, "").strip()
     ]
-    mode = "independent" if len(configured) == 2 else configured[0] if configured else "none"
+    mode = configured[0] if configured else "none"
     return {"mode": mode, "configured": configured}
 
 def provider_runtime_status(now: float | None = None) -> dict:
@@ -767,7 +763,7 @@ def provider_runtime_status(now: float | None = None) -> dict:
     configured = configured_ai_provider_status()
     state = _load_provider_state()
     providers = {}
-    for name in ("freepi", "freeai"):
+    for name in ("freepi",):
         if name not in configured["configured"] and name not in state.get("providers", {}):
             continue
         row = state.get("providers", {}).get(name, {})
@@ -962,25 +958,14 @@ def _clear_provider_failure(name: str) -> None:
 
 def _configured_ai_providers(api_key: str | None, model: str | None,
                              groq_api_key: str | None, provider: str | None) -> tuple[list[tuple[str, str, str]], str]:
-    # Only FreePI and FreeAI are active. Historical provider selections are
-    # ignored; an explicit per-call provider selects one independent research lane.
+    # FreePI is the sole active provider for every research task. Ignore
+    # legacy provider arguments and FreeAI credentials even if still configured.
     requested = str(provider or "").strip().lower()
-    if requested not in {"freepi", "freeai"}:
-        requested = "freepi" if provider else ""
     ordered = []
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
-    freeai_key = os.getenv("FREEAI_API_KEY", "").strip()
-    freeai_enabled = os.getenv("HUNTER350_FREEAI_ENABLED", "false").strip().lower() in {"1", "true", "yes", "on"}
-    if freepi_key:
+    if freepi_key and requested in {"", "freepi"}:
         ordered.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
-    # FreeAI is opt-in and remains paused by default after repeated transport timeouts.
-    if freeai_key and freeai_enabled:
-        ordered.append(("freeai", freeai_key, os.getenv("HUNTER350_FREEAI_MODEL", FREEAI_MODEL).strip()))
-    if requested:
-        ordered = [row for row in ordered if row[0] == requested]
-        mode = requested
-    else:
-        mode = "independent" if len(ordered) == 2 else ordered[0][0] if ordered else "freepi"
+    mode = "freepi" if requested in {"", "freepi"} else requested
     override = (model or "").strip()
     if override:
         ordered = [(name, key, override) for name, key, _ in ordered]
