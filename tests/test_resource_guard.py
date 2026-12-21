@@ -146,6 +146,14 @@ class ResourceGuardTests(unittest.TestCase):
             deferred, reason = resource_guard.heavy_stage_deferred("nuclei")
         self.assertFalse(deferred, reason)
 
+    def test_heavy_stage_reclaims_process_memory_before_sampling(self):
+        self.cgroup.set_memory(current_mb=100, limit_mb=512)
+        with patch.dict(os.environ, self._env()), \\
+             patch("hunter350.resource_guard.release_process_memory") as reclaim:
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        reclaim.assert_called_once_with()
+        self.assertFalse(deferred, reason)
+
     def test_healthy_worker_never_defers(self):
         self.cgroup.set_memory(current_mb=180, limit_mb=512)
         # 0.1s CPU over a 10s window = 0.01 of one core, far below the ceiling.
