@@ -1205,6 +1205,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"error_errno={nuclei_validation.get('error_errno', 'none')}; "
             f"error_filename={nuclei_validation.get('error_filename', 'none')}; "
             f"error_detail={nuclei_validation.get('error_strerror', 'none')}; "
+            f"returncode={nuclei_validation.get('returncode', 'none')}; "
+            f"error_diagnostic={str(nuclei_validation.get('error_diagnostic', ''))[:600] or 'none'}; "
             f"templates={nuclei_validation.get('templates_accepted', 'unknown')}/"
             f"{nuclei_validation.get('templates_discovered', 'unknown')}; "
             f"template_rejections={nuclei_validation.get('template_rejection_count', 'unknown')}; "
