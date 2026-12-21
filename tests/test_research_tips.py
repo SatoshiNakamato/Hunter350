@@ -37,10 +37,11 @@ class CommittedTipsFileTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_committed_file_loads_through_the_loader(self):
         tips = load_research_tips()
-        self.assertEqual(len(tips), 20)
+        self.assertEqual(len(tips), 21)
         identifiers = {t["id"] for t in tips}
         self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
         self.assertIn("TIP-017-sqli-json-xml-function-injection", identifiers)
+        self.assertIn("TIP-019-cspt-to-csrf-client-path-traversal", identifiers)
 
     def test_dedupes_by_id_across_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -72,12 +73,20 @@ class LoaderTests(unittest.TestCase):
         fallback = tips_for_classes(["totally_unknown_class"], limit=4)
         self.assertEqual(len(fallback), 4)
 
-    def test_prompt_block_includes_guardrails_and_is_bounded(self):
-        block = tips_prompt_block(limit=12)
+    def test_default_prompt_includes_every_valid_tip_without_a_six_tip_cap(self):
+        all_tips = load_research_tips()
+        block = tips_prompt_block()
         self.assertIn("LEADS ONLY", block)
         self.assertIn("guardrails", block)
-        rows = json.loads(block.split(":\n", 1)[1])
-        self.assertEqual(len(rows), 12)  # capped at the prompt limit
+        rows = json.loads(block.split(":\\n", 1)[1])
+        self.assertEqual(len(rows), len(all_tips))
+        self.assertEqual({row["id"] for row in rows}, {tip["id"] for tip in all_tips})
+        self.assertIn("TIP-019-cspt-to-csrf-client-path-traversal", {row["id"] for row in rows})
+
+    def test_explicit_limit_is_opt_in_for_callers_that_need_a_subset(self):
+        block = tips_prompt_block(limit=12)
+        rows = json.loads(block.split(":\\n", 1)[1])
+        self.assertEqual(len(rows), 12)
 
     def test_cross_domain_and_reportability_skills_are_always_included(self):
         selected = tips_for_classes(["graphql"], limit=6)
