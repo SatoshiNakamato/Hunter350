@@ -354,7 +354,8 @@ def _dispatch_account_setup_email(memory, handle: str, account_request: dict) ->
     Recording the ledger entry first means a crash or SMTP failure between
     cycles can never turn into a resend loop (previously the ledger was only
     updated after a successful send, so every worker restart re-emailed).
-    """    try:
+    """
+    try:
         memory.record_account_setup_request(account_request)
     except Exception as ledger_exc:  # noqa: BLE001 - a broken state ledger must not cause email spam
         print(f"Account-setup notification ledger update failed for @{handle}: {type(ledger_exc).__name__}; notifications remain rate-limited in this process.", flush=True)
@@ -703,7 +704,8 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
 def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
                                   scan_result: dict, redirector_results: list[dict],
                                   *, max_checks: int, delay: float) -> dict:
-    """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""    handle = str(program.get("handle") or "")
+    """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""
+    handle = str(program.get("handle") or "")
     if memory.work_rate_limited(handle, "ssrf_chain"):
         return {
             "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
@@ -1052,7 +1054,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             # validation path and the fair queue keep moving.
             account_request = {**account_request, "needed": False,
                                "skipped_by_operator": True,
-                               "registration_status": "SKIPPED_BY_OPERATOR"}            registration_result = {"status": "SKIPPED_BY_OPERATOR"}
+                               "registration_status": "SKIPPED_BY_OPERATOR"}
+            registration_result = {"status": "SKIPPED_BY_OPERATOR"}
             print(
                 f"Account setup for @{handle} skipped by operator; provisioning and "
                 "setup emails are disabled. Account-dependent checks stay deferred; "
@@ -1410,7 +1413,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "allowed_requests": 0, "blocked_requests": 0,
             "coverage_complete": True, "cycle_complete": True,
         }
-        if (adaptive_xss_urls and not memory.work_rate_limited(handle, "adaptive_browser_recon")                and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
+        if (adaptive_xss_urls and not memory.work_rate_limited(handle, "adaptive_browser_recon")
+                and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
             adaptive_browser_observations = []
             for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
@@ -1759,7 +1763,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     chain_plans = (chain_queue or {}).get("plans", [])
     component_cursor = memory.work_cursor_for(handle, "chain_components")
     component_inventory = chain_queue.get("component_inventory", [])
-    component_digest = str(chain_queue.get("candidate_digest") or "")    same_completed_component_cycle = (
+    component_digest = str(chain_queue.get("candidate_digest") or "")
+    same_completed_component_cycle = (
         component_cursor.get("cycle_complete") is True
         and str(component_cursor.get("inventory_digest") or "") == component_digest
     )
@@ -2108,7 +2113,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     )
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),
-        "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),        "approved_chain_edge_fixture_checks": int(chain_edge_fixture_validation.get("checks_run", 0) or 0),
+        "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+        "approved_chain_edge_fixture_checks": int(chain_edge_fixture_validation.get("checks_run", 0) or 0),
         "approved_chain_edges_proven": len(chain_edge_assessment.get("proven_edges", [])),
         "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
     })
