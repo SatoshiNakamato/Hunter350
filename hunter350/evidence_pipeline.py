@@ -307,7 +307,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     result, then pass validate_evidence_package before any email is sent.
     """
     memory = ResearchMemory()
-    validated, pending = [], 0
+    validated, pending, fixture_only_withheld = [], 0, 0
     seen = set()
     handle = str(program_handle or "").strip()
     current_program = {}
@@ -350,7 +350,10 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if (row.get("fixture_only") is True
                 or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
                 or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
-            pending += 1
+            # Synthetic fixture evidence is intentionally withheld from the live
+            # report pipeline. It is not an unresolved production finding and
+            # must not hold the program's evidence gate or scope cursor open.
+            fixture_only_withheld += 1
             continue
         adapter = str(row.get("proof_adapter") or "")
         if str(row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED":
@@ -481,5 +484,6 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             error_type = type(exc).__name__
             email_status = "OUTBOX_ERROR"
     return {"validated": len(validated), "pending": pending,
+            "fixture_only_withheld": fixture_only_withheld,
             "email_sent": email_sent, "email_status": email_status,
             "error_type": error_type, "hackerone_submissions": 0}

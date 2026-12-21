@@ -1652,7 +1652,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         })
         print(
             f"Evidence hand-off @{handle}: validated={evidence_report.get('validated', 0)}; "
-            f"pending={evidence_report.get('pending', 0)}; "
+            f"pending_live={evidence_report.get('pending', 0)}; "
+            f"fixture_only_withheld={evidence_report.get('fixture_only_withheld', 0)}; "
             f"email_sent={evidence_report.get('email_sent') is True}; "
             f"delivery_error={evidence_report.get('error_type', 'none')}; "
             f"hackerone_submissions=0.",
