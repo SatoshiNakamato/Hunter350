@@ -28,6 +28,13 @@ class _FakeCgroup:
             encoding="utf-8",
         )
 
+    def set_reclaimable(self, *, inactive_file_mb: int = 0, slab_reclaimable_mb: int = 0):
+        (self.root / "memory.stat").write_text(
+            f"inactive_file {inactive_file_mb * 1024 * 1024}\n"
+            f"slab_reclaimable {slab_reclaimable_mb * 1024 * 1024}\n",
+            encoding="utf-8",
+        )
+
 
 class ResourceGuardTests(unittest.TestCase):
     def setUp(self):
@@ -57,6 +64,28 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertEqual(snapshot["current_mb"], 480)
         self.assertEqual(snapshot["limit_mb"], 512)
         self.assertEqual(snapshot["available_mb"], 32)
+        self.assertEqual(snapshot["effective_available_mb"], 32)
+
+    def test_reclaimable_cache_is_credited_conservatively_but_raw_usage_is_preserved(self):
+        self.cgroup.set_memory(current_mb=423, limit_mb=488)
+        self.cgroup.set_reclaimable(inactive_file_mb=120, slab_reclaimable_mb=8)
+        with patch.dict(os.environ, self._env()):
+            snapshot = resource_guard.memory_snapshot()
+        self.assertEqual(snapshot["current_mb"], 423)
+        self.assertEqual(snapshot["available_mb"], 65)
+        self.assertEqual(snapshot["reclaimable_mb"], 128)
+        self.assertEqual(snapshot["effective_current_mb"], 327)
+        self.assertEqual(snapshot["effective_available_mb"], 161)
+
+    def test_reclaimable_cache_does_not_hide_anonymous_memory_pressure(self):
+        self.cgroup.set_memory(current_mb=480, limit_mb=512)
+        self.cgroup.set_reclaimable(inactive_file_mb=20)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=450,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertTrue(deferred)
+        self.assertIn("memory=465MB(raw=480MB)", reason)
 
     def test_missing_cgroup_current_does_not_subtract_or_use_host_headroom(self):
         # A known container limit with an unreadable current value must remain

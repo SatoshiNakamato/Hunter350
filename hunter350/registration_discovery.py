@@ -235,7 +235,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             result["retry_after_seconds"] = retry
             return abort("RATE_LIMITED")
         if status == 403:
-            return abort("POLICY_BLOCKED")
+            # HTTP 403 may be a WAF, edge ACL, or endpoint-level denial. It is
+            # not evidence that the HackerOne program policy prohibits signup.
+            result["http_status"] = 403
+            result["block_type"] = "HTTP_ACCESS_DENIED_OR_WAF"
+            return abort("ACCESS_DENIED")
         if status == 0 or status >= 500:
             errors = result.setdefault("transient_errors", [])
             detail = str(response.get("error") or ("HTTP_" + str(status)))[:60]

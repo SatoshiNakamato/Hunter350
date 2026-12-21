@@ -38,7 +38,7 @@ from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .research_memory import ResearchMemory
-from .resource_guard import heavy_stage_deferred
+from .resource_guard import heavy_stage_deferred, memory_snapshot
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
@@ -299,6 +299,8 @@ def _discover_registration_configuration(handle: str, account_request: dict,
         return {"status": "DISCOVERY_ERROR", "endpoint": "", "fields": [],
                 "error": type(exc).__name__}
     print(f"Signup endpoint discovery @{handle}: {result.get('status')} "
+          f"http_status={result.get('http_status', 'none')} "
+          f"block_type={result.get('block_type', 'none')} "
           f"requests={result.get('requests', 0)}/{budget} "
           f"endpoint={str(result.get('endpoint') or '')[:120]}", flush=True)
     return result
@@ -887,6 +889,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             browser_deferred, browser_guard_reason = heavy_stage_deferred("browser_recon")
+            pressure = memory_snapshot()
+            print(
+                f"Resource guard memory @{handle}: "
+                f"raw={pressure.get('current_mb', 'unknown')}MB/"
+                f"limit={pressure.get('limit_mb', 'unknown')}MB; "
+                f"effective={pressure.get('effective_current_mb', pressure.get('current_mb', 'unknown'))}MB; "
+                f"reclaimable={pressure.get('reclaimable_mb', 0)}MB; "
+                f"raw_available={pressure.get('available_mb', 'unknown')}MB; "
+                f"effective_available={pressure.get('effective_available_mb', pressure.get('available_mb', 'unknown'))}MB.",
+                flush=True,
+            )
             if browser_deferred:
                 browser_result = {"status": "RESOURCE_GUARD_DEFERRED",
                                   "reason": browser_guard_reason,
@@ -1122,10 +1135,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                                     handle, "signup_discovery", retry_seconds,
                                     reason="HTTP_429",
                                 )
-                            elif discovery_status == "POLICY_BLOCKED":
+                            elif discovery_status == "ACCESS_DENIED":
                                 memory.set_work_rate_limit(
                                     handle, "signup_discovery", 900,
-                                    reason="HTTP_403_POLICY_OR_WAF_BLOCK",
+                                    reason="HTTP_403_ACCESS_DENIED_OR_WAF",
                                 )
                             elif discovery_status == "TRANSIENT_NETWORK_FAILURE":
                                 memory.set_work_rate_limit(
@@ -1166,8 +1179,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             _ACCOUNT_NOTIFICATION_LAST_ATTEMPT[handle] = time.time()
             if _account_setup_email_suppressed(account_request):
                 print(
-                    f"Account setup for @{handle} proceeds under operator authorization "
-                    f"({account_request.get('signup_permission')}); no setup email sent "
+                    f"Account setup for @{handle}: operator opt-in is loaded, but "
+                    f"program signup permission={account_request.get('signup_permission')}; "
+                    "account creation remains policy-gated; no setup email sent "
                     "(operator opted out); unauthenticated research continues.",
                     flush=True,
                 )

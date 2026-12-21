@@ -48,31 +48,57 @@ def _meminfo_available_mb() -> int | None:
     return None
 
 
+def _memory_stat(root: str) -> dict[str, int]:
+    """Read byte counters from cgroup-v2 memory.stat without assuming every key exists."""
+    values: dict[str, int] = {}
+    try:
+        with open(f"{root}/memory.stat", encoding="utf-8") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in {"inactive_file", "slab_reclaimable"}:
+                    try:
+                        values[parts[0]] = max(0, int(parts[1]))
+                    except ValueError:
+                        continue
+    except OSError:
+        pass
+    return values
+
+
 def memory_snapshot() -> dict:
-    """Current/limit/available memory in MB from cgroup v2 (MemAvailable fallback)."""
+    """Raw and conservatively reclaimability-adjusted cgroup-v2 memory in MB."""
     root = _cgroup_root()
     current = _read_int_file(f"{root}/memory.current")
     limit = _read_int_file(f"{root}/memory.max")
-    snapshot: dict = {"current_mb": None, "limit_mb": None, "available_mb": None}
-    if current is not None:
-        snapshot["current_mb"] = current // (1024 * 1024)
-    if limit is not None:
-        snapshot["limit_mb"] = limit // (1024 * 1024)
-        # Cgroup free memory is only meaningful when both values are known.
-        # Never subtract None, and do not substitute host MemAvailable for a
-        # missing cgroup current value: it can overstate this container's headroom.
-        if snapshot["current_mb"] is not None:
-            snapshot["available_mb"] = max(
-                0, snapshot["limit_mb"] - snapshot["current_mb"]
-            )
-    elif snapshot["current_mb"] is not None:
+    stats = _memory_stat(root)
+    reclaimable_bytes = stats.get("inactive_file", 0) + stats.get("slab_reclaimable", 0)
+    # Credit only 75% of inactive file cache/reclaimable slab. The remaining
+    # quarter is retained as a safety reserve; anonymous memory is never credited.
+    reclaimable_credit = reclaimable_bytes * 3 // 4
+    effective_current = max(0, current - reclaimable_credit) if current is not None else None
+    snapshot: dict = {
+        "current_mb": current // (1024 * 1024) if current is not None else None,
+        "limit_mb": limit // (1024 * 1024) if limit is not None else None,
+        "available_mb": None,
+        "reclaimable_mb": reclaimable_bytes // (1024 * 1024),
+        "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
+        "effective_available_mb": None,
+    }
+    if limit is not None and current is not None:
+        snapshot["available_mb"] = max(0, snapshot["limit_mb"] - snapshot["current_mb"])
+        snapshot["effective_available_mb"] = max(
+            0, snapshot["limit_mb"] - snapshot["effective_current_mb"]
+        )
+    elif current is not None:
         fallback = _meminfo_available_mb()
         if fallback is not None:
             snapshot["available_mb"] = fallback
+            snapshot["effective_available_mb"] = fallback
     if snapshot["available_mb"] is None and limit is None:
         fallback = _meminfo_available_mb()
         if fallback is not None:
             snapshot["available_mb"] = fallback
+            snapshot["effective_available_mb"] = fallback
     return snapshot
 
 
@@ -109,7 +135,7 @@ def cpu_ceiling() -> float:
 
 
 def cooldown_seconds() -> int:
-    return _int_setting("HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS", 300, 30, 3600)
+    return _int_setting("HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS", 60, 30, 3600)
 
 
 _CPU_SAMPLE: dict = {"usage_usec": None, "wall": None}
@@ -226,13 +252,17 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         pressure = {}
     reasons: list[str] = []
     ceiling = memory_ceiling_mb()
-    current = pressure.get("current_mb")
+    current = pressure.get("effective_current_mb", pressure.get("current_mb"))
+    raw_current = pressure.get("current_mb")
     if ceiling and current is not None and current >= ceiling:
-        reasons.append(f"memory={current}MB>=ceiling={ceiling}MB")
+        suffix = f"(raw={raw_current}MB)" if raw_current is not None and raw_current != current else ""
+        reasons.append(f"memory={current}MB{suffix}>=ceiling={ceiling}MB")
     floor = memory_floor_mb()
-    available = pressure.get("available_mb")
+    available = pressure.get("effective_available_mb", pressure.get("available_mb"))
+    raw_available = pressure.get("available_mb")
     if floor and available is not None and available < floor:
-        reasons.append(f"memory_available={available}MB<floor={floor}MB")
+        suffix = f"(raw={raw_available}MB)" if raw_available is not None and raw_available != available else ""
+        reasons.append(f"memory_available={available}MB{suffix}<floor={floor}MB")
     cpu_ceiling_value = cpu_ceiling()
     cpu = pressure.get("cpu_fraction")
     if cpu_ceiling_value and cpu is not None and cpu >= cpu_ceiling_value:
