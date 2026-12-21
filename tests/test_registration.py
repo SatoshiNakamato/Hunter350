@@ -332,13 +332,13 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
 class SignupAttestationTests(unittest.TestCase):
     NOTE = "triage confirmed test accounts 2026-12-20"
 
-    def test_attestation_resolves_an_unclear_policy_only(self):
+    def test_attestation_never_resolves_unclear_program_policy(self):
         unclear = "we have not decided whether test accounts are acceptable"
         self.assertEqual(
             signup_permission_with_attestation(unclear, self.NOTE),
-            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
         )
-        # A too-short note is not a provenance record and changes nothing.
+        # Even a long operator note cannot replace published permission.
         self.assertEqual(
             signup_permission_with_attestation(unclear, "ok"),
             "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
@@ -366,7 +366,7 @@ class SignupAttestationTests(unittest.TestCase):
             f"H350_REG_{_program_env_handle('sample-program')}_ATTESTATION": self.NOTE,
         }
 
-    def test_attestation_unlocks_the_permission_gate_before_endpoint_setup(self):
+    def test_attestation_does_not_unlock_unclear_program_policy(self):
         program = {
             "handle": "sample-program",
             "research_eligible": True,
@@ -374,9 +374,9 @@ class SignupAttestationTests(unittest.TestCase):
         }
         with patch.dict(os.environ, self._env(), clear=False):
             result = provision_configured_program_accounts(program)
-        # Permission is attested, so provisioning advances to the next gate:
-        # the signup endpoint itself is not configured yet.
-        self.assertEqual(result["status"], "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED")
+        self.assertEqual(
+            result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED"
+        )
 
     def test_provisioning_stays_blocked_for_published_prohibitions(self):
         program = {
@@ -407,7 +407,8 @@ class SignupAttestationTests(unittest.TestCase):
         self.assertEqual(
             result["status"], "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED"
         )
-        self.assertIn("_ATTESTATION", str(result.get("hint")))
+        self.assertIn("published", str(result.get("hint")))
+        self.assertNotIn("_ATTESTATION", str(result.get("hint")))
 
 
 if __name__ == "__main__":
