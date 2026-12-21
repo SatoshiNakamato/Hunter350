@@ -1078,7 +1078,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             # them. The vault pair satisfies both one-account and two-account
             # readiness; the two-account cap stays enforced by the vault labels.
             try:
-                from .registration import _program_env_handle, provision_configured_program_accounts
+                from .registration import (
+                    _program_env_handle,
+                    provision_configured_program_accounts,
+                )
                 # Autonomous discovery first (operator standing authorization):
                 # if no endpoint is configured, discover one in live scope with
                 # non-creating probes and cache the configuration on /data.
