@@ -814,10 +814,11 @@ def _load_provider_state() -> dict:
                     usage = data.get("daily_usage")
                     if isinstance(usage, dict):
                         _AI_STATE_CACHE["daily_usage"] = usage
-                    pool_changed = data.get("provider_pool_version") != "freepi-freeai-independent-v1"
-                    if pool_changed:
-                        for retired_provider in ("gemini", "lebrel", "groq",
-                                                 "custom", "kitty"):
+                    pool_changed = data.get("provider_pool_version") != "freepi-only-v1"
+                    # FreePI is the sole active provider. Discard every stale
+                    # provider lane, including FreeAI cooldown and cursor state.
+                    for retired_provider in tuple(_AI_STATE_CACHE["providers"]):
+                        if retired_provider != "freepi":
                             _AI_STATE_CACHE["providers"].pop(retired_provider, None)
                     policy_changed = (
                         data.get("provider_failure_policy_version")
@@ -833,7 +834,7 @@ def _load_provider_state() -> dict:
                         ):
                             if provider_state.get("last_error") in obsolete_errors:
                                 _AI_STATE_CACHE["providers"].pop(provider_name, None)
-                    _AI_STATE_CACHE["provider_pool_version"] = "freepi-freeai-independent-v1"
+                    _AI_STATE_CACHE["provider_pool_version"] = "freepi-only-v1"
                     _AI_STATE_CACHE["provider_failure_policy_version"] = (
                         _PROVIDER_FAILURE_POLICY_VERSION
                     )
@@ -869,7 +870,7 @@ def _provider_config_fingerprint(key: str, model: str) -> str:
 def _provider_available(
     name: str, now: float | None = None, *, key: str = "", model: str = ""
 ) -> bool:
-    if name not in {"freepi", "freeai"}:
+    if name != "freepi":
         return False
     state = _load_provider_state()["providers"].get(name, {})
     if state.get("configuration_blocked"):
@@ -963,9 +964,11 @@ def _configured_ai_providers(api_key: str | None, model: str | None,
     requested = str(provider or "").strip().lower()
     ordered = []
     freepi_key = os.getenv("FREEPI_API_KEY", "").strip()
-    if freepi_key and requested in {"", "freepi"}:
+    if freepi_key:
         ordered.append(("freepi", freepi_key, os.getenv("FREEPI_MODEL", FREEPI_MODEL).strip()))
-    mode = "freepi" if requested in {"", "freepi"} else requested
+    # Explicit legacy provider selections are redirected to the only active
+    # provider; they must never suppress FreePI or reactivate retired providers.
+    mode = "freepi"
     override = (model or "").strip()
     if override:
         ordered = [(name, key, override) for name, key, _ in ordered]
