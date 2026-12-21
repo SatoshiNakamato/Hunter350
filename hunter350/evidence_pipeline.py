@@ -483,6 +483,8 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             error_type = type(exc).__name__
             email_status = "OUTBOX_ERROR"
+    else:
+        print("Evidence report email: NOT_QUEUED (normal; no finding passed the live evidence gate).")
     return {"validated": len(validated), "pending": pending,
             "fixture_only_withheld": fixture_only_withheld,
             "email_sent": email_sent, "email_status": email_status,
