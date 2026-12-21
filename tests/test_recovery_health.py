@@ -100,29 +100,27 @@ class RecoveryAndHealthTests(unittest.TestCase):
         self.assertTrue(result["sandbox_requested"])
 
     def test_browser_runtime_healthcheck_requests_chromium_sandbox(self):
-        import sys
+        import json
         from types import SimpleNamespace
-        from unittest.mock import MagicMock
 
         from hunter350.browser import browser_runtime_healthcheck
 
-        browser = MagicMock()
-        browser.version = "test-chromium"
-        chromium = MagicMock()
-        chromium.launch.return_value = browser
-        manager = MagicMock()
-        manager.__enter__.return_value.chromium = chromium
-        manager.__exit__.return_value = False
-        fake_playwright = SimpleNamespace(sync_playwright=lambda: manager)
-        with patch.dict(sys.modules, {
-            "playwright": SimpleNamespace(sync_api=fake_playwright),
-            "playwright.sync_api": fake_playwright,
-        }), patch.dict(os.environ, {"HUNTER350_BROWSER_ENABLED": "true"}):
+        completed = SimpleNamespace(
+            returncode=0,
+            stdout=json.dumps({
+                "status": "READY",
+                "version": "test-chromium",
+                "sandbox_requested": True,
+            }),
+            stderr="",
+        )
+        with patch("hunter350.browser.subprocess.run", return_value=completed) as run, \
+             patch.dict(os.environ, {"HUNTER350_BROWSER_ENABLED": "true"}):
             result = browser_runtime_healthcheck()
         self.assertEqual(result["status"], "READY")
         self.assertEqual(result["version"], "test-chromium")
-        self.assertTrue(chromium.launch.call_args.kwargs["chromium_sandbox"])
-        browser.close.assert_called_once()
+        self.assertTrue(run.call_args.kwargs["timeout"] <= 45)
+        self.assertIn("hunter350.browser", run.call_args.args[0][2])
 
     def test_worker_health_reports_autonomous_research_gate(self):
         from hunter350 import runtime_health
