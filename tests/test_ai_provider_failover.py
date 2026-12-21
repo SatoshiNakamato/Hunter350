@@ -396,7 +396,7 @@ class AIProviderFailoverTests(unittest.TestCase):
         opener.open.return_value = Response()
         with patch.dict(os.environ, {"FREEAI_BASE_URL": "https://gateway.example/v2"}), \\
              patch("hunter350.ai_analysis.safe_https_opener", return_value=opener):
-            ai_analysis._call_freeai("prompt", "freeai-secret", "auto/reasoning:free")
+                ai_analysis._call_freeai("prompt", "freeai-secret", "auto/reasoning:free")
         request = opener.open.call_args.args[0]
         self.assertEqual(request.full_url, "https://gateway.example/v2/chat/completions")
 
