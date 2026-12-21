@@ -305,6 +305,35 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertFalse(result["email_sent"])
         validate.assert_not_called()
 
+    def test_explicit_fixture_proofs_do_not_block_live_evidence_gate(self):
+        rows = [
+            {
+                "url": f"https://fixture.example/api/test-{index}",
+                "scope_reference": "scope-a",
+                "proof_status": "FIXTURE_EVIDENCE_CAPTURED",
+                "proof_adapter": "approved_class_fixture.v1",
+                "proof_origin": "APPROVED_FIXTURE_ONLY",
+                "fixture_only": True,
+                "evidence_package": {
+                    "program": "sample-program",
+                    "target": f"https://fixture.example/api/test-{index}",
+                    "proof_adapter": "approved_class_fixture.v1",
+                    "proof_origin": "APPROVED_FIXTURE_ONLY",
+                    "scope_reference": "scope-a",
+                },
+            }
+            for index in range(2)
+        ]
+        with tempfile.TemporaryDirectory() as directory, \\
+             patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": os.path.join(directory, "research.json")}), \\
+             patch("hunter350.evidence_pipeline.validate_evidence_package") as validate:
+            result = process_live_evidence_results(rows, "sample-program")
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["pending"], 0)
+        self.assertEqual(result["fixture_only_withheld"], 2)
+        self.assertFalse(result["email_sent"])
+        validate.assert_not_called()
+
     def test_approved_fixture_adapter_can_never_be_a_live_report_source(self):
         row = {
             "url": "https://fixture.example/api/test",
