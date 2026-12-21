@@ -442,11 +442,11 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
         "records; a cross-identity diff is stronger evidence than a guess.\n"
         + _operator_tips_section(endpoints)
         + (
-            "\\nIndependent research assignment: You are the independent secondary researcher. "
+            "\nIndependent research assignment: You are the independent secondary researcher. "
             "Prioritize overlooked business-logic flaws, multi-step state transitions, authorization "
             "inconsistencies, API edge cases, integration failures, and plausible vulnerability chains. "
             "Challenge assumptions and identify distinct root causes; do not merely restate generic findings. "
-            "Return only hypotheses tied to exact inventory bindings. You do not authorize or execute checks.\\n"
+            "Return only hypotheses tied to exact inventory bindings. You do not authorize or execute checks.\n"
             if research_track == "freeai" else ""
         )
         + "Inventory JSON:\n"
