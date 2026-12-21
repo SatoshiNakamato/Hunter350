@@ -97,7 +97,7 @@ class CompletedProgramNotificationTests(unittest.TestCase):
         enqueue.assert_called_once()
         subject, body = enqueue.call_args.args
         self.assertIn("No reportable bugs found", subject)
-        self.assertIn("add another public HackerOne program URL", body)
+        self.assertIn("Add another public HackerOne program URL", body)
         self.assertEqual(self.memory.program_completion("wickr")["notification_key"], "outbox-key")
 
     def test_program_with_findings_does_not_receive_no_findings_email(self):
