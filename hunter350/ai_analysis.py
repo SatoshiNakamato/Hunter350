@@ -1215,7 +1215,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
 
     candidates, mode = _configured_ai_providers(api_key, model, groq_api_key, provider)
     if not candidates:
-        status = "SKIPPED_NO_API_KEY" if mode == "freepi" else "SKIPPED_UNSUPPORTED_PROVIDER"
+        status = "SKIPPED_NO_API_KEY" if mode in {"freepi", "freeai", "independent"} else "SKIPPED_UNSUPPORTED_PROVIDER"
         return {"status": status, "recommendations": [], "provider": mode,
                 "providers_attempted": [], **base_meta}
 
