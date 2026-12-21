@@ -39,10 +39,10 @@ class SelectiveFreePITests(unittest.TestCase):
             }],
         }
         with patch("hunter350.ai_analysis._configured_ai_providers",
-                   return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")), \\
-             patch("hunter350.ai_analysis._provider_available", return_value=True), \\
+                   return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")), \
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \
              patch("hunter350.ai_analysis._call_provider_with_retry",
-                   return_value=(json.dumps({"recommendations": []}), 1, {})), \\
+                   return_value=(json.dumps({"recommendations": []}), 1, {})), \
              patch("hunter350.ai_analysis._clear_provider_failure"):
             result = analyze_surface(scan)
         self.assertEqual(result["status"], "ANALYZED")
