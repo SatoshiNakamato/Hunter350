@@ -26,6 +26,26 @@ class FakeMemory:
 
 
 class IndependentAIResearchTests(unittest.TestCase):
+    def test_freeai_is_paused_by_default_even_when_key_is_present(self):
+        memory = FakeMemory()
+        calls = []
+        with (
+            patch.dict(os.environ, {"FREEPI_API_KEY": "primary", "FREEAI_API_KEY": "secondary"}, clear=True),
+            patch("hunter350.autonomous._knowledge_feedback", return_value=[]),
+            patch("hunter350.autonomous.analyze_surface", side_effect=lambda _inventory, **kw: (
+                calls.append(kw["provider"]) or {
+                    "status": "ANALYZED", "provider": kw["provider"], "recommendations": [],
+                    "candidate_endpoints": 0, "endpoint_count": 0,
+                    "inventory_digest": "digest", "next_offset": 0,
+                    "cycle_complete": True, "coverage_complete": True,
+                }
+            )),
+        ):
+            _run_resumable_ai_analysis(
+                memory, {"handle": "sample"}, {"observations": []}, phase="ai_triage_test",
+            )
+        self.assertEqual(calls, ["freepi"])
+
     def test_both_providers_run_and_keep_separate_cursors(self):
         memory = FakeMemory()
         calls = []
@@ -53,7 +73,7 @@ class IndependentAIResearchTests(unittest.TestCase):
             }
 
         with (
-            patch.dict(os.environ, {"FREEPI_API_KEY": "primary", "FREEAI_API_KEY": "secondary"}, clear=True),
+            patch.dict(os.environ, {"FREEPI_API_KEY": "primary", "FREEAI_API_KEY": "secondary", "HUNTER350_FREEAI_ENABLED": "true"}, clear=True),
             patch("hunter350.autonomous._knowledge_feedback", return_value=[]),
             patch("hunter350.autonomous.analyze_surface", side_effect=analyze),
         ):
