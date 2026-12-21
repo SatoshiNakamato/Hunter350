@@ -472,12 +472,28 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
             "network_actions_from_model": 0,
         }
 
-    outcomes = {
-        name: _run_resumable_ai_provider_analysis(
-            memory, program, inventory, phase=phase, provider=name,
+    outcomes = {}
+    for name in providers:
+        provider_inventory = dict(inventory)
+        if name == "freeai" and "freepi" in outcomes:
+            # FreeAI is independent, but can see sanitized FreePI hypotheses so it
+            # deliberately searches for different root causes instead of duplicating them.
+            prior = provider_inventory.get("validation_feedback", [])
+            prior = list(prior) if isinstance(prior, list) else []
+            prior.extend({
+                "endpoint": row.get("endpoint", ""),
+                "check": row.get("class", ""),
+                "status": "OTHER_PROVIDER_HYPOTHESIS",
+                "proof_status": "NOT_PROVEN",
+                "research_provider": "freepi",
+                "root_cause_hypothesis": row.get("root_cause_hypothesis", ""),
+                "rationale": row.get("rationale", ""),
+            } for row in outcomes["freepi"].get("recommendations", [])
+              if isinstance(row, dict))
+            provider_inventory["validation_feedback"] = prior[:60]
+        outcomes[name] = _run_resumable_ai_provider_analysis(
+            memory, program, provider_inventory, phase=phase, provider=name,
         )
-        for name in providers
-    }
     recommendations = []
     seen = set()
     for name, outcome in outcomes.items():
