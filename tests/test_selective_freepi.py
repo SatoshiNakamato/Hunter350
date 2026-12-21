@@ -1,4 +1,4 @@
-"""Selective FreePI budget policy tests; provider calls are mocked."""
+"""FreePI coverage policy tests; provider calls are mocked."""
 import json
 import unittest
 from unittest.mock import patch
@@ -25,6 +25,28 @@ class SelectiveFreePITests(unittest.TestCase):
         self.assertEqual(result["status"], "SKIPPED_LOW_VALUE_DETERMINISTIC_RESEARCH")
         self.assertTrue(result["coverage_complete"])
         self.assertEqual(result["providers_attempted"], [])
+
+    def test_always_policy_runs_freepi_for_routine_inventory(self):
+        scan = {
+            "ai_usage_policy": "always",
+            "observations": [{
+                "scope_reference": "scope-a",
+                "surface_manifest": {"endpoints": [{
+                    "url": "https://example.com/about",
+                    "class_hints": [], "query_parameter_names": [],
+                    "declared_methods": ["GET"],
+                }]},
+            }],
+        }
+        with patch("hunter350.ai_analysis._configured_ai_providers",
+                   return_value=([("freepi", "test-key", "deepseek-v4.1-flash")], "freepi")), \\
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \\
+             patch("hunter350.ai_analysis._call_provider_with_retry",
+                   return_value=(json.dumps({"recommendations": []}), 1, {})), \\
+             patch("hunter350.ai_analysis._clear_provider_failure"):
+            result = analyze_surface(scan)
+        self.assertEqual(result["status"], "ANALYZED")
+        self.assertEqual(result["provider"], "freepi")
 
     def test_high_impact_class_qualifies_for_freepi(self):
         self.assertTrue(_selective_freepi_required([{
