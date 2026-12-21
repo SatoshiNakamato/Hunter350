@@ -163,10 +163,11 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             # Only declared read methods are eligible for generic live probes.
             # Write-only and unknown-method OpenAPI routes remain incomplete.
             methods = endpoint.get("declared_methods")
-            if isinstance(methods, list):
-                normalized_methods = {str(method).upper() for method in methods}
-                if not normalized_methods.intersection({"GET", "HEAD"}):
-                    continue
+            if not isinstance(methods, list) or not methods:
+                continue
+            normalized_methods = {str(method).upper() for method in methods}
+            if not normalized_methods.intersection({"GET", "HEAD"}):
+                continue
             # HackerOne scope references can change when a program edits/recreates
             # an asset. Rebind only when the exact URL is covered by a currently
             # submission-eligible structured asset; never trust the stale reference.
@@ -189,10 +190,9 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             declared_methods = endpoint.get("declared_methods")
             rows.append({"url": safe_url, "scope_reference": scope_ref, "asset": asset,
                          "query_parameter_names": sorted(set(params))[:20],
-                         "declared_methods": (
-                             sorted({str(method).upper() for method in declared_methods})
-                             if isinstance(declared_methods, list) else ["GET"]
-                         ),
+                         "declared_methods": sorted({
+                             str(method).upper() for method in declared_methods
+                         }),
                          "class_hints": endpoint.get("class_hints", []),
                          "wordlist_candidate": (endpoint.get("wordlist_candidate") is True
                                                 or endpoint.get("source") == "hunter350_wordlist"),
