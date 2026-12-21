@@ -23,15 +23,15 @@ def public_team(handle, state="public_mode", submission="open"):
 
 
 class HackerOnePublicDiscoveryTests(unittest.TestCase):
-    def test_repository_config_activates_only_wickr_and_keeps_other_seeds_paused(self):
+    def test_repository_config_activates_requested_focus_programs_in_sorted_order(self):
         config = (
             Path(__file__).resolve().parent.parent
             / "config" / "hackerone_program_urls.txt"
         )
-        self.assertEqual(hackerone.configured_program_handles(config), ["wickr"])
+        self.assertEqual(\n            hackerone.configured_program_handles(config),\n            ["shopify", "stripchat", "wickr"],\n        )
         content = config.read_text(encoding="utf-8")
-        self.assertIn("# https://hackerone.com/stripchat?type=team", content)
-        self.assertIn("# https://hackerone.com/shopify?type=team", content)
+        self.assertIn("https://hackerone.com/stripchat?type=team", content)
+        self.assertIn("https://hackerone.com/shopify?type=team", content)
 
     def test_configured_urls_are_deduplicated_and_sorted(self):
         with tempfile.TemporaryDirectory() as directory:
