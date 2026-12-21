@@ -38,7 +38,7 @@ from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .research_memory import ResearchMemory
-from .resource_guard import heavy_stage_deferred
+from .resource_guard import heavy_stage_deferred, memory_snapshot
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
@@ -889,6 +889,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
             browser_deferred, browser_guard_reason = heavy_stage_deferred("browser_recon")
+            pressure = memory_snapshot()
+            print(
+                f"Resource guard memory @{handle}: "
+                f"raw={pressure.get('current_mb', 'unknown')}MB/"
+                f"limit={pressure.get('limit_mb', 'unknown')}MB; "
+                f"effective={pressure.get('effective_current_mb', pressure.get('current_mb', 'unknown'))}MB; "
+                f"reclaimable={pressure.get('reclaimable_mb', 0)}MB; "
+                f"raw_available={pressure.get('available_mb', 'unknown')}MB; "
+                f"effective_available={pressure.get('effective_available_mb', pressure.get('available_mb', 'unknown'))}MB.",
+                flush=True,
+            )
             if browser_deferred:
                 browser_result = {"status": "RESOURCE_GUARD_DEFERRED",
                                   "reason": browser_guard_reason,
