@@ -278,7 +278,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         if blocked:
             return blocked
         verdict = _classify_probe(response)
-        if verdict in {"ALIVE", "ALIVE_JSON"}:
+        seed_status = int(response.get("status") or 0)
+        seed_allow = str((response.get("headers") or {}).get("allow") or "").upper()
+        if verdict in {"ALIVE", "ALIVE_JSON"} and (
+            seed_status != 405 or "POST" in {method.strip() for method in seed_allow.split(",")}
+        ):
             candidates.append({
                 "endpoint": url,
                 "fields": seed_fields,
