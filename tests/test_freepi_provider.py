@@ -102,7 +102,7 @@ class FreePIProviderRoutingTests(unittest.TestCase):
 
     def test_preflight_reports_missing_configuration(self):
         with patch.dict(os.environ, {"FREEPI_API_KEY": ""}, clear=True):
-            with self.assertRaisesRegex(RuntimeError, "freepi=NOT_CONFIGURED"):
+            with self.assertRaisesRegex(RuntimeError, "freepi=NOT_CONFIGURED; freeai=NOT_CONFIGURED"):
                 ai_analysis.test_ai_provider_connections()
 
     def test_reasoning_effort_is_forwarded_to_freepi(self):
