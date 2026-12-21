@@ -814,7 +814,10 @@ def _load_provider_state() -> dict:
                     usage = data.get("daily_usage")
                     if isinstance(usage, dict):
                         _AI_STATE_CACHE["daily_usage"] = usage
-                    pool_changed = data.get("provider_pool_version") != "freepi-only-v1"
+                    pool_changed = (
+                        data.get("provider_pool_version") != "freepi-only-v1"
+                        or any(name != "freepi" for name in _AI_STATE_CACHE["providers"])
+                    )
                     # FreePI is the sole active provider. Discard every stale
                     # provider lane, including FreeAI cooldown and cursor state.
                     for retired_provider in tuple(_AI_STATE_CACHE["providers"]):
