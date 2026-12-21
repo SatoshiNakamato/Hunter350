@@ -28,7 +28,10 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
             Path(__file__).resolve().parent.parent
             / "config" / "hackerone_program_urls.txt"
         )
-        self.assertEqual(\n            hackerone.configured_program_handles(config),\n            ["shopify", "stripchat", "wickr"],\n        )
+        self.assertEqual(
+            hackerone.configured_program_handles(config),
+            ["shopify", "stripchat", "wickr"],
+        )
         content = config.read_text(encoding="utf-8")
         self.assertIn("https://hackerone.com/stripchat?type=team", content)
         self.assertIn("https://hackerone.com/shopify?type=team", content)
