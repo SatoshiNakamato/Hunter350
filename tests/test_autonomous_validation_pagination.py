@@ -74,6 +74,24 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertNotIn("secret123", repr(rows))
         self.assertNotIn("user%40example.com", repr(rows))
 
+    def test_unknown_or_missing_methods_are_not_assumed_to_be_get(self):
+        for methods in (None, [], ["TRACE"], ["POST"]):
+            with self.subTest(methods=methods):
+                endpoint = {
+                    "url": "https://example.com/api/unknown",
+                    "query_parameter_names": [],
+                    "class_hints": [],
+                }
+                if methods is not None:
+                    endpoint["declared_methods"] = methods
+                rows = _safe_endpoints({
+                    "observations": [{
+                        "scope_reference": "scope-a",
+                        "surface_manifest": {"endpoints": [endpoint]},
+                    }],
+                }, [self.asset], 10)
+                self.assertEqual(rows, [])
+
     def test_stale_scope_reference_rebinds_only_to_current_eligible_asset(self):
         rows = _safe_endpoints({
             "observations": [{
