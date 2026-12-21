@@ -60,7 +60,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
-            details.assert_not_called()
+            details.assert_called_once_with("sample-program")
             scopes.assert_called_once_with("sample-program")
 
     def test_scanner_only_guard_blocks_prohibited_discovered_policy(self):
@@ -77,7 +77,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
-            details.assert_not_called()
+            details.assert_called_once_with("sample-program")
             scopes.assert_not_called()
 
     def test_active_and_scanner_guard_caches_do_not_share_permission(self):
@@ -98,7 +98,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(scan_guard(force=True))
             self.assertFalse(active_guard(force=True))
-            self.assertEqual(details.call_count, 1)
+            self.assertEqual(details.call_count, 2)
             self.assertEqual(active_guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
 
     def test_asset_scanner_only_instruction_narrows_broad_program_permission(self):
@@ -135,7 +135,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
-            details.assert_not_called()
+            details.assert_called_once_with("sample-program")
 
     def test_browser_guard_reuses_discovery_snapshot_but_allows_scanner_permission(self):
         guard = ScopeAuthorizationGuard(
@@ -153,7 +153,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
-            details.assert_not_called()
+            details.assert_called_once_with("sample-program")
             scopes.assert_called_once_with("sample-program")
 
     def test_scope_only_guard_checks_current_eligibility_and_scope_not_target_policy(self):
@@ -185,6 +185,8 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             required_permission="BROWSER_AUTOMATION_ALLOWED",
         )
         with (
+            patch("hunter350.hackerone.fetch_program_details",
+                  side_effect=[dict(self.program, policy=""), dict(self.program, policy="manual testing only")]),
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
         ):
