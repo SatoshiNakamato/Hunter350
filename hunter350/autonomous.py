@@ -1948,6 +1948,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         f"component_revalidation={chain_execution.get('status', 'none')}; "
         f"components_revalidated={chain_execution.get('components_revalidated', 0)}; "
         f"pending_components={len(chain_execution.get('pending_components') or [])}; "
+        f"validator_statuses={chain_execution.get('validator_status_counts') or 'none'}; "
+        f"nested_statuses={chain_execution.get('nested_status_counts') or 'none'}; "
         f"live_validation={live_validation.get('status', 'none')}; "
         f"persisted_independent_proofs={len(persisted_component_proofs)}.",
         flush=True,
