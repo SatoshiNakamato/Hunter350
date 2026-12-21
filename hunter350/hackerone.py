@@ -63,7 +63,7 @@ query Scopes($handle: String!, $from: Int, $size: Int) {
 
 
 def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
-    """POST one read-only GraphQL query without credentials or session cookies."""
+    """POST a read-only public query with bounded retries for transient outages."""
     body = json.dumps({"query": query, "variables": variables}).encode("utf-8")
     request = Request(
         GRAPHQL_URL,
@@ -75,25 +75,45 @@ def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
         },
         method="POST",
     )
+    transient_http = {408, 425, 429, 500, 502, 503, 504}
+    raw = None
+    for attempt in range(3):
+        try:
+            with safe_https_opener(GRAPHQL_URL, _NoRedirect()).open(
+                request, timeout=timeout
+            ) as response:
+                if response.status != 200:
+                    raise HackerOneError(
+                        f"HackerOne public GraphQL returned HTTP {response.status}."
+                    )
+                raw = response.read(2_000_000).decode("utf-8")
+            break
+        except HTTPError as exc:
+            if exc.code in transient_http and attempt < 2:
+                # Public program data is read-only. Retry gateway/rate-limit
+                # failures briefly, without credentials or stale-policy fallback.
+                time.sleep(min(attempt + 1, 2))
+                continue
+            raise HackerOneError(
+                f"HackerOne public GraphQL returned HTTP {exc.code}."
+            ) from exc
+        except (URLError, TimeoutError) as exc:
+            if attempt < 2:
+                time.sleep(min(attempt + 1, 2))
+                continue
+            raise HackerOneError(
+                f"HackerOne public GraphQL unavailable ({type(exc).__name__})."
+            ) from exc
+        except (json.JSONDecodeError, UnicodeError) as exc:
+            raise HackerOneError(
+                f"HackerOne public GraphQL returned invalid data ({type(exc).__name__})."
+            ) from exc
+    if raw is None:
+        raise HackerOneError("HackerOne public GraphQL request did not complete.")
     try:
-        with safe_https_opener(GRAPHQL_URL, _NoRedirect()).open(
-            request, timeout=timeout
-        ) as response:
-            if response.status != 200:
-                raise HackerOneError(
-                    f"HackerOne public GraphQL returned HTTP {response.status}."
-                )
-            raw = response.read(2_000_000).decode("utf-8")
         payload = json.loads(raw)
-    except HTTPError as exc:
-        raise HackerOneError(
-            f"HackerOne public GraphQL returned HTTP {exc.code}."
-        ) from exc
-    except (URLError, TimeoutError, json.JSONDecodeError, UnicodeError) as exc:
-        raise HackerOneError(
-            f"HackerOne public GraphQL unavailable or invalid "
-            f"({type(exc).__name__})."
-        ) from exc
+    except json.JSONDecodeError as exc:
+        raise HackerOneError("HackerOne public GraphQL returned invalid JSON.") from exc
     if not isinstance(payload, dict):
         raise HackerOneError("HackerOne public GraphQL returned a non-object response.")
     if payload.get("errors"):
