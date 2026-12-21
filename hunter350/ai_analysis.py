@@ -368,6 +368,9 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
             "external_location": row.get("external_location") is True,
             "callback_observed": row.get("callback_observed") is True,
             "scope_recheck_blocked": row.get("scope_recheck_blocked") is True,
+            "research_provider": str(row.get("research_provider") or "")[:20],
+            "root_cause_hypothesis": str(row.get("root_cause_hypothesis") or "")[:500],
+            "rationale": str(row.get("rationale") or "")[:300],
         })
     return (
         "Act as a senior application-security researcher and remediation engineer. Return at most 8 concise recommendations; prioritize completeness over verbose prose. "
