@@ -349,6 +349,7 @@ def _run_verification_enforcement_probe(handle: str, registration_result: dict,
     except Exception as exc:  # noqa: BLE001 - research probe must never break provisioning
         print(f"Verification-enforcement probe @{handle} stopped safely: {type(exc).__name__}.", flush=True)
 
+
 def _dispatch_account_setup_email(memory, handle: str, account_request: dict) -> None:
     """Persist the notification attempt BEFORE sending, then email once.
 
