@@ -415,3 +415,42 @@ class ChainExecutorTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+    def test_aggregate_partial_deferred_terminal_skips_do_not_deadlock_cycle(self):
+        components = [{
+            "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/resource-{index}",
+            "scope_reference": "scope-a",
+            "class": "authorization",
+            "severity": "medium",
+        } for index in range(3)]
+        calls = []
+
+        def validator(program, inventory, *, max_checks, delay):
+            endpoint = inventory["observations"][0]["url"]
+            calls.append(endpoint)
+            return {
+                "status": "PARTIAL_DEFERRED",
+                "checks_run": 0,
+                "coverage_complete": False,
+                "cycle_complete": True,
+                "results": [{
+                    "check": "fixture_validation",
+                    "status": "SKIPPED_NO_OWNED_FIXTURE",
+                    "proof_status": "NOT_PROVEN",
+                }],
+            }
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, delay=0,
+        )
+        self.assertEqual(len(calls), 3)
+        self.assertEqual(result["components_processed"], 3)
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertTrue(result["cycle_complete"])
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["status"], "COMPONENTS_PROCESSED_WITH_GAPS")
+        self.assertEqual(result["validator_status_counts"], {"PARTIAL_DEFERRED": 3})
+        self.assertEqual(result["nested_status_counts"], {"SKIPPED_NO_OWNED_FIXTURE": 3})
