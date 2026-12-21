@@ -35,6 +35,7 @@ from .nuclei_runner import (
 )
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
+from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .research_memory import ResearchMemory
 from .resource_guard import heavy_stage_deferred
@@ -141,15 +142,18 @@ def _discover_program_inventory() -> list[dict]:
 
 def _program_request_delay(program: dict) -> float:
     """Derive target pacing from the program's published limit, not a hidden fixed cap."""
-    configured_rate = _positive_int("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
+    configured_rate = _positive_int(
+        "HUNTER350_REQUEST_RATE_LIMIT",
+        _positive_int("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1),
+        1,
+    )
     policy_text = " ".join(
         value for value in (
             program.get("policy_text") if isinstance(program.get("policy_text"), str) else "",
             program.get("policy") if isinstance(program.get("policy"), str) else "",
         ) if value
     )
-    from .nuclei_runner import _policy_rate_limit
-    rate, interval = _policy_rate_limit(policy_text, configured_rate)
+    rate, interval = policy_rate_limit(policy_text, configured_rate)
     match = re.fullmatch(r"(\d+)(s|m)", str(interval).strip().lower())
     interval_seconds = int(match.group(1)) * (60 if match.group(2) == "m" else 1) if match else 1
     policy_delay = max(0.1, interval_seconds / max(1, int(rate)))
