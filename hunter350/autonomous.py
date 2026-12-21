@@ -1093,6 +1093,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     selected, discovered=discovered or None)
                 if registration_result.get("status") == "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED":
                     discovery_backoff = memory.work_rate_limit_info(handle, "signup_discovery")
+                    # Migrate legacy blanket cooldowns created by the old
+                    # ABORTED_BLOCKED/BUDGET_EXHAUSTED policy.
+                    if discovery_backoff.get("reason") in {
+                        "ABORTED_BLOCKED", "BUDGET_EXHAUSTED"
+                    }:
+                        memory.clear_work_rate_limit(handle, "signup_discovery")
+                        discovery_backoff = {"rate_limited": False}
                     if discovery_backoff.get("rate_limited"):
                         discovered = {"status": "DISCOVERY_BACKOFF_ACTIVE"}
                         registration_result = {
