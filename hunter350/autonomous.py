@@ -2011,11 +2011,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             }
         else:
             chain_execution = execute_chain_revalidation(
-            selected, chain_plans, run_autonomous_live_checks,
-            delay=delay,
-            component_inventory=component_inventory,
-            start_offset=component_start_offset,
-            max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 25, 1),
+                selected, chain_plans, run_autonomous_live_checks,
+                delay=delay,
+                component_inventory=component_inventory,
+                start_offset=component_start_offset,
+                max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 25, 1),
                 rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
                     handle, "chain_components", asset=url, scope_reference=scope_ref
                 ),
@@ -2090,8 +2090,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
                 selected, chain_plans, persisted_component_proofs,
-            limit=_positive_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 25, 1),
-            start_offset=int(edge_cursor.get("next_offset", 0) or 0),
+                limit=_positive_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 25, 1),
+                start_offset=int(edge_cursor.get("next_offset", 0) or 0),
                 cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
             )
     if chain_edge_fixture_validation.get("rate_limited") is True:
