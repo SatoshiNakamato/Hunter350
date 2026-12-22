@@ -36,6 +36,34 @@ class BrowserRuntimeTests(unittest.TestCase):
         options.assert_called_once_with(resolver_rules="MAP example.com 203.0.113.10")
         playwright.chromium.launch.assert_called_once_with(chromium_sandbox=True)
 
+    def test_healthcheck_performs_local_navigation_probe_without_external_network(self):
+        page = MagicMock()
+        page.title.return_value = "Hunter350 local probe"
+        page.locator.return_value.inner_text.return_value = "ready"
+        browser = SimpleNamespace(
+            version="141.0",
+            new_page=MagicMock(return_value=page),
+            close=MagicMock(),
+        )
+        playwright = SimpleNamespace(chromium=SimpleNamespace(
+            launch=MagicMock(return_value=browser)
+        ))
+        sync_api = SimpleNamespace(sync_playwright=lambda: nullcontext(playwright))
+        with (
+            patch.dict(sys.modules, {
+                "playwright": SimpleNamespace(sync_api=sync_api),
+                "playwright.sync_api": sync_api,
+            }),
+            patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}),
+            patch("hunter350.browser._cleanup_browser_temp_dir"),
+        ):
+            result = _browser_runtime_healthcheck_local()
+        self.assertEqual(result["status"], "READY")
+        self.assertEqual(result["startup_navigation_probe"], "LOCAL_DATA_URL_OK")
+        page.goto.assert_called_once()
+        self.assertTrue(page.goto.call_args.args[0].startswith("data:text/html,"))
+        browser.close.assert_called_once()
+
     def test_healthcheck_returns_actionable_bounded_launch_error(self):
         chromium = SimpleNamespace(
             executable_path="/ms-playwright/chromium/chrome-linux/chrome",
