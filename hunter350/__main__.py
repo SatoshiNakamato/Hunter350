@@ -4,23 +4,12 @@ from __future__ import annotations
 import argparse
 import os
 
-from .ai_analysis import test_ai_provider_connections
-from .alerts import send_detailed_report, send_test_email
-from .autonomous import run_autonomous_hunt
-from .branding import AGENT_NAME
-from .engine import run_scan
-from .evidence_pipeline import process_evidence_package
-from .hackerone import discover_programs
-from .operations import send_run_failure
-from .reporting import build_report
-from .runtime_health import main as run_healthcheck
-from .status_dashboard import print_status
-from .worker import run_worker
-
 
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
     try:
+        from .hackerone import discover_programs
+
         programs = discover_programs(page_size=100)
         eligible = sum(program.get("research_eligible") is True for program in programs)
         print(f"HackerOne discovery complete: {len(programs)} API-visible programs; {eligible} currently open for submissions.")
@@ -34,8 +23,14 @@ def run_discovery() -> int:
         print(f"Discovery blocked: {type(exc).__name__}: {exc}")
         return 1
 
+
 def main() -> None:
-    parser = argparse.ArgumentParser(description=f"{AGENT_NAME} (Hunter350): autonomous HackerOne research and manual-only reporting")
+    # Keep module imports inside their command branches. Docker runs --health
+    # every minute; eager imports used to load the full browser/research stack
+    # for this tiny heartbeat probe, competing with the 512 MB worker.
+    parser = argparse.ArgumentParser(
+        description="Hotd0g (Hunter350): autonomous HackerOne research and manual-only reporting"
+    )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
                       help="Discover and list open public HackerOne programs in logs only")
@@ -58,43 +53,66 @@ def main() -> None:
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
+
     if args.health:
+        from .runtime_health import main as run_healthcheck
+
         raise SystemExit(run_healthcheck())
     elif args.status:
+        from .status_dashboard import print_status
+
         raise SystemExit(print_status())
     elif args.test_email:
+        from .alerts import send_test_email
+
         send_test_email()
     elif args.test_ai:
+        from .ai_analysis import test_ai_provider_connections
+
         try:
             print(test_ai_provider_connections())
         except Exception as exc:
             raise SystemExit(f"AI provider test failed: {type(exc).__name__}: {exc}") from exc
     elif args.hunt:
+        from .autonomous import run_autonomous_hunt
+
         raise SystemExit(run_autonomous_hunt())
     elif args.worker:
+        from .worker import run_worker
+
         raise SystemExit(run_worker())
     elif args.evidence_package:
+        from .evidence_pipeline import process_evidence_package
+
         try:
             exit_code = process_evidence_package(args.evidence_package)
         except Exception as exc:  # fail closed with a clear reason, like --report
             raise SystemExit(f"Evidence package blocked: {type(exc).__name__}: {exc}") from exc
         raise SystemExit(exit_code)
     elif args.ops_alert:
+        from .operations import send_run_failure
+
         send_run_failure(os.getenv("HUNTER350_RUN_STATUS", "failure"),
                          os.getenv("HUNTER350_RUN_URL", ""),
                          os.getenv("GITHUB_SHA", ""))
     elif args.report:
+        from .alerts import send_detailed_report
+        from .reporting import build_report
+
         try:
             send_detailed_report(build_report(args.report))
         except Exception as exc:
             raise SystemExit(f"Report blocked: {type(exc).__name__}: {exc}") from exc
     elif args.scan:
+        from .engine import run_scan
+
         try:
             raise SystemExit(run_scan(max_assets=max(1, min(args.scan_assets, 20))))
         except Exception as exc:
             raise SystemExit(f"Recon blocked: {type(exc).__name__}: {exc}") from exc
     else:
         raise SystemExit(run_discovery())
+
 
 if __name__ == "__main__":
     main()
