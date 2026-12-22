@@ -21,8 +21,8 @@ from .policy import (
     asset_automation_policy_status,
     automation_policy_status,
 )
-from .resource_guard import heavy_stage_deferred
 from .research_resources import safe_payload_marker
+from .resource_guard import heavy_stage_deferred
 from .safe_http import safe_https_opener
 from .scope import (
     observation_targets,
