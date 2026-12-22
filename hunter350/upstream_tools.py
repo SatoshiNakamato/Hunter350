@@ -46,69 +46,90 @@ def tool_status() -> dict:
 
 def _run(name: str, args: list[str], *, input_text: str = "",
          timeout: int = DEFAULT_TIMEOUT, authorization_check=None) -> str:
+    """Run a tool with bounded disk-backed output and kill its process group on limits."""
     binary = shutil.which(name)
     if not binary:
         raise UpstreamToolError(f"{name} is not installed")
     if not isinstance(args, list) or any(not isinstance(x, str) or "\x00" in x for x in args):
         raise UpstreamToolError("Invalid upstream tool arguments")
     child_env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
-    # Do not let inherited proxy settings bypass the worker's direct,
-    # DNS-pinned target transport model.
     for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
                 "https_proxy", "all_proxy"):
         child_env.pop(key, None)
-    try:
-        bounded_timeout = max(5, min(int(timeout), 900))
-        if not callable(authorization_check):
-            result = subprocess.run(
-                [binary, *args], input=input_text, text=True, capture_output=True,
-                timeout=bounded_timeout, check=False, env=child_env,
-            )
-            stdout, returncode = result.stdout or "", result.returncode
-        else:
-            if not authorization_check():
-                raise UpstreamToolError("authorization is no longer current")
-            process = subprocess.Popen(
-                [binary, *args], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE, text=True, env=child_env, close_fds=True,
-            )
-            deadline = time.monotonic() + bounded_timeout
-            first_communicate = True
-            while True:
-                remaining = deadline - time.monotonic()
-                try:
-                    stdout, _stderr = process.communicate(
-                        input=input_text if first_communicate else None,
-                        timeout=max(0.1, min(5.0, remaining)),
-                    )
-                    break
-                except subprocess.TimeoutExpired as exc:
-                    first_communicate = False
-                    if not authorization_check():
-                        process.send_signal(signal.SIGINT)
-                        try:
-                            process.communicate(timeout=5)
-                        except subprocess.TimeoutExpired:
-                            process.kill()
-                            process.communicate()
-                        raise UpstreamToolError("authorization changed during upstream scan") from exc
-                    if remaining <= 0:
-                        process.kill()
-                        process.communicate()
-                        raise UpstreamToolError(f"{name} timed out") from exc
-            if not authorization_check():
-                raise UpstreamToolError("authorization changed after upstream scan")
-            returncode = process.returncode
-        result = type("UpstreamResult", (), {"returncode": returncode})()
-    except subprocess.TimeoutExpired:
-        raise UpstreamToolError(f"{name} timed out") from None
-    if result.returncode:
-        raise UpstreamToolError(f"{name} exited with status {result.returncode}")
-    output = stdout or ""
-    if len(output.encode("utf-8", "replace")) > MAX_OUTPUT_BYTES:
-        raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
-    return output
+    bounded_timeout = max(5, min(int(timeout), 900))
+    input_file = output_file = None
+    process = None
 
+    def stop_process():
+        if process is None or process.poll() is not None:
+            return
+        try:
+            os.killpg(process.pid, signal.SIGTERM)
+        except (ProcessLookupError, PermissionError):
+            try:
+                process.terminate()
+            except ProcessLookupError:
+                pass
+        try:
+            process.wait(timeout=2)
+        except subprocess.TimeoutExpired:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                process.kill()
+            process.wait()
+
+    try:
+        input_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
+        input_file.write(input_text or "")
+        input_file.seek(0)
+        output_file = tempfile.TemporaryFile(mode="w+b")
+        if callable(authorization_check) and not authorization_check():
+            raise UpstreamToolError("authorization is no longer current")
+        process = subprocess.Popen(
+            [binary, *args], stdin=input_file, stdout=output_file,
+            stderr=subprocess.DEVNULL, env=child_env, close_fds=True,
+            start_new_session=True,
+        )
+        deadline = time.monotonic() + bounded_timeout
+        last_auth_check = 0.0
+        while process.poll() is None:
+            now = time.monotonic()
+            output_size = os.fstat(output_file.fileno()).st_size
+            if output_size > MAX_OUTPUT_BYTES:
+                stop_process()
+                raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
+            if now >= deadline:
+                stop_process()
+                raise UpstreamToolError(f"{name} timed out")
+            if callable(authorization_check) and now - last_auth_check >= 1.0:
+                last_auth_check = now
+                if not authorization_check():
+                    stop_process()
+                    raise UpstreamToolError("authorization changed during upstream scan")
+            time.sleep(0.1)
+        if process.returncode:
+            raise UpstreamToolError(f"{name} exited with status {process.returncode}")
+        if callable(authorization_check) and not authorization_check():
+            raise UpstreamToolError("authorization changed after upstream scan")
+        output_size = os.fstat(output_file.fileno()).st_size
+        if output_size > MAX_OUTPUT_BYTES:
+            raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
+        output_file.seek(0)
+        return output_file.read(MAX_OUTPUT_BYTES + 1).decode("utf-8", "replace")
+    except UpstreamToolError:
+        if process is not None:
+            stop_process()
+        raise
+    except OSError as exc:
+        if process is not None:
+            stop_process()
+        raise UpstreamToolError(f"{name} execution failed: {type(exc).__name__}") from exc
+    finally:
+        if output_file is not None:
+            output_file.close()
+        if input_file is not None:
+            input_file.close()
 
 def _domain_in_scope(host: str, asset: ScopedAsset) -> bool:
     candidate = str(host or "").strip().lower().rstrip(".")
