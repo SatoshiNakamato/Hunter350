@@ -1,6 +1,8 @@
 """Tests for the anonymous HackerOne GraphQL public-program contract."""
 import unittest
-from unittest.mock import patch
+from contextlib import nullcontext
+from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 from hunter350 import hackerone
 from hunter350.hackerone import (
@@ -83,6 +85,38 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         )
         self.assertTrue(program["research_eligible"])
         self.assertIsNone(program["minimum_bounty"])
+
+    def test_public_graphql_retries_transient_502_then_succeeds(self):
+        response = MagicMock()
+        response.status = 200
+        response.read.return_value = b'{"data": {"team": {"handle": "sample-program"}}}'
+        opener = MagicMock()
+        opener.open.side_effect = [
+            HTTPError("https://hackerone.com/graphql", 502, "Bad Gateway", {}, None),
+            nullcontext(response),
+        ]
+        with (
+            patch("hunter350.hackerone.safe_https_opener", return_value=opener),
+            patch("hunter350.hackerone.time.sleep") as sleep,
+        ):
+            data = hackerone._graphql("query", {"handle": "sample-program"})
+        self.assertEqual(data["team"]["handle"], "sample-program")
+        self.assertEqual(opener.open.call_count, 2)
+        sleep.assert_called_once_with(1)
+
+    def test_public_graphql_does_not_retry_permanent_http_error(self):
+        opener = MagicMock()
+        opener.open.side_effect = HTTPError(
+            "https://hackerone.com/graphql", 403, "Forbidden", {}, None
+        )
+        with (
+            patch("hunter350.hackerone.safe_https_opener", return_value=opener),
+            patch("hunter350.hackerone.time.sleep") as sleep,
+        ):
+            with self.assertRaisesRegex(HackerOneError, "HTTP 403"):
+                hackerone._graphql("query", {"handle": "sample-program"})
+        self.assertEqual(opener.open.call_count, 1)
+        sleep.assert_not_called()
 
     def test_invalid_handle_is_rejected_before_graphql_request(self):
         with patch("hunter350.hackerone._graphql") as graphql:

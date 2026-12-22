@@ -341,10 +341,10 @@ def _startup_notification_healthcheck() -> None:
         result = smtp_healthcheck()
         print("Email transport: status=" + str(result.get("status")) +
               "; recipient=" + recipient +
-              "; message_sent=false; delivery_receipt=NOT_VERIFIED.", flush=True)
+              "; healthcheck_only=true; report_delivery=WAITING_FOR_VALIDATED_FINDING; message_sent=false.", flush=True)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         print("Email transport: UNAVAILABLE; error_type=" + type(exc).__name__ +
-              "; message_sent=false.", flush=True)
+              "; healthcheck_only=true; report_delivery=WAITING_FOR_VALIDATED_FINDING; message_sent=false.", flush=True)
 
 
 def _run_startup_checks() -> bool:
