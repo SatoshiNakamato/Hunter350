@@ -636,9 +636,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # payload/canary or state-adjacent check below still requires the
         # broader AUTOMATION_ALLOWED permission at its own request boundary.
         if not permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
+            # Do not advance the durable endpoint cursor on a policy/scope
+            # recheck failure. It is deferred work, not completed coverage.
             results.append({"url": url, "status": "BLOCKED_SCANNER_POLICY_OR_SCOPE"})
-            processed_endpoints += 1
-            continue
+            break
 
         # OpenAPI path templates are inventory, not literal request paths. They
         # can be exercised only through a configured researcher-owned synthetic
@@ -1178,6 +1179,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     scope_or_budget_skips = any(
         str(row.get("status") or "").upper() in {
             "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
+            "BLOCKED_SCANNER_POLICY_OR_SCOPE",
             "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
