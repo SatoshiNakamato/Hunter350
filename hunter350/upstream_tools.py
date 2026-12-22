@@ -194,8 +194,11 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
         output = str(Path(temp) / "amass.json")
         _run("amass", ["enum", "-passive", "-d", root, "-json", output], timeout=timeout)
         try:
-            lines = Path(output).read_text(encoding="utf-8", errors="replace").splitlines()
-        except OSError:
+            output_path = Path(output)
+            if output_path.stat().st_size > MAX_OUTPUT_BYTES:
+                raise UpstreamToolError("amass output exceeded the safe parsing limit")
+            lines = output_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        except FileNotFoundError:
             lines = []
     hosts = set()
     for row in _json_lines("\n".join(lines)):
