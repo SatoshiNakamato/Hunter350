@@ -356,6 +356,25 @@ class KnowledgeStore:
         finally:
             connection.close()
 
+    def tested_endpoint_fingerprints(self, program: str, *, channel: str = "live") -> set[str]:
+        """Return all distinct tested endpoint fingerprints for one program/channel."""
+        if not str(program or "").strip():
+            return set()
+        if channel not in CHANNELS:
+            raise ValueError("Unsupported research channel.")
+        self.initialize()
+        connection = self._connect()
+        try:
+            rows = connection.execute("""
+                SELECT DISTINCT endpoint_fingerprint FROM test_ledger
+                WHERE program=? AND channel=? AND endpoint_fingerprint<>''
+            """, (_clean(program, 160), channel)).fetchall()
+            return {str(row["endpoint_fingerprint"]) for row in rows if row["endpoint_fingerprint"]}
+        except sqlite3.Error as exc:
+            raise KnowledgeStoreError("Tested endpoint fingerprints could not be read.") from exc
+        finally:
+            connection.close()
+
     def record_false_positive(self, vulnerability_class: str, pattern: str,
                               explanation: str, *, program: str = "",
                               provenance: str = "") -> int:
