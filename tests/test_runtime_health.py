@@ -25,6 +25,7 @@ class RuntimeHealthTests(unittest.TestCase):
                 patch.object(runtime_health, "HEARTBEAT", heartbeat),
                 patch.object(Path, "is_mount", return_value=True),
                 patch.object(Path, "exists", return_value=True),
+                patch("hunter350.runtime_health.os.access", return_value=True),
                 patch("hunter350.research_memory.ResearchMemory",
                       side_effect=AssertionError("health probe must not parse research state")),
                 patch("hunter350.account_vault.AccountVault",
