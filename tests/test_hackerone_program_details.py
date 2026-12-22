@@ -97,7 +97,7 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         ]
         with (
             patch("hunter350.hackerone.safe_https_opener", return_value=opener),
-            patch("hunter350.hackerone.time.sleep") as sleep:
+            patch("hunter350.hackerone.time.sleep") as sleep,
         ):
             data = hackerone._graphql("query", {"handle": "sample-program"})
         self.assertEqual(data["team"]["handle"], "sample-program")
@@ -111,7 +111,7 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         )
         with (
             patch("hunter350.hackerone.safe_https_opener", return_value=opener),
-            patch("hunter350.hackerone.time.sleep") as sleep:
+            patch("hunter350.hackerone.time.sleep") as sleep,
         ):
             with self.assertRaisesRegex(HackerOneError, "HTTP 403"):
                 hackerone._graphql("query", {"handle": "sample-program"})
