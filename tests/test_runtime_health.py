@@ -24,6 +24,7 @@ class RuntimeHealthTests(unittest.TestCase):
                 patch.dict(os.environ, env, clear=False),
                 patch.object(runtime_health, "HEARTBEAT", heartbeat),
                 patch.object(Path, "is_mount", return_value=True),
+                patch.object(Path, "exists", return_value=True),
                 patch("hunter350.research_memory.ResearchMemory",
                       side_effect=AssertionError("health probe must not parse research state")),
                 patch("hunter350.account_vault.AccountVault",
@@ -43,6 +44,7 @@ class RuntimeHealthTests(unittest.TestCase):
             with (
                 patch.object(runtime_health, "HEARTBEAT", heartbeat),
                 patch.object(runtime_health, "os.access", return_value=True),
+                patch.object(Path, "exists", return_value=True),
                 patch.object(Path, "is_mount", return_value=True),
             ):
                 status = runtime_health.health_status()
@@ -53,6 +55,7 @@ class RuntimeHealthTests(unittest.TestCase):
         with (
             patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": "/data/research.json"}),
             patch.object(Path, "is_mount", return_value=False),
+            patch.object(Path, "exists", return_value=True),
         ):
             status = runtime_health.health_status()
         self.assertFalse(status["persistent_storage_ready"])
