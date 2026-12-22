@@ -96,7 +96,7 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
             nullcontext(response),
         ]
         with (
-            patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
+            patch("hunter350.hackerone.safe_https_opener", return_value=opener),
             patch("hunter350.hackerone.time.sleep") as sleep:
         ):
             data = hackerone._graphql("query", {"handle": "sample-program"})
@@ -110,7 +110,7 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
             "https://hackerone.com/graphql", 403, "Forbidden", {}, None
         )
         with (
-            patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
+            patch("hunter350.hackerone.safe_https_opener", return_value=opener),
             patch("hunter350.hackerone.time.sleep") as sleep:
         ):
             with self.assertRaisesRegex(HackerOneError, "HTTP 403"):
