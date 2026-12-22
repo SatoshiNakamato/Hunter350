@@ -54,7 +54,11 @@ class ResearchKnowledgeTests(unittest.TestCase):
             {"class": "xss", "status": "COMPLETED", "check": "approved_fixture_xss",
              "endpoint": "https://app.example/api/b"},
         ])
-        self.store.record_events(live + fixture)
+        blocked = prepare_validation_events("program-a", [
+            {"class": "idor", "status": "BLOCKED_SCOPE_RECHECK",
+             "endpoint": "https://app.example/api/c"},
+        ])
+        self.store.record_events(live + fixture + blocked)
         self.assertEqual(
             self.store.tested_endpoint_fingerprints("program-a", channel="live"),
             {_endpoint_fingerprint("https://app.example/api/a")},
