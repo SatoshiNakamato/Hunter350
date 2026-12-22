@@ -245,8 +245,14 @@ def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
             if previous.tzinfo is None:
                 previous = previous.replace(tzinfo=UTC)
             if (now - previous).total_seconds() < REFRESH_INTERVAL_SECONDS:
-                return {"status": "THROTTLED_DAILY_REFRESH", "sources_checked": 0,
-                        "records": len(_load_records())}
+                retry_in_seconds = max(
+                    0, int(REFRESH_INTERVAL_SECONDS - (now - previous).total_seconds())
+                )
+                return {
+                    "status": "DAILY_REFRESH_NOT_DUE", "sources_checked": 0,
+                    "records": len(_load_records()),
+                    "retry_in_seconds": retry_in_seconds,
+                }
         except (TypeError, ValueError):
             pass
     records = _load_records()
