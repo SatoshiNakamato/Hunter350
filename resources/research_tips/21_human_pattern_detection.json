@@ -1,0 +1,41 @@
+{
+  "schema_version": 1,
+  "source": "Operator-requested human-style cross-artifact pattern-analysis methodology.",
+  "usage_rules": "This tip generates hypotheses only. It never grants authorization or proves impact. Analyze only public documentation and artifacts or data from currently authorized in-scope assets. Revalidate scope and program policy before any active request. Keep the human researcher responsible for deciding what is anomalous and whether evidence proves a security issue.",
+  "tips": [
+    {
+      "id": "TIP-021-human-style-cross-artifact-pattern-detection",
+      "title": "Review the application like a human investigator: correlate code, routes, docs, errors, changelogs, and data fields",
+      "category": "cross-artifact-pattern-analysis",
+      "classes": [
+        "universal",
+        "api",
+        "api_exposure",
+        "authorization",
+        "authentication",
+        "idor",
+        "business_logic",
+        "information_disclosure"
+      ],
+      "technique": "Use AI to reduce reading effort, not to replace security judgment. Build separate inventories from first-party JavaScript bundles, API documentation, observed in-scope routes and responses, error messages, changelogs, and structured response fields. Then correlate them to find inconsistencies: documented versus actually observed routes; client-used endpoints absent from docs; newly introduced routes or fields; error details that expose internal names or state; identifiers, roles, ownership markers, prices, and permission fields that appear in one surface but behave differently in another. Prioritize relationships and contradictions across artifacts rather than treating each file or endpoint as an isolated checklist. An anomaly is a hypothesis, not a vulnerability.",
+      "how_to_test": [
+        "From authorized first-party JavaScript, extract route strings, HTTP methods, parameter names, API hostnames, feature flags, and the call sites that use them. Deduplicate and preserve the source file and line or bundle location for each observation.",
+        "Parse the program's API documentation into a separate inventory of documented paths, methods, parameters, schemas, authentication requirements, and stated roles. Compare it with the JavaScript call inventory and routes actually observed during permitted normal application use; label each item documented-only, code-only, observed-only, or matching.",
+        "Review error responses and messages already produced during normal, authorized interactions. Record whether they disclose stack traces, internal service names, object identifiers, role names, tenant boundaries, query details, or state transitions; do not deliberately trigger destructive failures.",
+        "Compare changelog and release-note entries with newly observed routes, fields, feature flags, and permission behavior. Treat a new feature or changed field as a lead to inspect, not evidence that it is vulnerable.",
+        "Classify response and request fields by likely meaning (identifier, owner, tenant, role, permission, status, price, quantity, or feature entitlement). Trace each field across client code, API schemas, and server responses, and note where validation or authorization expectations appear inconsistent.",
+        "Create a compact cross-artifact relationship map: artifact and source location, route or field, expected behavior, observed behavior, related identity or role, and the specific mismatch worth investigating. Rank hypotheses by security relevance and evidence quality, not by the number of matches.",
+        "For each promising mismatch, ask a human-style question: what assumption is the application making, where is that assumption enforced, and what controlled observation would disprove it? Validate only with current scope and policy, researcher-owned accounts, synthetic records, read-only or reversible checks, and the minimum necessary request.",
+        "Keep three conclusions separate: what AI extracted, what appears unusual, and what has been independently proven. A human reviewer must decide whether the behavior is actually a security boundary failure and whether the evidence demonstrates impact."
+      ],
+      "impact_signals": [
+        "A route used by first-party code has materially different authorization or input-validation behavior from the documented contract.",
+        "A role, owner, tenant, identifier, price, or permission field is trusted inconsistently across related API operations.",
+        "A changelog or feature flag points to a new security-sensitive path whose server-side enforcement differs from established paths.",
+        "An error response exposes sensitive implementation details that materially enable a separately demonstrated attack.",
+        "Independent observations across multiple artifacts converge on the same reproducible security-boundary mismatch."
+      ],
+      "guardrails": "Use only artifacts and interactions from currently authorized in-scope assets. Respect program policy, rate limits, and stop conditions. Do not enumerate or access third-party records, infer authorization from client-side code, exploit undocumented routes merely because they exist, or change roles, prices, balances, or account state outside researcher-owned synthetic contexts. Avoid deliberate error flooding and destructive requests. AI summaries and correlations are leads only; require independent reproduction and demonstrable impact before a finding or severity claim."
+    }
+  ]
+}
