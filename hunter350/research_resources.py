@@ -68,9 +68,10 @@ def wordlist_candidate_page(
     words = list(dict.fromkeys(chain(lists["raft_large_words"], lists["paths"])))
     del lists
     digest_builder = hashlib.sha256()
-    for word in words:
+    for index, word in enumerate(words):
+        if index:
+            digest_builder.update(b"\n")
         digest_builder.update(word.encode("utf-8"))
-        digest_builder.update(b"\n")
     digest = digest_builder.hexdigest()
     start = max(0, min(int(offset), len(words)))
     page_size = max(1, min(int(limit), 500))
