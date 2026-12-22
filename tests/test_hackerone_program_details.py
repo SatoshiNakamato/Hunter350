@@ -95,8 +95,10 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
             HTTPError("https://hackerone.com/graphql", 502, "Bad Gateway", {}, None),
             nullcontext(response),
         ]
-        with patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
-                patch("hunter350.hackerone.time.sleep") as sleep:
+        with (
+            patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
+            patch("hunter350.hackerone.time.sleep") as sleep:
+        ):
             data = hackerone._graphql("query", {"handle": "sample-program"})
         self.assertEqual(data["team"]["handle"], "sample-program")
         self.assertEqual(opener.open.call_count, 2)
@@ -107,8 +109,10 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         opener.open.side_effect = HTTPError(
             "https://hackerone.com/graphql", 403, "Forbidden", {}, None
         )
-        with patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
-                patch("hunter350.hackerone.time.sleep") as sleep:
+        with (
+            patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
+            patch("hunter350.hackerone.time.sleep") as sleep:
+        ):
             with self.assertRaisesRegex(HackerOneError, "HTTP 403"):
                 hackerone._graphql("query", {"handle": "sample-program"})
         self.assertEqual(opener.open.call_count, 1)
