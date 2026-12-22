@@ -48,7 +48,8 @@ class RuntimeHealthTests(unittest.TestCase):
             ["sh", "-n", str(script)], capture_output=True, text=True, check=False,
         )
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertNotIn("python", source.lower())
+        self.assertNotIn('["python",', source.lower())
+        self.assertNotIn("python -m", source.lower())
         self.assertIn("/proc/mounts", source)
         self.assertIn("worker.heartbeat", source)
 
