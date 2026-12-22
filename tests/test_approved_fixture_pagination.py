@@ -115,15 +115,19 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         barrier = Barrier(2, timeout=3)
         active = 0
         peak_active = 0
+        started = 0
         lock = Lock()
 
         def concurrent_request(kind, *args, **kwargs):
-            nonlocal active, peak_active
+            nonlocal active, peak_active, started
             with lock:
                 active += 1
+                started += 1
                 peak_active = max(peak_active, active)
+                wait_for_pair = started <= 2
             try:
-                barrier.wait()
+                if wait_for_pair:
+                    barrier.wait()
                 return {"class": kind, "status": "FIXTURE_RATE_LIMITED",
                         "rate_limited": True, "retry_after_seconds": 90}
             finally:
