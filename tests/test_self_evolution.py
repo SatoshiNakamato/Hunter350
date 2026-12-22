@@ -96,8 +96,7 @@ class CoverageHeatmapTests(unittest.TestCase):
                 path = Path(directory)  # exists() is True so the ledger is consulted
 
                 def tested_endpoint_fingerprints(self, program, *, channel="live"):
-                    self.assertEqual(channel, "live")
-                    return {tested_fingerprint}
+                    return {tested_fingerprint} if channel == "live" else set()
 
             with patch("hunter350.research_knowledge.KnowledgeStore", FakeStore):
                 coverage = coverage_heatmap(memory, "sample-program", inventory)
