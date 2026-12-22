@@ -16,6 +16,26 @@ class PocIntelligenceTests(unittest.TestCase):
         self.assertIn("idor_bola", result["vulnerability_classes"])
         self.assertTrue(result["methodology_signals"]["two_account_comparison"])
 
+    def test_daily_refresh_reports_next_retry_without_refetching(self):
+        import json
+        import tempfile
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as directory:
+            store = Path(directory) / "poc-intelligence.json"
+            state = Path(directory) / "poc-intelligence.state.json"
+            state.write_text(json.dumps({
+                "last_attempt_at": poc.datetime.now(poc.UTC).isoformat(),
+                "source_statuses": {},
+            }), encoding="utf-8")
+            with patch.object(poc, "STORE_PATH", store), \
+                 patch.object(poc, "_state_path", return_value=state), \
+                 patch.object(poc, "_seed_urls", return_value=()), \
+                 patch.object(poc, "ingest_public_report") as ingest:
+                result = poc.refresh_public_poc_intelligence()
+            ingest.assert_not_called()
+            self.assertEqual(result["status"], "DAILY_REFRESH_NOT_DUE")
+            self.assertGreater(result["retry_in_seconds"], 0)
+
     def test_redaction_removes_secrets_and_urls(self):
         text = poc._redact("Authorization: Bearer abcdefghijklmnopqrstuvwxyz123456 https://example.com/path?token=secret")
         self.assertNotIn("abcdefghijklmnopqrstuvwxyz123456", text)
