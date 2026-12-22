@@ -113,16 +113,10 @@ class ScopeAuthorizationGuard:
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
 
-            if required_permission == "SCOPE_ONLY":
-                # Fixture requests still require a fresh program-policy decision:
-                # scope-only means no active target request, not stale authorization.
-                current_program = fetch_program_details(handle)
-            elif required_permission in {"AUTOMATED_SCANNING_ALLOWED", "BROWSER_AUTOMATION_ALLOWED"}:
-                # Recon/scanner operations may reuse the discovery snapshot; their
-                # permission is checked against the exact scope fetched below.
-                current_program = dict(program or {})
-            else:
-                current_program = fetch_program_details(handle)
+            # Every target-facing operation must use a freshly fetched public
+            # program policy, regardless of permission class. Discovery snapshots
+            # are never an authorization source.
+            current_program = fetch_program_details(handle)
 
             if (current_program.get("handle") != handle
                     or current_program.get("research_eligible") is not True

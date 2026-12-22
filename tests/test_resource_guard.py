@@ -138,7 +138,7 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("memory_available=40MB<floor=96MB", reason)
+        self.assertIn("memory_available=40MB<floor=64MB", reason)
 
     def test_cpu_spike_defers_and_zero_ceilings_disable_all_checks(self):
         self.cgroup.set_memory(current_mb=100, limit_mb=512)
@@ -182,6 +182,12 @@ class ResourceGuardTests(unittest.TestCase):
                 deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         reclaim.assert_called_once_with()
         self.assertFalse(deferred, reason)
+
+    def test_default_guard_has_no_arbitrary_memory_or_cpu_ceiling(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(resource_guard.memory_ceiling_mb(), 0)
+            self.assertEqual(resource_guard.cpu_ceiling(), 0.0)
+            self.assertEqual(resource_guard.memory_floor_mb(), 64)
 
     def test_healthy_worker_never_defers(self):
         self.cgroup.set_memory(current_mb=180, limit_mb=512)

@@ -31,6 +31,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                     "inventory_truncated": False,
                     "endpoints": [
                         {"url": f"https://example.com/api/resource-{i}",
+                         "declared_methods": ["GET"],
                          "query_parameter_names": [], "class_hints": []}
                         for i in range(3)
                     ],
@@ -73,6 +74,39 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(rows[0]["query_parameter_names"], ["email", "token"])
         self.assertNotIn("secret123", repr(rows))
         self.assertNotIn("user%40example.com", repr(rows))
+
+    def test_unknown_or_missing_methods_are_not_assumed_to_be_get(self):
+        for methods in (None, [], ["TRACE"], ["POST"]):
+            with self.subTest(methods=methods):
+                endpoint = {
+                    "url": "https://example.com/api/unknown",
+                    "query_parameter_names": [],
+                    "class_hints": [],
+                }
+                if methods is not None:
+                    endpoint["declared_methods"] = methods
+                rows = _safe_endpoints({
+                    "observations": [{
+                        "scope_reference": "scope-a",
+                        "surface_manifest": {"endpoints": [endpoint]},
+                    }],
+                }, [self.asset], 10)
+                self.assertEqual(rows, [])
+
+    def test_stale_scope_reference_rebinds_only_to_current_eligible_asset(self):
+        rows = _safe_endpoints({
+            "observations": [{
+                "scope_reference": "old-scope-reference",
+                "surface_manifest": {"endpoints": [{
+                    "url": "https://example.com/api/health",
+                    "query_parameter_names": [],
+                    "declared_methods": ["GET"],
+                }]},
+            }],
+        }, [self.asset], 10)
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["scope_reference"], "scope-a")
+        self.assertIs(rows[0]["asset"], self.asset)
 
     def test_current_assets_includes_submission_eligible_non_bounty_vdp_assets(self):
         from hunter350.autonomous_validation import _current_assets
@@ -129,6 +163,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
                 "url": "https://example.com/auth/reset",
+                "declared_methods": ["GET"],
                 "query_parameter_names": [], "class_hints": ["authentication"],
             }]},
         }]}
@@ -157,6 +192,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [{
                 "url": "https://example.com/account/profile",
+                "declared_methods": ["GET"],
                 "query_parameter_names": [], "class_hints": ["authorization"],
             }]},
         }]}
@@ -279,6 +315,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 "scope_reference": "scope-a",
                 "surface_manifest": {"inventory_truncated": False, "endpoints": [{
                     "url": "https://example.com/api/users",
+                    "declared_methods": ["GET"],
                     "query_parameter_names": [], "class_hints": ["authorization"],
                 }]},
             }],

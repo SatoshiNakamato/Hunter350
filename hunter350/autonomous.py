@@ -414,8 +414,7 @@ def _run_resumable_ai_provider_analysis(memory: ResearchMemory, program: dict,
     provider_phase = phase + "_" + provider
     cursor = memory.work_cursor_for(handle, provider_phase)
     analysis_inventory = dict(inventory)
-    # Each configured provider receives the same sanitized inventory independently.
-    # FreeAI receives a distinct researcher role in the prompt.
+    # FreePI receives the sanitized inventory for this resumable research task.
     analysis_inventory["ai_usage_policy"] = "always"
     analysis_inventory["program_policy_context"] = {
         "handle": handle[:120],
@@ -457,10 +456,10 @@ def _run_resumable_ai_provider_analysis(memory: ResearchMemory, program: dict,
 
 def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
                                 inventory: dict, *, phase: str = "ai_triage") -> dict:
-    """Run FreePI and FreeAI as independent researchers and merge only hypotheses."""
+    """Run all autonomous AI research through the single FreePI provider."""
     providers = [
         name for name, variable in (
-            ("freepi", "FREEPI_API_KEY"), ("freeai", "FREEAI_API_KEY"),
+            ("freepi", "FREEPI_API_KEY"),
         ) if os.getenv(variable, "").strip()
     ]
     if not providers:
@@ -475,22 +474,6 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     outcomes = {}
     for name in providers:
         provider_inventory = dict(inventory)
-        if name == "freeai" and "freepi" in outcomes:
-            # FreeAI is independent, but can see sanitized FreePI hypotheses so it
-            # deliberately searches for different root causes instead of duplicating them.
-            prior = provider_inventory.get("validation_feedback", [])
-            prior = list(prior) if isinstance(prior, list) else []
-            prior.extend({
-                "endpoint": row.get("endpoint", ""),
-                "check": row.get("class", ""),
-                "status": "OTHER_PROVIDER_HYPOTHESIS",
-                "proof_status": "NOT_PROVEN",
-                "research_provider": "freepi",
-                "root_cause_hypothesis": row.get("root_cause_hypothesis", ""),
-                "rationale": row.get("rationale", ""),
-            } for row in outcomes["freepi"].get("recommendations", [])
-              if isinstance(row, dict))
-            provider_inventory["validation_feedback"] = prior[:60]
         outcomes[name] = _run_resumable_ai_provider_analysis(
             memory, program, provider_inventory, phase=phase, provider=name,
         )
