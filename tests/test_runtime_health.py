@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import subprocess
 import tempfile
 import unittest
 from pathlib import Path
@@ -38,6 +39,18 @@ class RuntimeHealthTests(unittest.TestCase):
         self.assertTrue(status["persistent_storage_ready"])
         self.assertTrue(status["storage_mount_active"])
         self.assertNotIn("account_vault_status", status)
+
+    def test_docker_healthcheck_is_shell_only_and_syntax_valid(self):
+        root = Path(__file__).resolve().parents[1]
+        script = root / "docker-healthcheck.sh"
+        source = script.read_text(encoding="utf-8")
+        result = subprocess.run(
+            ["sh", "-n", str(script)], capture_output=True, text=True, check=False,
+        )
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn("python", source.lower())
+        self.assertIn("/proc/mounts", source)
+        self.assertIn("worker.heartbeat", source)
 
     def test_missing_heartbeat_keeps_probe_unhealthy(self):
         with tempfile.TemporaryDirectory() as directory:
