@@ -4,7 +4,15 @@ import unittest
 from unittest.mock import patch
 
 from hunter350.scope import ScopedAsset, url_is_in_scope
-from hunter350.upstream_tools import _domain_in_scope, _katana_scope_regex, tool_status
+from hunter350.upstream_tools import (
+    MAX_OUTPUT_BYTES,
+    UpstreamToolError,
+    _domain_in_scope,
+    _katana_scope_regex,
+    _run,
+    run_passive_amass,
+    tool_status,
+)
 
 
 class UpstreamToolTests(unittest.TestCase):
@@ -138,8 +146,6 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertEqual(checks["count"], 2)
 
     def test_monitored_tool_output_file_is_bounded_during_execution(self):
-        from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, _run
-
         class Process:
             pid = 125
             returncode = None
@@ -164,8 +170,6 @@ class UpstreamToolTests(unittest.TestCase):
             killpg.assert_called_once()
 
     def test_amass_output_file_is_size_checked_before_reading(self):
-        from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, run_passive_amass
-
         def write_oversized_output(_name, args, **_kwargs):
             output_path = args[args.index("-json") + 1]
             with open(output_path, "wb") as handle:
