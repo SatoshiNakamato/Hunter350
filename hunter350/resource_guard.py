@@ -55,7 +55,10 @@ def _memory_stat(root: str) -> dict[str, int]:
         with open(f"{root}/memory.stat", encoding="utf-8") as handle:
             for line in handle:
                 parts = line.split()
-                if len(parts) == 2 and parts[0] in {"inactive_file", "slab_reclaimable"}:
+                if len(parts) == 2 and parts[0] in {
+                    "anon", "file", "kernel", "slab", "shmem", "sock",
+                    "pagetables", "inactive_file", "slab_reclaimable",
+                }:
                     try:
                         values[parts[0]] = max(0, int(parts[1]))
                     except ValueError:
@@ -100,6 +103,10 @@ def memory_snapshot() -> dict:
         "limit_mb": limit // (1024 * 1024) if limit is not None else None,
         "available_mb": None,
         "reclaimable_mb": reclaimable_bytes // (1024 * 1024),
+        "memory_stat_mb": {
+            key: value // (1024 * 1024) for key, value in stats.items()
+            if key in {"anon", "file", "kernel", "slab", "shmem", "sock", "pagetables"}
+        },
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
         "memory_peak_mb": (
