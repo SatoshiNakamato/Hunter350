@@ -35,6 +35,7 @@ class BoundaryProbeTests(unittest.TestCase):
             "scope_reference": "scope-a",
             "surface_manifest": {"inventory_truncated": False, "endpoints": [
                 {"url": "https://app.example.com/api/v1/devices",
+                 "declared_methods": ["GET", "POST"],
                  "query_parameter_names": [],
                  "class_hints": ["graphql_or_api", "push_token_registration"],
                  "wordlist_candidate": False},
