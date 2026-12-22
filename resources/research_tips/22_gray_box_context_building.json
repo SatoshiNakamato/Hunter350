@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "source": "Operator-requested gray-box reconnaissance methodology.",
+  "usage_rules": "Build a gray-box understanding only from program-permitted information and legitimate researcher-owned access. Account tiers may be compared only when the program allows the required accounts and testing. Never create extra accounts, bypass eligibility, evade rate limits, or access another user's data without explicit authorization. Treat public documentation and client artifacts as leads, not authorization or proof.",
+  "tips": [
+    {
+      "id": "TIP-022-build-gray-box-context-from-public-and-permitted-surfaces",
+      "title": "Turn a black-box bounty target into a gray-box map using permitted account tiers, docs, help content, mobile clients, and public repositories",
+      "category": "gray-box-context-building",
+      "classes": [
+        "universal",
+        "api",
+        "api_exposure",
+        "authorization",
+        "authentication",
+        "idor",
+        "business_logic",
+        "information_disclosure"
+      ],
+      "technique": "Before testing individual hypotheses, build a compact model of the product's roles, plans, features, data objects, and API surface from sources the program makes available. Use program-authorized researcher-owned accounts to understand permitted account tiers and role differences; compare public API documentation and SDKs with first-party client behavior; read help-center material to understand business rules and expected workflows; inspect the official mobile app as a separate client of the service; and review the company's public GitHub repositories for sample code, schemas, configuration examples, and historical route references. Correlate these sources into a feature/role/endpoint matrix. The goal is to replace guessing with a documented model of expected behavior, then test only specific, authorized inconsistencies.",
+      "how_to_test": [
+        "Read the program policy first. Record whether account registration, multiple researcher-owned accounts, trial enrollment, team/workspace creation, mobile testing, and API testing are allowed. Treat each activity as separately permission-gated.",
+        "Map account tiers and roles only through accounts and plans the researcher is legitimately entitled to use. Record visible feature differences, role capabilities, plan limits, and workflow transitions. Do not manufacture eligibility, abuse trials, or create multiple accounts if the program forbids it.",
+        "Collect public API documentation, OpenAPI schemas, SDKs, official integration guides, and sample requests. Extract endpoints, methods, parameters, object identifiers, authentication requirements, role assumptions, pagination behavior, and documented error conditions.",
+        "Read the help center, FAQs, onboarding guides, and support articles for business rules: ownership, invitations, sharing, billing, cancellation, refunds, quotas, approvals, retention, and state transitions. Convert these into explicit expected-behavior statements.",
+        "Inspect the official mobile application and its publicly distributed client behavior within program rules. Compare its API hostnames, routes, request fields, versioning, feature flags, and workflows with the web client and public documentation. Do not bypass certificate pinning, device protections, or access controls unless the program explicitly authorizes that technique.",
+        "Review the company's public GitHub organization and repositories. Search official sample code, SDK implementations, schemas, configuration examples, migration notes, and historical references for routes or fields that help explain supported behavior. Treat old or third-party code as potentially stale and untrusted.",
+        "Build a matrix linking plan/tier, role, feature, business rule, endpoint, object type, and source evidence. Mark each observation as current or historical, documented or observed, and verified or inferred.",
+        "Look for testable contradictions: a feature hidden in one client but reachable through a documented API; role restrictions described in help content but inconsistently enforced by an endpoint; plan limits represented in client fields but not enforced server-side; or mobile and web clients receiving inconsistent authorization decisions.",
+        "Choose one concrete hypothesis at a time. Validate with the minimum read-only or reversible request using researcher-owned accounts and synthetic records. Recheck current scope and policy immediately before each active test.",
+        "Preserve the chain from source to conclusion: cite the public document or repository path, account tier and role used, endpoint and request, expected rule, observed response, and independently reproducible security impact."
+      ],
+      "impact_signals": [
+        "A server-side endpoint grants a researcher-owned lower-privilege account a capability that the documented business rule reserves for a higher role or plan.",
+        "A plan or trial restriction is enforced only by the client interface and can be bypassed through a permitted, in-scope API operation.",
+        "Web and mobile clients expose materially different authorization behavior for the same researcher-owned object and role.",
+        "Public SDK or schema expectations reveal a specific, reproducible mismatch in server-side validation or authorization.",
+        "A business workflow allows a researcher-owned account to cross an ownership, tenant, billing, or role boundary contrary to published rules."
+      ],
+      "guardrails": "Use only public company materials, official distributed clients, and researcher-owned accounts or data explicitly authorized by the program. Confirm account-creation, tier, mobile, and API testing permissions independently. Do not create multiple accounts to evade restrictions, abuse free trials, bypass payment or eligibility controls, scrape private repositories, access other users' records, or exploit stale routes solely because code mentions them. Respect rate limits and stop conditions. Public source code, help articles, SDKs, and client behavior do not grant permission. Require current scope validation, server-side enforcement evidence, independent reproduction, and demonstrable impact before reporting."
+    }
+  ]
+}
