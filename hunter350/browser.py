@@ -326,6 +326,22 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
     return added
 
 
+def _active_validation_authorization_evidence(guard) -> dict:
+    """Bind evidence permission fields to the fresh active-validation decision."""
+    if guard is None:
+        return {
+            "policy_allows_test": False,
+            "authorization_reason": "ACTIVE_VALIDATION_AUTHORIZATION_NOT_ESTABLISHED",
+        }
+    authorized = bool(guard(force=True))
+    return {
+        "policy_allows_test": authorized,
+        "authorization_reason": "AUTHORIZED" if authorized else str(
+            getattr(guard, "reason", "ACTIVE_VALIDATION_AUTHORIZATION_BLOCKED")
+        ),
+    }
+
+
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
@@ -740,10 +756,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     finally:
                                         xss_page.close()
                                         xss_context.close()
-                                policy_authorized = bool(
-                                    active_validation_guard
-                                    and active_validation_guard(force=True)
+                                authorization_evidence = _active_validation_authorization_evidence(
+                                    active_validation_guard,
                                 )
+                                policy_authorized = authorization_evidence["policy_allows_test"]
                                 confirmed = (
                                     len(passes) == 2
                                     and all(row["matched"] for row in passes)
@@ -817,13 +833,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         ],
                                         "evidence": {
                                             "scope_confirmed": True, "scope_authorization_mode": "BROWSER_AUTOMATION_AND_ACTIVE_VALIDATION",
-                                            "policy_allows_test": policy_authorized,
-                                            "authorization_reason": (
-                                                "AUTHORIZED" if policy_authorized else
-                                                active_validation_guard.reason
-                                                if active_validation_guard else
-                                                "ACTIVE_VALIDATION_AUTHORIZATION_NOT_ESTABLISHED"
-                                            ),
+                                            "policy_allows_test": authorization_evidence["policy_allows_test"],
+                                            "authorization_reason": authorization_evidence["authorization_reason"],
                                             "reproducible": confirmed, "actual_security_failure": confirmed,
                                             "demonstrated_impact": confirmed, "researcher_controlled_data": True,
                                             "alternative_explanations_checked": confirmed,
