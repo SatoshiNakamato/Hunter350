@@ -2383,7 +2383,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
         "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
         "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
-        "ai_provider_errors": _bounded_provider_errors(\n            (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))\n        ),
+        "ai_provider_errors": _bounded_provider_errors(
+            (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))
+        ),
         "ai_endpoint_count": (ai_result or {}).get("endpoint_count", 0),
         "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
