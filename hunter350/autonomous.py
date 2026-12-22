@@ -2015,7 +2015,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delay=delay,
             component_inventory=component_inventory,
             start_offset=component_start_offset,
-            max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 250, 1),
+            max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 25, 1),
                 rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
                     handle, "chain_components", asset=url, scope_reference=scope_ref
                 ),
