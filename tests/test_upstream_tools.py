@@ -136,6 +136,19 @@ class UpstreamToolTests(unittest.TestCase):
         killpg.assert_called_once()
         self.assertEqual(checks["count"], 2)
 
+    def test_amass_output_file_is_size_checked_before_reading(self):
+        from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, run_passive_amass
+
+        def write_oversized_output(_name, args, **_kwargs):
+            output_path = args[args.index("-json") + 1]
+            with open(output_path, "wb") as handle:
+                handle.write(b"x" * (MAX_OUTPUT_BYTES + 1))
+            return ""
+
+        with patch("hunter350.upstream_tools._run", side_effect=write_oversized_output):
+            with self.assertRaisesRegex(UpstreamToolError, "amass output exceeded"):
+                run_passive_amass(self.wild)
+
     def test_upstream_output_limit_terminates_process_before_reading_output(self):
         from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, _run
 
