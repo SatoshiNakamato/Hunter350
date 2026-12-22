@@ -45,6 +45,23 @@ _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
+def _bounded_provider_errors(value, limit: int = 10):
+    """Bound provider diagnostics without assuming their container type."""
+    if isinstance(value, dict):
+        return {
+            str(provider)[:80]: (
+                list(errors[:limit]) if isinstance(errors, (list, tuple))
+                else [errors]
+            )
+            for provider, errors in list(value.items())[:limit]
+        }
+    if isinstance(value, (list, tuple)):
+        return list(value[:limit])
+    if value is None:
+        return []
+    return [str(value)[:500]]
+
+
 def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
     """Bind browser proof metadata to the exact evidence package in both passes."""
     if not isinstance(package, dict):
@@ -586,6 +603,14 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
                                   *, phase: str, max_checks: int, delay: float) -> dict:
     """Resume live validation while isolating server backoffs to the affected origin/asset."""
     handle = str(program.get("handle") or "")
+    deferred, reason = heavy_stage_deferred(f"validation:{phase}")
+    if deferred:
+        return {
+            "status": "RESOURCE_GUARD_DEFERRED", "reason": reason,
+            "checks_run": 0, "results": [], "coverage_complete": False,
+            "cycle_complete": False, "candidate_endpoints": 0,
+            "processed_endpoints": 0,
+        }
     if memory.work_rate_limited(handle, phase):
         return {
             "status": "DEFERRED_PHASE_SERVER_RATE_LIMIT", "checks_run": 0,
@@ -883,6 +908,13 @@ def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
                                        tasks: list[dict] | None, *, limit: int) -> dict:
     """Resume every configured owned-fixture class across worker cycles."""
     handle = str(program.get("handle") or "")
+    deferred, reason = heavy_stage_deferred("approved_class_fixtures")
+    if deferred:
+        return {
+            "status": "RESOURCE_GUARD_DEFERRED", "reason": reason,
+            "checks_run": 0, "results": [], "coverage_complete": False,
+            "cycle_complete": False,
+        }
     cursor = memory.work_cursor_for(handle, "approved_class_fixtures")
     outcome = run_approved_fixture_validators(
         program, tasks, limit=limit,
@@ -1961,21 +1993,33 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "coverage_complete": prior_coverage,
         }
     else:
+        chain_deferred, chain_guard_reason = heavy_stage_deferred("chain_component_revalidation")
         component_start_offset = (
             int(component_cursor.get("next_offset", 0) or 0)
             if str(component_cursor.get("inventory_digest") or "") == component_digest
             else 0
         )
-        chain_execution = execute_chain_revalidation(
-            selected, chain_plans, run_autonomous_live_checks,
-            delay=delay,
-            component_inventory=component_inventory,
-            start_offset=component_start_offset,
-            max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 250, 1),
-            rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
-                handle, "chain_components", asset=url, scope_reference=scope_ref
-            ),
-        )
+        if chain_deferred:
+            chain_execution = {
+                "status": "RESOURCE_GUARD_DEFERRED", "reason": chain_guard_reason,
+                "results": [], "components_revalidated": 0,
+                "components_processed": 0,
+                "candidate_components": len(component_inventory),
+                "pending_components": component_inventory,
+                "next_offset": component_start_offset,
+                "cycle_complete": False, "coverage_complete": False,
+            }
+        else:
+            chain_execution = execute_chain_revalidation(
+                selected, chain_plans, run_autonomous_live_checks,
+                delay=delay,
+                component_inventory=component_inventory,
+                start_offset=component_start_offset,
+                max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 25, 1),
+                rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
+                    handle, "chain_components", asset=url, scope_reference=scope_ref
+                ),
+            )
     if chain_execution.get("rate_limited") is True:
         limited_component = next((
             row for row in chain_execution.get("results", [])
@@ -2035,12 +2079,21 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "cycle_complete": False,
         }
     else:
-        chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
-            selected, chain_plans, persisted_component_proofs,
-            limit=_positive_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 25, 1),
-            start_offset=int(edge_cursor.get("next_offset", 0) or 0),
-            cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
-        )
+        edge_deferred, edge_guard_reason = heavy_stage_deferred("chain_edge_fixtures")
+        if edge_deferred:
+            chain_edge_fixture_validation = {
+                "status": "RESOURCE_GUARD_DEFERRED", "reason": edge_guard_reason,
+                "checks_run": 0, "results": [], "coverage_complete": False,
+                "cycle_complete": False,
+                "next_offset": int(edge_cursor.get("next_offset", 0) or 0),
+            }
+        else:
+            chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
+                selected, chain_plans, persisted_component_proofs,
+                limit=_positive_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 25, 1),
+                start_offset=int(edge_cursor.get("next_offset", 0) or 0),
+                cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
+            )
     if chain_edge_fixture_validation.get("rate_limited") is True:
         memory.set_work_rate_limit(
             handle, "chain_edge_fixtures", int(chain_edge_fixture_validation.get("retry_after_seconds", 60) or 60),
@@ -2366,7 +2419,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
         "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
         "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
-        "ai_provider_errors": (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))[:10],
+        "ai_provider_errors": _bounded_provider_errors(
+            (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))
+        ),
         "ai_endpoint_count": (ai_result or {}).get("endpoint_count", 0),
         "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],

@@ -1,9 +1,18 @@
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
 from hunter350.scope import ScopedAsset, url_is_in_scope
-from hunter350.upstream_tools import _domain_in_scope, _katana_scope_regex, tool_status
+from hunter350.upstream_tools import (
+    MAX_OUTPUT_BYTES,
+    UpstreamToolError,
+    _domain_in_scope,
+    _katana_scope_regex,
+    _run,
+    run_passive_amass,
+    tool_status,
+)
 
 
 class UpstreamToolTests(unittest.TestCase):
@@ -107,35 +116,94 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertFalse(url_is_in_scope("https://example.com/admin", self.path))
 
     def test_active_upstream_process_is_interrupted_when_authorization_changes(self):
-        import subprocess
-
         from hunter350.upstream_tools import UpstreamToolError, _run
 
-        checks = {"count": 0, "signals": 0}
+        checks = {"count": 0}
         def authorization_check():
             checks["count"] += 1
             return checks["count"] == 1
 
         class Process:
-            returncode = -2
+            pid = 123
+            returncode = None
             def __init__(self, *args, **kwargs):
-                self.calls = 0
-            def communicate(self, input=None, timeout=None):
-                self.calls += 1
-                if self.calls == 1:
-                    raise subprocess.TimeoutExpired("httpx", timeout)
-                return "", ""
-            def send_signal(self, _sig):
-                checks["signals"] += 1
-            def kill(self):
-                raise AssertionError("process should stop after SIGINT")
+                pass
+            def poll(self):
+                return self.returncode
+            def wait(self, timeout=None):
+                self.returncode = -15
+                return self.returncode
 
         with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"), \
-             patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process):
-            with self.assertRaises(UpstreamToolError):
+             patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \
+             patch("hunter350.upstream_tools.os.killpg") as killpg, \
+             patch("hunter350.upstream_tools.time.monotonic", side_effect=[0.0, 2.0]), \
+             patch("hunter350.upstream_tools.time.sleep"):
+            with self.assertRaisesRegex(UpstreamToolError, "authorization changed"):
                 _run("httpx", ["-version"], timeout=60,
                      authorization_check=authorization_check)
-        self.assertEqual(checks["signals"], 1)
+        killpg.assert_called_once()
+        self.assertEqual(checks["count"], 2)
+
+    def test_monitored_tool_output_file_is_bounded_during_execution(self):
+        class Process:
+            pid = 125
+            returncode = None
+            def __init__(self, *args, **kwargs):
+                pass
+            def poll(self):
+                return self.returncode
+            def wait(self, timeout=None):
+                self.returncode = -15
+                return self.returncode
+
+        with tempfile.NamedTemporaryFile() as output:
+            output.write(b"x" * (MAX_OUTPUT_BYTES + 1))
+            output.flush()
+            with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/amass"), \
+                 patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \
+                 patch("hunter350.upstream_tools.os.killpg") as killpg, \
+                 patch("hunter350.upstream_tools.time.monotonic", return_value=0.0), \
+                 patch("hunter350.upstream_tools.time.sleep"):
+                with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
+                    _run("amass", ["enum"], monitored_output_path=output.name)
+            killpg.assert_called_once()
+
+    def test_amass_output_file_is_size_checked_before_reading(self):
+        def write_oversized_output(_name, args, **_kwargs):
+            output_path = args[args.index("-json") + 1]
+            with open(output_path, "wb") as handle:
+                handle.write(b"x" * (MAX_OUTPUT_BYTES + 1))
+            return ""
+
+        with patch("hunter350.upstream_tools._run", side_effect=write_oversized_output):
+            with self.assertRaisesRegex(UpstreamToolError, "amass output exceeded"):
+                run_passive_amass(self.wild)
+
+    def test_upstream_output_limit_terminates_process_before_reading_output(self):
+        from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, _run
+
+        class Process:
+            pid = 124
+            returncode = None
+            def __init__(self, *args, **kwargs):
+                kwargs["stdout"].write(b"x" * (MAX_OUTPUT_BYTES + 1))
+                kwargs["stdout"].flush()
+            def poll(self):
+                return self.returncode
+            def wait(self, timeout=None):
+                self.returncode = -15
+                return self.returncode
+
+        with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/httpx"), \
+             patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \
+             patch("hunter350.upstream_tools.os.killpg") as killpg, \
+             patch("hunter350.upstream_tools.time.monotonic", return_value=0.0), \
+             patch("hunter350.upstream_tools.time.sleep"):
+            with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
+                _run("httpx", ["-version"], timeout=60)
+        killpg.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

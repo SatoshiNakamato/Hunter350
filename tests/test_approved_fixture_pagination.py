@@ -112,18 +112,22 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                "target_url": "https://example.com/api/resource",
                "scope_reference": "scope-a"}
         asset = object()
-        barrier = Barrier(3, timeout=3)
+        barrier = Barrier(2, timeout=3)
         active = 0
         peak_active = 0
+        started = 0
         lock = Lock()
 
         def concurrent_request(kind, *args, **kwargs):
-            nonlocal active, peak_active
+            nonlocal active, peak_active, started
             with lock:
                 active += 1
+                started += 1
                 peak_active = max(peak_active, active)
+                wait_for_pair = started <= 2
             try:
-                barrier.wait()
+                if wait_for_pair:
+                    barrier.wait()
                 return {"class": kind, "status": "FIXTURE_RATE_LIMITED",
                         "rate_limited": True, "retry_after_seconds": 90}
             finally:
@@ -148,9 +152,9 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
                 [{"class": kind} for kind in classes], limit=3,
             )
 
-        self.assertEqual(peak_active, 3)
+        self.assertEqual(peak_active, 2)
         self.assertEqual(result["execution_mode"], "BOUNDED_PARALLEL_CLASS_VALIDATION")
-        self.assertEqual(result["max_workers"], 3)
+        self.assertEqual(result["max_workers"], 2)
         self.assertEqual(result["fixture_classes_scheduled"], classes)
         self.assertEqual(result["checks_run"], 3)
         self.assertTrue(result["rate_limited"])
