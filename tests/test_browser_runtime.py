@@ -1,4 +1,5 @@
 """Tests for the hardened Chromium launch path and failure diagnostics."""
+import subprocess
 import sys
 import unittest
 from contextlib import nullcontext
@@ -98,7 +99,6 @@ class BrowserRuntimeTests(unittest.TestCase):
 
     def test_public_healthcheck_uses_isolated_process_group_without_forwarding_secrets(self):
         import json
-        import subprocess
         process = MagicMock()
         process.pid = 4321
         process.returncode = 0
