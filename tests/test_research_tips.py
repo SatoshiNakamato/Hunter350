@@ -37,12 +37,13 @@ class CommittedTipsFileTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_committed_file_loads_through_the_loader(self):
         tips = load_research_tips()
-        self.assertEqual(len(tips), 22)
+        self.assertEqual(len(tips), 23)
         identifiers = {t["id"] for t in tips}
         self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
         self.assertIn("TIP-017-sqli-json-xml-function-injection", identifiers)
         self.assertIn("TIP-019-cspt-to-csrf-client-path-traversal", identifiers)
         self.assertIn("TIP-020-progressive-vulnerability-chaining", identifiers)
+        self.assertIn("TIP-021-human-style-cross-artifact-pattern-detection", identifiers)
 
     def test_dedupes_by_id_across_files(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -84,6 +85,7 @@ class LoaderTests(unittest.TestCase):
         self.assertEqual({row["id"] for row in rows}, {tip["id"] for tip in all_tips})
         self.assertIn("TIP-019-cspt-to-csrf-client-path-traversal", {row["id"] for row in rows})
         self.assertIn("TIP-020-progressive-vulnerability-chaining", {row["id"] for row in rows})
+        self.assertIn("TIP-021-human-style-cross-artifact-pattern-detection", {row["id"] for row in rows})
 
     def test_explicit_limit_is_opt_in_for_callers_that_need_a_subset(self):
         block = tips_prompt_block(limit=12)
