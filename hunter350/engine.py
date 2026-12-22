@@ -22,6 +22,7 @@ from .policy import (
     automation_policy_status,
 )
 from .research_resources import safe_payload_marker
+from .resource_guard import heavy_stage_deferred
 from .safe_http import safe_https_opener
 from .scope import (
     observation_targets,
@@ -304,28 +305,46 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             # is still checked against this exact wildcard asset before queuing.
             if os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true":
                 if shutil.which("subfinder"):
-                    try:
-                        passive = run_passive_subfinder(asset)
-                        known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
-                    except UpstreamToolError as exc:
+                    deferred, reason = heavy_stage_deferred("subfinder")
+                    if deferred:
                         unresolved_wildcards.append({
                             "scope_reference": asset.scope_reference,
                             "asset_identifier": asset.identifier,
-                            "reason": "SUBFINDER_" + str(exc)[:120],
+                            "reason": "RESOURCE_GUARD_DEFERRED_SUBFINDER:" + reason[:120],
                             "source": "SUBFINDER", "active_requests_made": 0,
                         })
+                    else:
+                        try:
+                            passive = run_passive_subfinder(asset)
+                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                        except UpstreamToolError as exc:
+                            unresolved_wildcards.append({
+                                "scope_reference": asset.scope_reference,
+                                "asset_identifier": asset.identifier,
+                                "reason": "SUBFINDER_" + str(exc)[:120],
+                                "source": "SUBFINDER", "active_requests_made": 0,
+                            })
                 if (os.getenv("HUNTER350_AMASS_ENABLED", "false").strip().lower() == "true"
                         and shutil.which("amass")):
-                    try:
-                        passive = run_passive_amass(asset)
-                        known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
-                    except UpstreamToolError as exc:
+                    deferred, reason = heavy_stage_deferred("amass")
+                    if deferred:
                         unresolved_wildcards.append({
                             "scope_reference": asset.scope_reference,
                             "asset_identifier": asset.identifier,
-                            "reason": "AMASS_" + str(exc)[:120],
+                            "reason": "RESOURCE_GUARD_DEFERRED_AMASS:" + reason[:120],
                             "source": "AMASS", "active_requests_made": 0,
                         })
+                    else:
+                        try:
+                            passive = run_passive_amass(asset)
+                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                        except UpstreamToolError as exc:
+                            unresolved_wildcards.append({
+                                "scope_reference": asset.scope_reference,
+                                "asset_identifier": asset.identifier,
+                                "reason": "AMASS_" + str(exc)[:120],
+                                "source": "AMASS", "active_requests_made": 0,
+                            })
             known_hosts = sorted({
                 host for host in known_hosts
                 if url_is_in_scope("https://" + host + "/", asset)
@@ -466,10 +485,30 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             f"{asset.scope_reference}|{url}".encode()
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
+        deferred, defer_reason = heavy_stage_deferred("surface_discovery")
+        if deferred:
+            results.append({
+                "url": url, "status": "RESOURCE_GUARD_DEFERRED",
+                "resource_guard_deferred": True, "resource_guard_reason": defer_reason,
+                "scope_reference": asset.scope_reference, "program": handle,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "surface_manifest": {
+                    "inventory_truncated": True, "surface_complete": False,
+                    "wordlist_complete": False, "rate_limited": False,
+                    "resource_guard_deferred": True, "endpoints": [],
+                    "external_references": [],
+                },
+                "upstream_inventory": {"status": "NOT_RUN_RESOURCE_GUARD", "signal_only": True},
+                "terminal_recon": {"status": "NOT_RUN_RESOURCE_GUARD", "commands": []},
+                "active_requests_made": 0,
+            })
+            break
         from .secret_impact import prove_key_impact
         result["surface_manifest"] = discover_surface(
-            url, asset, max_scripts=_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 20),
-            max_endpoints=_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 250), delay=delay,
+            url, asset,
+            max_scripts=min(_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 8), 12),
+            max_endpoints=min(_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 100), 150),
+            delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
             secret_probe=prove_key_impact,
@@ -491,29 +530,36 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             result["upstream_inventory"] = {"status": "BLOCKED_AUTHORIZATION", "signal_only": True}
         elif (os.getenv("HUNTER350_UPSTREAM_TOOLS_ENABLED", "true").strip().lower() == "true"
                 and any(shutil.which(name) for name in ("katana", "httpx", "tlsx"))):
-            try:
-                upstream = enrich_scoped_asset(asset, result["surface_manifest"],
-                                               delay_seconds=delay,
-                                               authorization_check=authorization_guard)
-                result["upstream_inventory"] = upstream
-                katana_rows = (upstream.get("tools", {}).get("katana", {}) or {}).get("endpoints", [])
-                existing = {str(row.get("url") or "") for row in result["surface_manifest"].get("endpoints", [])
-                            if isinstance(row, dict)}
-                for discovered in katana_rows:
-                    if discovered not in existing and url_is_in_scope(discovered, asset):
-                        parsed_discovered = urlsplit(discovered)
-                        result["surface_manifest"].setdefault("endpoints", []).append({
-                            "url": discovered, "source": "katana",
-                            "query_parameter_names": [pair.split("=", 1)[0][:80]
-                                for pair in parsed_discovered.query.split("&") if pair][:30],
-                            "class_hints": [], "declared_methods": ["GET"],
-                            "scope_reference": asset.scope_reference,
-                        })
-            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            deferred, defer_reason = heavy_stage_deferred("upstream_enrichment")
+            if deferred:
                 result["upstream_inventory"] = {
-                    "status": "ERROR", "error_type": type(exc).__name__,
+                    "status": "RESOURCE_GUARD_DEFERRED", "reason": defer_reason,
                     "signal_only": True,
                 }
+            else:
+                try:
+                    upstream = enrich_scoped_asset(asset, result["surface_manifest"],
+                                                   delay_seconds=delay,
+                                                   authorization_check=authorization_guard)
+                    result["upstream_inventory"] = upstream
+                    katana_rows = (upstream.get("tools", {}).get("katana", {}) or {}).get("endpoints", [])
+                    existing = {str(row.get("url") or "") for row in result["surface_manifest"].get("endpoints", [])
+                                if isinstance(row, dict)}
+                    for discovered in katana_rows:
+                        if discovered not in existing and url_is_in_scope(discovered, asset):
+                            parsed_discovered = urlsplit(discovered)
+                            result["surface_manifest"].setdefault("endpoints", []).append({
+                                "url": discovered, "source": "katana",
+                                "query_parameter_names": [pair.split("=", 1)[0][:80]
+                                    for pair in parsed_discovered.query.split("&") if pair][:30],
+                                "class_hints": [], "declared_methods": ["GET"],
+                                "scope_reference": asset.scope_reference,
+                            })
+                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                    result["upstream_inventory"] = {
+                        "status": "ERROR", "error_type": type(exc).__name__,
+                        "signal_only": True,
+                    }
         if result["surface_manifest"].get("rate_limited") is True:
             result["terminal_recon"] = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "commands": [],
@@ -522,14 +568,21 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             result["authorization_revoked"] = True
             result["terminal_recon"] = {"status": "BLOCKED_AUTHORIZATION", "commands": []}
         else:
-            from .terminal import run_terminal_recon
-            try:
-                result["terminal_recon"] = run_terminal_recon(
-                    url, asset, authorization_check=authorization_guard
-                )
-            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
-                                            "commands": []}
+            deferred, defer_reason = heavy_stage_deferred("terminal_recon")
+            if deferred:
+                result["terminal_recon"] = {
+                    "status": "RESOURCE_GUARD_DEFERRED", "reason": defer_reason,
+                    "commands": [],
+                }
+            else:
+                from .terminal import run_terminal_recon
+                try:
+                    result["terminal_recon"] = run_terminal_recon(
+                        url, asset, authorization_check=authorization_guard
+                    )
+                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                    result["terminal_recon"] = {"status": "TERMINAL_ERROR", "error_type": type(exc).__name__,
+                                                "commands": []}
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
             "asset_type": asset.asset_type, "asset_identifier": asset.identifier, 
@@ -544,9 +597,13 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         bool((item.get("surface_manifest") or {}).get("rate_limited"))
         for item in results
     )
-    # Every page slot is accounted for: a rate-limited asset is persisted for its
-    # own retry window, while unrelated assets in this page still make progress.
-    processed_assets = len(results)
+    resource_guard_deferred = any(
+        item.get("resource_guard_deferred") is True for item in results
+    )
+    # A deferred asset remains at the front of the next page. Never advance its
+    # durable cursor past work that was skipped because of memory pressure.
+    deferred_at_page_end = bool(results and results[-1].get("resource_guard_deferred") is True)
+    processed_assets = len(results) - (1 if deferred_at_page_end else 0)
     next_offset = requested_offset + processed_assets
     cycle_complete = next_offset >= total_assets
     if cycle_complete:
@@ -555,9 +612,17 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         int((item.get("surface_manifest") or {}).get("retry_after_seconds", 60) or 60)
         for item in results if (item.get("surface_manifest") or {}).get("rate_limited")
     ), default=0)
-    return {"program": program, "status": "RATE_LIMITED" if rate_limited else "COMPLETED",
-            "rate_limited": rate_limited, "retry_after_seconds": retry_after_seconds,
-            "scanned": [item.get("url") for item in results], "skipped": skipped,
+    return {"program": program, "status": (
+                "RATE_LIMITED" if rate_limited else
+                "RESOURCE_GUARD_DEFERRED" if resource_guard_deferred else "COMPLETED"
+            ),
+            "rate_limited": rate_limited, "resource_guard_deferred": resource_guard_deferred,
+            "retry_after_seconds": retry_after_seconds,
+            "scanned": [
+                item.get("url") for item in results
+                if item.get("resource_guard_deferred") is not True
+            ],
+            "skipped": skipped,
             "observations": results,
             "scope_coverage": {
                 "scope_digest": scope_digest,

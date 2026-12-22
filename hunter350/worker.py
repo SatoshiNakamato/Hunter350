@@ -22,7 +22,7 @@ from .browser import browser_runtime_healthcheck
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
-from .resource_guard import memory_snapshot
+from .resource_guard import memory_snapshot, release_process_memory
 from .upstream_tools import tool_status
 
 
@@ -449,9 +449,11 @@ def run_worker(
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
                       f"error_at={_exception_location(exc)}{suffix}.", flush=True)
             try:
+                reclaimed = release_process_memory()
                 pressure = memory_snapshot()
                 print(
                     f"Worker cgroup memory after cycle {cycles}: "
+                    f"process_memory_trimmed={reclaimed}; "
                     f"current={pressure.get('current_mb', 'unknown')}MB; "
                     f"peak={pressure.get('memory_peak_mb', 'unknown')}MB; "
                     f"limit={pressure.get('limit_mb', 'unknown')}MB; "

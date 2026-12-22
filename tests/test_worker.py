@@ -156,6 +156,24 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(waits, [5])
 
+    def test_worker_releases_unused_process_memory_after_each_cycle(self):
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks"),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "release_process_memory", return_value=True) as reclaim,
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+            }),
+        ):
+            worker.run_worker(
+                max_cycles=2,
+                sleep_fn=lambda _seconds: None,
+                hunt_fn=lambda: 0,
+            )
+
+        self.assertEqual(reclaim.call_count, 2)
+
     def test_runtime_identity_covers_security_critical_modules(self):
         seen = []
         original = Path.read_bytes
