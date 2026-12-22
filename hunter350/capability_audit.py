@@ -15,7 +15,7 @@ from .chain_fixture_adapter import chain_fixture_readiness
 from .class_validators import CLASS_SPECS, coverage_catalog
 from .live_proof_registry import live_adapter_catalog, live_chain_edge_adapter_catalog
 from .nuclei_runner import owned_interactsh_url
-from .research_resources import load_wordlists
+from .research_resources import count_wordlist_entries
 
 
 def _safe_int_env(name: str, default: int, minimum: int = 0, maximum: int | None = None) -> int:
@@ -61,7 +61,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "required_evidence": list(spec.evidence),
             "prohibited_methods": list(spec.forbidden),
         }
-    wordlists = load_wordlists()
+    wordlist_counts = count_wordlist_entries()
     nuclei_binary = shutil.which("nuclei")
     nuclei_home = Path(os.getenv("HOME", "/data"))
     nuclei_template_dir = Path(os.getenv(
@@ -73,7 +73,7 @@ def build_capability_snapshot() -> dict[str, Any]:
         "schema_version": 1,
         "active_discovery": {
             "wordlist_name": "SecLists raft-large-words.txt",
-            "wordlist_entries": len(wordlists.get("raft_large_words", [])),
+            "wordlist_entries": wordlist_counts.get("raft_large_words", 0),
             "page_size": 100,
             "surface_endpoint_page_size": _safe_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 250, 1),
             "javascript_script_page_size": _safe_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 20, 1),
