@@ -45,7 +45,8 @@ def tool_status() -> dict:
 
 
 def _run(name: str, args: list[str], *, input_text: str = "",
-         timeout: int = DEFAULT_TIMEOUT, authorization_check=None) -> str:
+         timeout: int = DEFAULT_TIMEOUT, authorization_check=None,
+         monitored_output_path: str | None = None) -> str:
     """Run a tool with bounded disk-backed output and kill its process group on limits."""
     binary = shutil.which(name)
     if not binary:
@@ -96,7 +97,13 @@ def _run(name: str, args: list[str], *, input_text: str = "",
         while process.poll() is None:
             now = time.monotonic()
             output_size = os.fstat(output_file.fileno()).st_size
-            if output_size > MAX_OUTPUT_BYTES:
+            monitored_size = 0
+            if monitored_output_path:
+                try:
+                    monitored_size = Path(monitored_output_path).stat().st_size
+                except FileNotFoundError:
+                    pass
+            if output_size + monitored_size > MAX_OUTPUT_BYTES:
                 stop_process()
                 raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
             if now >= deadline:
@@ -192,7 +199,8 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
     root = asset.identifier[2:].lower().rstrip(".")
     with tempfile.TemporaryDirectory(prefix="hunter350-amass-") as temp:
         output = str(Path(temp) / "amass.json")
-        _run("amass", ["enum", "-passive", "-d", root, "-json", output], timeout=timeout)
+        _run("amass", ["enum", "-passive", "-d", root, "-json", output], timeout=timeout,
+             monitored_output_path=output)
         try:
             output_path = Path(output)
             if output_path.stat().st_size > MAX_OUTPUT_BYTES:
