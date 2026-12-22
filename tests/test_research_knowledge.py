@@ -44,6 +44,26 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertNotIn("secret", str(prior))
         self.assertEqual(self.store.record_events(events), 0)
 
+    def test_tested_endpoint_fingerprints_are_distinct_and_channel_scoped(self):
+        from hunter350.research_knowledge import _endpoint_fingerprint
+        live = prepare_validation_events("program-a", [
+            {"class": "xss", "status": "COMPLETED", "endpoint": "https://app.example/api/a"},
+            {"class": "cors", "status": "COMPLETED", "endpoint": "https://app.example/api/a"},
+        ])
+        fixture = prepare_validation_events("program-a", [
+            {"class": "xss", "status": "COMPLETED", "check": "approved_fixture_xss",
+             "endpoint": "https://app.example/api/b"},
+        ])
+        self.store.record_events(live + fixture)
+        self.assertEqual(
+            self.store.tested_endpoint_fingerprints("program-a", channel="live"),
+            {_endpoint_fingerprint("https://app.example/api/a")},
+        )
+        self.assertEqual(
+            self.store.tested_endpoint_fingerprints("program-a", channel="fixture"),
+            {_endpoint_fingerprint("https://app.example/api/b")},
+        )
+
     def test_fixture_evidence_stays_in_fixture_channel(self):
         events = prepare_validation_events("program-a", [{
             "class": "xxe", "status": "FIXTURE_EVIDENCE_CAPTURED",
