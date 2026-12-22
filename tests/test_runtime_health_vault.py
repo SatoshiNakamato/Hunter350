@@ -7,9 +7,9 @@ from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
+from hunter350 import runtime_health
 from hunter350.account_vault import AccountVault
 from hunter350.runtime_health import health_status
-from hunter350 import runtime_health
 
 
 class RuntimeHealthVaultTests(unittest.TestCase):
