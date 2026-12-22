@@ -195,8 +195,43 @@ def _browser_runtime_healthcheck_local() -> dict:
                 playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
             )
             version = str(browser.version)
-            browser.close()
-        return {"status": "READY", "version": version, "sandbox_requested": True}
+            try:
+                # Exercise real Chromium navigation locally; this data URL
+                # makes no request to any program or third-party service.
+                page = browser.new_page()
+                page.goto(
+                    "data:text/html,<title>Hunter350%20local%20probe</title>"
+                    "<main id='hunter350-probe'>ready</main>",
+                    wait_until="domcontentloaded",
+                    timeout=5000,
+                )
+                probe_ok = (
+                    page.title() == "Hunter350 local probe"
+                    and page.locator("#hunter350-probe").inner_text() == "ready"
+                )
+                if not probe_ok:
+                    return {
+                        "status": "BROWSER_NAVIGATION_PROBE_FAILED",
+                        "version": version,
+                        "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
+                        "sandbox_requested": True,
+                    }
+            except Exception as probe_exc:  # noqa: BLE001 - local browser probe failure is diagnostic only
+                return {
+                    "status": "BROWSER_NAVIGATION_PROBE_FAILED",
+                    "version": version,
+                    "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
+                    "error_type": type(probe_exc).__name__,
+                    "error_detail": " ".join(str(probe_exc).split())[:500],
+                    "sandbox_requested": True,
+                }
+            finally:
+                browser.close()
+        return {
+            "status": "READY", "version": version,
+            "startup_navigation_probe": "LOCAL_DATA_URL_OK",
+            "sandbox_requested": True,
+        }
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         try:
             from playwright.sync_api import sync_playwright

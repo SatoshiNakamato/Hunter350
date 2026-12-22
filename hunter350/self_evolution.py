@@ -153,27 +153,35 @@ def coverage_heatmap(memory, handle: str, inventory: dict | None = None) -> dict
     than a failure.
     """
     handle = str(handle or "").strip()
-    endpoints: dict[str, str] = {}
+    observed: set[str] = set()
     for observation in (inventory or {}).get("observations", []) or []:
         if not isinstance(observation, dict):
             continue
         manifest = observation.get("surface_manifest") or {}
         for endpoint in manifest.get("endpoints", []) or []:
-            if not isinstance(endpoint, dict):
-                continue
-            url = str(endpoint.get("url") or "").strip()
-            fingerprint = _endpoint_fingerprint(url)
-            if fingerprint and fingerprint not in endpoints:
-                endpoints[fingerprint] = url[:200]
+            if isinstance(endpoint, dict):
+                fingerprint = _endpoint_fingerprint(str(endpoint.get("url") or "").strip())
+                if fingerprint:
+                    observed.add(fingerprint)
+
+    # Discovery is paginated; retain the union across cycles so a new page
+    # cannot make the denominator shrink when the next cycle sees another slice.
+    inventories = memory.state.setdefault("coverage_endpoint_fingerprints", {})
+    prior_inventory = inventories.get(handle, [])
+    if not isinstance(prior_inventory, list):
+        prior_inventory = []
+    known_endpoints = {str(value) for value in prior_inventory if value}
+    known_endpoints.update(observed)
+    # Persist hashes only, never URLs, hosts, paths, or query values.
+    inventories[handle] = sorted(known_endpoints)[:20000]
+    known_endpoints = set(inventories[handle])
+
     tested: set[str] = set()
     try:
         from .research_knowledge import KnowledgeStore
         store = KnowledgeStore()
         if store.path.exists():
-            for row in store.prior_tests(handle, limit=500):
-                fingerprint = str(row.get("endpoint_fingerprint") or "")
-                if fingerprint:
-                    tested.add(fingerprint)
+            tested = store.tested_endpoint_fingerprints(handle, channel="live")
     except Exception:  # noqa: BLE001 - coverage is advisory, never a cycle blocker
         tested = set()
     by_class = {}
@@ -185,8 +193,8 @@ def coverage_heatmap(memory, handle: str, inventory: dict | None = None) -> dict
                 "proofs": int(stats.get("proof_count") or 0),
             }
     coverage = {
-        "endpoints": len(endpoints),
-        "tested": len(set(endpoints) & tested) if endpoints else len(tested & tested),
+        "endpoints": len(known_endpoints),
+        "tested": len(known_endpoints & tested),
         "ledger_tests": len(tested),
         "by_class": by_class,
     }

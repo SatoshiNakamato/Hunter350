@@ -1310,8 +1310,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 print(
                     f"Account setup for @{handle}: operator opt-in is loaded, but "
                     f"program signup permission={account_request.get('signup_permission')}; "
-                    "account creation remains policy-gated; no setup email sent "
-                    "(operator opted out); unauthenticated research continues.",
+                    "account provisioning was attempted separately; no setup-request "
+                    "email sent because operator authorization suppresses that notification; "
+                    "unauthenticated research continues.",
                     flush=True,
                 )
             else:
@@ -2661,6 +2662,7 @@ def run_autonomous_hunt() -> int:
         print("Public PoC intelligence: " + str(learning.get("status")) +
               "; checked=" + str(learning.get("sources_checked", 0)) +
               "; indexed_records=" + str(learning.get("records", 0)) +
+              "; retry_in_seconds=" + str(learning.get("retry_in_seconds", 0)) +
               "; public references guide hypotheses only, never proof.", flush=True)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         trace = exc.__traceback__
@@ -2679,7 +2681,8 @@ def run_autonomous_hunt() -> int:
         print("Public technique tips: " + str(tips_learning.get("status")) +
               "; checked=" + str(tips_learning.get("sources_checked", 0)) +
               "; ingested=" + str(tips_learning.get("ingested", 0)) +
-              "; library=" + str(tips_learning.get("tips", 0)) + " tips.", flush=True)
+              "; library=" + str(tips_learning.get("tips", 0)) + " tips" +
+              "; retry_in_seconds=" + str(tips_learning.get("retry_in_seconds", 0)) + ".", flush=True)
     except Exception as exc:  # noqa: BLE001 - optional learning subsystem is isolated from research
         print(f"Public technique-tips refresh failed safely: {type(exc).__name__}.", flush=True)
     # Enumerate every page visible to this API account; do not truncate inventory.

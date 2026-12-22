@@ -95,8 +95,8 @@ class CoverageHeatmapTests(unittest.TestCase):
             class FakeStore:
                 path = Path(directory)  # exists() is True so the ledger is consulted
 
-                def prior_tests(self, program, **kwargs):
-                    return [{"endpoint_fingerprint": tested_fingerprint}]
+                def tested_endpoint_fingerprints(self, program, *, channel="live"):
+                    return {tested_fingerprint} if channel == "live" else set()
 
             with patch("hunter350.research_knowledge.KnowledgeStore", FakeStore):
                 coverage = coverage_heatmap(memory, "sample-program", inventory)
@@ -104,6 +104,41 @@ class CoverageHeatmapTests(unittest.TestCase):
         self.assertEqual(coverage["tested"], 1)
         self.assertEqual(coverage["coverage_pct"], 50.0)
         self.assertIn("coverage_pct", memory.state["coverage_history"]["sample-program"][-1])
+
+    def test_coverage_denominator_is_cumulative_across_paginated_inventories(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = _memory(directory)
+            from hunter350.self_evolution import _endpoint_fingerprint
+            a = "https://app.example.com/api/a"
+            b = "https://app.example.com/api/b"
+            c = "https://app.example.com/api/c"
+            tested = {_endpoint_fingerprint(a), _endpoint_fingerprint(b)}
+
+            class FakeStore:
+                path = Path(directory)
+                def tested_endpoint_fingerprints(self, program, *, channel="live"):
+                    return tested
+
+            with patch("hunter350.research_knowledge.KnowledgeStore", FakeStore):
+                first = coverage_heatmap(memory, "sample-program", {
+                    "observations": [{"surface_manifest": {"endpoints": [{"url": a}, {"url": b}]}}]
+                })
+                second = coverage_heatmap(memory, "sample-program", {
+                    "observations": [{"surface_manifest": {"endpoints": [{"url": c}]}}]
+                })
+                third = coverage_heatmap(memory, "sample-program", {
+                    "observations": [{"surface_manifest": {"endpoints": [{"url": a}]}}]
+                })
+            self.assertEqual(first["endpoints"], 2)
+            self.assertEqual(second["endpoints"], 3)
+            self.assertEqual(second["tested"], 2)
+            self.assertEqual(second["coverage_pct"], 66.7)
+            self.assertEqual(third["endpoints"], 3)
+            self.assertEqual(third["tested"], 2)
+            self.assertEqual(third["coverage_pct"], 66.7)
+            stored = memory.state["coverage_endpoint_fingerprints"]["sample-program"]
+            self.assertTrue(all(len(value) == 64 for value in stored))
+            self.assertNotIn("app.example.com", str(stored))
 
     def test_missing_knowledge_database_yields_zero_tested_not_a_failure(self):
         with tempfile.TemporaryDirectory() as directory:

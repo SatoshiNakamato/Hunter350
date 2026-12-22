@@ -120,7 +120,8 @@ class RefreshTests(unittest.TestCase):
                 first = refresh_public_research_tips(force=True, sources_file=sources)
                 second = refresh_public_research_tips(sources_file=sources)
             self.assertEqual(first["status"], "COMPLETED")
-            self.assertEqual(second["status"], "THROTTLED_DAILY_REFRESH")
+            self.assertEqual(second["status"], "DAILY_REFRESH_NOT_DUE")
+            self.assertGreater(second["retry_in_seconds"], 0)
 
     def test_non_https_sources_are_skipped_before_any_fetch(self):
         with tempfile.TemporaryDirectory() as directory:

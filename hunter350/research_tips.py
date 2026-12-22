@@ -231,8 +231,12 @@ def refresh_public_research_tips(*, force: bool = False,
     if not force:
         last = float(state.get("last_attempt_epoch") or 0)
         if now - last < REFRESH_INTERVAL_SECONDS:
-            return {"status": "THROTTLED_DAILY_REFRESH", "sources_checked": 0,
-                    "ingested": 0, "tips": len(load_research_tips())}
+            retry_in_seconds = max(0, int(REFRESH_INTERVAL_SECONDS - (now - last)))
+            return {
+                "status": "DAILY_REFRESH_NOT_DUE", "sources_checked": 0,
+                "ingested": 0, "tips": len(load_research_tips()),
+                "retry_in_seconds": retry_in_seconds,
+            }
     try:
         document = json.loads(sources_file.read_text(encoding="utf-8"))
         sources = document.get("sources") if isinstance(document, dict) else None
