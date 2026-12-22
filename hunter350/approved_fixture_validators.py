@@ -409,7 +409,7 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
         configured_workers = int(os.getenv("HUNTER350_FIXTURE_CONCURRENCY", "4"))
     except (TypeError, ValueError):
         configured_workers = 4
-    max_workers = max(1, min(configured_workers, 8, len(prepared) or 1, max_checks))
+    max_workers = max(1, min(configured_workers, 2, len(prepared) or 1, max_checks))
     completed_results = []
     rate_limited = False
     if prepared:
