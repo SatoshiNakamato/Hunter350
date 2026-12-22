@@ -22,7 +22,7 @@ from .browser import browser_runtime_healthcheck
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
-from .resource_guard import memory_snapshot, release_process_memory
+from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
 from .upstream_tools import tool_status
 
 
@@ -63,7 +63,9 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
             f"limit={pressure.get('limit_mb', 'unknown')}MB; "
             f"available={pressure.get('available_mb', 'unknown')}MB; "
             f"effective={pressure.get('effective_current_mb', pressure.get('current_mb', 'unknown'))}MB; "
-            f"memory_events={pressure.get('memory_events') or 'unavailable'}.",
+            f"memory_events={pressure.get('memory_events') or 'unavailable'}; "
+            f"memory_stat_mb={pressure.get('memory_stat_mb') or 'unavailable'}; "
+            f"top_process_rss={process_memory_top()}." ,
             flush=True,
         )
     except Exception as exc:  # noqa: BLE001 - diagnostics must never interrupt worker lifecycle
@@ -458,7 +460,9 @@ def run_worker(
                     f"peak={pressure.get('memory_peak_mb', 'unknown')}MB; "
                     f"limit={pressure.get('limit_mb', 'unknown')}MB; "
                     f"available={pressure.get('available_mb', 'unknown')}MB; "
-                    f"memory_events={pressure.get('memory_events') or 'unavailable'}.",
+                    f"memory_events={pressure.get('memory_events') or 'unavailable'}; "
+                    f"memory_stat_mb={pressure.get('memory_stat_mb') or 'unavailable'}; "
+                    f"top_process_rss={process_memory_top()}." ,
                     flush=True,
                 )
             except Exception as exc:  # noqa: BLE001 - diagnostics must never block the worker
