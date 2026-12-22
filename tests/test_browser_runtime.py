@@ -144,7 +144,7 @@ class BrowserRuntimeTests(unittest.TestCase):
     def test_healthcheck_process_group_cleanup_escalates_to_kill(self):
         process = SimpleNamespace(pid=4321)
         with (
-            patch("hunter350.browser.os.killpg", side_effect=[None, None, ProcessLookupError, None]) as killpg,
+            patch("hunter350.browser.os.killpg", side_effect=[None, None, None, None]) as killpg,
             patch("hunter350.browser.time.monotonic", side_effect=[0.0, 0.5, 1.0, 2.1]),
             patch("hunter350.browser.time.sleep"),
         ):
