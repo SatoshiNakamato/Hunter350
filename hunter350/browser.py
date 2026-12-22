@@ -216,6 +216,15 @@ def _browser_runtime_healthcheck_local() -> dict:
                         "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
                         "sandbox_requested": True,
                     }
+            except Exception as probe_exc:  # noqa: BLE001 - local browser probe failure is diagnostic only
+                return {
+                    "status": "BROWSER_NAVIGATION_PROBE_FAILED",
+                    "version": version,
+                    "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
+                    "error_type": type(probe_exc).__name__,
+                    "error_detail": " ".join(str(probe_exc).split())[:500],
+                    "sandbox_requested": True,
+                }
             finally:
                 browser.close()
         return {
