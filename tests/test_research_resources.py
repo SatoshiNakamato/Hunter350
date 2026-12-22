@@ -5,6 +5,7 @@ from hunter350.research_resources import (
     load_payload_catalog,
     load_safe_live_payloads,
     load_wordlists,
+    count_wordlist_entries,
     safe_payload_marker,
     wordlist_candidate_page,
     wordlist_candidate_urls,
@@ -30,6 +31,13 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertIn("api", lists["paths"])
         self.assertEqual(len(lists["raft_large_words"]), 119600)
         self.assertIn("redirect", lists["parameters"])
+
+    def test_wordlist_counts_stream_files_without_materializing_lists(self):
+        lists = load_wordlists()
+        counts = count_wordlist_entries()
+        self.assertEqual(counts["raft_large_words"], len(lists["raft_large_words"]))
+        self.assertEqual(counts["paths"], len(lists["paths"]))
+        self.assertEqual(counts["parameters"], len(lists["parameters"]))
 
     def test_wordlist_candidates_are_scope_bound_and_not_requested(self):
         rows = wordlist_candidate_urls("https://example.com/", self.asset, limit=10)
