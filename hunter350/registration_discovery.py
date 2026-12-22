@@ -351,7 +351,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
-            blocked = abort_for_response(response)
+            blocked = abort_for_response(response, origin)
             if blocked:
                 return blocked
             if origin in blocked_origins:
