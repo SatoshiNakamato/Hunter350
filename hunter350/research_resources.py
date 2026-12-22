@@ -4,8 +4,8 @@ from __future__ import annotations
 import hashlib
 import json
 import os
-from itertools import chain
 import re
+from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
