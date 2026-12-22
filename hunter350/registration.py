@@ -612,11 +612,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
     ) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
         return {
             "status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED",
-            "hint": (
-                f"set H350_REG_{env_handle}_ATTESTATION to a short note recording "
-                "the program team's explicit grant, or configure the signup "
-                "endpoint once permission is published"
-            ),
+            "hint": "Configure the signup endpoint only after explicit permission is published.",
             "created": 0,
         }
     try:

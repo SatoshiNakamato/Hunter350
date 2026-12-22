@@ -135,7 +135,46 @@ def _hints(path: str) -> list[str]:
     return [name for name, pattern in HINTS if pattern.search(path)]
 
 
-def _record(raw: str, base: str, source: str, asset: ScopedAsset) -> dict | None:
+def _javascript_declared_methods(script: str, match: re.Match[str]) -> list[str]:
+    """Infer a JS route method only from an explicit call signature or fetch default."""
+    before = script[max(0, match.start() - 200):match.start()]
+    after = script[match.end():match.end() + 500]
+    direct = re.search(
+        r"\b(?:axios|api|client|http)\.(get|head|post|put|patch|delete)\s*\(\s*$",
+        before, re.IGNORECASE,
+    )
+    if direct:
+        return [direct.group(1).upper()]
+    xhr = re.search(
+        r"\b(?:xhr|request)\.open\s*\(\s*['\"]"
+        r"(GET|HEAD|POST|PUT|PATCH|DELETE)['\"]\s*,\s*$",
+        before, re.IGNORECASE,
+    )
+    if xhr:
+        return [xhr.group(1).upper()]
+    fetch_call = re.search(r"\b(?:window\.)?fetch\s*\(\s*$", before, re.IGNORECASE)
+    if not fetch_call:
+        return []
+    tail = after.lstrip()
+    if tail.startswith(")"):
+        return ["GET"]
+    if tail.startswith(","):
+        options = tail[1:450]
+        if options.lstrip().startswith("{"):
+            declared = re.search(
+                r"\bmethod\s*:\s*['\"]"
+                r"(GET|HEAD|POST|PUT|PATCH|DELETE)['\"]",
+                options, re.IGNORECASE,
+            )
+            if declared:
+                return [declared.group(1).upper()]
+    return []
+
+
+def _record(
+    raw: str, base: str, source: str, asset: ScopedAsset,
+    declared_methods: list[str] | None = None,
+) -> dict | None:
     safe = _safe_candidate(raw, base, asset)
     if not safe:
         return None
@@ -149,6 +188,11 @@ def _record(raw: str, base: str, source: str, asset: ScopedAsset) -> dict | None
         "source": source,
         "query_parameter_names": params,
         "class_hints": _hints(parsed.path),
+        # HTML hrefs are GET navigations. JavaScript routes carry a method only
+        # when the call site explicitly establishes it.
+        "declared_methods": (
+            ["GET"] if source == "html" else list(declared_methods or [])
+        ),
     }
 
 
@@ -435,7 +479,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             js_text, script_url,
             secret_probe=_probe_with_urls(secret_probe, seed_url, endpoints),
         ))
-        for raw in JS_ROUTE.findall(js_text):
+        for route_match in JS_ROUTE.finditer(js_text):
+            raw = route_match.group(1)
             add_external(raw, script_url, "javascript_reference")
             safe = _safe_candidate(raw, script_url, asset)
             if safe and re.search(r"(?:openapi|swagger|api-docs)", urlsplit(safe).path, re.IGNORECASE):
@@ -443,7 +488,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                     openapi_urls.append(safe)
                 continue
             if openapi_offset == 0:
-                item = _record(raw, script_url, "javascript", asset)
+                item = _record(
+                    raw, script_url, "javascript", asset,
+                    declared_methods=_javascript_declared_methods(js_text, route_match),
+                )
                 if item:
                     endpoints[item["url"]] = item
 

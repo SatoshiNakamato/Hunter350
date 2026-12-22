@@ -97,13 +97,11 @@ class EvidencePipelineBindingTests(unittest.TestCase):
             },
         }
         with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
-             patch("hunter350.evidence_pipeline.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
                  "handle": "sample-program", "policy": "automated testing allowed",
                  "research_eligible": True,
              }), \
              patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[current_scope]), \
-             patch("hunter350.evidence_pipeline.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.evidence_pipeline.validate_evidence_package",
                    return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
              patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
@@ -111,7 +109,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "relative_path": "sample-program/record.json", "sha256": "a" * 64,
                  "sequence": 1, "event_hash": "b" * 64,
              }), \
-             patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+             patch("hunter350.evidence_pipeline.send_detailed_report", return_value={"state": "SENT"}) as send:
             result = process_live_evidence_results([row], "sample-program", program={
                 "handle": "sample-program", "policy": "automated testing allowed"
             })
@@ -154,13 +152,11 @@ class EvidencePipelineBindingTests(unittest.TestCase):
             },
         }
         with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
-             patch("hunter350.evidence_pipeline.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
                  "handle": "sample-program", "policy": "automated testing allowed",
                  "research_eligible": True,
              }), \
              patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[current_scope]), \
-             patch("hunter350.evidence_pipeline.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.evidence_pipeline.validate_evidence_package",
                    return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
              patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
@@ -238,8 +234,6 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "handle": "sample-program", "policy": "automated scanning only",
                  "research_eligible": True,
              }), \
-             patch("hunter350.evidence_pipeline.automation_policy_status",
-                   return_value="AUTOMATED_SCANNING_ALLOWED"), \
              patch("hunter350.evidence_pipeline.validate_evidence_package") as validate, \
              patch("hunter350.evidence_pipeline.send_detailed_report") as send:
             result = process_live_evidence_results([row], "sample-program", program={
@@ -248,6 +242,132 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertEqual(result["validated"], 0)
         self.assertEqual(result["pending"], 1)
         self.assertFalse(result["email_sent"])
+        validate.assert_not_called()
+        send.assert_not_called()
+
+    def test_unknown_email_delivery_response_is_never_reported_as_sent(self):
+        class Memory:
+            def record_finding(self, finding):
+                return {"fingerprint": "test-fingerprint", "duplicate": False}
+            def save(self):
+                return None
+
+        row = {
+            "url": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program", "target": "https://app.example/api/item",
+                "validator": "ssrf", "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK", "scope_reference": "scope-a",
+                "title": "Validated SSRF proof",
+            },
+        }
+        current_scope = {
+            "id": "scope-a",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "app.example",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "instruction": "", "max_severity": "critical", "reference": "scope-a",
+            },
+        }
+        with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+             patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
+                 "handle": "sample-program", "policy": "automated testing allowed",
+                 "research_eligible": True,
+             }), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[current_scope]), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package",
+                   return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
+             patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
+             patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
+                 "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+                 "sequence": 1, "event_hash": "b" * 64,
+             }), \
+             patch("hunter350.evidence_pipeline.send_detailed_report", return_value=None):
+            result = process_live_evidence_results([row], "sample-program", program={
+                "handle": "sample-program", "policy": "automated testing allowed"
+            })
+        self.assertEqual(result["validated"], 1)
+        self.assertFalse(result["email_sent"])
+        self.assertEqual(result["email_status"], "UNKNOWN")
+
+    def test_failed_email_delivery_response_is_not_reported_as_sent(self):
+        class Memory:
+            def record_finding(self, finding):
+                return {"fingerprint": "test-fingerprint", "duplicate": False}
+            def save(self):
+                return None
+
+        row = {
+            "url": "https://app.example/api/item", "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program", "target": "https://app.example/api/item",
+                "validator": "ssrf", "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK", "scope_reference": "scope-a",
+                "title": "Validated SSRF proof",
+            },
+        }
+        current_scope = {
+            "id": "scope-a",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "app.example",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "instruction": "", "max_severity": "critical", "reference": "scope-a",
+            },
+        }
+        with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+             patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
+                 "handle": "sample-program", "policy": "automated testing allowed",
+                 "research_eligible": True,
+             }), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[current_scope]), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package",
+                   return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
+             patch("hunter350.evidence_pipeline.render_poc_report", return_value="PoC"), \
+             patch("hunter350.evidence_pipeline._record_validated_evidence", return_value={
+                 "relative_path": "sample-program/record.json", "sha256": "a" * 64,
+                 "sequence": 1, "event_hash": "b" * 64,
+             }), \
+             patch("hunter350.evidence_pipeline.send_detailed_report",
+                   return_value={"state": "FAILED", "last_error_type": "SMTPError"}):
+            result = process_live_evidence_results([row], "sample-program", program={
+                "handle": "sample-program", "policy": "automated testing allowed"
+            })
+        self.assertEqual(result["validated"], 1)
+        self.assertFalse(result["email_sent"])
+        self.assertEqual(result["email_status"], "FAILED")
+
+    def test_unclear_current_policy_withholds_live_evidence_before_validation(self):
+        row = {
+            "url": "https://app.example/api/item", "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED", "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program", "target": "https://app.example/api/item",
+                "validator": "ssrf", "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK", "scope_reference": "scope-a",
+            },
+        }
+        with patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
+                 "handle": "sample-program",
+                 "policy": "Welcome to our bug bounty program. Please act responsibly.",
+                 "research_eligible": True,
+             }), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes") as scopes, \
+             patch("hunter350.evidence_pipeline.validate_evidence_package") as validate, \
+             patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+            result = process_live_evidence_results([row], "sample-program", program={
+                "handle": "sample-program", "policy": "automated testing allowed"
+            })
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["pending"], 1)
+        self.assertFalse(result["email_sent"])
+        scopes.assert_not_called()
         validate.assert_not_called()
         send.assert_not_called()
 
@@ -267,9 +387,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                 "scope_reference": "scope-a",
             },
         }
-        with patch("hunter350.evidence_pipeline.automation_policy_status",
-                   return_value="AUTOMATION_ALLOWED"), \
-             patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
+        with patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
                  "handle": "sample-program", "policy": "automated testing allowed",
                  "research_eligible": True,
              }), \

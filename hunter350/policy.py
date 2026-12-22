@@ -78,17 +78,19 @@ def automation_policy_status(policy: str) -> str:
 def activity_policy_allows(
     program_policy: str, asset_instruction: str = "", *, activity: str,
 ) -> bool:
-    """Allow in-scope research by default, while honoring explicit activity bans.
+    """Apply one explicit, activity-specific authorization contract.
 
-    Positive automation-permission labels are not prerequisites. Only explicit
-    prohibitions/prior-approval requirements block the activity; scanner-only
-    language additionally excludes active validation. Scope inventory and
-    researcher-owned fixtures do not contact program assets.
+    Passive reconnaissance does not perform automated target interaction.
+    Scanners require scanner permission; browser automation and active proof
+    validation require explicit broad automation permission. Missing or unclear
+    policy never authorizes active target interaction or reportable proof.
     """
     selected = str(activity or "").strip().lower()
     if selected in {"exploitation", "private_data_download", "sensitive_data_download"}:
         return False
-    if selected in {"scope_inventory", "owned_fixture"}:
+    if selected == "scope_inventory":
+        return True
+    if selected == "owned_fixture":
         return True
     if selected == "account_creation":
         from .account_access import signup_permission_resolved
@@ -97,15 +99,13 @@ def activity_policy_allows(
         ) == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
 
     status = asset_automation_policy_status(asset_instruction, program_policy)
-    if selected in {"passive_recon", "scanner"}:
+    if selected == "passive_recon":
         return status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
-    if selected == "active_validation":
-        return status not in {
-            "AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED",
-            "AUTOMATED_SCANNING_ALLOWED",
-        }
+    if selected == "scanner":
+        return status in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
+    if selected in {"browser_automation", "active_validation"}:
+        return status == "AUTOMATION_ALLOWED"
     raise ValueError(f"Unsupported policy activity: {selected}")
-
 
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
     """Apply explicit asset restrictions without requiring positive permission."""

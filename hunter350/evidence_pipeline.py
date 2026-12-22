@@ -12,7 +12,7 @@ from .alerts import send_detailed_report
 from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
-from .policy import asset_automation_policy_status, automation_policy_status
+from .policy import activity_policy_allows
 from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -321,9 +321,10 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 isinstance(current_program, dict)
                 and str(current_program.get("handle") or "") == handle
                 and current_program.get("research_eligible") is True
-                and automation_policy_status(
-                    str(current_program.get("policy") or "")
-                ) == "AUTOMATION_ALLOWED"
+                and activity_policy_allows(
+                    str(current_program.get("policy") or ""),
+                    activity="active_validation",
+                )
             )
         except Exception:  # noqa: BLE001 - fail closed when current policy cannot be verified
             current_program = {}
@@ -402,9 +403,11 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if not policy_allowed or not any(
             asset.eligible_for_submission
             and asset.scope_reference == source_scope
-            and asset_automation_policy_status(
-                asset.instruction, str(current_program.get("policy") or "")
-            ) == "AUTOMATION_ALLOWED"
+            and activity_policy_allows(
+                str(current_program.get("policy") or ""),
+                asset.instruction,
+                activity="active_validation",
+            )
             and url_is_in_scope(source_url, asset)
             for asset in current_scope_assets
         ):
@@ -479,7 +482,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
                 error_type = str(delivery.get("last_error_type") or "")
             else:
                 email_status = "UNKNOWN"
-                email_sent = True
+                email_sent = False
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             error_type = type(exc).__name__
             email_status = "OUTBOX_ERROR"

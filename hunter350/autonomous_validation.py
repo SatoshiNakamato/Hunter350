@@ -236,7 +236,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         template = os.getenv("H350_AUTH_TARGET_TEMPLATE", "").strip()
     if not all((resource_id, marker, template)):
         return None
-    from urllib.parse import quote, urlsplit
+    from urllib.parse import quote
 
     from .account_access import credential_env_names, load_program_bearer_tokens
     from .validation import run_validation_plan_data
@@ -279,15 +279,18 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
 
     from .account_access import credential_env_names
     owner_name = credential_env_names(str(program.get("handle") or ""))["owner"]
-    owner_token = os.getenv(owner_name, "").strip() or os.getenv("H350_OWNER_TOKEN", "").strip()
+    owner_token_env = (
+        owner_name if os.getenv(owner_name, "").strip() else "H350_OWNER_TOKEN"
+    )
+    owner_token = os.getenv(owner_token_env, "").strip()
     if owner_token and "{{resource_id}}" in template:
         resolved = template.replace("{{resource_id}}", quote(resource_id, safe=""))
-        if urlsplit(resolved)._replace(query="", fragment="").geturl() != endpoint["url"]:
+        if not _matches_inventory_endpoint(resolved, endpoint["url"]):
             return {"status": "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY", "proof_status": "NOT_PROVEN"}
         plan = {
             "program_handle": program["handle"], "scope_reference": endpoint["scope_reference"],
             "target_url": template, "resource_id": resource_id,
-            "expected_synthetic_marker": marker, "owner_token_env": "H350_OWNER_TOKEN",
+            "expected_synthetic_marker": marker, "owner_token_env": owner_token_env,
             "researcher_owns_resource": True, "resource_requires_auth": True,
         }
         try:
@@ -566,7 +569,14 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": "",
                 "cycle_complete": complete_empty_inventory or no_scope_targets}
-    assets = _current_assets(program)
+    try:
+        assets = _current_assets(program)
+    except Exception as exc:  # noqa: BLE001 - current scope failures must fail closed
+        return {"status": "CURRENT_SCOPE_UNAVAILABLE", "error_type": type(exc).__name__,
+                "checks_run": 0, "results": [], "reportable_findings": 0,
+                "coverage_complete": False, "candidate_endpoints": 0,
+                "processed_endpoints": 0, "deferred_endpoints": 0,
+                "next_offset": 0, "inventory_digest": "", "cycle_complete": False}
     inventory_endpoint_count = sum(
         len((observation.get("surface_manifest") or {}).get("endpoints", []))
         for observation in scan_result.get("observations", [])
@@ -581,7 +591,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "next_offset": 0, "inventory_digest": "",
                 "cycle_complete": inventory_endpoint_count > 0}
 
-    inventory_digest = hashlib.sha256("\\n".join(
+    inventory_digest = hashlib.sha256("\n".join(
         str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
     ).encode("utf-8")).hexdigest()
     total_endpoints = len(all_endpoints)

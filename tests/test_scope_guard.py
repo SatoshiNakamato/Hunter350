@@ -139,27 +139,22 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertEqual(guard.reason, "CURRENT_SCOPE_ASSET_BLOCKED")
 
-    def test_browser_guard_allows_scanner_only_read_only_recon(self):
+    def test_browser_guard_rejects_scanner_only_permission(self):
+        scanner_only = dict(self.program, policy="automated scanning only")
         guard = ScopeAuthorizationGuard(
-            dict(self.program, policy="automated scanning only"),
-            self.asset, "https://example.com/api/v1",
+            scanner_only, self.asset, "https://example.com/api/v1",
             required_permission="BROWSER_AUTOMATION_ALLOWED",
         )
         with (
-            patch("hunter350.hackerone.fetch_program_details",
-                  return_value=dict(self.program, policy="automated scanning only")) as details,
-            patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATED_SCANNING_ALLOWED"),
-            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
-            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
-            patch("hunter350.scope_guard.asset_automation_policy_status",
-                  return_value="AUTOMATED_SCANNING_ALLOWED"),
+            patch("hunter350.hackerone.fetch_program_details", return_value=scanner_only) as details,
+            patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
         ):
-            self.assertTrue(guard(force=True))
-            self.assertEqual(guard.reason, "AUTHORIZED")
+            self.assertFalse(guard(force=True))
+            self.assertEqual(guard.reason, "CURRENT_PROGRAM_POLICY_BLOCKED")
             details.assert_called_once_with("sample-program")
+            scopes.assert_not_called()
 
-    def test_browser_guard_fetches_current_policy_and_allows_scanner_permission(self):
+    def test_browser_guard_allows_explicit_automation_permission(self):
         guard = ScopeAuthorizationGuard(
             self.program, self.asset, "https://example.com/api/v1",
             required_permission="BROWSER_AUTOMATION_ALLOWED",
@@ -168,10 +163,6 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             patch("hunter350.hackerone.fetch_program_details", return_value=self.program) as details,
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]) as scopes,
             patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
-            patch("hunter350.scope_guard.automation_policy_status",
-                  return_value="AUTOMATED_SCANNING_ALLOWED"),
-            patch("hunter350.scope_guard.asset_automation_policy_status",
-                  return_value="AUTOMATED_SCANNING_ALLOWED"),
         ):
             self.assertTrue(guard(force=True))
             self.assertEqual(guard.reason, "AUTHORIZED")
@@ -195,25 +186,22 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             details.assert_called_once_with("sample-program")
             scopes.assert_called_once_with("sample-program")
 
-    def test_passive_recon_allows_unclear_policy_but_honors_explicit_manual_only(self):
-        unclear = ScopeAuthorizationGuard(
-            dict(self.program, policy=""),
-            self.asset, "https://example.com/api/v1",
-            required_permission="BROWSER_AUTOMATION_ALLOWED",
-        )
-        manual_only = ScopeAuthorizationGuard(
-            dict(self.program, policy="manual testing only"),
-            self.asset, "https://example.com/api/v1",
-            required_permission="BROWSER_AUTOMATION_ALLOWED",
-        )
-        with (
-            patch("hunter350.hackerone.fetch_program_details",
-                  side_effect=[dict(self.program, policy=""), dict(self.program, policy="manual testing only")]),
-            patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
-            patch("hunter350.scope_guard.scope_asset_from_api", return_value=self.asset),
-        ):
-            self.assertTrue(unclear(force=True))
-            self.assertFalse(manual_only(force=True))
+    def test_browser_automation_blocks_unclear_missing_and_manual_only_policy(self):
+        policies = ("", "Welcome to our bug bounty program. Please act responsibly.",
+                    "manual testing only", "automated scanning only")
+        for policy in policies:
+            with self.subTest(policy=policy):
+                program = dict(self.program, policy=policy)
+                guard = ScopeAuthorizationGuard(
+                    program, self.asset, "https://example.com/api/v1",
+                    required_permission="BROWSER_AUTOMATION_ALLOWED",
+                )
+                with (
+                    patch("hunter350.hackerone.fetch_program_details", return_value=program),
+                    patch("hunter350.hackerone.fetch_structured_scopes") as scopes,
+                ):
+                    self.assertFalse(guard(force=True))
+                    scopes.assert_not_called()
 
     def test_scope_only_guard_uses_fresh_eligibility_and_scope_snapshot(self):
         stale = dict(self.program, policy="automated testing is permitted")

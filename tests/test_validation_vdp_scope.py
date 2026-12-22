@@ -121,7 +121,11 @@ class ValidationVDPScopeTests(unittest.TestCase):
 
     def test_vdp_asset_is_eligible_when_submission_scope_matches(self):
         self.assertTrue(_asset_matches_submission_scope(
-            self.asset, "https://example.com/app/api", "scope-vdp"
+            self.asset, "https://example.com/app/api", "scope-vdp",
+            "automated testing is allowed",
+        ))
+        self.assertFalse(_asset_matches_submission_scope(
+            self.asset, "https://example.com/app/api", "scope-vdp",
         ))
 
     def test_wrong_scope_or_out_of_scope_target_is_rejected(self):

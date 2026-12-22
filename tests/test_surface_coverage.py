@@ -2,6 +2,8 @@
 import unittest
 from unittest.mock import patch
 
+from hunter350.autonomous_validation import _safe_endpoints
+from hunter350.browser import _xss_candidates
 from hunter350.scope import ScopedAsset
 from hunter350.surface import discover_surface
 
@@ -18,6 +20,52 @@ class SurfaceCoverageTests(unittest.TestCase):
             scope_reference="scope-1",
             program_handle="sample-program",
         )
+
+    def test_discovery_validation_and_browser_handoff_preserves_only_known_get_routes(self):
+        html = (
+            '<a href="/search?q=term">search</a>'
+            '<form action="/api/write" method="POST"><input name="id"></form>'
+            '<script src="/assets/app.js"></script>'
+        )
+        javascript = (
+            'fetch("/api/v1/search?q=term"); '
+            'fetch("/api/v1/write?id=1", {method: "POST"}); '
+            'const unknown = "/api/v1/unknown?id=1";'
+        )
+
+        def fetch(url, *_args):
+            if url.endswith("/assets/app.js"):
+                return 200, javascript, "application/javascript"
+            return 200, html, "text/html"
+
+        with patch("hunter350.surface._fetch_text", side_effect=fetch):
+            surface = discover_surface(
+                "https://example.com/", self.asset, delay=0,
+            )
+
+        scan_result = {
+            "observations": [{
+                "scope_reference": "scope-1",
+                "surface_manifest": surface,
+            }],
+        }
+        validated = _safe_endpoints(scan_result, [self.asset], 20)
+        browser_candidates = _xss_candidates(validated)
+
+        self.assertEqual(
+            {row["url"] for row in validated},
+            {"https://example.com/search", "https://example.com/api/v1/search"},
+        )
+        self.assertEqual(
+            {row["url"] for row in browser_candidates},
+            {"https://example.com/search", "https://example.com/api/v1/search"},
+        )
+        methods = {row["url"]: row["declared_methods"] for row in surface["endpoints"]}
+        self.assertEqual(methods["https://example.com/search"], ["GET"])
+        self.assertEqual(methods["https://example.com/api/write"], ["POST"])
+        self.assertEqual(methods["https://example.com/api/v1/search"], ["GET"])
+        self.assertEqual(methods["https://example.com/api/v1/write"], ["POST"])
+        self.assertEqual(methods["https://example.com/api/v1/unknown"], [])
 
     def test_surface_reports_endpoint_inventory_truncation(self):
         links = "".join(
