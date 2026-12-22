@@ -73,6 +73,16 @@ def _exception_location(exc: Exception) -> str:
     return f"{Path(trace.tb_frame.f_code.co_filename).name}:{trace.tb_lineno}"
 
 
+def _safe_exception_detail(exc: Exception) -> str:
+    """Expose a missing mapping key when safe, without dumping arbitrary values."""
+    if not isinstance(exc, KeyError) or not exc.args:
+        return ""
+    key = exc.args[0]
+    if isinstance(key, str) and re.fullmatch(r"[A-Za-z0-9_.:-]{1,80}", key):
+        return f"missing_key={key}"
+    return f"missing_key_type={type(key).__name__}"
+
+
 def _interval_seconds() -> int:
     """Return a bounded idle delay between continuous research cycles.
 
@@ -409,7 +419,10 @@ def run_worker(
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
-                print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; error_at={_exception_location(exc)}.", flush=True)
+                detail = _safe_exception_detail(exc)
+                suffix = f"; {detail}" if detail else ""
+                print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
+                      f"error_at={_exception_location(exc)}{suffix}.", flush=True)
             try:
                 pressure = memory_snapshot()
                 print(
