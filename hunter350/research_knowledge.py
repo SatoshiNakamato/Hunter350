@@ -367,7 +367,8 @@ class KnowledgeStore:
         try:
             rows = connection.execute("""
                 SELECT DISTINCT endpoint_fingerprint FROM test_ledger
-                WHERE program=? AND channel=? AND endpoint_fingerprint<>''
+                WHERE program=? AND channel=? AND outcome IN ('evidence_captured','signal','no_signal')
+                  AND endpoint_fingerprint<>''
             """, (_clean(program, 160), channel)).fetchall()
             return {str(row["endpoint_fingerprint"]) for row in rows if row["endpoint_fingerprint"]}
         except sqlite3.Error as exc:
