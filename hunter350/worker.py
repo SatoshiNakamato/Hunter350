@@ -410,6 +410,20 @@ def run_worker(
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; error_at={_exception_location(exc)}.", flush=True)
+            try:
+                pressure = memory_snapshot()
+                print(
+                    f"Worker cgroup memory after cycle {cycles}: "
+                    f"current={pressure.get('current_mb', 'unknown')}MB; "
+                    f"peak={pressure.get('memory_peak_mb', 'unknown')}MB; "
+                    f"limit={pressure.get('limit_mb', 'unknown')}MB; "
+                    f"available={pressure.get('available_mb', 'unknown')}MB; "
+                    f"memory_events={pressure.get('memory_events') or 'unavailable'}.",
+                    flush=True,
+                )
+            except Exception as exc:  # noqa: BLE001 - diagnostics must never block the worker
+                print("Worker cgroup memory diagnostic unavailable: error_type="
+                      + type(exc).__name__ + ".", flush=True)
             if max_cycles is not None and cycles >= max_cycles:
                 break
             if quota_limited:
