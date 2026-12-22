@@ -196,12 +196,13 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
     origins = {o for o in origins if o}
     result: dict = {"status": "NO_CANDIDATE", "endpoint": "", "fields": [],
-                    "login_candidates": [], "evidence": [], "requests": 0}
+                    "login_candidates": [], "evidence": [], "requests": 0, "blocked_origins": []}
     if not origins:
         result["evidence"].append("no in-scope origins supplied")
         return result
     budget = {"left": max(4, min(int(max_requests), 96))}
     candidates: list[dict] = []
+    blocked_origins: set[str] = set()
 
     def spend() -> bool:
         if budget["left"] <= 0:
@@ -217,7 +218,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         result["status"] = reason
         return result
 
-    def abort_for_response(response: dict) -> dict | None:
+    def abort_for_response(response: dict, origin: str = "") -> dict | None:
         status = int(response.get("status") or 0)
         if status == 429:
             value = str((response.get("headers") or {}).get("retry-after") or "").strip()
@@ -235,18 +236,20 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             result["retry_after_seconds"] = retry
             return abort("RATE_LIMITED")
         if status == 403:
-            # HTTP 403 may be a WAF, edge ACL, or endpoint-level denial. It is
-            # not evidence that the HackerOne program policy prohibits signup.
+            # Stop this exact origin for this pass; other independently in-scope
+            # origins remain eligible. No bypass or retry is attempted.
+            blocked = str(origin or urlsplit(str(response.get("url") or "")).netloc).lower()
+            if blocked:
+                blocked_origins.add(blocked)
+                result["blocked_origins"] = sorted(blocked_origins)
             result["http_status"] = 403
             result["block_type"] = "HTTP_ACCESS_DENIED_OR_WAF"
-            return abort("ACCESS_DENIED")
         if status == 0 or status >= 500:
             errors = result.setdefault("transient_errors", [])
             detail = str(response.get("error") or ("HTTP_" + str(status)))[:60]
             if detail not in errors and len(errors) < 8:
                 errors.append(detail)
         return None
-
     def finalize(fallback_status: str) -> dict:
         ranked = sorted(candidates, key=lambda c: (_SOURCE_RANK.get(c["source"], 4),
                                                    -len(c["fields"])))
@@ -271,14 +274,15 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         key=lambda s: str(s.get("last_seen") or ""), reverse=True)
     for seed in ordered_seeds[:12]:
         url = str(seed.get("endpoint") or "")
-        if not _origin_allowed(url, origins):
+        if not _origin_allowed(url, origins) or urlsplit(url).netloc.lower() in blocked_origins:
             continue
+        seed_origin = urlsplit(url).netloc.lower()
         seed_fields = [str(f)[:80] for f in (seed.get("fields") or [])[:10]
                        if str(f).strip()]
         if not spend():
             return finalize("BUDGET_EXHAUSTED")
         response = _fetch(url)
-        blocked = abort_for_response(response)
+        blocked = abort_for_response(response, seed_origin)
         if blocked:
             return blocked
         verdict = _classify_probe(response)
@@ -296,11 +300,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             continue
         # For POST-only APIs, inspect OPTIONS metadata instead of sending
         # even an empty POST: a permissive handler could create a default user.
-        if verdict in {"DEAD", "UNKNOWN"} and budget["left"] > 0:
+        if seed_origin not in blocked_origins and verdict in {"DEAD", "UNKNOWN"} and budget["left"] > 0:
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             options_response = _fetch(url, method="OPTIONS")
-            blocked = abort_for_response(options_response)
+            blocked = abort_for_response(options_response, seed_origin)
             if blocked:
                 return blocked
             allow = str((options_response.get("headers") or {}).get("allow") or "").upper()
@@ -317,6 +321,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
 
     # Stage 1: published OpenAPI/Swagger documents (plain documentation GETs).
     for origin in sorted(origins) if not candidates else ():
+        if origin in blocked_origins:
+            continue
         for doc_path in OPENAPI_DOC_PATHS:
             url = "https://" + origin + doc_path
             if not _origin_allowed(url, origins):
@@ -324,9 +330,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
-            blocked = abort_for_response(response)
+            blocked = abort_for_response(response, origin)
             if blocked:
                 return blocked
+            if origin in blocked_origins:
+                break
             document = _parse_json(response["body"]) if response["status"] == 200 else None
             for entry in _openapi_registration_endpoints(document, "https://" + origin):
                 candidates.append(entry)
@@ -334,6 +342,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
 
     # Stage 2: signup page HTML forms (same-origin actions only; never submitted here).
     for origin in sorted(origins) if not candidates else ():
+        if origin in blocked_origins:
+            continue
         for page_path in SIGNUP_PAGE_PATHS:
             url = "https://" + origin + page_path
             if not _origin_allowed(url, origins):
@@ -341,9 +351,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url)
-            blocked = abort_for_response(response)
+            blocked = abort_for_response(response, origin)
             if blocked:
                 return blocked
+            if origin in blocked_origins:
+                break
             if response["status"] != 200:
                 continue
             for workflow in discover_html_registration_forms(url, response["body"].decode("utf-8", "replace")):
@@ -361,6 +373,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     # Stage 3: conventional REST paths, confirmed with non-creating probes.
     # Only when no documentation-, form-, or browser-derived candidate exists.
     for origin in sorted(origins) if not candidates else ():
+        if origin in blocked_origins:
+            continue
         for path in CONVENTIONAL_SIGNUP_PATHS:
             if len(candidates) >= 8:
                 break
@@ -372,9 +386,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url, method="OPTIONS")
-            blocked = abort_for_response(response)
+            blocked = abort_for_response(response, origin)
             if blocked:
                 return blocked
+            if origin in blocked_origins:
+                break
             allow = str((response.get("headers") or {}).get("allow") or "").upper()
             if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
                 method.strip() for method in allow.split(",")
@@ -402,15 +418,19 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         except Exception:  # noqa: BLE001 - AI discovery is optional
             suggestions = []
         for origin in sorted(origins):
+            if origin in blocked_origins:
+                continue
             for suggestion in suggestions:
                 path = str(suggestion.get("path") or "")
                 url = "https://" + origin + path
                 if not _origin_allowed(url, origins) or not spend():
                     continue
                 response = _fetch(url, method="OPTIONS")
-                blocked = abort_for_response(response)
+                blocked = abort_for_response(response, origin)
                 if blocked:
                     return blocked
+                if origin in blocked_origins:
+                    break
                 allow = str((response.get("headers") or {}).get("allow") or "").upper()
                 if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
                     method.strip() for method in allow.split(",")
@@ -429,6 +449,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     # Login endpoints are recorded for the verification-enforcement research probe.
     if include_login and budget["left"] >= 4:
         for origin in sorted(origins):
+            if origin in blocked_origins:
+                continue
             for path in CONVENTIONAL_LOGIN_PATHS:
                 if len(result["login_candidates"]) >= 4 or budget["left"] <= 0:
                     break
@@ -438,9 +460,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 if not spend():
                     break
                 response = _fetch(url, method="OPTIONS")
-                blocked = abort_for_response(response)
+                blocked = abort_for_response(response, origin)
                 if blocked:
                     return blocked
+                if origin in blocked_origins:
+                    break
                 allow = str((response.get("headers") or {}).get("allow") or "").upper()
                 if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
                     method.strip() for method in allow.split(",")
@@ -450,6 +474,9 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
 
     if not candidates and result.get("transient_errors"):
         return finalize("TRANSIENT_NETWORK_FAILURE")
+    if not candidates and blocked_origins and blocked_origins.issuperset(origins):
+        result["status"] = "ACCESS_DENIED"
+        return result
     return finalize("NO_CANDIDATE")
 
 

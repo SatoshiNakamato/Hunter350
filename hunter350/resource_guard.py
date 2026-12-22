@@ -55,7 +55,10 @@ def _memory_stat(root: str) -> dict[str, int]:
         with open(f"{root}/memory.stat", encoding="utf-8") as handle:
             for line in handle:
                 parts = line.split()
-                if len(parts) == 2 and parts[0] in {"inactive_file", "slab_reclaimable"}:
+                if len(parts) == 2 and parts[0] in {
+                    "anon", "file", "kernel", "slab", "shmem", "sock",
+                    "pagetables", "inactive_file", "slab_reclaimable",
+                }:
                     try:
                         values[parts[0]] = max(0, int(parts[1]))
                     except ValueError:
@@ -100,6 +103,10 @@ def memory_snapshot() -> dict:
         "limit_mb": limit // (1024 * 1024) if limit is not None else None,
         "available_mb": None,
         "reclaimable_mb": reclaimable_bytes // (1024 * 1024),
+        "memory_stat_mb": {
+            key: value // (1024 * 1024) for key, value in stats.items()
+            if key in {"anon", "file", "kernel", "slab", "shmem", "sock", "pagetables"}
+        },
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
         "memory_peak_mb": (
@@ -124,6 +131,35 @@ def memory_snapshot() -> dict:
             snapshot["available_mb"] = fallback
             snapshot["effective_available_mb"] = fallback
     return snapshot
+
+
+def process_memory_top(limit: int = 6) -> list[dict[str, int | str]]:
+    """Return bounded process RSS metadata without reading command lines or secrets."""
+    rows: list[dict[str, int | str]] = []
+    try:
+        entries = os.scandir("/proc")
+    except OSError:
+        return rows
+    with entries:
+        for entry in entries:
+            if not entry.name.isdigit():
+                continue
+            name = ""
+            rss_kb = 0
+            try:
+                with open(f"/proc/{entry.name}/status", encoding="utf-8") as handle:
+                    for line in handle:
+                        if line.startswith("Name:"):
+                            name = line.split(":", 1)[1].strip()[:40]
+                        elif line.startswith("VmRSS:"):
+                            parts = line.split()
+                            rss_kb = int(parts[1]) if len(parts) > 1 else 0
+                            break
+            except (OSError, ValueError, IndexError):
+                continue
+            if rss_kb > 0:
+                rows.append({"pid": int(entry.name), "name": name, "rss_mb": rss_kb // 1024})
+    return sorted(rows, key=lambda row: int(row["rss_mb"]), reverse=True)[:max(1, min(int(limit), 10))]
 
 
 def _int_setting(name: str, default: int, minimum: int, maximum: int) -> int:

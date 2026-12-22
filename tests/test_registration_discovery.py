@@ -100,6 +100,37 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(result["http_status"], 403)
         self.assertEqual(result["block_type"], "HTTP_ACCESS_DENIED_OR_WAF")
 
+    def test_403_stops_only_denied_origin_and_continues_other_in_scope_origins(self):
+        spec = {"paths": {
+            "/api/v1/users": {"post": {"operationId": "createUser"}}
+        }}
+
+        def script(url, method):
+            host = urlsplit(url).netloc
+            if host == "a.example.com":
+                return _FakeResponse(403)
+            if url.endswith("/openapi.json") and method == "GET":
+                return _FakeResponse(200, json.dumps(spec).encode())
+            return _FakeResponse(404)
+
+        patcher, opener = _install_opener(script)
+        with patcher:
+            result = rd.discover_signup_config(
+                {"a.example.com", "b.example.com"}, probe_delay=0,
+                include_login=False,
+            )
+        self.assertEqual(result["status"], "DISCOVERED")
+        self.assertEqual(result["endpoint"], "https://b.example.com/api/v1/users")
+        self.assertEqual(result["blocked_origins"], ["a.example.com"])
+        denied_origin_requests = [
+            row for row in opener.requests
+            if urlsplit(row["url"]).netloc == "a.example.com"
+        ]
+        self.assertEqual(len(denied_origin_requests), 1)
+        self.assertTrue(all(urlsplit(row["url"]).netloc in {
+            "a.example.com", "b.example.com"
+        } for row in opener.requests))
+
     def test_429_preserves_bounded_retry_after(self):
         def script(url, method):
             return _FakeResponse(429, headers={"Retry-After": "120"})
