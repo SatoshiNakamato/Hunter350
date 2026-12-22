@@ -69,7 +69,6 @@ class GranularRateLimitTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             heartbeat = Path(directory) / "worker.heartbeat"
             heartbeat.touch()
-            from hunter350 import runtime_health
             with patch.dict(os.environ, {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
                  patch.object(runtime_health, "_persistent_storage_status",
                               return_value={"ready": True, "mount_active": True}):
