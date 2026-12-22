@@ -78,11 +78,12 @@ RUN test -s /app/config/hackerone_program_urls.txt
 
 # A persistent Northflank volume should be mounted at /data.
 COPY docker-entrypoint.sh /usr/local/bin/hunter350-entrypoint
-RUN chmod 0755 /usr/local/bin/hunter350-entrypoint
+COPY docker-healthcheck.sh /usr/local/bin/hunter350-healthcheck
+RUN chmod 0755 /usr/local/bin/hunter350-entrypoint /usr/local/bin/hunter350-healthcheck
 
 # The entrypoint fixes persistent-volume ownership, then drops all worker/browser
 # processes to an unprivileged UID before starting the autonomous worker.
-HEALTHCHECK --interval=60s --timeout=20s --start-period=120s --retries=3 CMD ["python", "-m", "hunter350", "--health"]
+HEALTHCHECK --interval=60s --timeout=5s --start-period=120s --retries=3 CMD ["/usr/local/bin/hunter350-healthcheck"]
 
 ENTRYPOINT ["/usr/local/bin/hunter350-entrypoint"]
 CMD ["python", "-m", "hunter350", "--worker"]

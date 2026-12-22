@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+from itertools import chain
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -33,6 +34,26 @@ def load_wordlists() -> dict[str, list[str]]:
     }
 
 
+def count_wordlist_entries() -> dict[str, int]:
+    """Count curated wordlist rows with bounded memory; do not materialize dictionaries."""
+    paths = {
+        "paths": _RESOURCE_ROOT / "wordlists" / "common_paths.txt",
+        "raft_large_words": _RESOURCE_ROOT / "wordlists" / "raft-large-words.txt",
+        "parameters": _RESOURCE_ROOT / "wordlists" / "api_parameters.txt",
+    }
+    counts = {}
+    for name, path in paths.items():
+        try:
+            with path.open(encoding="utf-8") as stream:
+                counts[name] = sum(
+                    1 for line in stream
+                    if line.strip() and not line.lstrip().startswith("#")
+                )
+        except OSError:
+            counts[name] = 0
+    return counts
+
+
 def wordlist_candidate_page(
     seed_url: str, asset: ScopedAsset, *, offset: int = 0, limit: int = 100
 ) -> dict:
@@ -42,9 +63,16 @@ def wordlist_candidate_page(
                 "complete": True, "wordlist_digest": ""}
     lists = load_wordlists()
     # Deduplicate across source dictionaries while preserving stable source order.
-    # Repeated words do not cause the same URL to be requested on different pages.
-    words = list(dict.fromkeys(lists["raft_large_words"] + lists["paths"]))
-    digest = hashlib.sha256("\n".join(words).encode("utf-8")).hexdigest()
+    # chain() avoids a second concatenated list; incremental hashing avoids a
+    # full-size joined string while retaining the exact historical digest.
+    words = list(dict.fromkeys(chain(lists["raft_large_words"], lists["paths"])))
+    del lists
+    digest_builder = hashlib.sha256()
+    for index, word in enumerate(words):
+        if index:
+            digest_builder.update(b"\n")
+        digest_builder.update(word.encode("utf-8"))
+    digest = digest_builder.hexdigest()
     start = max(0, min(int(offset), len(words)))
     page_size = max(1, min(int(limit), 500))
     parsed = urlsplit(seed_url)
