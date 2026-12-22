@@ -196,12 +196,13 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
     origins = {o for o in origins if o}
     result: dict = {"status": "NO_CANDIDATE", "endpoint": "", "fields": [],
-                    "login_candidates": [], "evidence": [], "requests": 0}
+                    "login_candidates": [], "evidence": [], "requests": 0, "blocked_origins": []}
     if not origins:
         result["evidence"].append("no in-scope origins supplied")
         return result
     budget = {"left": max(4, min(int(max_requests), 96))}
     candidates: list[dict] = []
+    blocked_origins: set[str] = set()
 
     def spend() -> bool:
         if budget["left"] <= 0:
@@ -217,7 +218,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         result["status"] = reason
         return result
 
-    def abort_for_response(response: dict) -> dict | None:
+    def abort_for_response(response: dict, origin: str = "") -> dict | None:
         status = int(response.get("status") or 0)
         if status == 429:
             value = str((response.get("headers") or {}).get("retry-after") or "").strip()
@@ -235,18 +236,20 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             result["retry_after_seconds"] = retry
             return abort("RATE_LIMITED")
         if status == 403:
-            # HTTP 403 may be a WAF, edge ACL, or endpoint-level denial. It is
-            # not evidence that the HackerOne program policy prohibits signup.
+            # Stop this exact origin for this pass; other independently in-scope
+            # origins remain eligible. No bypass or retry is attempted.
+            blocked = str(origin or urlsplit(str(response.get("url") or "")).netloc).lower()
+            if blocked:
+                blocked_origins.add(blocked)
+                result["blocked_origins"] = sorted(blocked_origins)
             result["http_status"] = 403
             result["block_type"] = "HTTP_ACCESS_DENIED_OR_WAF"
-            return abort("ACCESS_DENIED")
         if status == 0 or status >= 500:
             errors = result.setdefault("transient_errors", [])
             detail = str(response.get("error") or ("HTTP_" + str(status)))[:60]
             if detail not in errors and len(errors) < 8:
                 errors.append(detail)
         return None
-
     def finalize(fallback_status: str) -> dict:
         ranked = sorted(candidates, key=lambda c: (_SOURCE_RANK.get(c["source"], 4),
                                                    -len(c["fields"])))
