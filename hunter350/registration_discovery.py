@@ -386,7 +386,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if not spend():
                 return finalize("BUDGET_EXHAUSTED")
             response = _fetch(url, method="OPTIONS")
-            blocked = abort_for_response(response)
+            blocked = abort_for_response(response, origin)
             if blocked:
                 return blocked
             if origin in blocked_origins:
@@ -426,7 +426,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 if not _origin_allowed(url, origins) or not spend():
                     continue
                 response = _fetch(url, method="OPTIONS")
-                blocked = abort_for_response(response)
+                blocked = abort_for_response(response, origin)
                 if blocked:
                     return blocked
                 allow = str((response.get("headers") or {}).get("allow") or "").upper()
@@ -458,7 +458,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 if not spend():
                     break
                 response = _fetch(url, method="OPTIONS")
-                blocked = abort_for_response(response)
+                blocked = abort_for_response(response, origin)
                 if blocked:
                     return blocked
                 allow = str((response.get("headers") or {}).get("allow") or "").upper()
