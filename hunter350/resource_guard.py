@@ -282,11 +282,14 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         suffix = f"(raw={raw_current}MB)" if raw_current is not None and raw_current != current else ""
         reasons.append(f"memory={current}MB{suffix}>=ceiling={ceiling}MB")
     floor = memory_floor_mb()
-    available = pressure.get("effective_available_mb", pressure.get("available_mb"))
+    # The emergency reserve must use actual cgroup headroom. Reclaimable
+    # page cache is only a planning estimate: the kernel may not reclaim it
+    # quickly enough to satisfy the next allocation, and memory.current can
+    # already be at memory.max while effective_available still looks healthy.
     raw_available = pressure.get("available_mb")
+    available = raw_available if raw_available is not None else pressure.get("effective_available_mb")
     if floor and available is not None and available < floor:
-        suffix = f"(raw={raw_available}MB)" if raw_available is not None and raw_available != available else ""
-        reasons.append(f"memory_available={available}MB{suffix}<floor={floor}MB")
+        reasons.append(f"memory_available={available}MB<floor={floor}MB")
     cpu_ceiling_value = cpu_ceiling()
     cpu = pressure.get("cpu_fraction")
     if cpu_ceiling_value and cpu is not None and cpu >= cpu_ceiling_value:
