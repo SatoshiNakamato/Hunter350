@@ -44,6 +44,28 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertNotIn("secret", str(prior))
         self.assertEqual(self.store.record_events(events), 0)
 
+    def test_repeated_same_day_observation_is_deduplicated_even_with_new_event_id(self):
+        first = prepare_validation_events("program-a", [{
+            "class": "xss", "check": "reflected_parameter", "status": "COMPLETED",
+            "proof_status": "NOT_PROVEN", "endpoint": "https://app.example/search",
+        }])[0]
+        duplicate = dict(first, event_id="a-different-random-event-id")
+        self.assertEqual(self.store.record_events([first]), 1)
+        self.assertEqual(self.store.record_events([duplicate]), 0)
+        self.assertEqual(len(self.store.prior_tests("program-a")), 1)
+
+    def test_same_observation_on_a_later_day_is_retained(self):
+        first = prepare_validation_events("program-a", [{
+            "class": "xss", "check": "reflected_parameter", "status": "COMPLETED",
+            "proof_status": "NOT_PROVEN", "endpoint": "https://app.example/search",
+        }])[0]
+        later = dict(first, event_id="later-day-event",
+                     occurred_at="2099-01-02T00:00:00+00:00")
+        first["occurred_at"] = "2099-01-01T00:00:00+00:00"
+        self.assertEqual(self.store.record_events([first]), 1)
+        self.assertEqual(self.store.record_events([later]), 1)
+        self.assertEqual(len(self.store.prior_tests("program-a", limit=10)), 2)
+
     def test_tested_endpoint_fingerprints_are_distinct_and_channel_scoped(self):
         from hunter350.research_knowledge import _endpoint_fingerprint
         live = prepare_validation_events("program-a", [

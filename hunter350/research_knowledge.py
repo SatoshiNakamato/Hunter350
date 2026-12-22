@@ -185,6 +185,26 @@ class KnowledgeStore:
                     created_at TEXT NOT NULL
                 );
             """)
+            # Existing workers have accumulated repeated same-day test rows
+            # because each retry has a fresh UUID. Keep the latest identical
+            # observation per program/class/technique/result/endpoint/day.
+            connection.execute("""
+                DELETE FROM test_ledger
+                WHERE rowid NOT IN (
+                    SELECT MAX(rowid) FROM test_ledger
+                    GROUP BY program, vulnerability_class, technique, outcome,
+                             status, proof_status, evidence_tier, channel,
+                             endpoint_fingerprint, substr(occurred_at, 1, 10)
+                )
+            """)
+            connection.execute("""
+                CREATE UNIQUE INDEX IF NOT EXISTS uq_test_ledger_daily_observation
+                ON test_ledger(
+                    program, vulnerability_class, technique, outcome, status,
+                    proof_status, evidence_tier, channel, endpoint_fingerprint,
+                    substr(occurred_at, 1, 10)
+                )
+            """)
             try:
                 connection.execute("""
                     CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts
