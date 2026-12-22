@@ -1783,7 +1783,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             # a production-endpoint hypothesis to happen to match its class catalogue.
             approved_fixture_validation = _run_resumable_fixture_validators(
                 memory, selected, None,
-                limit=_positive_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 100, 1),
+                limit=min(_positive_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 6, 1), 8),
             )
         fixture_readiness = approved_fixture_validation.get("readiness", {})
         fixture_status_counts = {}
@@ -2015,7 +2015,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 delay=delay,
                 component_inventory=component_inventory,
                 start_offset=component_start_offset,
-                max_components=_positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 25, 1),
+                max_components=min(
+                    _positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 5, 1), 8
+                ),
                 rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
                     handle, "chain_components", asset=url, scope_reference=scope_ref
                 ),
@@ -2090,7 +2092,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             chain_edge_fixture_validation = run_approved_chain_edge_fixtures(
                 selected, chain_plans, persisted_component_proofs,
-                limit=_positive_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 25, 1),
+                limit=min(
+                    _positive_int("HUNTER350_MAX_CHAIN_EDGE_FIXTURE_CHECKS", 5, 1), 8
+                ),
                 start_offset=int(edge_cursor.get("next_offset", 0) or 0),
                 cursor_digest=str(edge_cursor.get("inventory_digest") or ""),
             )
