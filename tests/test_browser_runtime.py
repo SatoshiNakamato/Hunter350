@@ -9,6 +9,7 @@ from hunter350.browser import (
     _browser_runtime_healthcheck_local,
     _chromium_launch_options,
     _launch_chromium,
+    _stop_healthcheck_process_group,
     browser_runtime_healthcheck,
 )
 
@@ -95,32 +96,60 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertFalse(result["browser_executable_executable"])
         self.assertLessEqual(len(result["error_detail"]), 1600)
 
-    def test_public_healthcheck_uses_disposable_child_without_forwarding_secrets(self):
+    def test_public_healthcheck_uses_isolated_process_group_without_forwarding_secrets(self):
         import json
-        completed = SimpleNamespace(
-            returncode=0,
-            stdout=json.dumps({"status": "READY", "version": "141.0", "sandbox_requested": True}),
-            stderr="",
+        import subprocess
+        process = MagicMock()
+        process.pid = 4321
+        process.returncode = 0
+        process.communicate.return_value = (
+            json.dumps({"status": "READY", "version": "141.0", "sandbox_requested": True}), ""
         )
-        with patch.dict("os.environ", {
-            "HUNTER350_BROWSER_ENABLED": "true",
-            "HUNTER350_TEST_SECRET": "must-not-be-forwarded",
-            "PATH": "/usr/bin",
-        }, clear=True), patch("hunter350.browser.subprocess.run", return_value=completed) as run:
+        with (
+            patch.dict("os.environ", {
+                "HUNTER350_BROWSER_ENABLED": "true",
+                "HUNTER350_TEST_SECRET": "must-not-be-forwarded",
+                "PATH": "/usr/bin",
+            }, clear=True),
+            patch("hunter350.browser.subprocess.Popen", return_value=process) as popen,
+            patch("hunter350.browser.os.killpg", side_effect=ProcessLookupError),
+        ):
             result = browser_runtime_healthcheck()
         self.assertEqual(result["status"], "READY")
-        kwargs = run.call_args.kwargs
-        self.assertEqual(kwargs["timeout"], 45)
-        self.assertNotIn("HUNTER350_TEST_SECRET", kwargs["env"])
+        kwargs = popen.call_args.kwargs
+        self.assertTrue(kwargs["start_new_session"])
         self.assertEqual(kwargs["env"]["PATH"], "/usr/bin")
-        self.assertIn("_browser_runtime_healthcheck_local", run.call_args.args[0][2])
+        self.assertNotIn("HUNTER350_TEST_SECRET", kwargs["env"])
+        self.assertIn("_browser_runtime_healthcheck_local", popen.call_args.args[0][2])
+        process.wait.assert_called_once()
 
-    def test_public_healthcheck_reports_timeout_without_crashing_worker(self):
+    def test_public_healthcheck_kills_process_group_after_timeout(self):
         import subprocess
-        with patch("hunter350.browser.subprocess.run",
-                   side_effect=subprocess.TimeoutExpired("python", 45)):
+        process = MagicMock()
+        process.pid = 4321
+        process.returncode = -15
+        process.communicate.side_effect = [
+            subprocess.TimeoutExpired("python", 45),
+            ("", ""),
+        ]
+        with (
+            patch("hunter350.browser.subprocess.Popen", return_value=process),
+            patch("hunter350.browser.os.killpg", side_effect=ProcessLookupError) as killpg,
+        ):
             result = browser_runtime_healthcheck()
         self.assertEqual(result["status"], "BROWSER_HEALTHCHECK_TIMEOUT")
+        self.assertGreaterEqual(killpg.call_count, 1)
+        process.wait.assert_called_once()
+
+    def test_healthcheck_process_group_cleanup_escalates_to_kill(self):
+        process = SimpleNamespace(pid=4321)
+        with (
+            patch("hunter350.browser.os.killpg", side_effect=[None, None, ProcessLookupError, None]) as killpg,
+            patch("hunter350.browser.time.monotonic", side_effect=[0.0, 0.5, 1.0, 2.1]),
+            patch("hunter350.browser.time.sleep"),
+        ):
+            _stop_healthcheck_process_group(process)
+        self.assertEqual(killpg.call_args_list[-1].args, (4321, __import__("signal").SIGKILL))
 
     def test_browser_temp_cleanup_removes_only_old_owned_browser_dirs(self):
         import os
