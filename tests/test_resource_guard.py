@@ -134,6 +134,19 @@ class ResourceGuardTests(unittest.TestCase):
             other_deferred, _other = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertFalse(other_deferred)
 
+    def test_raw_cgroup_headroom_defers_even_when_reclaimable_cache_looks_available(self):
+        # Match the production failure shape: cgroup usage is at its 488 MB
+        # limit, while cache discounting makes effective headroom look safe.
+        self.cgroup.set_memory(current_mb=488, limit_mb=488)
+        self.cgroup.set_reclaimable(inactive_file_mb=100, slab_reclaimable_mb=8)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=128,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertTrue(deferred)
+        self.assertIn("memory_available=0MB<floor=128MB", reason)
+
     def test_low_free_memory_defers_even_below_the_ceiling(self):
         self.cgroup.set_memory(current_mb=470, limit_mb=512)
         with patch.dict(os.environ, self._env(
