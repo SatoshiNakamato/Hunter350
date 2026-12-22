@@ -463,6 +463,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 blocked = abort_for_response(response, origin)
                 if blocked:
                     return blocked
+                if origin in blocked_origins:
+                    break
                 allow = str((response.get("headers") or {}).get("allow") or "").upper()
                 if int(response.get("status") or 0) in {200, 204, 405} and "POST" in {
                     method.strip() for method in allow.split(",")
