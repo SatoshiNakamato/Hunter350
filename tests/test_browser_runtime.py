@@ -124,7 +124,6 @@ class BrowserRuntimeTests(unittest.TestCase):
         process.wait.assert_called_once()
 
     def test_public_healthcheck_kills_process_group_after_timeout(self):
-        import subprocess
         process = MagicMock()
         process.pid = 4321
         process.returncode = -15
