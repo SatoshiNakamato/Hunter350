@@ -3,9 +3,9 @@ import unittest
 from urllib.parse import urlsplit
 
 from hunter350.research_resources import (
+    count_wordlist_entries,
     load_payload_catalog,
     load_safe_live_payloads,
-    count_wordlist_entries,
     load_wordlists,
     safe_payload_marker,
     wordlist_candidate_page,
