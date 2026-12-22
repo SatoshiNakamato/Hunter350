@@ -52,6 +52,12 @@ class CapabilityAuditTests(unittest.TestCase):
         self.assertEqual(snapshot["nuclei"]["bulk_size_default"], 1)
         self.assertEqual(snapshot["nuclei"]["rescan_interval_seconds"], 86400)
 
+    def test_capability_audit_counts_wordlists_without_loading_them(self):
+        with patch("hunter350.research_resources.load_wordlists",
+                   side_effect=AssertionError("capability audit must use streaming counts")):
+            snapshot = build_capability_snapshot()
+        self.assertEqual(snapshot["active_discovery"]["wordlist_entries"], 119600)
+
     def test_readiness_does_not_claim_a_vulnerability_or_submission(self):
         snapshot = build_capability_snapshot()
         self.assertFalse(snapshot["report_submission_enabled"])
