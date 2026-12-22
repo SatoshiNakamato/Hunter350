@@ -1,6 +1,6 @@
 """Tests for the anonymous HackerOne GraphQL public-program contract."""
-from contextlib import nullcontext
 import unittest
+from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 from urllib.error import HTTPError
 
