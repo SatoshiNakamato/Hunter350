@@ -52,8 +52,29 @@ def _runtime_build_identity() -> dict:
     }
 
 
+def _log_cgroup_memory_snapshot(label: str) -> None:
+    """Emit a small periodic cgroup snapshot so pressure before an OOM remains observable."""
+    try:
+        pressure = memory_snapshot()
+        print(
+            f"Worker cgroup memory {label}: "
+            f"current={pressure.get('current_mb', 'unknown')}MB; "
+            f"peak={pressure.get('memory_peak_mb', 'unknown')}MB; "
+            f"limit={pressure.get('limit_mb', 'unknown')}MB; "
+            f"available={pressure.get('available_mb', 'unknown')}MB; "
+            f"effective={pressure.get('effective_current_mb', pressure.get('current_mb', 'unknown'))}MB; "
+            f"memory_events={pressure.get('memory_events') or 'unavailable'}.",
+            flush=True,
+        )
+    except Exception as exc:  # noqa: BLE001 - diagnostics must never interrupt worker lifecycle
+        print(
+            f"Worker cgroup memory {label} unavailable: error_type={type(exc).__name__}.",
+            flush=True,
+        )
+
+
 def _heartbeat_loop(stop_event: threading.Event) -> None:
-    """Refresh a persistent worker heartbeat until shutdown; never kill the worker on I/O errors."""
+    """Refresh heartbeat and periodically sample cgroup memory until shutdown."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
     while not stop_event.is_set():
         try:
@@ -61,7 +82,9 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
             heartbeat.touch()
         except OSError as exc:
             print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
-        stop_event.wait(30)
+        if stop_event.wait(30):
+            break
+        _log_cgroup_memory_snapshot("periodic")
 
 
 def _exception_location(exc: Exception) -> str:
@@ -363,6 +386,7 @@ def run_worker(
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
+        _log_cgroup_memory_snapshot(f"termination_signal_{signum}")
         stop.set()
 
     previous = {}
