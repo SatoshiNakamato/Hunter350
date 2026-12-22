@@ -315,6 +315,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 "scope_reference": "scope-a",
                 "surface_manifest": {"inventory_truncated": False, "endpoints": [{
                     "url": "https://example.com/api/users",
+                    "declared_methods": ["GET"],
                     "query_parameter_names": [], "class_hints": ["authorization"],
                 }]},
             }],
