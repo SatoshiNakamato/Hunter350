@@ -21,8 +21,8 @@ from .policy import (
     asset_automation_policy_status,
     automation_policy_status,
 )
-from .research_resources import safe_payload_marker
 from .resource_guard import heavy_stage_deferred
+from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import (
     observation_targets,
@@ -505,8 +505,10 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             break
         from .secret_impact import prove_key_impact
         result["surface_manifest"] = discover_surface(
-            url, asset, max_scripts=_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 20),
-            max_endpoints=_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 250), delay=delay,
+            url, asset,
+            max_scripts=min(_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 8), 12),
+            max_endpoints=min(_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 100), 150),
+            delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
             secret_probe=prove_key_impact,
@@ -616,7 +618,11 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             ),
             "rate_limited": rate_limited, "resource_guard_deferred": resource_guard_deferred,
             "retry_after_seconds": retry_after_seconds,
-            "scanned": [item.get("url") for item in results if item.get("resource_guard_deferred") is not True], "skipped": skipped,
+            "scanned": [
+                item.get("url") for item in results
+                if item.get("resource_guard_deferred") is not True
+            ],
+            "skipped": skipped,
             "observations": results,
             "scope_coverage": {
                 "scope_digest": scope_digest,
