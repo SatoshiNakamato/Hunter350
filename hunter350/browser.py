@@ -27,6 +27,33 @@ NAVIGATION_TIMEOUT_MS = 15000
 _HOST_CACHE: dict[str, bool] = {}
 _BROWSER_TEMP_DIR: str | None = None
 
+_XSS_SAFE_PARAMETER_NAMES = {
+    "q", "query", "search", "term", "keyword", "message",
+    "title", "text", "content", "lang", "locale", "theme",
+    "color", "format",
+}
+_XSS_STATEFUL_PATH_TERMS = (
+    "/logout", "/delete", "/remove", "/unsubscribe", "/purchase",
+    "/checkout", "/transfer", "/activate", "/deactivate", "/revoke",
+    "/reset", "/confirm", "/submit",
+)
+
+
+def _xss_candidates(endpoints: list[dict]) -> list[dict]:
+    """Select only explicitly declared GET endpoints with inert query candidates."""
+    return [
+        row for row in endpoints
+        if isinstance(row, dict)
+        and str(row.get("url") or "").startswith("https://")
+        and isinstance(row.get("query_parameter_names"), list)
+        and any(str(name).lower() in _XSS_SAFE_PARAMETER_NAMES
+                for name in row.get("query_parameter_names", []))
+        and isinstance(row.get("declared_methods"), list)
+        and any(str(method).upper() == "GET" for method in row.get("declared_methods", []))
+        and not any(term in urlsplit(str(row.get("url") or "")).path.lower()
+                    for term in _XSS_STATEFUL_PATH_TERMS)
+    ]
+
 
 def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
     """Remove only old, current-UID Hunter350 browser temp directories."""
@@ -299,6 +326,22 @@ def _merge_endpoints(observation: dict, endpoints: list[dict]) -> int:
     return added
 
 
+def _active_validation_authorization_evidence(guard) -> dict:
+    """Bind evidence permission fields to the fresh active-validation decision."""
+    if guard is None:
+        return {
+            "policy_allows_test": False,
+            "authorization_reason": "ACTIVE_VALIDATION_AUTHORIZATION_NOT_ESTABLISHED",
+        }
+    authorized = bool(guard(force=True))
+    return {
+        "policy_allows_test": authorized,
+        "authorization_reason": "AUTHORIZED" if authorized else str(
+            getattr(guard, "reason", "ACTIVE_VALIDATION_AUTHORIZATION_BLOCKED")
+        ),
+    }
+
+
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
@@ -545,28 +588,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     # anonymous isolated browser context, unique DOM-only marker, no cookies,
                     # storage, dialogs, forms, or external script/network payloads.
                     xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
-                    safe_parameter_names = {
-                        "q", "query", "search", "term", "keyword", "message",
-                        "title", "text", "content", "lang", "locale", "theme",
-                        "color", "format",
-                    }
-                    stateful_path_terms = (
-                        "/logout", "/delete", "/remove", "/unsubscribe", "/purchase",
-                        "/checkout", "/transfer", "/activate", "/deactivate", "/revoke",
-                        "/reset", "/confirm", "/submit",
+                    candidate_rows = _xss_candidates(
+                        (observation.get("surface_manifest") or {}).get("endpoints", [])
                     )
-                    candidate_rows = [
-                        row for row in (observation.get("surface_manifest") or {}).get("endpoints", [])
-                        if isinstance(row, dict)
-                        and str(row.get("url") or "").startswith("https://")
-                        and isinstance(row.get("query_parameter_names"), list)
-                        and any(str(name).lower() in safe_parameter_names
-                                for name in row.get("query_parameter_names", []))
-                        and isinstance(row.get("declared_methods"), list)
-                        and any(str(method).upper() == "GET" for method in row.get("declared_methods", []))
-                        and not any(term in urlsplit(str(row.get("url") or "")).path.lower()
-                                    for term in stateful_path_terms)
-                    ]
                     candidate = next((row for row in candidate_rows
                                       if url_is_in_scope(str(row.get("url") or ""), asset)), None)
                     if candidate:
@@ -583,13 +607,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                             base = str(candidate.get("url") or "")
                             param = next(
                                 str(name)[:80] for name in candidate["query_parameter_names"]
-                                if str(name).lower() in safe_parameter_names
+                                if str(name).lower() in _XSS_SAFE_PARAMETER_NAMES
                             )
                             parsed_base = urlsplit(base)
                             if (current_assets and url_is_in_scope(base, current_assets[0])
                                     and parsed_base.scheme in {"https", "http"}
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
+                                active_validation_guard = None
                                 for _attempt in range(2):
                                     # Recheck current program eligibility and exact scope before each canary.
                                     if not authorization_guard(force=True):
@@ -604,7 +629,28 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         if current and current.eligible_for_submission
                                         and current.scope_reference == observation.get("scope_reference")
                                     ]
-                                    if not latest_assets:
+                                    proof_asset = next(
+                                        (current for current in latest_assets
+                                         if url_is_in_scope(base, current)),
+                                        None,
+                                    )
+                                    if proof_asset is None:
+                                        page_xss_result = {
+                                            "status": "BLOCKED_SCOPE",
+                                            "proof_status": "NOT_PROVEN",
+                                            "reason": "CURRENT_XSS_ASSET_NOT_ELIGIBLE",
+                                        }
+                                        break
+                                    active_validation_guard = ScopeAuthorizationGuard(
+                                        program, proof_asset, base,
+                                        required_permission="AUTOMATION_ALLOWED",
+                                    )
+                                    if not active_validation_guard(force=True):
+                                        page_xss_result = {
+                                            "status": "BLOCKED_POLICY",
+                                            "proof_status": "NOT_PROVEN",
+                                            "reason": active_validation_guard.reason,
+                                        }
                                         break
                                     assets = latest_assets
                                     token = "h350" + secrets.token_hex(12)
@@ -655,9 +701,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route, request=None, *, guard=authorization_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
+                                    def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
                                         request = request or route.request
-                                        if not guard():
+                                        if not guard() or active_guard is None or not active_guard():
                                             request_counts["blocked"] += 1
                                             route.abort()
                                             return
@@ -710,7 +756,15 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     finally:
                                         xss_page.close()
                                         xss_context.close()
-                                confirmed = len(passes) == 2 and all(row["matched"] for row in passes)
+                                authorization_evidence = _active_validation_authorization_evidence(
+                                    active_validation_guard,
+                                )
+                                policy_authorized = authorization_evidence["policy_allows_test"]
+                                confirmed = (
+                                    len(passes) == 2
+                                    and all(row["matched"] for row in passes)
+                                    and policy_authorized
+                                )
                                 origin_parts = urlsplit(base)
                                 expected_origin = f"{origin_parts.scheme.lower()}://{origin_parts.hostname.lower().rstrip('.')}"
                                 if origin_parts.port and origin_parts.port != 443:
@@ -778,7 +832,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "Verify a strict CSP blocks inline event handlers as defense in depth.",
                                         ],
                                         "evidence": {
-                                            "scope_confirmed": True, "scope_authorization_mode": "SCOPE_ONLY",
+                                            "scope_confirmed": True, "scope_authorization_mode": "BROWSER_AUTOMATION_AND_ACTIVE_VALIDATION",
+                                            "policy_allows_test": authorization_evidence["policy_allows_test"],
+                                            "authorization_reason": authorization_evidence["authorization_reason"],
                                             "reproducible": confirmed, "actual_security_failure": confirmed,
                                             "demonstrated_impact": confirmed, "researcher_controlled_data": True,
                                             "alternative_explanations_checked": confirmed,

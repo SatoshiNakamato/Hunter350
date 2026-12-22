@@ -19,7 +19,7 @@ __all__ = [
 _PERMISSION_ACTIVITIES = {
     "AUTOMATION_ALLOWED": "active_validation",
     "AUTOMATED_SCANNING_ALLOWED": "scanner",
-    "BROWSER_AUTOMATION_ALLOWED": "passive_recon",
+    "BROWSER_AUTOMATION_ALLOWED": "browser_automation",
     "SCOPE_ONLY": "scope_inventory",
     "ACCOUNT_CREATION_ALLOWED": "account_creation",
 }

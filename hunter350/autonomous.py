@@ -45,6 +45,21 @@ _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
+def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
+    """Bind browser proof metadata to the exact evidence package in both passes."""
+    if not isinstance(package, dict):
+        return None
+    return {
+        "url": str(package.get("target") or ""),
+        "check": "ISOLATED_BROWSER_XSS_CANARY",
+        "proof_adapter": "isolated_browser_dom_canary.v1",
+        "proof_origin": str(package.get("proof_origin") or ""),
+        "scope_reference": str(package.get("scope_reference") or ""),
+        "proof_status": str(canary.get("proof_status") or "NOT_PROVEN"),
+        "evidence_package": package,
+    }
+
+
 def _nuclei_stage_enabled() -> bool:
     """Nuclei is opt-in and requires its binary to be present in the image."""
     enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
@@ -1416,16 +1431,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 continue
             canary = page_result.get("xss_canary") if isinstance(page_result.get("xss_canary"), dict) else {}
             package = canary.get("evidence_package")
-            if isinstance(package, dict):
-                browser_evidence_rows.append({
-                    "url": str(package.get("target") or ""),
-                    "check": "ISOLATED_BROWSER_XSS_CANARY",
-                    "proof_adapter": "isolated_browser_dom_canary.v1",
-                    "proof_origin": str(package.get("proof_origin") or ""),
-                    "scope_reference": str(package.get("scope_reference") or ""),
-                    "proof_status": str(canary.get("proof_status") or "NOT_PROVEN"),
-                    "evidence_package": package,
-                })
+            row = _browser_evidence_row(package, canary)
+            if row:
+                browser_evidence_rows.append(row)
         combined_live_results = (
             list(followup_validation.get("results", []))
             + list(live_validation.get("results", []))
@@ -1572,7 +1580,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "allowed_requests": 0, "blocked_requests": 0,
             "coverage_complete": True, "cycle_complete": True,
         }
-        if (adaptive_xss_urls and not memory.work_rate_limited(handle, "adaptive_browser_recon")
+        adaptive_browser_deferred, _ = (
+            heavy_stage_deferred("browser_recon") if adaptive_xss_urls else (False, "")
+        )
+        if (adaptive_xss_urls and not adaptive_browser_deferred
+                and not memory.work_rate_limited(handle, "adaptive_browser_recon")
                 and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
             adaptive_browser_observations = []
             for observation in research_inventory.get("observations", []):
@@ -1611,16 +1623,10 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                         continue
                     canary = page_result.get("xss_canary") if isinstance(page_result.get("xss_canary"), dict) else {}
                     package = canary.get("evidence_package")
-                    if isinstance(package, dict):
-                        browser_evidence_rows.append({
-                            "url": str(package.get("target") or ""),
-                            "check": "ISOLATED_BROWSER_XSS_CANARY",
-                            "proof_adapter": "isolated_browser_dom_canary.v1",
-                            "scope_reference": str(package.get("scope_reference") or ""),
-                            "proof_status": str(canary.get("proof_status") or "NOT_PROVEN"),
-                            "evidence_package": package,
-                        })
-                        combined_live_results.append(browser_evidence_rows[-1])
+                    row = _browser_evidence_row(package, canary)
+                    if row:
+                        browser_evidence_rows.append(row)
+                        combined_live_results.append(row)
                 browser_result["pages"] = list(browser_result.get("pages", [])) + list(adaptive_browser_result.get("pages", []))
                 browser_result["pages_rendered"] = int(browser_result.get("pages_rendered", 0) or 0) + int(adaptive_browser_result.get("pages_rendered", 0) or 0)
                 browser_result["endpoints_discovered"] = int(browser_result.get("endpoints_discovered", 0) or 0) + int(adaptive_browser_result.get("endpoints_discovered", 0) or 0)

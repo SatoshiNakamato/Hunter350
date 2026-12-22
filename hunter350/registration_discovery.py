@@ -347,7 +347,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if response["status"] != 200:
                 continue
             for workflow in discover_html_registration_forms(url, response["body"].decode("utf-8", "replace")):
-                if workflow.kind == "browser_form" and workflow.action_url and \
+                if workflow.kind == "html_form" and workflow.action_url and \
                         workflow.action_url.startswith("https://"):
                     fields = [f for f in workflow.fields
                               if f.lower() in _IDENTITY_FIELD_HINTS][:10]

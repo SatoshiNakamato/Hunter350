@@ -32,31 +32,65 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
             "AUTOMATED_SCANNING_ALLOWED",
         )
 
-    def test_generic_classifications_do_not_block_other_research_activities(self):
-        self.assertTrue(activity_policy_allows("", activity="passive_recon"))
-        self.assertTrue(activity_policy_allows(
-            "automated scanning only", activity="passive_recon",
-        ))
-        self.assertTrue(activity_policy_allows(
-            "manual testing only", activity="scope_inventory",
-        ))
-        self.assertTrue(activity_policy_allows("", activity="scanner"))
-        self.assertTrue(activity_policy_allows(
-            "automated scanning only", activity="scanner",
+    def test_activity_matrix_is_fail_closed_and_distinguishes_all_permission_classes(self):
+        activities = (
+            "passive_recon", "scanner", "browser_automation", "active_validation",
+        )
+        matrix = {
+            "Automated security testing is permitted.": (True, True, True, True),
+            "Automated scanning only.": (True, True, False, False),
+            "Welcome to our bug bounty program. Please act responsibly.": (
+                True, False, False, False,
+            ),
+            "": (True, False, False, False),
+            "Automated testing is prohibited.": (False, False, False, False),
+            "Prior written approval is required before automated security testing.": (
+                False, False, False, False,
+            ),
+        }
+        for policy, expected in matrix.items():
+            with self.subTest(policy=policy):
+                actual = tuple(
+                    activity_policy_allows(policy, activity=activity)
+                    for activity in activities
+                )
+                self.assertEqual(actual, expected)
+
+    def test_asset_instruction_can_narrow_but_never_broaden_program_permission(self):
+        self.assertFalse(activity_policy_allows(
+            "Automated security testing is permitted.",
+            "Automated scanning only.",
+            activity="browser_automation",
         ))
         self.assertFalse(activity_policy_allows(
-            "automated scanning only", activity="active_validation",
+            "Automated security testing is permitted.",
+            "Manual testing only.",
+            activity="active_validation",
         ))
-        self.assertTrue(activity_policy_allows("", activity="active_validation"))
         self.assertFalse(activity_policy_allows(
-            "manual testing only", activity="passive_recon",
+            "Automated scanning only.",
+            "Automated security testing is permitted.",
+            activity="active_validation",
+        ))
+        self.assertTrue(activity_policy_allows(
+            "Automated security testing is permitted.",
+            "Automated security testing is permitted.",
+            activity="active_validation",
+        ))
+
+    def test_scope_inventory_is_not_active_target_authorization(self):
+        self.assertTrue(activity_policy_allows(
+            "Manual testing only.", activity="scope_inventory",
+        ))
+        self.assertFalse(activity_policy_allows(
+            "Manual testing only.", activity="active_validation",
         ))
 
     def test_only_exploitation_and_sensitive_data_download_are_hard_blocked(self):
         for activity in ("exploitation", "private_data_download", "sensitive_data_download"):
             with self.subTest(activity=activity):
                 self.assertFalse(activity_policy_allows("", activity=activity))
-        self.assertTrue(activity_policy_allows(
+        self.assertFalse(activity_policy_allows(
             "", activity="active_validation",
         ))
 
