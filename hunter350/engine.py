@@ -595,8 +595,11 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         bool((item.get("surface_manifest") or {}).get("rate_limited"))
         for item in results
     )
-    # Every page slot is accounted for: a rate-limited asset is persisted for its
-    # own retry window, while unrelated assets in this page still make progress.
+    resource_guard_deferred = any(
+        item.get("resource_guard_deferred") is True for item in results
+    )
+    # A deferred asset remains at the front of the next page. Never advance its
+    # durable cursor past work that was skipped because of memory pressure.
     deferred_at_page_end = bool(results and results[-1].get("resource_guard_deferred") is True)
     processed_assets = len(results) - (1 if deferred_at_page_end else 0)
     next_offset = requested_offset + processed_assets
@@ -607,8 +610,12 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         int((item.get("surface_manifest") or {}).get("retry_after_seconds", 60) or 60)
         for item in results if (item.get("surface_manifest") or {}).get("rate_limited")
     ), default=0)
-    return {"program": program, "status": "RATE_LIMITED" if rate_limited else "COMPLETED",
-            "rate_limited": rate_limited, "retry_after_seconds": retry_after_seconds,
+    return {"program": program, "status": (
+                "RATE_LIMITED" if rate_limited else
+                "RESOURCE_GUARD_DEFERRED" if resource_guard_deferred else "COMPLETED"
+            ),
+            "rate_limited": rate_limited, "resource_guard_deferred": resource_guard_deferred,
+            "retry_after_seconds": retry_after_seconds,
             "scanned": [item.get("url") for item in results if item.get("resource_guard_deferred") is not True], "skipped": skipped,
             "observations": results,
             "scope_coverage": {
