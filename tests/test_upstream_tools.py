@@ -136,6 +136,33 @@ class UpstreamToolTests(unittest.TestCase):
         killpg.assert_called_once()
         self.assertEqual(checks["count"], 2)
 
+    def test_monitored_tool_output_file_is_bounded_during_execution(self):
+        import tempfile
+        from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, _run
+
+        class Process:
+            pid = 125
+            returncode = None
+            def __init__(self, *args, **kwargs):
+                pass
+            def poll(self):
+                return self.returncode
+            def wait(self, timeout=None):
+                self.returncode = -15
+                return self.returncode
+
+        with tempfile.NamedTemporaryFile() as output:
+            output.write(b"x" * (MAX_OUTPUT_BYTES + 1))
+            output.flush()
+            with patch("hunter350.upstream_tools.shutil.which", return_value="/usr/bin/amass"), \
+                 patch("hunter350.upstream_tools.subprocess.Popen", side_effect=Process), \
+                 patch("hunter350.upstream_tools.os.killpg") as killpg, \
+                 patch("hunter350.upstream_tools.time.monotonic", return_value=0.0), \
+                 patch("hunter350.upstream_tools.time.sleep"):
+                with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
+                    _run("amass", ["enum"], monitored_output_path=output.name)
+            killpg.assert_called_once()
+
     def test_amass_output_file_is_size_checked_before_reading(self):
         from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, run_passive_amass
 
