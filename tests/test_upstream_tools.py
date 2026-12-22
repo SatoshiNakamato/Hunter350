@@ -1,4 +1,5 @@
 import os
+import tempfile
 import unittest
 from unittest.mock import patch
 
@@ -137,7 +138,6 @@ class UpstreamToolTests(unittest.TestCase):
         self.assertEqual(checks["count"], 2)
 
     def test_monitored_tool_output_file_is_bounded_during_execution(self):
-        import tempfile
         from hunter350.upstream_tools import MAX_OUTPUT_BYTES, UpstreamToolError, _run
 
         class Process:
