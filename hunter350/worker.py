@@ -21,6 +21,7 @@ from .browser import browser_runtime_healthcheck
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
+from .resource_guard import memory_snapshot
 from .upstream_tools import tool_status
 
 
@@ -374,6 +375,22 @@ def run_worker(
             flush=True,
         )
         print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
+        try:
+            pressure = memory_snapshot()
+            events = pressure.get("memory_events", {})
+            print(
+                "Worker cgroup memory diagnostic: "
+                f"current={pressure.get('current_mb', 'unknown')}MB; "
+                f"peak={pressure.get('memory_peak_mb', 'unknown')}MB; "
+                f"limit={pressure.get('limit_mb', 'unknown')}MB; "
+                f"available={pressure.get('available_mb', 'unknown')}MB; "
+                f"memory_events={events or 'unavailable'}; "
+                "oom_kill_counter_is_cumulative_for_this_cgroup=true.",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - diagnostics must never block startup
+            print("Worker cgroup memory diagnostic unavailable: error_type="
+                  + type(exc).__name__ + ".", flush=True)
         browser_ready = _run_startup_checks()
         if (os.getenv("HUNTER350_BROWSER_REQUIRED", "false").strip().lower() == "true"
                 and not browser_ready):
