@@ -45,6 +45,23 @@ _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
+def _bounded_provider_errors(value, limit: int = 10):
+    """Bound provider diagnostics without assuming their container type."""
+    if isinstance(value, dict):
+        return {
+            str(provider)[:80]: (
+                list(errors[:limit]) if isinstance(errors, (list, tuple))
+                else [errors]
+            )
+            for provider, errors in list(value.items())[:limit]
+        }
+    if isinstance(value, (list, tuple)):
+        return list(value[:limit])
+    if value is None:
+        return []
+    return [str(value)[:500]]
+
+
 def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
     """Bind browser proof metadata to the exact evidence package in both passes."""
     if not isinstance(package, dict):
@@ -2366,7 +2383,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
         "ai_provider": (ai_result or {}).get("provider"), "ai_model": (ai_result or {}).get("model"),
         "ai_provider_attempts": (ai_result or {}).get("provider_attempts", {}),
-        "ai_provider_errors": (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))[:10],
+        "ai_provider_errors": _bounded_provider_errors(\n            (ai_result or {}).get("provider_errors", (ai_result or {}).get("errors", []))\n        ),
         "ai_endpoint_count": (ai_result or {}).get("endpoint_count", 0),
         "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
