@@ -44,7 +44,7 @@ class RuntimeHealthTests(unittest.TestCase):
             heartbeat = Path(directory) / "missing.heartbeat"
             with (
                 patch.object(runtime_health, "HEARTBEAT", heartbeat),
-                patch.object(runtime_health, "os.access", return_value=True),
+                patch("hunter350.runtime_health.os.access", return_value=True),
                 patch.object(Path, "exists", return_value=True),
                 patch.object(Path, "is_mount", return_value=True),
             ):
@@ -58,9 +58,9 @@ class RuntimeHealthTests(unittest.TestCase):
             patch.object(Path, "is_mount", return_value=False),
             patch.object(Path, "exists", return_value=True),
         ):
-            status = runtime_health.health_status()
-        self.assertFalse(status["persistent_storage_ready"])
-        self.assertFalse(status["storage_mount_active"])
+            status = runtime_health._persistent_storage_status()
+        self.assertFalse(status["ready"])
+        self.assertFalse(status["mount_active"])
 
     def test_non_volume_state_path_uses_writable_existing_ancestor(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -69,10 +69,8 @@ class RuntimeHealthTests(unittest.TestCase):
                 patch.dict(os.environ, {"HUNTER350_RESEARCH_STATE": state_path}),
                 patch("hunter350.runtime_health.os.access", return_value=True),
             ):
-                status = runtime_health._persistent_storage_status() if hasattr(
-                    runtime_health, "_persistent_storage_status"
-                ) else runtime_health.health_status()
-        self.assertTrue(status["persistent_storage_ready"])
+                status = runtime_health._persistent_storage_status()
+        self.assertTrue(status["ready"])
 
 
 if __name__ == "__main__":
