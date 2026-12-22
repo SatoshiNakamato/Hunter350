@@ -66,6 +66,21 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertEqual(snapshot["available_mb"], 32)
         self.assertEqual(snapshot["effective_available_mb"], 32)
 
+    def test_memory_snapshot_exposes_peak_and_oom_kill_counters(self):
+        self.cgroup.set_memory(current_mb=420, limit_mb=512)
+        (self.cgroup.root / "memory.peak").write_text(
+            str(490 * 1024 * 1024), encoding="utf-8"
+        )
+        (self.cgroup.root / "memory.events").write_text(
+            "low 0\nhigh 2\nmax 1\noom 1\noom_kill 1\noom_group_kill 0\n",
+            encoding="utf-8",
+        )
+        with patch.dict(os.environ, self._env()):
+            snapshot = resource_guard.memory_snapshot()
+        self.assertEqual(snapshot["memory_peak_mb"], 490)
+        self.assertEqual(snapshot["memory_events"]["oom_kill"], 1)
+        self.assertEqual(snapshot["memory_events"]["oom"], 1)
+
     def test_reclaimable_cache_is_credited_conservatively_but_raw_usage_is_preserved(self):
         self.cgroup.set_memory(current_mb=423, limit_mb=488)
         self.cgroup.set_reclaimable(inactive_file_mb=120, slab_reclaimable_mb=8)

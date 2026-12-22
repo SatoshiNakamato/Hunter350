@@ -65,6 +65,25 @@ def _memory_stat(root: str) -> dict[str, int]:
     return values
 
 
+def _memory_events(root: str) -> dict[str, int]:
+    """Read cgroup-v2 pressure/OOM counters for post-restart diagnosis."""
+    values: dict[str, int] = {}
+    try:
+        with open(f"{root}/memory.events", encoding="utf-8") as handle:
+            for line in handle:
+                parts = line.split()
+                if len(parts) == 2 and parts[0] in {
+                    "high", "max", "oom", "oom_kill", "oom_group_kill",
+                }:
+                    try:
+                        values[parts[0]] = max(0, int(parts[1]))
+                    except ValueError:
+                        continue
+    except OSError:
+        pass
+    return values
+
+
 def memory_snapshot() -> dict:
     """Raw and conservatively reclaimability-adjusted cgroup-v2 memory in MB."""
     root = _cgroup_root()
@@ -83,6 +102,11 @@ def memory_snapshot() -> dict:
         "reclaimable_mb": reclaimable_bytes // (1024 * 1024),
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
+        "memory_peak_mb": (
+            _read_int_file(f"{root}/memory.peak") // (1024 * 1024)
+            if _read_int_file(f"{root}/memory.peak") is not None else None
+        ),
+        "memory_events": _memory_events(root),
     }
     if limit is not None and current is not None:
         snapshot["available_mb"] = max(0, snapshot["limit_mb"] - snapshot["current_mb"])

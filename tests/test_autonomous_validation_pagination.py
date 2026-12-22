@@ -132,12 +132,39 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(assets[0].scope_reference, "vdp-scope-ref")
         self.assertFalse(assets[0].eligible_for_bounty)
 
-    def test_scanner_only_policy_reaches_live_validation_inventory(self):
-        patches = self._patches()
+    def test_scanner_only_policy_runs_only_scanner_permitted_checks(self):
+        patches = list(self._patches())
+        patches[6] = patch(
+            "hunter350.autonomous_validation.ScopeAuthorizationGuard",
+            side_effect=lambda *args, **kwargs: (
+                lambda: kwargs.get("required_permission") == "AUTOMATED_SCANNING_ALLOWED"
+            ),
+        )
         program = dict(self.program, policy="automated scanning only")
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(program, self.scan, max_checks=1, delay=0)
-        self.assertNotEqual(result["status"], "BLOCKED_POLICY")
+        checks = {row.get("check") for row in result["results"]}
+        self.assertIn("PASSIVE_HTTP_SECURITY_POSTURE", checks)
+        self.assertIn("CORS_PREFLIGHT", checks)
+        self.assertNotIn("HOST_HEADER_ORIGIN_CANARY", checks)
+        self.assertNotIn("REFLECTED_INPUT_CANARY", checks)
+        self.assertEqual(result["checks_run"], 2)
+        self.assertEqual(result["processed_endpoints"], 1)
+
+    def test_scanner_policy_recheck_failure_does_not_advance_coverage_cursor(self):
+        patches = list(self._patches())
+        patches[6] = patch(
+            "hunter350.autonomous_validation.ScopeAuthorizationGuard",
+            side_effect=lambda *args, **kwargs: (lambda: False),
+        )
+        program = dict(self.program, policy="automated scanning only")
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(program, self.scan, max_checks=1, delay=0)
+        self.assertEqual(result["checks_run"], 0)
+        self.assertEqual(result["processed_endpoints"], 0)
+        self.assertEqual(result["next_offset"], 0)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["results"][0]["status"], "BLOCKED_SCANNER_POLICY_OR_SCOPE")
 
     def test_endpoint_cursor_resumes_until_all_endpoints_are_checked(self):
         patches = self._patches()

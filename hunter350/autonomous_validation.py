@@ -610,7 +610,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     request_limit = max(12, limit * 12)
     pause = max(MIN_DELAY, float(delay))
 
-    def permitted(endpoint: dict) -> bool:
+    def permitted(endpoint: dict, required_permission: str = "AUTOMATION_ALLOWED") -> bool:
         asset = next((
             item for item in assets
             if item.scope_reference == endpoint["scope_reference"]
@@ -619,7 +619,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         ), None)
         if asset is None:
             return False
-        authorization_check = ScopeAuthorizationGuard(program, asset, endpoint["url"])
+        authorization_check = ScopeAuthorizationGuard(
+            program, asset, endpoint["url"], required_permission=required_permission,
+        )
         _ACTIVE_AUTHORIZATION_CHECK.set(authorization_check)
         return authorization_check()
 
@@ -629,10 +631,15 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if requests >= request_limit:
             break
         url = endpoint["url"]
-        if not permitted(endpoint):
-            results.append({"url": url, "status": "BLOCKED_SCOPE_RECHECK"})
-            processed_endpoints += 1
-            continue
+        # The basic endpoint pass is scanner activity. Keep it available to
+        # programs that explicitly permit automated scanning, while every
+        # payload/canary or state-adjacent check below still requires the
+        # broader AUTOMATION_ALLOWED permission at its own request boundary.
+        if not permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
+            # Do not advance the durable endpoint cursor on a policy/scope
+            # recheck failure. It is deferred work, not completed coverage.
+            results.append({"url": url, "status": "BLOCKED_SCANNER_POLICY_OR_SCOPE"})
+            break
 
         # OpenAPI path templates are inventory, not literal request paths. They
         # can be exercised only through a configured researcher-owned synthetic
@@ -671,7 +678,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
-        if requests < request_limit and permitted(endpoint):
+        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
             head = _request(url, method="HEAD", timeout=6)
             requests += 1
             retry_after_seconds = _retry_after_seconds(head)
@@ -715,7 +722,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # Wordlist paths get a bounded, unauthenticated GET as well as HEAD.
         # The response body is discarded; redirects are never followed.
-        if endpoint.get("wordlist_candidate") is True and requests < request_limit and permitted(endpoint):
+        if (endpoint.get("wordlist_candidate") is True and requests < request_limit
+                and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")):
             discovered = _request(
                 url, method="GET", timeout=8,
                 headers={"Range": "bytes=0-4095", "Cache-Control": "no-store"},
@@ -892,7 +900,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
-        if requests < request_limit and permitted(endpoint):
+        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
             cors = probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
             requests += 1
             retry_after_seconds = _retry_after_seconds(cors)
@@ -1171,6 +1179,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     scope_or_budget_skips = any(
         str(row.get("status") or "").upper() in {
             "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
+            "BLOCKED_SCANNER_POLICY_OR_SCOPE",
             "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
