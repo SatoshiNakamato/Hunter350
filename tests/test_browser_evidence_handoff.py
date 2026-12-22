@@ -4,12 +4,49 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from hunter350.autonomous import _browser_evidence_row
+from hunter350.browser import _active_validation_authorization_evidence
 from hunter350.evidence_pipeline import process_live_evidence_results
 from hunter350.impact_gate import evaluate_finding
 from hunter350.validators import validate_evidence_package
 
 
 class BrowserEvidenceHandoffTests(unittest.TestCase):
+    def test_permission_field_is_derived_from_fresh_authorization_result(self):
+        class Guard:
+            reason = "CURRENT_PROGRAM_POLICY_BLOCKED"
+
+            def __init__(self, authorized):
+                self.authorized = authorized
+                self.calls = []
+
+            def __call__(self, *, force=False):
+                self.calls.append(force)
+                return self.authorized
+
+        allowed = Guard(True)
+        denied = Guard(False)
+
+        self.assertEqual(
+            _active_validation_authorization_evidence(allowed),
+            {"policy_allows_test": True, "authorization_reason": "AUTHORIZED"},
+        )
+        self.assertEqual(
+            _active_validation_authorization_evidence(denied),
+            {
+                "policy_allows_test": False,
+                "authorization_reason": "CURRENT_PROGRAM_POLICY_BLOCKED",
+            },
+        )
+        self.assertEqual(allowed.calls, [True])
+        self.assertEqual(denied.calls, [True])
+        self.assertEqual(
+            _active_validation_authorization_evidence(None),
+            {
+                "policy_allows_test": False,
+                "authorization_reason": "ACTIVE_VALIDATION_AUTHORIZATION_NOT_ESTABLISHED",
+            },
+        )
+
     def test_browser_package_passes_impact_gate_and_adaptive_handoff_preserves_origin(self):
         package = {
             "title": "Reflected input executes a researcher-controlled DOM canary",
