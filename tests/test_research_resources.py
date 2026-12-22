@@ -43,7 +43,7 @@ class ResearchResourceTests(unittest.TestCase):
     def test_wordlist_digest_matches_legacy_join_algorithm(self):
         lists = load_wordlists()
         words = list(dict.fromkeys(lists["raft_large_words"] + lists["paths"]))
-        expected = hashlib.sha256("\\n".join(words).encode("utf-8")).hexdigest()
+        expected = hashlib.sha256("\n".join(words).encode("utf-8")).hexdigest()
         page = wordlist_candidate_page("https://example.com/", self.asset, limit=1)
         self.assertEqual(page["wordlist_digest"], expected)
 
