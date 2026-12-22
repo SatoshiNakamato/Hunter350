@@ -1,8 +1,8 @@
 """Tests for the anonymous HackerOne GraphQL public-program contract."""
-import unittest
 from contextlib import nullcontext
-from urllib.error import HTTPError
+import unittest
 from unittest.mock import MagicMock, patch
+from urllib.error import HTTPError
 
 from hunter350 import hackerone
 from hunter350.hackerone import (
@@ -95,7 +95,7 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
             HTTPError("https://hackerone.com/graphql", 502, "Bad Gateway", {}, None),
             nullcontext(response),
         ]
-        with patch("hunter350.hackerone.safe_https_opener", return_value=opener), \
+        with patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
                 patch("hunter350.hackerone.time.sleep") as sleep:
             data = hackerone._graphql("query", {"handle": "sample-program"})
         self.assertEqual(data["team"]["handle"], "sample-program")
@@ -107,7 +107,7 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         opener.open.side_effect = HTTPError(
             "https://hackerone.com/graphql", 403, "Forbidden", {}, None
         )
-        with patch("hunter350.hackerone.safe_https_opener", return_value=opener), \
+        with patch("hunter350.hackerone.safe_https_opener", return_value=opener), \\
                 patch("hunter350.hackerone.time.sleep") as sleep:
             with self.assertRaisesRegex(HackerOneError, "HTTP 403"):
                 hackerone._graphql("query", {"handle": "sample-program"})
