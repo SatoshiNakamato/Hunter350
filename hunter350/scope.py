@@ -4,7 +4,7 @@ from __future__ import annotations
 import ipaddress
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 
 class ScopeError(ValueError):
@@ -54,9 +54,9 @@ def _host(value: str) -> str:
                 raw = "https://[" + ipv6.compressed + "]"
         except ValueError:
             pass
-    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw) or "*" in raw:
+    if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw) or "\\" in raw or "*" in raw:
         raise ScopeError("Invalid scope hostname or URL.")
-    parsed = urlparse(raw)
+    parsed = urlsplit(raw)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
     try:
@@ -74,9 +74,18 @@ def _host(value: str) -> str:
     except ValueError:
         pass
     try:
-        return host.encode("idna").decode("ascii")
+        host = host.encode("idna").decode("ascii")
     except UnicodeError as exc:
         raise ScopeError("Invalid internationalized scope hostname.") from exc
+    labels = host.split(".")
+    if (len(host) > 253 or len(labels) < 2
+            or any(
+                not label or len(label) > 63
+                or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+                for label in labels
+            )):
+        raise ScopeError("Scope hostname must use valid fully-qualified DNS labels.")
+    return host
 
 def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     """Parse one API scope row; malformed data must fail closed, never abort a scan."""
@@ -93,21 +102,27 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     if not isinstance(attrs, dict):
         return None
     kind = str(attrs.get("asset_type") or "").upper()
-    ident = str(attrs.get("asset_identifier") or "").strip()
+    raw_ident = str(attrs.get("asset_identifier") or "")
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in " \\\\t" for ch in raw_ident):
+        return None
+    ident = raw_ident.strip()
     if not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}:
         return None
     if kind == "WILDCARD":
-        if not ident.startswith("*.") or "/" in ident:
+        if (not ident.startswith("*.") or "/" in ident
+                or any(char in ident for char in "?#:@\\\\")):
             return None
-        _host(ident[2:])
+        root = _host(ident[2:])
+        if len(root.split(".")) < 2:
+            return None
     elif kind == "DOMAIN":
-        if "*" in ident or "/" in ident or "://" in ident:
+        if "*" in ident or "/" in ident or "://" in ident or any(char in ident for char in "?#:@\\\\"):
             return None
         _host(ident)
     else:
         if "*" in ident:
             return None
-        parsed = urlparse(ident if "://" in ident else "https://" + ident)
+        parsed = urlsplit(ident if "://" in ident else "https://" + ident)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return None
         if parsed.port == 0 or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
@@ -140,11 +155,13 @@ def target_url(asset: ScopedAsset) -> str:
 def _safe_scope_path(path: str) -> str | None:
     """Decode path separators before scope comparison and reject traversal forms."""
     decoded = str(path or "/")
-    for _ in range(len(decoded) + 1):
+    for _ in range(8):
         next_value = unquote(decoded)
         if next_value == decoded:
             break
         decoded = next_value
+    else:
+        return None
     if (";" in decoded or "\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.IGNORECASE)
             or any(part in {".", ".."} for part in decoded.split("/"))):
         return None
@@ -155,14 +172,17 @@ def _safe_scope_path(path: str) -> str | None:
 
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
-        parsed = urlparse(url)
+        raw_url = str(url or "")
+        if any(ord(char) < 32 or ord(char) == 127 or char in " \\\\" for char in raw_url):
+            return False
+        parsed = urlsplit(raw_url)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return False
         if parsed.port == 0:
             return False
         # URL assets bind scheme/port exactly; domain and wildcard assets include both default web ports.
         if asset.asset_type == "URL":
-            base = urlparse(target_url(asset))
+            base = urlsplit(target_url(asset))
             if parsed.scheme != base.scheme or (parsed.port or (443 if parsed.scheme == "https" else 80)) != (
                 base.port or (443 if base.scheme == "https" else 80)
             ):
@@ -175,7 +195,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
-        base = urlparse(target_url(asset))
+        base = urlsplit(target_url(asset))
         if candidate != (base.hostname or "").lower():
             return False
         if asset.asset_type == "DOMAIN":
