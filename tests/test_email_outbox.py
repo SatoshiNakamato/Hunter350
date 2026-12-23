@@ -215,12 +215,19 @@ class EmailOutboxTests(unittest.TestCase):
 
     def test_subject_header_newlines_are_removed_before_persistence(self):
         seen = []
-        result = queue_and_deliver(
+        key = enqueue_report(
             "Finding\\r\\nBcc: attacker@example.test",
             "body",
             path=self.database,
         )
-        self.assertEqual(result["state"], "SENT")
+        result = deliver_pending(
+            path=self.database,
+            sender=lambda _body, subject: seen.append(subject),
+            now=1000,
+        )
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(report_status(key, path=self.database)["state"], "SENT")
+        self.assertEqual(seen, ["Finding Bcc: attacker@example.test"])
         with _connection(self.database) as connection:
             subject = connection.execute(
                 "SELECT subject FROM report_emails"
