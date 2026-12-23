@@ -148,14 +148,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
         target = str(edge.get("to_endpoint") or "")
         source_class = str(edge.get("from_class") or "").lower()
         target_class = str(edge.get("to_class") or "").lower()
-        matching = any(
-            any(str(c.get("endpoint") or "") == source and str(c.get("class") or "").lower() == source_class
-                for c in (p.get("components") or []) if isinstance(c, dict))
-            and any(str(c.get("endpoint") or "") == target and str(c.get("class") or "").lower() == target_class
-                    for c in (p.get("components") or []) if isinstance(c, dict))
-            for p in plan_rows
-        )
-        manifest = edge.get("component_manifest")
+
 
     for plan in plan_rows:
         components = plan.get("components") if isinstance(plan.get("components"), list) else []
