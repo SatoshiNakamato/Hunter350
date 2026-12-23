@@ -70,7 +70,14 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
     evidence = package.get("evidence")
     if not isinstance(evidence, dict):
         raise TypeError("Evidence object is required.")
-    gate = evaluate_finding(evidence)
+    gate_evidence = dict(evidence)
+    for key in ("scope_confirmed", "policy_allows_test", "reproducible",
+                "actual_security_failure", "demonstrated_impact",
+                "researcher_controlled_data", "alternative_explanations_checked",
+                "evidence_artifact", "impact_statement", "reproduction_steps"):
+        if key not in gate_evidence and key in package:
+            gate_evidence[key] = package[key]
+    gate = evaluate_finding(gate_evidence)
     class_proof = package.get("class_proof")
     if not isinstance(class_proof, dict):
         class_proof = {}
@@ -93,7 +100,7 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
         missing = [key for key in required if class_proof.get(key) is not True]
         class_gate = {"qualified": not missing, "status": "LEGACY_CLASS_PROOF", "missing": missing}
     else:
-        merged_proof = dict(evidence)
+        merged_proof = dict(gate_evidence)
         merged_proof.update(class_proof)
         merged_proof.setdefault("scope_rechecked", evidence.get("scope_confirmed") is True)
         merged_proof.setdefault("program_authorized", evidence.get("policy_allows_test") is True)
