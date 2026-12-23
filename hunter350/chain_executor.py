@@ -268,7 +268,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         }
     return {
         "status": ("NO_CHAIN_COMPONENTS" if not components
-                   else ("COMPONENTS_REVALIDATED" if cycle_complete and completed == total
+                   else ("COMPONENTS_REVALIDATED" if cycle_complete and completed_total == total
                          else ("COMPONENTS_PROCESSED_WITH_GAPS" if cycle_complete
                                else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed
                                      else "COMPONENTS_REVALIDATION_PENDING")))),
