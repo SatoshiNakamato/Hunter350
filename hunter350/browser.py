@@ -628,7 +628,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         await route.fulfill(response=response)
                     except Exception:
                         blocked_requests += 1
-                        await await route.abort()
+                        await route.abort()
 
                 page.route("**/*", route_request)
                 page.on("console", lambda msg, errors=console_errors: errors.append(
@@ -821,10 +821,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                                 await route.fulfill(response=response)
                                             except Exception:
                                                 request_counts["blocked"] += 1
-                                                await await route.abort()
+                                                await route.abort()
                                         else:
                                             request_counts["blocked"] += 1
-                                            await await route.abort()
+                                            await route.abort()
 
                                     xss_page.route("**/*", xss_route)
                                     try:
