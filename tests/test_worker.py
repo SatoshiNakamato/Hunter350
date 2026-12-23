@@ -114,6 +114,20 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("executable_exists=True", log)
         self.assertIn("uid=10001", log)
 
+    def test_idle_scheduler_wait_does_not_refresh_progress_heartbeat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            status = Path(directory) / "worker.status"
+            with patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(heartbeat),
+                "HUNTER350_WORKER_STATUS": str(status),
+            }):
+                worker._write_heartbeat()
+                before = heartbeat.stat().st_mtime_ns
+                worker._mark_worker_idle(120)
+                self.assertEqual(heartbeat.stat().st_mtime_ns, before)
+                self.assertRegex(status.read_text(encoding="ascii"), r"^IDLE_UNTIL=\\d+\\n$")
+
     def test_worker_continues_after_non_quota_cycle_exception(self):
         calls = []
 
