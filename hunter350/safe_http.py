@@ -64,7 +64,10 @@ def _is_public_ip(value: str | ipaddress.IPv4Address | ipaddress.IPv6Address) ->
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
     """Return (hostname, pinned_ip, port), rejecting private or mixed DNS."""
     try:
-        parsed = urlsplit(str(url or ""))
+        raw_url = str(url or "")
+        if any(ord(char) < 32 or ord(char) == 127 or char.isspace() or char == "\\" for char in raw_url):
+            raise ValueError("URL contains raw control, whitespace, or backslash characters")
+        parsed = urlsplit(raw_url)
         scheme = parsed.scheme.lower()
         if (scheme not in {"https", "http"} or not parsed.hostname
                 or parsed.username is not None or parsed.password is not None
@@ -227,7 +230,12 @@ def safe_https_opener(url: str, *handlers):
         opener.add_handler(_PinnedHTTPHandler(host, pinned_ip, port))
         opener.add_handler(_BlockedHTTPSHandler())
     supplied = tuple(handlers)
-    if not any(isinstance(handler, HTTPRedirectHandler) for handler in supplied):
+    if any(
+        isinstance(handler, HTTPRedirectHandler) and not isinstance(handler, _NoRedirect)
+        for handler in supplied
+    ):
+        raise ValueError("Redirect-following handlers are not permitted.")
+    if not any(isinstance(handler, _NoRedirect) for handler in supplied):
         supplied = (_NoRedirect(), *supplied)
     for handler in supplied:
         opener.add_handler(handler)
