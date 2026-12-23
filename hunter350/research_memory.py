@@ -11,7 +11,6 @@ import os
 import shutil
 import tempfile
 from datetime import UTC, datetime, timedelta
-from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
