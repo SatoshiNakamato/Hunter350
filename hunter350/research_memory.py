@@ -17,6 +17,45 @@ from urllib.parse import urlsplit
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
 
+
+MAX_RUNS = 50
+_RUN_DETAIL_DROP_KEYS = {
+    "chain_validation_plans", "approved_fixture_validation", "tasks",
+    "hypotheses", "ai_hypotheses", "recommendations", "chain_candidates",
+    "component_proofs", "findings", "leads", "endpoints", "evidence",
+    "evidence_artifact", "response_body", "raw_response", "payload",
+    "request_body", "body", "steps", "validation_steps",
+}
+
+
+def _compact_run_value(value, *, key: str = "", depth: int = 0):
+    """Keep run history diagnostic-only; bulky plans/evidence live in their ledgers."""
+    if key.lower() in _RUN_DETAIL_DROP_KEYS or depth > 5:
+        return None
+    if isinstance(value, dict):
+        result = {}
+        for index, (child_key, child_value) in enumerate(value.items()):
+            if index >= 40:
+                break
+            compact = _compact_run_value(
+                child_value, key=str(child_key), depth=depth + 1
+            )
+            if compact is not None:
+                result[str(child_key)[:80]] = compact
+        return result
+    if isinstance(value, (list, tuple)):
+        items = []
+        for item in value[:12]:
+            compact = _compact_run_value(item, depth=depth + 1)
+            if compact is not None:
+                items.append(compact)
+        return items
+    if isinstance(value, str):
+        return value[:240]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return str(value)[:240]
+
 class MemoryError(RuntimeError):
     pass
 
@@ -1719,7 +1758,10 @@ class ResearchMemory:
                 if row.get("investigation_status") != "CLOSED_FALSE_POSITIVE"]
 
     def record_run(self, status: str, details: dict | None = None):
-        self.state["runs"].append({"at": _now(), "status": str(status)[:80],
-                                   "details": details or {}})
-        self.state["runs"] = self.state["runs"][-200:]
+        compact = _compact_run_value(details or {})
+        self.state["runs"].append({
+            "at": _now(), "status": str(status)[:80],
+            "details": compact if isinstance(compact, dict) else {},
+        })
+        self.state["runs"] = self.state["runs"][-MAX_RUNS:]
         self.save()
