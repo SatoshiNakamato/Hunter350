@@ -1,3 +1,7 @@
+"""LEGACY QUARANTINED: the active autonomous engineering workflow uses engineering_agent.py.
+
+This module is retained only for compatibility tests and historical review. It is
+not an approved runtime entry point and must not be scheduled or invoked.
 """Constrained AI-powered repository maintenance.
 
 The model proposes source/test-file edits only. It cannot run shell commands,
