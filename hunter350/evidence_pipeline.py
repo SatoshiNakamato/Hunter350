@@ -17,7 +17,6 @@ from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
-from .vulnerability_chaining import discover_chains
 
 
 class EvidencePackageError(ValueError):
