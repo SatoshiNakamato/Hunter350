@@ -115,13 +115,17 @@ def _tier2_enabled() -> bool:
 
 
 def _safe_read_url(url: str) -> str:
-    parts = urlsplit((url or "").strip())
-    if (parts.scheme != "https" or parts.username is not None
-            or parts.password is not None or "@" in parts.netloc):
+    try:
+        parts = urlsplit((url or "").strip())
+        port = parts.port
+    except (TypeError, ValueError) as exc:
+        raise ValueError("BLOCKED_URL") from exc
+    if (parts.scheme.lower() != "https" or not parts.hostname
+            or parts.username is not None or parts.password is not None
+            or "@" in parts.netloc or port not in (None, 443)):
         raise ValueError("BLOCKED_URL")
-    if not parts.hostname or parts.port not in (None, 443):
-        raise ValueError("BLOCKED_URL")
-    return parts._replace(fragment="").geturl()
+    # Discovered query strings can contain session material; probes use only the path.
+    return parts._replace(query="", fragment="").geturl()
 
 
 def _send(url: str, method: str, value: str, header: str, timeout: int, *,
@@ -140,6 +144,8 @@ def _send(url: str, method: str, value: str, header: str, timeout: int, *,
             body = exc.read(MAX_BODY_BYTES)
         except Exception:  # noqa: BLE001 - error bodies are optional
             body = b""
+        finally:
+            exc.close()
     except Exception as exc:  # noqa: BLE001 - transport boundary
         return {"status": -1, "error": _redact(f"{type(exc).__name__}: {exc}", value)[:160]}
     if not isinstance(body, bytes):
@@ -156,6 +162,7 @@ def _send(url: str, method: str, value: str, header: str, timeout: int, *,
 def _tier1(value: str, endpoints: list[str], timeout: int, *,
            authorization_check=None, scope_check=None) -> dict:
     rows, accepted = [], []
+    requests_made = 0
     for raw_url in endpoints[:MAX_TIER1_ENDPOINTS]:
         try:
             url = _safe_read_url(raw_url)
@@ -163,14 +170,17 @@ def _tier1(value: str, endpoints: list[str], timeout: int, *,
             continue
         anonymous = _send(url, "GET", "", "Authorization", timeout,
                           authorization_check=authorization_check, scope_check=scope_check)
+        requests_made += 1
         if anonymous.get("status") == -1:
             continue
         bearer = _send(url, "GET", value, "Authorization", timeout,
                        authorization_check=authorization_check, scope_check=scope_check)
+        requests_made += 1
         x_api = None
         if bearer.get("status") in (401, 403):
             x_api = _send(url, "GET", value, "X-API-Key", timeout,
                           authorization_check=authorization_check, scope_check=scope_check)
+            requests_made += 1
         key_status = bearer.get("status")
         if x_api and x_api.get("status") in range(200, 300):
             key_status = x_api.get("status")
@@ -184,7 +194,7 @@ def _tier1(value: str, endpoints: list[str], timeout: int, *,
         rows.append(row)
         if key_status in range(200, 300) and anon_status in (401, 403, 404):
             accepted.append(url)
-    return {"rows": rows, "accepted_endpoints": accepted}
+    return {"rows": rows, "accepted_endpoints": accepted, "requests_made": requests_made}
 
 
 def _tier2(value: str, family: str, timeout: int, *,
@@ -248,7 +258,7 @@ def prove_key_impact(
         "key_sha256": key_sha256(value),
         "key_persisted": False,
         "read_only": True,
-        "requests_made": len(tier1.get("rows", [])) * 2 + (1 if tier2.get("http_status") is not None else 0),
+        "requests_made": int(tier1.get("requests_made", 0)) + (1 if tier2.get("http_status") is not None else 0),
         "tier1_in_scope": tier1,
         "tier2_identity": tier2,
     }
