@@ -14,11 +14,9 @@ class EngineeringAgentTests(unittest.TestCase):
         with self.assertRaises(agent.EngineeringError):
             agent._json_response('["not", "an object"]')
 
-    def test_allowed_path_accepts_nonprotected_source_and_docs(self):
-        self.assertEqual(
-            agent._allowed_path("hunter350/self_evolution.py").name,
-            "self_evolution.py",
-        )
+    def test_allowed_path_rejects_protected_self_evolution_and_accepts_docs(self):
+        with self.assertRaises(agent.EngineeringError):
+            agent._allowed_path("hunter350/self_evolution.py")
         self.assertEqual(agent._allowed_path("docs/new-note.md").name, "new-note.md")
         self.assertEqual(agent._allowed_path("research/new-note.json").name, "new-note.json")
         self.assertEqual(agent._allowed_path("research/payloads/xss.txt").name, "xss.txt")
