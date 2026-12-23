@@ -304,7 +304,7 @@ def deliver_pending(
             else:
                 state = "PENDING"
                 counts["pending"] += 1
-                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+                next_attempt = row_timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
             _set_state(
                 key, state, path=path, now=row_timestamp,
                 error_type=type(exc).__name__, next_attempt_at=next_attempt,
