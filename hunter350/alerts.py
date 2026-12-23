@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import smtplib
+import ssl
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -54,24 +55,32 @@ def _send(msg: EmailMessage) -> None:
     last_error = None
     for attempt in range(attempts):
         send_started = False
+        send_completed = False
         try:
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.ehlo()
                 server.login(user, password)
                 # Do not retry an ambiguous send failure: the server may already
                 # have accepted the message, and a retry could create duplicate reports.
                 send_started = True
                 server.send_message(msg)
+                send_completed = True
             return
         except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
                 smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError):
+            raise
+        except smtplib.SMTPResponseException:
+            # Preserve explicit SMTP 4xx/5xx responses for outbox classification.
             raise
         except (OSError, TimeoutError, smtplib.SMTPServerDisconnected,
                 smtplib.SMTPConnectError) as exc:
             # SMTP authentication/recipient exceptions also inherit OSError;
             # the permanent cases above must never enter the retry branch.
+            if send_completed:
+                # SMTP accepted the message; a QUIT/close failure cannot undo delivery.
+                return
             if send_started:
                 raise SMTPDeliveryUncertain(
                     "SMTP disconnected after message transmission began; delivery outcome is unknown."
@@ -90,7 +99,7 @@ def smtp_healthcheck() -> dict:
     host, port, user, password = _smtp_settings()
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.ehlo()
-        server.starttls()
+        server.starttls(context=ssl.create_default_context())
         server.ehlo()
         server.login(user, password)
         return {"status": "SMTP_AUTHENTICATED", "host": host, "port": port,
