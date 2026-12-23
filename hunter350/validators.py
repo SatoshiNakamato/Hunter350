@@ -96,12 +96,24 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
         "business_logic": ("unauthorized_transition_reproduced", "test_environment", "synthetic_value_only"),
         "file_handling": ("file_access_boundary_failure", "researcher_created_file", "approved_test_workflow"),
     }.get(kind)
-    if required is not None:
+    merged_proof = dict(package)
+    merged_proof.update(gate_evidence)
+    merged_proof.update(class_proof)
+    spec = CLASS_SPECS.get(kind)
+    prohibited = [
+        flag for flag in (spec.forbidden if spec else ())
+        if merged_proof.get(flag) is True
+    ]
+    if prohibited:
+        class_gate = {
+            "qualified": False, "status": "PROHIBITED_METHOD_REJECTED",
+            "missing": [], "prohibited": prohibited,
+        }
+        missing = []
+    elif required is not None:
         missing = [key for key in required if class_proof.get(key) is not True]
         class_gate = {"qualified": not missing, "status": "LEGACY_CLASS_PROOF", "missing": missing}
     else:
-        merged_proof = dict(gate_evidence)
-        merged_proof.update(class_proof)
         merged_proof.setdefault("scope_rechecked", evidence.get("scope_confirmed") is True)
         merged_proof.setdefault("program_authorized", evidence.get("policy_allows_test") is True)
         merged_proof.setdefault("researcher_owned_test_data", evidence.get("researcher_controlled_data") is True)
