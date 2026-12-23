@@ -40,6 +40,7 @@ class _NoRedirect(HTTPRedirectHandler):
 MAX_BODY_BYTES = 16384
 EXCERPT_CHARS = 240
 MAX_TIER1_ENDPOINTS = 3
+MAX_SECRET_PROBES_PER_BUNDLE = 3
 
 _SECRET_TOKEN_RE = re.compile(
     r"(?i)(bearer\s+)[^\s'\"]+|\b(?:sk|rk|xox[baprs]|ghp|gho|ghu|ghs|ghr|AKIA|ASIA)"
@@ -113,7 +114,8 @@ def _tier2_enabled() -> bool:
 
 def _safe_read_url(url: str) -> str:
     parts = urlsplit((url or "").strip())
-    if parts.scheme != "https" or parts.username or parts.password:
+    if (parts.scheme != "https" or parts.username is not None
+            or parts.password is not None or "@" in parts.netloc):
         raise ValueError("BLOCKED_URL")
     if not parts.hostname or parts.port not in (None, 443):
         raise ValueError("BLOCKED_URL")
