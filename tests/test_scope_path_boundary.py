@@ -43,7 +43,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
             },
         }, "sample-program")
         self.assertIsNotNone(asset)
-        self.assertEqual(asset.identifier, "[2606:4700:4700::1111]")
+        self.assertEqual(asset.identifier, "2606:4700:4700::1111")
 
     def test_allows_exact_and_nested_paths(self):
         self.assertTrue(url_is_in_scope("https://example.com/app", self.asset))
