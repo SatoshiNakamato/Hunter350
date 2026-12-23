@@ -46,7 +46,12 @@ def redact(value: object, secrets: Iterable[str] | None = None) -> str:
     text = _CONTROL.sub("", text)
     text = _AUTH_HEADER.sub(r"\1[REDACTED]", text)
     text = _COOKIE_HEADER.sub(r"\1[REDACTED]", text)
-    text = _SECRET_KEY.sub(lambda match: match.group(1) + _REDACTED, text)
+    text = _SECRET_KEY.sub(
+        lambda match: match.group(1)
+        + (match.group(2)[0] + _REDACTED + match.group(2)[0]
+           if match.group(2).startswith(("'", '"')) else _REDACTED),
+        text,
+    )
     text = _BEARER.sub("Bearer [REDACTED]", text)
     for pattern in _KEY_PREFIXES:
         text = pattern.sub(_REDACTED, text)
