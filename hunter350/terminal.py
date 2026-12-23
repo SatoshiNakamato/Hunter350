@@ -111,11 +111,20 @@ def _valid_dns_answer(value: str) -> bool:
         return False
 
 
+def _authorization_ok(check) -> bool:
+    if not callable(check):
+        return False
+    try:
+        return check() is True
+    except Exception:  # noqa: BLE001 - authorization uncertainty blocks all requests
+        return False
+
+
 def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -> dict:
     """Use fixed CLI commands for bounded DNS and HTTPS metadata only."""
     if not url_is_in_scope(url, asset):
         return {"status": "BLOCKED_SCOPE", "commands": []}
-    if not callable(authorization_check) or authorization_check() is not True:
+    if not _authorization_ok(authorization_check):
         return {"status": "BLOCKED_AUTHORIZATION", "commands": [],
                 "authorization_revoked": True}
     parsed = urlsplit(url)
@@ -130,7 +139,7 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
         return {"status": "BLOCKED_INVALID_PORT", "commands": []}
     tls_allowed = parsed.scheme == "https" and port == 443
     addresses, public = _resolve_public(host, port)
-    if callable(authorization_check) and not authorization_check():
+    if not _authorization_ok(authorization_check):
         return {"status": "BLOCKED_AUTHORIZATION", "commands": [],
                 "authorization_revoked": True}
     if not public:
@@ -153,8 +162,8 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
         "dns_a_command_exit": dns_a_code,
         "dns_aaaa_command_exit": dns_aaaa_code,
         "dns_answer_count": len({
-            value for value in (dns_a + "\n" + dns_aaaa).splitlines()
-            if (lambda candidate: _valid_dns_answer(candidate))(value.strip())
+            value.strip() for value in (dns_a + "\n" + dns_aaaa).splitlines()
+            if _valid_dns_answer(value.strip())
         }) if dns_a_code == 0 or dns_aaaa_code == 0 else 0,
         "tls": None,
         "shell_used": False,
