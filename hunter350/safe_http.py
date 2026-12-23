@@ -12,11 +12,14 @@ import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import (
+    BaseHandler,
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
     HTTPHandler,
     HTTPRedirectHandler,
     HTTPSHandler,
+    OpenerDirector,
     ProxyHandler,
-    build_opener,
 )
 
 
@@ -60,6 +63,20 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+class _BlockedHTTPHandler(BaseHandler):
+    handler_order = 100
+
+    def http_open(self, request):
+        raise URLError("HTTP is not permitted by this HTTPS-only opener")
+
+
+class _BlockedHTTPSHandler(BaseHandler):
+    handler_order = 100
+
+    def https_open(self, request):
+        raise URLError("HTTPS is not permitted by this HTTP-only opener")
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -141,15 +158,26 @@ class _PinnedHTTPSHandler(HTTPSHandler):
 
 
 def safe_https_opener(url: str, *handlers):
-    """Build a no-proxy, DNS-pinned HTTP(S) opener for one public host."""
+    """Build an explicit, no-proxy, DNS-pinned opener for exactly one public host.
+
+    OpenerDirector is used instead of build_opener so urllib cannot silently
+    register FTP, file, data, unknown-scheme, or unpinned HTTP(S) handlers.
+    """
     host, pinned_ip, port = resolve_public_https_target(url)
     parsed = urlsplit(url)
-    pinned_handler = (
-        _PinnedHTTPSHandler(host, pinned_ip)
-        if parsed.scheme.lower() == "https"
-        else _PinnedHTTPHandler(host, pinned_ip, port)
-    )
+    opener = OpenerDirector()
+    opener.add_handler(ProxyHandler({}))
+    opener.add_handler(HTTPDefaultErrorHandler())
+    opener.add_handler(HTTPErrorProcessor())
+    if parsed.scheme.lower() == "https":
+        opener.add_handler(_PinnedHTTPSHandler(host, pinned_ip))
+        opener.add_handler(_BlockedHTTPHandler())
+    else:
+        opener.add_handler(_PinnedHTTPHandler(host, pinned_ip, port))
+        opener.add_handler(_BlockedHTTPSHandler())
     supplied = tuple(handlers)
     if not any(isinstance(handler, HTTPRedirectHandler) for handler in supplied):
         supplied = (_NoRedirect(), *supplied)
-    return build_opener(ProxyHandler({}), pinned_handler, *supplied)
+    for handler in supplied:
+        opener.add_handler(handler)
+    return opener
