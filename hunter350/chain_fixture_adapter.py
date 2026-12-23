@@ -60,9 +60,15 @@ def chain_fixture_readiness() -> dict:
         if not isinstance(row, dict):
             blocked.append("INVALID_ROW")
             continue
-        parsed = urlsplit(str(row.get("url") or ""))
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username
-                or parsed.password or parsed.port not in (None, 443)
+        try:
+            parsed = urlsplit(str(row.get("url") or ""))
+            port = parsed.port
+        except (TypeError, ValueError):
+            parsed = None
+            port = -1
+        if (parsed is None or parsed.scheme.lower() != "https" or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc or port not in (None, 443)
                 or parsed.query or parsed.fragment):
             blocked.append("FIXTURE_URL_INVALID")
         elif not all(str(row.get(key) or "").strip() for key in
