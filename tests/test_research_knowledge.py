@@ -347,5 +347,23 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertEqual(mode, 0o600)
 
 
+    def test_legacy_malformed_knowledge_event_is_not_silently_discarded(self):
+        from hunter350.research_memory import MemoryError as ResearchMemoryError
+
+        state_path = self.root / "legacy-malformed-research.json"
+        invalid_event = {"event_id": "", "outcome": "blocked"}
+        original = {
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": [],
+            "knowledge_sync_pending": [invalid_event],
+        }
+        state_path.write_text(json.dumps(original), encoding="utf-8")
+
+        with self.assertRaisesRegex(ResearchMemoryError, "refusing to discard evidence"):
+            ResearchMemory(str(state_path))
+
+        # The only source copy must remain untouched when migration rejects a row.
+        self.assertEqual(json.loads(state_path.read_text(encoding="utf-8")), original)
+
+
 if __name__ == "__main__":
     unittest.main()
