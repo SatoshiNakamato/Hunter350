@@ -16,6 +16,8 @@ import time
 from http.client import HTTPSConnection
 from pathlib import Path
 
+from .protected_paths import PROTECTED_MODULES
+
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CONTEXT = 180_000
 SECRET_PATTERNS = (
@@ -26,22 +28,7 @@ SECRET_PATTERNS = (
 )
 MAX_FILE = 80_000
 MAX_FILES = 8
-PROTECTED_NAMES = {
-    "scope.py", "scope_guard.py", "policy.py", "safe_http.py", "engine.py",
-    "autonomous.py", "autonomous_validation.py", "class_validators.py",
-    "class_proof_contracts.py", "approved_fixture_validators.py",
-    "evidence_pipeline.py", "evidence_provenance.py", "impact_gate.py",
-    "hackerone.py", "reporting.py", "findings.py", "account_vault.py",
-    "ai_analysis.py", "public_research.py", "research_resources.py", "research_knowledge.py",
-    "account_access.py", "self_maintenance.py", "engineering_agent.py",
-    "live_proof_registry.py", "chain_edge_evidence.py", "chain_executor.py",
-    "chain_fixture_adapter.py", "nuclei_runner.py", "terminal.py", "worker.py",
-    "registration.py", "browser.py", "surface.py", "secret_impact.py",
-    "research_memory.py", "status_dashboard.py", "resource_guard.py", "runtime_health.py",
-    "research_tips.py", "wildcard_discovery.py", "rate_policy.py", "upstream_tools.py",
-    "alerts.py", "poc_report.py", "email_outbox.py", "email_delivery.py",
-    "chain_planner.py", "ssrf_validation.py", "self_evolution.py",
-}
+PROTECTED_NAMES = PROTECTED_MODULES
 FORBIDDEN_PARTS = {".git", ".venv", "venv", "__pycache__", "node_modules", ".data", "data"}
 SECRET_NAME = re.compile(r"(?i)(secret|credential|token|password|\.env|private|evidence|\.pem|\.key)")
 METADATA = ROOT / ".git" / "hunter350-engineering-proposal.json"
