@@ -783,13 +783,18 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
     return sorted(targets, key=lambda row: (row["scope_reference"], row["url"]))
 
 
+def nuclei_template_fingerprint(*args, **kwargs):
+    """Lazy wrapper for the opt-in Nuclei fingerprint helper."""
+    from .nuclei_runner import nuclei_template_fingerprint as fingerprint
+    return fingerprint(*args, **kwargs)
+
+
 def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     if not _nuclei_stage_enabled():
         return {"status": "DISABLED", "checks_run": 0, "results": []}
     from .nuclei_runner import (
         nuclei_scope_fingerprint,
-        nuclei_template_fingerprint,
         owned_interactsh_url,
         run_nuclei_batch,
     )
