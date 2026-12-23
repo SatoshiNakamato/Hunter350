@@ -16,9 +16,11 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .policy import activity_policy_allows
 from .research_resources import wordlist_candidate_page
 from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
 MAX_SECRET_PROBES_PER_BUNDLE = 3
@@ -273,7 +275,8 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                      max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
                      program_assets: list[ScopedAsset] | None = None,
-                     authorization_check=None, secret_probe=None) -> dict:
+                     authorization_check=None, secret_probe=None,
+                     program_handle: str = "", program_policy: str = "") -> dict:
     """Paginated same-origin surface discovery with passive-only external context.
 
     Each call advances one endpoint/OpenAPI/script page. Cursor values contain
@@ -498,7 +501,18 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                 secret_probe, seed_url, endpoints,
                 authorization_check=authorization_check,
                 scope_check=lambda candidate: any(
-                    url_is_in_scope(candidate, allowed_asset)
+                    allowed_asset.eligible_for_submission
+                    and activity_policy_allows(
+                        program_policy, allowed_asset.instruction,
+                        activity="active_validation",
+                    )
+                    and url_is_in_scope(candidate, allowed_asset)
+                    and bool(program_handle)
+                    and ScopeAuthorizationGuard(
+                        {"handle": program_handle, "policy": program_policy},
+                        allowed_asset, candidate,
+                        required_permission="AUTOMATION_ALLOWED",
+                    )()
                     for allowed_asset in [asset, *(program_assets or [])]
                 ),
             ),
