@@ -116,7 +116,15 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         if len(root.split(".")) < 2:
             return None
     elif kind == "DOMAIN":
-        if "*" in ident or "/" in ident or "://" in ident or any(char in ident for char in "?#:@") or "\\" in ident:
+        ipv6_literal = False
+        try:
+            candidate_ip = ident[1:-1] if ident.startswith("[") and ident.endswith("]") else ident
+            ipv6_literal = ipaddress.ip_address(candidate_ip).version == 6
+        except ValueError:
+            pass
+        if ("*" in ident or "/" in ident or "://" in ident
+                or any(char in ident for char in "?#@") or "\\" in ident
+                or (":" in ident and not ipv6_literal)):
             return None
         _host(ident)
     else:
