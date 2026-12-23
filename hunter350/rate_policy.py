@@ -46,6 +46,8 @@ def policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
         try:
             count = Decimal(match.group("count").replace(",", ""))
             interval = Decimal(match.group("interval") or "1")
+            if interval <= 0:
+                interval = Decimal(1)
         except (InvalidOperation, ValueError):
             continue
         unit = match.group("unit")
