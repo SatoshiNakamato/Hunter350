@@ -24,7 +24,7 @@ from .chain_executor import execute_chain_revalidation
 from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
-from .evidence_pipeline import process_live_evidence_results
+from .evidence_pipeline import deliver_deferred_report, process_live_evidence_results
 from .hackerone import discover_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
@@ -704,10 +704,15 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
 
 
 
-def _process_chain_component_evidence(results: list[dict], program: dict) -> dict:
+def _process_chain_component_evidence(
+    results: list[dict], program: dict, *, memory: ResearchMemory | None = None,
+    defer_email: bool = False,
+) -> dict:
     """Use the same current-policy/current-scope report gate for chain components."""
     handle = str(program.get("handle") or "")
-    return process_live_evidence_results(results, handle, program=program)
+    return process_live_evidence_results(
+        results, handle, program=program, memory=memory, defer_email=defer_email,
+    )
 
 
 def _ensure_scope_root_validation_endpoints(scan_result: dict) -> int:
@@ -1838,7 +1843,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
         try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected, memory=memory)
+            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected, memory=memory, defer_email=True)
         except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
@@ -2190,7 +2195,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     try:
         chain_evidence_report = (
-            _process_chain_component_evidence(chain_component_results, selected)
+            _process_chain_component_evidence(chain_component_results, selected, memory=memory, defer_email=True)
             if chain_component_results else
             {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
         )
@@ -2208,6 +2213,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         flush=True,
     )
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
+    # All evidence and chain-edge handoffs are now persisted and assessed. Only
+    # after this point may validated report drafts enter the SMTP outbox.
+    for report in (evidence_report, chain_evidence_report):
+        if isinstance(report, dict) and report.get("email_draft"):
+            delivery = deliver_deferred_report(report.get("email_draft"))
+            report.update(delivery)
+            report["email_draft"] = None
     evidence_summary = summarize_evidence_states(combined_live_results)
     validated_report_count = (
         int(evidence_report.get("validated", 0) or 0)
