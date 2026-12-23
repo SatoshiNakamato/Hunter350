@@ -131,6 +131,38 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
     }
 
 
+def _install_browser_redirect_guard(context, page, page_state: dict):
+    """Stop HTTP redirects at the response boundary before Chromium follows them."""
+    session = context.new_cdp_session(page)
+    session.send("Fetch.enable", {
+        "patterns": [{"urlPattern": "*", "requestStage": "Response"}],
+    })
+
+    def on_paused(event):
+        request_id = event.get("requestId")
+        status = int(event.get("responseStatusCode") or 0)
+        if not request_id:
+            return
+        if 300 <= status < 400 and status != 304:
+            page_state["blocked_redirects"] = int(
+                page_state.get("blocked_redirects", 0)
+            ) + 1
+            session.send("Fetch.failRequest", {
+                "requestId": request_id, "errorReason": "Aborted",
+            })
+            return
+        if status:
+            try:
+                session.send("Fetch.continueResponse", {"requestId": request_id})
+            except Exception:  # noqa: BLE001 - older Chromium CDP fallback
+                session.send("Fetch.continueRequest", {"requestId": request_id})
+        else:
+            session.send("Fetch.continueRequest", {"requestId": request_id})
+
+    session.on("Fetch.requestPaused", on_paused)
+    return session
+
+
 def _launch_chromium(playwright, *, resolver_rules: str):
     """Launch Chromium with the same sandbox and process environment everywhere."""
     return playwright.chromium.launch(**_chromium_launch_options(resolver_rules=resolver_rules))
@@ -465,11 +497,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
-    try:
-        configured_page_limit = int(os.getenv("HUNTER350_BROWSER_MAX_PAGES", "1"))
-    except (TypeError, ValueError):
-        configured_page_limit = 1
-    page_limit = max(1, min(int(max_pages), max(1, min(configured_page_limit, 3))))
+    # One page per browser context keeps DNS pinning page-specific.
+    page_limit = 1
     if eligible_pages:
         offset %= len(eligible_pages)
     else:
@@ -581,8 +610,20 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                          "authorization_revoked": True})
                     break
-                page_state = {"authorization_revoked": False}
+                page_state = {"authorization_revoked": False, "blocked_redirects": 0}
                 page = context.new_page()
+                redirect_session = None
+                try:
+                    redirect_session = _install_browser_redirect_guard(
+                        context, page, page_state
+                    )
+                except Exception:  # noqa: BLE001 - fail closed if response interception is unavailable
+                    page_results.append({
+                        "url": seed, "status": "BROWSER_REDIRECT_GUARD_UNAVAILABLE",
+                        "proof_status": "NOT_PROVEN",
+                    })
+                    page.close()
+                    break
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                 page_assets = assets
                 requests = []
@@ -1033,11 +1074,18 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                          "error_type": type(exc).__name__,
                                          "error": str(exc)[:180]})
                 finally:
+                    blocked_requests += int(page_state.get("blocked_redirects", 0))
+                    try:
+                        if redirect_session is not None:
+                            redirect_session.detach()
+                    except Exception:  # noqa: BLE001
+                        pass
                     page.close()
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
                     if page_results[-1].get("status") not in {
-                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED"
+                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED",
+                        "BROWSER_REDIRECT_GUARD_UNAVAILABLE",
                     }:
                         processed_pages += 1
                     else:
