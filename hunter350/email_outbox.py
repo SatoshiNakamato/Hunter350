@@ -86,7 +86,11 @@ def enqueue_report(
     path: str | os.PathLike[str] | None = None,
 ) -> str:
     """Persist one sanitized report; identical content is inserted only once."""
-    subject_text = re.sub(r"[\r\n]+", " ", str(subject or "")).strip()[:180]
+    subject_text = (
+        re.sub(r"[\r\n]+", " ", str(subject or ""))
+        .replace("\\r", " ").replace("\\n", " ")
+        .strip()[:180]
+    )
     body_text = str(body or "")
     if not subject_text or not body_text:
         raise EmailOutboxError("A non-empty report subject and body are required.")

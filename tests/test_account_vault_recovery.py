@@ -65,6 +65,7 @@ class AccountVaultRecoveryTests(unittest.TestCase):
 
     def test_corrupt_vault_is_not_archived_or_replaced(self):
         self.path.write_bytes(b"not-a-fernet-vault")
+        self.path.chmod(0o600)
         corrupted = self.path.read_bytes()
 
         with patch.dict(os.environ, {"HUNTER350_ACCOUNT_VAULT_RECOVERY": "ARCHIVE_AND_INITIALIZE"}):

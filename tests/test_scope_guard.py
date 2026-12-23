@@ -285,8 +285,9 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
 
     def test_transient_authorization_refresh_failure_retries_after_short_cooldown(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        clock = [100.0]
         with (
-            patch("hunter350.scope_guard.time.monotonic", side_effect=[100.0, 106.0]),
+            patch("hunter350.scope_guard.time.monotonic", side_effect=lambda: clock[0]),
             patch("hunter350.hackerone.fetch_program_details",
                   side_effect=[RuntimeError("temporary outage"), self.program]) as details,
             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"id": "scope-a"}]),
@@ -295,18 +296,21 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             patch("hunter350.scope_guard.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"),
         ):
             self.assertFalse(guard(force=True))
+            clock[0] = 106.0
             self.assertTrue(guard())
             self.assertEqual(guard.reason, "AUTHORIZED")
             self.assertEqual(details.call_count, 2)
 
     def test_transient_authorization_failure_is_throttled_during_cooldown(self):
         guard = ScopeAuthorizationGuard(self.program, self.asset, "https://example.com/api/v1")
+        clock = [100.0]
         with (
-            patch("hunter350.scope_guard.time.monotonic", side_effect=[100.0, 102.0]),
+            patch("hunter350.scope_guard.time.monotonic", side_effect=lambda: clock[0]),
             patch("hunter350.hackerone.fetch_program_details",
                   side_effect=RuntimeError("temporary outage")) as details,
         ):
             self.assertFalse(guard(force=True))
+            clock[0] = 102.0
             self.assertFalse(guard())
             self.assertEqual(details.call_count, 1)
 

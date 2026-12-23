@@ -78,7 +78,7 @@ class SecretImpactTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_TIER2": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = self._prove(KEY, [])
+            result = self._prove(STRIPE_KEY, [])
         self.assertEqual(result["family"], "stripe_live")
         self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")

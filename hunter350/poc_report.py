@@ -53,7 +53,7 @@ def score_report_quality(package: dict) -> dict:
         ("scope_reference", bool(str(package.get("scope_reference") or "").strip()), 5),
         ("technical_description", bool(str(package.get("technical_details") or package.get("root_cause_explanation") or "").strip()), 10),
         ("preconditions", bool(_items(package.get("preconditions"), 15)), 5),
-        ("reproduction_steps", bool(_items(proof.get("reproduction_steps") or package.get("reproduction_steps"), 20)), 10),
+        ("reproduction_steps", bool(_items(proof.get("reproduction_steps") or package.get("reproduction_steps"), 20)), 15),
         ("request_templates", bool(_items(package.get("request_examples"), 12)), 10),
         ("expected_behavior", bool(str(proof.get("expected_behavior") or package.get("expected_behavior") or "").strip()), 5),
         ("observed_behavior", bool(str(proof.get("observed_behavior") or "").strip()), 5),
