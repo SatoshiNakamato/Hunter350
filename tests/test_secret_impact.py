@@ -6,7 +6,8 @@ from unittest.mock import Mock, patch
 
 from hunter350 import secret_impact, surface
 
-KEY = "sk_live_" + "a1b2c3d4e5f6a7b8c9d0"
+KEY = "first-party-service-token-value"
+STRIPE_KEY = "sk_live_" + "a1b2c3d4e5f6a7b8c9d0"
 # Assembled at runtime from fragments so no scanner-flaggable token literal
 # exists in this source file.
 SLACK = "xoxb" + "-" + "123456789012" + "-" + "12345678901234"
@@ -72,7 +73,7 @@ class SecretImpactTests(unittest.TestCase):
     def test_family_identity_probe_proves_validity(self):
         def dispatch(request):
             self.assertEqual(request.full_url, "https://api.stripe.com/v1/account")
-            self.assertEqual(request.get_header("Authorization"), "Bearer " + KEY)
+            self.assertEqual(request.get_header("Authorization"), "Bearer " + STRIPE_KEY)
             return _Resp(200, b'{"id":"acct_target","object":"account"}')
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_TIER2": "on"}), \
@@ -81,6 +82,17 @@ class SecretImpactTests(unittest.TestCase):
         self.assertEqual(result["family"], "stripe_live")
         self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
+
+    def test_recognized_third_party_key_is_never_replayed_to_target_endpoints(self):
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_TIER2": "off"}), \
+             patch("hunter350.secret_impact.safe_https_opener",
+                   return_value=_opener(lambda request: self.fail("third-party key replayed to target"))):
+            result = self._prove(STRIPE_KEY, ["https://app.target.test/api"])
+        self.assertEqual(
+            result["tier1_in_scope"]["status"],
+            "SKIPPED_RECOGNIZED_THIRD_PARTY_CREDENTIAL",
+        )
+        self.assertEqual(result["requests_made"], 0)
 
     def test_slack_family_uses_single_identity_call(self):
         seen = []
@@ -115,7 +127,8 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_TIER2": "off"}, clear=False), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no third-party request expected"))):
-            result = self._prove(KEY, [])
+            result = self._prove(STRIPE_KEY, [])
+        self.assertEqual(result["tier1_in_scope"]["status"], "SKIPPED_RECOGNIZED_THIRD_PARTY_CREDENTIAL")
         self.assertEqual(result["tier2_identity"]["status"], "SKIPPED_DISABLED")
 
     def test_kill_switch_disables_all_probing(self):
