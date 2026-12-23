@@ -11,7 +11,7 @@ import ipaddress
 import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPHandler, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, build_opener
+from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
 
 
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
@@ -145,5 +145,5 @@ def safe_https_opener(url: str, *handlers):
     )
     supplied = tuple(handlers)
     if not any(isinstance(handler, HTTPRedirectHandler) for handler in supplied):
-        supplied = (_NoRedirect(),) + supplied
+        supplied = (_NoRedirect(), *supplied)
     return build_opener(ProxyHandler({}), pinned_handler, *supplied)
