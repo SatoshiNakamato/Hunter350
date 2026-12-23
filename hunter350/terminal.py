@@ -61,8 +61,8 @@ def _run(argv: list[str], timeout: int = COMMAND_TIMEOUT) -> tuple[int | None, s
                     output.extend(chunk[:OUTPUT_LIMIT - len(output)])
         try:
             return_code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
-        except subprocess.TimeoutExpired:
-            raise subprocess.TimeoutExpired(argv, timeout)
+        except subprocess.TimeoutExpired as exc:
+            raise subprocess.TimeoutExpired(argv, timeout) from exc
         return return_code, output.decode("utf-8", "replace")
     except subprocess.TimeoutExpired:
         if process is not None and process.poll() is None:
