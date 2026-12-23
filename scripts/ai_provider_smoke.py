@@ -17,9 +17,6 @@ import urllib.error
 import urllib.request
 from urllib.request import HTTPRedirectHandler
 
-from hunter350.safe_http import safe_https_opener
-
-
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -30,6 +27,8 @@ DEFAULT_WORKER_MODEL = "deepseek-v4.1-flash"
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+
+from hunter350.safe_http import safe_https_opener
 
 
 def _note_mvp_limit(body: str) -> None:
