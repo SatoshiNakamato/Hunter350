@@ -3,7 +3,7 @@ import socket
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import URLError
-from urllib.request import Request
+from urllib.request import FTPHandler, FileHandler, HTTPRedirectHandler, Request
 
 from hunter350.safe_http import (
     _PinnedHTTPSConnection,
@@ -84,8 +84,38 @@ class SafeHttpTests(unittest.TestCase):
                       if type(handler).__name__ == "_PinnedHTTPSHandler")
         self.assertEqual(pinned._pinned_host, "target.example")
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
-        self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
+        proxy = next(handler for handler in opener.handlers
+                      if type(handler).__name__ == "ProxyHandler")
+        self.assertEqual(proxy.proxies, {})
+        self.assertTrue(any(isinstance(handler, HTTPRedirectHandler)
+                            and type(handler).__name__ == "_NoRedirect"
+                            for handler in opener.handlers))
+        self.assertFalse(any(isinstance(handler, FTPHandler) for handler in opener.handlers))
+        self.assertFalse(any(isinstance(handler, FileHandler) for handler in opener.handlers))
+        self.assertFalse(any(type(handler).__name__ in {"DataHandler", "UnknownHandler"}
                              for handler in opener.handlers))
+
+    def test_https_opener_rejects_http_scheme_handler(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34"),
+        ):
+            opener = safe_https_opener("https://target.example/path")
+        blocked = next(handler for handler in opener.handlers
+                       if type(handler).__name__ == "_BlockedHTTPHandler")
+        with self.assertRaises(URLError):
+            blocked.http_open(Request("http://169.254.169.254/latest/meta-data/"))
+
+    def test_http_opener_rejects_https_scheme_handler(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34", 80),
+        ):
+            opener = safe_https_opener("http://target.example/path")
+        blocked = next(handler for handler in opener.handlers
+                       if type(handler).__name__ == "_BlockedHTTPSHandler")
+        with self.assertRaises(URLError):
+            blocked.https_open(Request("https://target.example/path"))
 
     def test_https_handler_uses_context_without_private_check_hostname_attribute(self):
         with patch(
