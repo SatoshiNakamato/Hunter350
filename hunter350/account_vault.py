@@ -147,10 +147,15 @@ class AccountVault:
 
         self._ensure_storage_ready()
         lock_path = self.path.with_name(self.path.name + ".recovery.lock")
-        lock_fd = os.open(
-            lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
-        )
         try:
+            lock_fd = os.open(
+                lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
+            )
+        except OSError as exc:
+            raise AccountVaultError("Account vault recovery lock could not be opened safely.") from exc
+        try:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                raise AccountVaultError("Account vault recovery lock must be a regular file.")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             # The persistent marker makes the operation one-shot even if the
