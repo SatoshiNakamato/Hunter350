@@ -224,9 +224,9 @@ class SecretImpactTests(unittest.TestCase):
             "https://example.test:invalid/",
         ):
             with self.subTest(url=url), self.assertRaises(ValueError):
-                _safe_read_url(url)
+                secret_impact._safe_read_url(url)
         self.assertEqual(
-            _safe_read_url("https://example.test/api?access_token=private#fragment"),
+            secret_impact._safe_read_url("https://example.test/api?access_token=private#fragment"),
             "https://example.test/api",
         )
 
