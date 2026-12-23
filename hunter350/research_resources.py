@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import re
-from itertools import chain
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -54,25 +54,45 @@ def count_wordlist_entries() -> dict[str, int]:
     return counts
 
 
-def wordlist_candidate_page(
-    seed_url: str, asset: ScopedAsset, *, offset: int = 0, limit: int = 100
-) -> dict:
-    """Return a deterministic, resumable page of same-scope wordlist candidates."""
-    if not url_is_in_scope(seed_url, asset):
-        return {"candidates": [], "next_offset": 0, "total_words": 0,
-                "complete": True, "wordlist_digest": ""}
-    lists = load_wordlists()
-    # Deduplicate across source dictionaries while preserving stable source order.
-    # chain() avoids a second concatenated list; incremental hashing avoids a
-    # full-size joined string while retaining the exact historical digest.
-    words = list(dict.fromkeys(chain(lists["raft_large_words"], lists["paths"])))
-    del lists
+@lru_cache(maxsize=4)
+def _wordlist_inventory(resource_root: str) -> tuple[tuple[str, ...], str]:
+    """Build one immutable, deduplicated inventory per packaged resource root.
+
+    Wordlists are immutable application assets during a worker lifetime. Caching
+    avoids re-reading, re-deduplicating, and re-hashing 120k+ entries on every
+    pagination request. Source lists and the temporary set are released before
+    the cached tuple is returned.
+    """
+    root = Path(resource_root) / "wordlists"
+    seen: set[str] = set()
+    words: list[str] = []
+    for filename in ("raft-large-words.txt", "common_paths.txt"):
+        try:
+            with (root / filename).open(encoding="utf-8") as stream:
+                for line in stream:
+                    word = line.strip()
+                    if word and not word.startswith("#") and word not in seen:
+                        seen.add(word)
+                        words.append(word)
+        except OSError:
+            continue
+    del seen
     digest_builder = hashlib.sha256()
     for index, word in enumerate(words):
         if index:
             digest_builder.update(b"\n")
         digest_builder.update(word.encode("utf-8"))
-    digest = digest_builder.hexdigest()
+    return tuple(words), digest_builder.hexdigest()
+
+
+def wordlist_candidate_page(
+    seed_url: str, asset: ScopedAsset, *, offset: int = 0, limit: int = 100
+) -> dict:
+    """Return a deterministic, resumable page from a cached wordlist inventory."""
+    if not url_is_in_scope(seed_url, asset):
+        return {"candidates": [], "next_offset": 0, "total_words": 0,
+                "complete": True, "wordlist_digest": ""}
+    words, digest = _wordlist_inventory(str(_RESOURCE_ROOT))
     start = max(0, min(int(offset), len(words)))
     page_size = max(1, min(int(limit), 500))
     parsed = urlsplit(seed_url)
@@ -82,7 +102,7 @@ def wordlist_candidate_page(
     )
     base_path = (asset_base.path or "/").rstrip("/") or "/"
     rows = []
-    seen = set()
+    seen_urls = set()
     index = start
     while index < len(words) and len(rows) < page_size:
         word = words[index]
@@ -97,9 +117,9 @@ def wordlist_candidate_page(
             if base_path != "/" else "/" + relative_path
         )
         url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
-        if url in seen or not url_is_in_scope(url, asset):
+        if url in seen_urls or not url_is_in_scope(url, asset):
             continue
-        seen.add(url)
+        seen_urls.add(url)
         rows.append({
             "url": url, "source": "hunter350_wordlist", "word": word,
             "wordlist_index": index - 1, "status": "CANDIDATE_NOT_REQUESTED",
@@ -109,7 +129,6 @@ def wordlist_candidate_page(
         "candidates": rows, "next_offset": index, "total_words": len(words),
         "complete": index >= len(words), "wordlist_digest": digest,
     }
-
 
 def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) -> list[dict]:
     """Backward-compatible first-page helper; use wordlist_candidate_page to resume."""
