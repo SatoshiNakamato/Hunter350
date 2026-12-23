@@ -52,7 +52,7 @@ jobs:
           fi
           changed="$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA")"
           printf '%s\n' "$changed"
-          if printf '%s\n' "$changed" | grep -Eq '^(Dockerfile|\.dockerignore|requirements\.txt|docker-entrypoint\.sh|hunter350/|resources/)'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(Dockerfile|\.dockerignore|requirements\.txt|docker-entrypoint\.sh|docker-healthcheck\.sh|hunter350/|resources/)'; then
             echo "production=true" >> "$GITHUB_OUTPUT"
           else
             echo "production=false" >> "$GITHUB_OUTPUT"
