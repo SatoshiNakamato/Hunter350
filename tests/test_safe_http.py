@@ -150,5 +150,28 @@ class SafeHttpTests(unittest.TestCase):
         self.assertIs(connection.sock, wrapped_socket)
 
 
+    def test_rejects_public_looking_transition_addresses_with_private_embedded_ipv4(self):
+        from hunter350.safe_http import _is_public_ip
+
+        for address in (
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b:1::a9fe:a9fe",
+            "::ffff:169.254.169.254",
+            "2002:a9fe:a9fe::1",
+        ):
+            with self.subTest(address=address):
+                self.assertFalse(_is_public_ip(address))
+
+    def test_rejects_empty_userinfo_and_port_zero(self):
+        for url in (
+            "https://@target.example/",
+            "https://target.example:0/",
+            "http://@target.example/",
+            "http://target.example:0/",
+        ):
+            with self.subTest(url=url), self.assertRaises(URLError):
+                resolve_public_https_target(url)
+
+
 if __name__ == "__main__":
     unittest.main()
