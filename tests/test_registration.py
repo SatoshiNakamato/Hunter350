@@ -12,6 +12,7 @@ from hunter350.registration import (
     RegistrationBlocked,
     RegistrationResult,
     _program_env_handle,
+    _registration_opted_in,
     discover_browser_form_metadata,
     discover_registration_workflows,
     provision_configured_program_accounts,
