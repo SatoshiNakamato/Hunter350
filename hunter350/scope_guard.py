@@ -25,6 +25,7 @@ _PERMISSION_ACTIVITIES = {
 }
 
 _CACHE: dict[tuple[str, str], dict] = {}
+_REFRESH_LOCKS: dict[tuple[str, str], threading.Lock] = {}
 _LOCK = threading.RLock()
 
 
@@ -72,30 +73,61 @@ class ScopeAuthorizationGuard:
         cache_key = (handle, self.required_permission)
         with _LOCK:
             cached = _CACHE.get(cache_key)
-            # Successful policy/scope snapshots use the configured freshness
-            # interval. Transient API failures use a short cooldown so one
-            # HackerOne outage cannot poison every class in a long fixture batch.
             refresh_interval = (
                 float(cached.get("retry_interval_seconds", self.interval_seconds))
                 if cached else self.interval_seconds
             )
-            if force or not cached or now - float(cached.get("checked_at", 0)) >= refresh_interval:
-                cached = self._refresh(handle, now, self._activity, self.program, self.required_permission)
-                _CACHE[cache_key] = cached
+            fresh = bool(
+                cached and now - float(cached.get("checked_at", 0)) < refresh_interval
+            )
+            if not force and fresh:
+                snapshot = cached
+                refresh_lock = None
+            else:
+                snapshot = None
+                refresh_lock = _REFRESH_LOCKS.get(cache_key)
+                if refresh_lock is None:
+                    if len(_REFRESH_LOCKS) >= 256:
+                        _REFRESH_LOCKS.pop(next(iter(_REFRESH_LOCKS)))
+                    refresh_lock = threading.Lock()
+                    _REFRESH_LOCKS[cache_key] = refresh_lock
 
-        self._last_check = now
-        if cached.get("authorized") is not True:
+        if snapshot is None and refresh_lock is not None:
+            # Serialize refreshes per program/permission without holding the
+            # global cache lock across HackerOne network I/O.
+            with refresh_lock:
+                now = time.monotonic()
+                with _LOCK:
+                    cached = _CACHE.get(cache_key)
+                    refresh_interval = (
+                        float(cached.get("retry_interval_seconds", self.interval_seconds))
+                        if cached else self.interval_seconds
+                    )
+                    fresh = bool(
+                        cached and now - float(cached.get("checked_at", 0)) < refresh_interval
+                    )
+                    snapshot = cached if (not force and fresh) else None
+                if snapshot is None:
+                    snapshot = self._refresh(
+                        handle, now, self._activity, self.program,
+                        self.required_permission,
+                    )
+                    with _LOCK:
+                        _CACHE[cache_key] = snapshot
+
+        self._last_check = time.monotonic()
+        if not snapshot or snapshot.get("authorized") is not True:
             self._authorized = False
-            self.reason = str(cached.get("reason") or "AUTHORIZATION_REFRESH_FAILED")
+            self.reason = str((snapshot or {}).get("reason") or "AUTHORIZATION_REFRESH_FAILED")
             return False
 
         current = next((
-            item for item in cached.get("assets", [])
+            item for item in snapshot.get("assets", [])
             if item is not None
             and item.scope_reference == self.asset.scope_reference
             and item.eligible_for_submission
             and activity_policy_allows(
-                str(cached["program"].get("policy") or ""),
+                str(snapshot["program"].get("policy") or ""),
                 item.instruction,
                 activity=self._activity,
             )
@@ -104,7 +136,6 @@ class ScopeAuthorizationGuard:
         self._authorized = current is not None
         self.reason = "AUTHORIZED" if self._authorized else "CURRENT_SCOPE_ASSET_BLOCKED"
         return self._authorized
-
     @staticmethod
     def _refresh(
         handle: str, checked_at: float, activity: str,
