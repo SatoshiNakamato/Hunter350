@@ -317,7 +317,14 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         if key in seen:
             continue
         seen.add(key)
-        safe.append({"url": url, "scope_reference": scope_ref})
+        if not activity_policy_allows(
+            "Automated testing is permitted.", asset.instruction, activity="scanner"
+        ):
+            continue
+        safe.append({
+            "url": url, "scope_reference": scope_ref,
+            "instruction": asset.instruction,
+        })
     safe.sort(key=lambda item: (item["scope_reference"], item["url"]))
     return safe, assets
 
@@ -811,31 +818,7 @@ def nuclei_template_fingerprint(*, cache_ttl_seconds: int = TEMPLATE_FINGERPRINT
 
 
 def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
-    """Honor explicit RPS/RPM or per-N-second limits without imposing a hidden ceiling."""
-    text = re.sub(r"\s+", " ", str(policy or "").lower())
-    pattern = re.compile(
-        r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
-        r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
-        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*"
-        r"(?:per|/|every)\s*(?:(\d+)\s*)?"
-        r"(second|seconds|sec|s|minute|minutes|min|m)\b"
-    )
-    limits = []
-    for match in pattern.finditer(text):
-        count = max(1, int(match.group(1)))
-        interval = max(1, int(match.group(2) or 1))
-        unit = match.group(3)
-        multiplier = 60 if unit in {"minute", "minutes", "min", "m"} else 1
-        duration = interval * multiplier
-        limits.append((count / duration, count, duration))
-    if not limits:
-        return max(1, int(configured_rate)), "1s"
-    _, count, duration = min(limits, key=lambda item: item[0])
-    if count / duration < max(1, int(configured_rate)):
-        duration_text = f"{duration // 60}m" if duration >= 60 and duration % 60 == 0 else f"{duration}s"
-        return count, duration_text
-    return max(1, int(configured_rate)), "1s"
-
+    return policy_rate_limit(policy, configured_rate)
 
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
     """Fail closed when current program policy or exact structured scope changes."""
@@ -1397,7 +1380,13 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": False,
                 "template_update": update}
     configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
-    rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
+    asset_policy_text = "\\n".join(
+        str(row.get("instruction") or "") for row in safe
+    )
+    rate, rate_duration = _policy_rate_limit(
+        str(program.get("policy") or "") + "\\n" + asset_policy_text,
+        configured_rate,
+    )
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
     # Keep the default worker footprint appropriate for small 0.2-vCPU containers;
