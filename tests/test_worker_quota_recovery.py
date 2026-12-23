@@ -20,7 +20,7 @@ class WorkerQuotaRecoveryTests(unittest.TestCase):
              patch.object(worker, "_startup_vault_healthcheck"), \
              patch.object(worker, "_startup_browser_healthcheck"), \
              patch.object(worker, "_startup_notification_healthcheck"), \
-             patch.object(worker, "_heartbeat_loop"), \
+             patch.object(worker, "_write_heartbeat"), \
              patch.dict("os.environ", {"HUNTER350_QUOTA_MAX_BACKOFF_SECONDS": max_backoff}):
             result = worker.run_worker(
                 max_cycles=len(outcomes),
