@@ -271,8 +271,8 @@ def fetch_structured_scopes(
     normalized_handle = str(handle or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", normalized_handle):
         raise HackerOneError("Invalid HackerOne program handle.")
-    if max_pages is not None:
-        max_pages = max(1, int(max_pages))
+    max_pages = max(1, min(int(max_pages or 50), 50))
+    max_assets = 5000
 
     page_size = 100
     offset = 0
@@ -307,6 +307,10 @@ def fetch_structured_scopes(
             raise HackerOneError(
                 f"HackerOne public scope page is malformed for '{normalized_handle}'."
             )
+        if total_count > max_assets:
+            raise HackerOneError(
+                f"HackerOne public scope exceeds the bounded asset limit for '{normalized_handle}'."
+            )
         if expected_total is None:
             expected_total = total_count
         elif total_count != expected_total:
@@ -314,6 +318,10 @@ def fetch_structured_scopes(
                 f"HackerOne public scope count changed during pagination for '{normalized_handle}'."
             )
 
+        if len(nodes) > page_size:
+            raise HackerOneError(
+                f"HackerOne public scope page exceeded the requested page size for '{normalized_handle}'."
+            )
         for node in nodes:
             if not isinstance(node, dict):
                 raise HackerOneError(
@@ -368,10 +376,10 @@ def fetch_structured_scopes(
             raise HackerOneError(
                 f"HackerOne public scope pagination made no progress for '{normalized_handle}'."
             )
-        if max_pages is not None and page + 1 >= max_pages:
+        if page + 1 >= max_pages:
             raise HackerOneError(
                 f"HackerOne public scope page limit reached before completion for '{normalized_handle}'."
             )
-        offset += page_size
+        offset += len(nodes)
         page += 1
         time.sleep(0.25)
