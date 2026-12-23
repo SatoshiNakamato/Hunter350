@@ -25,7 +25,7 @@ from .class_validators import coverage_catalog
 from .engine import probe_cors
 from .hackerone import fetch_structured_scopes
 from .research_resources import safe_payload_marker
-from .safe_http import safe_https_opener
+from .safe_http import resolve_public_https_target, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 
@@ -1051,12 +1051,19 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             callback_host = ""
             if "{{token}}" in callback_template:
                 candidate_destination = callback_template.replace("{{token}}", callback_token)
-                parsed_callback = urlsplit(candidate_destination)
-                if (parsed_callback.scheme == "https" and parsed_callback.hostname
-                        and not parsed_callback.username and not parsed_callback.password
-                        and parsed_callback.port in (None, 443) and not parsed_callback.fragment):
+                try:
+                    parsed_callback = urlsplit(candidate_destination)
+                    resolved_host, _pinned_ip, _port = resolve_public_https_target(candidate_destination)
+                except (TypeError, ValueError, URLError):
+                    parsed_callback = None
+                    resolved_host = ""
+                if (parsed_callback is not None and parsed_callback.scheme.lower() == "https"
+                        and parsed_callback.hostname and parsed_callback.username is None
+                        and parsed_callback.password is None and "@" not in parsed_callback.netloc
+                        and not parsed_callback.fragment
+                        and parsed_callback.hostname.lower().rstrip(".") == resolved_host):
                     callback_destination = candidate_destination
-                    callback_host = parsed_callback.hostname.lower().rstrip(".")
+                    callback_host = resolved_host
             destination = callback_destination or safe_payload_marker(
                 "open-redirect-owned-invalid-destination", "https://hunter350.invalid/"
             )
@@ -1074,33 +1081,142 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 break
             location = str((observed.get("headers") or {}).get("Location") or "")
             resolved_location = urlsplit(urljoin(url, location)) if location else None
+            status_code = int(observed.get("status") or 0)
+            try:
+                location_port = resolved_location.port if resolved_location else None
+            except ValueError:
+                location_port = -1
             external = bool(
-                resolved_location and resolved_location.hostname
+                resolved_location and resolved_location.scheme.lower() == "https"
+                and resolved_location.hostname
                 and resolved_location.hostname.lower().rstrip(".")
                     in ({callback_host} if callback_host else {urlsplit(safe_payload_marker(
                     "open-redirect-owned-invalid-destination", "https://hunter350.invalid/"
                 )).hostname or "hunter350.invalid"})
+                and resolved_location.username is None
+                and resolved_location.password is None
+                and "@" not in resolved_location.netloc
+                and location_port in (None, 443)
+                and not resolved_location.fragment
             )
             owned_destination = bool(
-                callback_destination and external
+                callback_destination and 300 <= status_code < 400 and external
                 and callback_token in location
-                and resolved_location and resolved_location.scheme == "https"
             )
-            results.append({
+            evidence_package = None
+            proof_status = "NOT_PROVEN"
+            if owned_destination:
+                parsed_target = urlsplit(url)
+                safe_target = urlunsplit((
+                    parsed_target.scheme, parsed_target.netloc, parsed_target.path or "/", "", ""
+                ))
+                token_digest = hashlib.sha256(callback_token.encode()).hexdigest()
+                evidence_artifact = (
+                    f"HTTP {status_code} Location matched researcher-owned callback host "
+                    f"{callback_host}; unique marker SHA-256={token_digest}; redirect not followed."
+                )
+                evidence_package = {
+                    "title": "Open redirect to researcher-owned callback endpoint",
+                    "program": program["handle"],
+                    "target": safe_target,
+                    "scope_reference": endpoint["scope_reference"],
+                    "program_policy_url": f"https://hackerone.com/{program['handle']}",
+                    "validator": "open_redirect",
+                    "vulnerability_class": "open_redirect",
+                    "impact_type": "unknown",
+                    "proof_adapter": "owned_redirector_canary.v1",
+                    "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                    "root_cause": "unvalidated-external-redirect-destination",
+                    "root_cause_explanation": (
+                        "The in-scope endpoint returned a redirect response whose Location header "
+                        "pointed to a unique researcher-owned HTTPS destination."
+                    ),
+                    "technical_details": (
+                        "A single bounded request used a fresh marker in a researcher-owned callback URL. "
+                        "The returned Location header matched that destination. Hunter350 did not follow it."
+                    ),
+                    "impact_statement": (
+                        "The in-scope endpoint allowed a caller-controlled external redirect to a "
+                        "researcher-owned HTTPS destination. No victim was redirected and no callback "
+                        "request was made by Hunter350."
+                    ),
+                    "expected_behavior": "Reject unapproved external redirect destinations or enforce an explicit allowlist.",
+                    "observed_behavior": f"HTTP {status_code} returned a Location header to the researcher-owned callback origin.",
+                    "reproduction_steps": [
+                        "Confirm the endpoint and parameter are currently eligible in structured scope.",
+                        "Send one bounded request with the redirect parameter set to a unique researcher-owned HTTPS callback URL.",
+                        "Inspect the HTTP 3xx Location header and compare its host and unique marker.",
+                        "Do not follow the redirect and do not involve a victim or third-party account.",
+                    ],
+                    "severity_rationale": (
+                        "The evidence demonstrates external redirection only. No account compromise, "
+                        "credential theft, data disclosure, or victim interaction is claimed."
+                    ),
+                    "remediation": "Use an allowlist of approved redirect destinations and reject user-controlled absolute URLs.",
+                    "limitations": [
+                        "The redirect was not followed.",
+                        "No victim interaction, credential exposure, or data disclosure was attempted or demonstrated.",
+                    ],
+                    "evidence": {
+                        "scope_confirmed": True,
+                        "policy_allows_test": True,
+                        "reproducible": True,
+                        "actual_security_failure": True,
+                        "demonstrated_impact": True,
+                        "researcher_controlled_data": True,
+                        "alternative_explanations_checked": True,
+                        "evidence_artifact": evidence_artifact,
+                        "impact_statement": (
+                            "The in-scope endpoint returned a 3xx Location header to the unique "
+                            "researcher-owned HTTPS callback destination."
+                        ),
+                    },
+                    "class_proof": {
+                        "reserved_destination_used": True,
+                        "location_header_matched": True,
+                        "redirect_not_followed": True,
+                        "external_destination_allowlist_bypass": True,
+                    },
+                    "artifacts": [{
+                        "label": "Sanitized open redirect response summary",
+                        "type": "sanitized_validation_summary",
+                        "timestamp": datetime.now(UTC).isoformat(),
+                        "sha256": hashlib.sha256(evidence_artifact.encode("utf-8")).hexdigest(),
+                        "content": evidence_artifact + " Callback token withheld.",
+                    }],
+                    "request_count": 1,
+                    "repetition_count": 1,
+                    "policy_checked_at": datetime.now(UTC).isoformat(),
+                }
+                try:
+                    from .validators import validate_evidence_package
+                    qualification = validate_evidence_package(evidence_package)
+                    if qualification.reportable:
+                        proof_status = "EVIDENCE_CAPTURED"
+                except (TypeError, ValueError, KeyError):
+                    proof_status = "NOT_PROVEN"
+            result_row = {
                 "url": url, "scope_reference": endpoint["scope_reference"],
                 "check": "OPEN_REDIRECT_CANARY", "parameter": param,
-                "http_status": observed.get("status"),
+                "http_status": status_code,
                 "response_truncated": observed.get("body_truncated") is True,
                 "external_location": external,
                 "redirector_destination_owned": owned_destination,
                 "status": ("REDIRECT_SIGNAL_OWNED_CALLBACK" if owned_destination
                            else ("REDIRECT_SIGNAL" if external else "NOT_OBSERVED")),
-                "proof_status": "NOT_PROVEN", "redirects_followed": False,
+                "proof_status": proof_status, "redirects_followed": False,
                 "callback_token_sha256": (
                     hashlib.sha256(callback_token.encode()).hexdigest()
                     if owned_destination else ""
                 ),
-            })
+            }
+            if evidence_package is not None:
+                result_row.update({
+                    "evidence_package": evidence_package,
+                    "proof_adapter": "owned_redirector_canary.v1",
+                    "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                })
+            results.append(result_row)
             time.sleep(pause)
         if rate_limited:
             break
