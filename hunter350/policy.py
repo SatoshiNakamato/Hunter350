@@ -148,6 +148,11 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     normalized_asset = _normalize_policy_text(text)
     asset_scanner_only = any(re.search(pattern, normalized_asset) for pattern in SCANNER_ONLY_RESTRICTIONS)
 
+    # A prior-approval clause limited to active/intrusive testing still
+    # permits scanner-only reconnaissance; broader approval gates do not.
+    if asset_status == "PRIOR_APPROVAL_REQUIRED" and asset_scanner_only:
+        return "AUTOMATED_SCANNING_ALLOWED"
+
     # Explicit prohibitions at either level always win.
     if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
         return asset_status
