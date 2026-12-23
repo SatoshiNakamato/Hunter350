@@ -375,6 +375,8 @@ def _git_security_snapshot() -> dict:
 
 def _assert_git_configuration_safe() -> None:
     repository = os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise MaintenanceError("Invalid GitHub repository identifier.")
     expected = f"https://github.com/{repository}.git"
     entries = _run(["git", "config", "--local", "--null", "--list"])
     origins = []
