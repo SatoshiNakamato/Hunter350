@@ -29,6 +29,24 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertTrue(url_is_in_scope("https://example.com/app", self.asset))
         self.assertTrue(url_is_in_scope("https://example.com/app/users?id=1", self.asset))
 
+    def test_rejects_url_controls_backslashes_empty_userinfo_and_zero_port(self):
+        for candidate in (
+            "https://example.com/app/ok\\nhttps://evil.example/",
+            "https://example.com/app\\\\..\\\\admin",
+            "https://@example.com/app",
+            "https://example.com:0/app",
+        ):
+            with self.subTest(candidate=candidate):
+                self.assertFalse(url_is_in_scope(candidate, self.asset))
+
+    def test_rejects_semicolon_dot_segments_after_decoding(self):
+        for candidate in (
+            "https://example.com/app/..;param/admin",
+            "https://example.com/app/%252525252e/admin",
+        ):
+            with self.subTest(candidate=candidate):
+                self.assertFalse(url_is_in_scope(candidate, self.asset))
+
     def test_rejects_prefix_confusion_and_other_hosts(self):
         self.assertFalse(url_is_in_scope("https://example.com/application", self.asset))
         self.assertFalse(url_is_in_scope("https://sub.example.com/app", self.asset))

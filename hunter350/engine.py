@@ -504,6 +504,31 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             })
             break
         from .secret_impact import prove_key_impact
+
+        secret_probe_policy = str(program.get("policy") or "")
+
+        def scoped_secret_probe(
+            secret_value, candidate_urls, _guard=authorization_guard,
+            _current_asset=asset, _current_program_assets=program_assets,
+            _current_policy=secret_probe_policy,
+        ):
+            if not _guard():
+                return {"status": "AUTHORIZATION_REVOKED", "key_persisted": False}
+            authorized_urls = []
+            for candidate_url in candidate_urls or []:
+                for candidate_asset in _current_program_assets:
+                    if (candidate_asset.scope_reference == _current_asset.scope_reference
+                            and candidate_asset.eligible_for_submission
+                            and asset_automation_policy_status(
+                                candidate_asset.instruction, _current_policy
+                            ) == "AUTOMATION_ALLOWED"
+                            and url_is_in_scope(str(candidate_url), candidate_asset)):
+                        authorized_urls.append(str(candidate_url))
+                        break
+            return prove_key_impact(
+                secret_value, authorized_urls, authorization_check=_guard
+            )
+
         result["surface_manifest"] = discover_surface(
             url, asset,
             max_scripts=min(_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 8), 12),
@@ -511,7 +536,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
-            secret_probe=prove_key_impact,
+            secret_probe=scoped_secret_probe,
         )
         result["surface_cursor_key"] = asset_key
         result["surface_cursor_start"] = (

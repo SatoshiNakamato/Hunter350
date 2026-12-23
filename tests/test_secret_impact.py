@@ -42,7 +42,7 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
             result = secret_impact.prove_key_impact(
-                KEY, ["https://app.target.test/api/invoices"]
+                KEY, ["https://app.target.test/api/invoices"], authorization_check=lambda: True
             )
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
         self.assertTrue(result["impact_observed"])
@@ -57,7 +57,7 @@ class SecretImpactTests(unittest.TestCase):
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: _Resp(200, (KEY + " leaked").encode()))):
             result = secret_impact.prove_key_impact(
-                KEY, ["https://app.target.test/api/me"]
+                KEY, ["https://app.target.test/api/me"], authorization_check=lambda: True
             )
         serialized = json.dumps(result)
         self.assertNotIn(KEY, serialized)
@@ -70,9 +70,9 @@ class SecretImpactTests(unittest.TestCase):
             self.assertEqual(request.get_header("Authorization"), "Bearer " + KEY)
             return _Resp(200, b'{"id":"acct_target","object":"account"}')
 
-        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_THIRD_PARTY_PROBES": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(KEY, [])
+            result = secret_impact.prove_key_impact(KEY, [], authorization_check=lambda: True)
         self.assertEqual(result["family"], "stripe_live")
         self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
@@ -84,20 +84,57 @@ class SecretImpactTests(unittest.TestCase):
             seen.append((request.full_url, request.get_header("Authorization")))
             return _Resp(200, b'{"ok":true,"team":"Target Corp"}')
 
-        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_THIRD_PARTY_PROBES": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(SLACK, [])
+            result = secret_impact.prove_key_impact(SLACK, [], authorization_check=lambda: True)
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0][0], "https://slack.com/api/auth.test")
         self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
 
     def test_aws_key_ids_are_never_probed(self):
-        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_THIRD_PARTY_PROBES": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no request expected"))):
-            result = secret_impact.prove_key_impact("AKIA" + "A" * 16, [])
+            result = secret_impact.prove_key_impact("AKIA" + "A" * 16, [], authorization_check=lambda: True)
         self.assertEqual(result["tier2_identity"]["status"], "GUIDANCE")
         self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
+
+    def test_third_party_probes_are_disabled_by_default(self):
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}, clear=True), \
+             patch("hunter350.secret_impact.safe_https_opener") as opener:
+            result = secret_impact.prove_key_impact(KEY, [], authorization_check=lambda: True)
+        self.assertEqual(result["tier2_identity"]["status"], "SKIPPED_THIRD_PARTY_PROBES_DISABLED")
+        opener.assert_not_called()
+
+    def test_first_party_probe_requires_and_rechecks_authorization(self):
+        guard = Mock(return_value=False)
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+             patch("hunter350.secret_impact.safe_https_opener") as opener:
+            result = secret_impact.prove_key_impact(
+                "first-party-service-token-value", ["https://app.target.test/api"],
+                authorization_check=guard,
+            )
+        self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
+        opener.assert_not_called()
+        self.assertEqual(guard.call_count, 2)
+
+    def test_slack_http_200_with_ok_false_is_not_valid(self):
+        with patch.dict(os.environ, {
+            "HUNTER350_SECRET_IMPACT_PROOF": "on",
+            "HUNTER350_SECRET_IMPACT_THIRD_PARTY_PROBES": "on",
+        }), patch(
+            "hunter350.secret_impact.safe_https_opener",
+            return_value=_opener(lambda request: _Resp(200, b'{"ok":false,"error":"invalid_auth"}')),
+        ):
+            result = secret_impact.prove_key_impact(
+                SLACK, [], authorization_check=lambda: True
+            )
+        self.assertEqual(result["tier2_identity"]["status"], "INVALID_OR_REVOKED")
+        self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
+
+    def test_anthropic_style_token_is_not_classified_as_openai(self):
+        token = "sk-ant-" + "a" * 30
+        self.assertEqual(secret_impact.classify(token), "")
 
     def test_kill_switch_disables_all_probing(self):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "off"}), \
@@ -122,7 +159,7 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
             result = secret_impact.prove_key_impact(
-                "first-party-service-token-value", ["https://app.target.test/api"]
+                "first-party-service-token-value", ["https://app.target.test/api"], authorization_check=lambda: True
             )
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
         self.assertEqual(result["tier1_in_scope"]["accepted_endpoints"], ["https://app.target.test/api"])

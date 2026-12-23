@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import re
 from dataclasses import dataclass
-from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
+from urllib.parse import unquote, urlsplit, urlunsplit
 
 
 class ScopeError(ValueError):
@@ -29,8 +29,13 @@ def safe_scope_identifier(value: object, limit: int = 200) -> str:
             return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", "", ""))[:limit]
     except (TypeError, ValueError):
         pass
-    # Also sanitize malformed or scheme-less identifiers. Never expose query
-    # strings or fragments in diagnostics, emails, or persisted coverage data.
+    # Also sanitize malformed or scheme-less identifiers. Never expose URL
+    # userinfo, query strings, or fragments in diagnostics and persisted state.
+    raw = re.sub(r"(?i)^(?:https?:)?//[^/]*@", "//", raw)
+    if "://" not in raw and "@" in raw.split("/", 1)[0]:
+        raw = raw.split("/", 1)[0].rsplit("@", 1)[-1] + (
+            "/" + raw.split("/", 1)[1] if "/" in raw else ""
+        )
     return raw.split("?", 1)[0].split("#", 1)[0][:limit] or "unknown"
 
 @dataclass(frozen=True)
@@ -45,16 +50,38 @@ class ScopedAsset:
     program_handle: str
 
 def _host(value: str) -> str:
-    parsed = urlparse(value if "://" in value else "https://" + value)
-    if parsed.username or parsed.password or not parsed.hostname:
+    raw = str(value or "")
+    if any(ord(char) <= 32 or ord(char) == 127 for char in raw) or "\\" in raw:
+        raise ScopeError("Invalid whitespace or control character in scope host.")
+    parsed = urlsplit(raw if "://" in raw else "https://" + raw)
+    if (not parsed.hostname or "@" in parsed.netloc
+            or parsed.scheme.lower() not in {"https", "http"}):
         raise ScopeError("Invalid scope hostname or URL.")
-    if parsed.scheme not in {"https", "http"} or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ScopeError("Scope host uses an invalid port.") from exc
+    expected_port = 443 if parsed.scheme.lower() == "https" else 80
+    if port is not None and port != expected_port:
         raise ScopeError("Scope host uses an unsupported scheme or port.")
     host = parsed.hostname.lower().rstrip(".")
     try:
-        return host.encode("idna").decode("ascii")
+        host = host.encode("idna").decode("ascii")
     except UnicodeError as exc:
         raise ScopeError("Invalid internationalized scope hostname.") from exc
+    if len(host) > 253 or not host:
+        raise ScopeError("Invalid scope hostname length.")
+    try:
+        import ipaddress
+        ipaddress.ip_address(host)
+        return host
+    except ValueError:
+        labels = host.split(".")
+        if any(not label or len(label) > 63
+               or not re.fullmatch(r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?", label)
+               for label in labels):
+            raise ScopeError("Invalid DNS hostname label.") from None
+        return host
 
 def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     """Parse one API scope row; malformed data must fail closed, never abort a scan."""
@@ -85,7 +112,7 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     else:
         if "*" in ident:
             return None
-        parsed = urlparse(ident if "://" in ident else "https://" + ident)
+        parsed = urlsplit(ident if "://" in ident else "https://" + ident)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return None
         if parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
@@ -118,13 +145,17 @@ def target_url(asset: ScopedAsset) -> str:
 def _safe_scope_path(path: str) -> str | None:
     """Decode path separators before scope comparison and reject traversal forms."""
     decoded = str(path or "/")
-    for _ in range(4):
+    for _ in range(16):
         next_value = unquote(decoded)
         if next_value == decoded:
             break
         decoded = next_value
-    if ("\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.IGNORECASE)
-            or any(part in {".", ".."} for part in decoded.split("/"))):
+    else:
+        return None
+    if ("\\" in decoded
+            or re.search(r"%(?:25)*(?:2e|2f|5c)", decoded, re.IGNORECASE)
+            or any(part.split(";", 1)[0] in {".", ".."}
+                   for part in decoded.split("/"))):
         return None
     if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
         return None
@@ -133,15 +164,20 @@ def _safe_scope_path(path: str) -> str | None:
 
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
-        parsed = urlparse(url)
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
+        raw_url = str(url or "")
+        if (not raw_url or "\\" in raw_url
+                or any(ord(char) <= 32 or ord(char) == 127 for char in raw_url)):
+            return False
+        parsed = urlsplit(raw_url)
+        if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname
+                or "@" in parsed.netloc):
             return False
         # URL assets bind scheme/port exactly; domain and wildcard assets include both default web ports.
         if asset.asset_type == "URL":
-            base = urlparse(target_url(asset))
-            if parsed.scheme != base.scheme or (parsed.port or (443 if parsed.scheme == "https" else 80)) != (
-                base.port or (443 if base.scheme == "https" else 80)
-            ):
+            base = urlsplit(target_url(asset))
+            candidate_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+            base_port = base.port if base.port is not None else (443 if base.scheme == "https" else 80)
+            if parsed.scheme != base.scheme or candidate_port != base_port:
                 return False
         elif parsed.scheme not in {"https", "http"} or parsed.port not in (
             None, 443 if parsed.scheme == "https" else 80
@@ -151,7 +187,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
-        base = urlparse(target_url(asset))
+        base = urlsplit(target_url(asset))
         if candidate != (base.hostname or "").lower():
             return False
         if asset.asset_type == "DOMAIN":

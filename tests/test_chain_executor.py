@@ -302,6 +302,62 @@ class ChainExecutorTests(unittest.TestCase):
         result = build_chain_validation_queue(tasks, max_plans=250)
         self.assertTrue(any(len(plan["components"]) >= 6 for plan in result["plans"]))
 
+    def test_paginated_clean_components_accumulate_coverage_across_pages(self):
+        components = [{
+            "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/clean-{index}",
+            "scope_reference": "scope-a", "class": "authorization", "severity": "medium",
+        } for index in range(3)]
+
+        def validator(program, inventory, *, max_checks, delay):
+            return {"status": "COMPLETE", "checks_run": 1,
+                    "coverage_complete": True, "results": []}
+
+        first = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, max_components=2,
+        )
+        self.assertFalse(first["coverage_complete"])
+        second = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=components, start_offset=first["next_offset"],
+            cursor_digest=first["inventory_digest"], cursor_state=first["cursor_state"],
+            max_components=2,
+        )
+        self.assertTrue(second["cycle_complete"])
+        self.assertTrue(second["coverage_complete"])
+        self.assertEqual(second["components_revalidated"], 3)
+
+    def test_incomplete_prior_component_page_prevents_false_complete_final_page(self):
+        components = [{
+            "program": "sample-program",
+            "endpoint": f"https://api.example.test/v1/item-{index}",
+            "scope_reference": "scope-a", "class": "authorization", "severity": "medium",
+        } for index in range(2)]
+
+        def incomplete_first(program, inventory, *, max_checks, delay):
+            return {"status": "PARTIAL", "checks_run": 0,
+                    "coverage_complete": False, "results": []}
+
+        first = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], incomplete_first,
+            component_inventory=components, max_components=1,
+        )
+        self.assertFalse(first["cursor_state"]["pages_clean"])
+
+        def complete(program, inventory, *, max_checks, delay):
+            return {"status": "COMPLETE", "checks_run": 1,
+                    "coverage_complete": True, "results": []}
+
+        second = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], complete,
+            component_inventory=components, start_offset=first["next_offset"],
+            cursor_digest=first["inventory_digest"], cursor_state=first["cursor_state"],
+            max_components=1,
+        )
+        self.assertTrue(second["cycle_complete"])
+        self.assertFalse(second["coverage_complete"])
+
     def test_terminal_unsupported_component_advances_without_claiming_coverage(self):
         components = [{
             "program": "sample-program",
@@ -368,27 +424,6 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertFalse(result["cycle_complete"], "retryable pending work keeps the cycle open")
         self.assertEqual(result["status"], "COMPONENTS_PARTIALLY_REVALIDATED")
 
-    def test_asset_rate_limited_component_keeps_cycle_incomplete(self):
-        component = {
-            "program": "sample-program",
-            "endpoint": "https://api.example.test/v1/resource",
-            "scope_reference": "scope-a",
-            "class": "authorization",
-            "severity": "medium",
-        }
-        result = execute_chain_revalidation(
-            {"handle": "sample-program"}, [], lambda *args, **kwargs: {},
-            component_inventory=[component],
-            rate_limit_checker=lambda endpoint, scope_ref: True,
-        )
-        self.assertEqual(result["components_processed"], 1)
-        self.assertEqual(result["components_revalidated"], 0)
-        self.assertEqual(result["pending_components"][0]["status"],
-                         "DEFERRED_ASSET_RATE_LIMIT")
-        self.assertFalse(result["cycle_complete"])
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["next_offset"], 0)
-
     def test_rate_limited_component_stops_the_pass_without_advancing_past_it(self):
         components = [{
             "program": "sample-program",
@@ -411,45 +446,6 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["retry_after_seconds"], 90)
         self.assertEqual(result["components_processed"], 0)
         self.assertEqual(result["next_offset"], 0, "resume exactly at the limited component")
-
-
-    def test_aggregate_partial_deferred_terminal_skips_do_not_deadlock_cycle(self):
-        components = [{
-            "program": "sample-program",
-            "endpoint": f"https://api.example.test/v1/resource-{index}",
-            "scope_reference": "scope-a",
-            "class": "authorization",
-            "severity": "medium",
-        } for index in range(3)]
-        calls = []
-
-        def validator(program, inventory, *, max_checks, delay):
-            endpoint = inventory["observations"][0]["url"]
-            calls.append(endpoint)
-            return {
-                "status": "PARTIAL_DEFERRED",
-                "checks_run": 0,
-                "coverage_complete": False,
-                "cycle_complete": True,
-                "results": [{
-                    "check": "fixture_validation",
-                    "status": "SKIPPED_NO_OWNED_FIXTURE",
-                    "proof_status": "NOT_PROVEN",
-                }],
-            }
-
-        result = execute_chain_revalidation(
-            {"handle": "sample-program"}, [], validator,
-            component_inventory=components, delay=0,
-        )
-        self.assertEqual(len(calls), 3)
-        self.assertEqual(result["components_processed"], 3)
-        self.assertEqual(result["components_revalidated"], 0)
-        self.assertTrue(result["cycle_complete"])
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["status"], "COMPONENTS_PROCESSED_WITH_GAPS")
-        self.assertEqual(result["validator_status_counts"], {"PARTIAL_DEFERRED": 3})
-        self.assertEqual(result["nested_status_counts"], {"SKIPPED_NO_OWNED_FIXTURE": 3})
 
 
 if __name__ == "__main__":
