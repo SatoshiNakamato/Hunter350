@@ -84,9 +84,8 @@ class SafeHttpTests(unittest.TestCase):
                       if type(handler).__name__ == "_PinnedHTTPSHandler")
         self.assertEqual(pinned._pinned_host, "target.example")
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
-        proxy = next(handler for handler in opener.handlers
-                      if type(handler).__name__ == "ProxyHandler")
-        self.assertEqual(proxy.proxies, {})
+        self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
+                             for handler in opener.handlers))
         self.assertTrue(any(isinstance(handler, HTTPRedirectHandler)
                             and type(handler).__name__ == "_NoRedirect"
                             for handler in opener.handlers))
