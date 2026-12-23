@@ -710,10 +710,10 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
 
 
 
-def _process_chain_component_evidence(results: list[dict], program: dict) -> dict:
+def _process_chain_component_evidence(results: list[dict], program: dict, memory: ResearchMemory | None = None) -> dict:
     """Use the same current-policy/current-scope report gate for chain components."""
     handle = str(program.get("handle") or "")
-    return process_live_evidence_results(results, handle, program=program)
+    return process_live_evidence_results(results, handle, program=program, memory=memory)
 
 
 def _ensure_scope_root_validation_endpoints(scan_result: dict) -> int:
@@ -1836,7 +1836,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
         try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
+            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected, memory=memory)
         except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
@@ -2188,7 +2188,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     try:
         chain_evidence_report = (
-            _process_chain_component_evidence(chain_component_results, selected)
+            _process_chain_component_evidence(chain_component_results, selected, memory)
             if chain_component_results else
             {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
         )
