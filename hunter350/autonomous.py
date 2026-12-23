@@ -1495,12 +1495,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if auto_tips:
                 print(f"Self-evolution @{handle}: drafted {auto_tips} technique tip(s) "
                       "from captured evidence into the runtime tips library.", flush=True)
-            coverage = coverage_heatmap(memory, handle, research_inventory)
+            heatmap = coverage_heatmap(memory, handle, research_inventory)
             print(
-                f"Coverage @{handle}: endpoints={coverage.get('endpoints', 0)} "
-                f"tested={coverage.get('tested', 0)} ({coverage.get('coverage_pct', 0)}%); "
-                f"ledger_tests={coverage.get('ledger_tests', 0)}; "
-                f"classes={len(coverage.get('by_class', {}))}.",
+                f"Coverage @{handle}: endpoints={heatmap.get('endpoints', 0)} "
+                f"tested={heatmap.get('tested', 0)} ({heatmap.get('coverage_pct', 0)}%); "
+                f"ledger_tests={heatmap.get('ledger_tests', 0)}; "
+                f"classes={len(heatmap.get('by_class', {}))}.",
                 flush=True,
             )
         except Exception as evolution_exc:  # noqa: BLE001 - self-evolution is optional
