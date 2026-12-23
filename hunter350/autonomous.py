@@ -713,6 +713,8 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
 def _process_chain_component_evidence(results: list[dict], program: dict, memory: ResearchMemory | None = None) -> dict:
     """Use the same current-policy/current-scope report gate for chain components."""
     handle = str(program.get("handle") or "")
+    if memory is None:
+        return process_live_evidence_results(results, handle, program=program)
     return process_live_evidence_results(results, handle, program=program, memory=memory)
 
 
