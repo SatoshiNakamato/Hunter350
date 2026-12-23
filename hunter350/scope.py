@@ -266,7 +266,7 @@ def compute_scope_digest(program: dict, raw_assets: list[dict] | None) -> str:
                     "reason": "UNSCANNABLE_SCOPE_ASSET",
                     "active_requests_made": 0,
                 })
-    material = "\\n".join(
+    material = "\n".join(
         sorted(
             f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
             f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
