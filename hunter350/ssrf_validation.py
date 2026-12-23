@@ -352,7 +352,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
                 f"redirector host={redirector_host or 'unknown'}"
             ),
         }
-    package["packages"][0]["proof_adapter"] = "owned_callback_ssrf.v1"
+    package["packages"][0]["proof_adapter"] = ("owned_callback_ssrf_redirect_chain.v1" if redirector_template else "owned_callback_ssrf.v1")
     package["packages"][0]["proof_origin"] = "RESEARCHER_OWNED_CALLBACK"
     if redirector_template:
         edge_artifact = str(package["packages"][0]["chain_evidence"].get("evidence_artifact") or "")
