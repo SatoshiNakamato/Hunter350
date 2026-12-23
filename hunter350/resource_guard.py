@@ -201,13 +201,8 @@ def cooldown_seconds() -> int:
 _CPU_SAMPLES: dict[str, dict] = {}
 
 
-def cpu_fraction() -> float | None:
-    """Fraction of one core used since the previous call (cgroup v2 cpu.stat).
-
-    The first call only primes the sample and returns None (unknown). The
-    sample is deliberately process-lifetime wide: a bursty single reading is
-    less meaningful than sustained usage between research cycles.
-    """
+def cpu_fraction(stage: str = "default") -> float | None:
+    """Return per-stage cgroup CPU use since that stage's previous sample."""
     try:
         with open(f"{_cgroup_root()}/cpu.stat", encoding="utf-8") as handle:
             fields = dict(
@@ -220,48 +215,26 @@ def cpu_fraction() -> float | None:
     if usage is None:
         return None
     now = time.monotonic()
-    sample = _CPU_SAMPLES.setdefault(str(stage or "default"), {"usage_usec": None, "wall": None})
+    sample = _CPU_SAMPLES.setdefault(
+        str(stage or "default"), {"usage_usec": None, "wall": None},
+    )
     previous_usage = sample["usage_usec"]
     previous_wall = sample["wall"]
-    _CPU_SAMPLE["usage_usec"] = usage
-    _CPU_SAMPLE["wall"] = now
+    sample["usage_usec"] = usage
+    sample["wall"] = now
     if previous_usage is None or previous_wall is None:
         return None
     elapsed = now - previous_wall
     if elapsed <= 0:
         return None
     used_seconds = max(0, usage - previous_usage) / 1_000_000
-    return min(1.0, used_seconds / elapsed / 1.0)
-
-
-def _cpu_stat_now() -> int | None:
-    try:
-        with open(f"{_cgroup_root()}/cpu.stat", encoding="utf-8") as handle:
-            for line in handle:
-                if line.startswith("usage_usec"):
-                    return int(line.split()[1])
-    except (OSError, ValueError, IndexError):
-        return None
-    return None
+    return min(1.0, used_seconds / elapsed)
 
 
 def measure_pressure(stage: str = "default") -> dict:
-    """One-shot pressure snapshot: memory plus CPU use since the last call."""
+    """One-shot pressure snapshot with an independent CPU sample per stage."""
     snapshot = memory_snapshot()
-    usage_now = _cpu_stat_now()
-    now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
-    cpu = None
-    if (usage_now is not None and previous_usage is not None
-            and previous_wall is not None and now - previous_wall > 0):
-        cpu = min(
-            1.0,
-            max(0, usage_now - previous_usage) / 1_000_000 / (now - previous_wall),
-        )
-    sample["usage_usec"] = usage_now
-    sample["wall"] = now
-    snapshot["cpu_fraction"] = cpu
+    snapshot["cpu_fraction"] = cpu_fraction(stage)
     return snapshot
 
 
