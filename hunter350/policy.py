@@ -4,6 +4,11 @@ from __future__ import annotations
 import re
 
 PROHIBITED = (
+    r"\bno (?:automated )?(?:scanners?|scanning|automation|testing|tools)\b",
+    r"\bautomation (?:is )?(?:prohibited|forbidden|not allowed|not permitted)\b",
+    r"\bautomated scanners? (?:are )?(?:prohibited|forbidden|not allowed|not permitted)\b",
+    r"\bautomated scanning (?:is )?(?:prohibited|forbidden|not allowed|not permitted)\b",
+    r"\bdo not use automated (?:scanners?|scanning|tools)\b",
     r"no automated (?:scanning|testing|tools)",
     r"\b(?:scanning|testing) is disallowed\b",
     r"\bdisallowed\b.{0,60}\b(?:scanning|testing|automation)\b",
@@ -18,6 +23,8 @@ PRIOR_APPROVAL = (
     r"(?:automated|security) testing.{0,120}(?:prior approval|permission required)",
     r"must (?:request|obtain|receive).{0,80}(?:permission|approval).{0,80}(?:testing|scanning)",
     r"contact.{0,80}(?:before|prior to).{0,80}(?:testing|scanning)",
+    r"\b(?:active|intrusive) testing\b.{0,100}\b(?:requires|subject to|needs)\b.{0,40}\bprior approval\b",
+    r"\bprior approval\b.{0,100}\b(?:active|intrusive) testing\b",
     r"\bscanning\b.{0,100}\b(?:requires|subject to)\b.{0,40}\bprior approval\b",
 )
 # Broad permission is deliberately limited to explicit automated security
@@ -57,10 +64,30 @@ SCANNER_LIMIT_PERMISSION = (
 )
 
 
-def automation_policy_status(policy: str) -> str:
-    # Strip common Markdown emphasis so policy wording can be evaluated consistently.
+def _normalize_policy_text(policy: str) -> str:
+    """Normalize Markdown, whitespace, and common English contractions."""
     text = re.sub(r"[*_`#]", "", str(policy or "").lower())
-    text = re.sub(r"\s+", " ", text)
+    text = text.replace("’", "'")
+    for contraction, expanded in (
+        (r"\bdon't\b", "do not"),
+        (r"\bdoesn't\b", "does not"),
+        (r"\bdidn't\b", "did not"),
+        (r"\bcan't\b", "can not"),
+        (r"\bcannot\b", "can not"),
+        (r"\bwon't\b", "will not"),
+        (r"\bwouldn't\b", "would not"),
+        (r"\bshouldn't\b", "should not"),
+        (r"\bmustn't\b", "must not"),
+        (r"\bisn't\b", "is not"),
+        (r"\baren't\b", "are not"),
+    ):
+        text = re.sub(contraction, expanded, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def automation_policy_status(policy: str) -> str:
+    # Strip common Markdown emphasis and normalize negations before evaluation.
+    text = _normalize_policy_text(policy)
     if not text.strip():
         return "POLICY_MISSING"
     if any(re.search(p, text) for p in PROHIBITED):
@@ -117,7 +144,7 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     if not text:
         return program_status
     asset_status = automation_policy_status(text)
-    normalized_asset = re.sub(r"\s+", " ", re.sub(r"[*_`#]", "", text.lower()))
+    normalized_asset = _normalize_policy_text(text)
     asset_scanner_only = any(re.search(pattern, normalized_asset) for pattern in SCANNER_ONLY_RESTRICTIONS)
 
     # Explicit prohibitions at either level always win.
