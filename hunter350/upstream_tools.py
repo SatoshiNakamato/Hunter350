@@ -312,6 +312,9 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                 "-san", "-cn", "-tv", "-cipher", "-c", "1", "-timeout", "8",
                 "-retry", "0", "-delay", "1s", "-vc", "-duc"], timeout=timeout, authorization_check=authorization_check)
         except UpstreamToolError:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "results": results,
+                        "authorization_revoked": True}
             errors += 1
             continue
         for row in _json_lines(raw):
@@ -380,11 +383,23 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
             "signal_only": True, "form_submission": False}
 
 
+def _authorization_is_current(check) -> bool:
+    if not callable(check):
+        return True
+    try:
+        return check() is True
+    except Exception:  # noqa: BLE001 - authorization uncertainty must block
+        return False
+
+
 def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
                         *, delay_seconds: float = 2.0, authorization_check=None) -> dict:
     """Run installed upstream tools and return only scope-verified inventory metadata."""
     if not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_SUBMISSION_ELIGIBLE", "tools": {}}
+    if not _authorization_is_current(authorization_check):
+        return {"status": "BLOCKED_AUTHORIZATION", "tools": {},
+                "authorization_revoked": True}
     rate = max(1, min(int(1 / max(float(delay_seconds), 1.0)), 10))
     manifest = surface_manifest if isinstance(surface_manifest, dict) else {}
     urls = sorted({
@@ -403,16 +418,34 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
         try:
             results["httpx"] = run_httpx_inventory(asset, urls, rate=rate, authorization_check=authorization_check)
         except UpstreamToolError as exc:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                        "authorization_revoked": True}
             results["httpx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
+        if not _authorization_is_current(authorization_check):
+            return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                    "authorization_revoked": True}
     if shutil.which("tlsx"):
         try:
             results["tlsx"] = run_tlsx_inventory(asset, urls, authorization_check=authorization_check)
         except UpstreamToolError as exc:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                        "authorization_revoked": True}
             results["tlsx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
+        if not _authorization_is_current(authorization_check):
+            return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                    "authorization_revoked": True}
     if shutil.which("katana") and base:
         try:
             results["katana"] = run_katana_crawl(asset, base, rate=rate, delay_seconds=delay_seconds, authorization_check=authorization_check)
         except UpstreamToolError as exc:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                        "authorization_revoked": True}
             results["katana"] = {"status": "ERROR", "error": str(exc)[:160], "endpoints": []}
+        if not _authorization_is_current(authorization_check):
+            return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                    "authorization_revoked": True}
     return {"status": "COMPLETED", "tools": results,
             "signal_only": True, "scope_reference": asset.scope_reference}
