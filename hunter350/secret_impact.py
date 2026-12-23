@@ -23,6 +23,7 @@ disables all probing.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from urllib.error import HTTPError
@@ -88,8 +89,25 @@ def _redact(text: str, value: str) -> str:
 
 
 def _probe_disabled() -> bool:
-    return os.getenv("HUNTER350_SECRET_IMPACT_PROOF", "on").strip().lower() in {
-        "off", "0", "false", "no",
+    # Static secret indicators remain available, but network proof is opt-in.
+    return os.getenv("HUNTER350_SECRET_IMPACT_PROOF", "off").strip().lower() not in {
+        "on", "1", "true", "yes",
+    }
+
+
+def _request_authorized(url: str, authorization_check, scope_check) -> bool:
+    """Fail closed unless current authorization and exact-URL scope are rechecked."""
+    if not callable(authorization_check) or not callable(scope_check):
+        return False
+    try:
+        return authorization_check() is True and scope_check(url) is True
+    except Exception:  # noqa: BLE001 - authorization callback is a hard boundary
+        return False
+
+
+def _tier2_enabled() -> bool:
+    return os.getenv("HUNTER350_SECRET_IMPACT_TIER2", "off").strip().lower() in {
+        "on", "1", "true", "yes",
     }
 
 
@@ -102,7 +120,10 @@ def _safe_read_url(url: str) -> str:
     return parts._replace(fragment="").geturl()
 
 
-def _send(url: str, method: str, value: str, header: str, timeout: int) -> dict:
+def _send(url: str, method: str, value: str, header: str, timeout: int, *,
+           authorization_check=None, scope_check=None) -> dict:
+    if not _request_authorized(url, authorization_check, scope_check):
+        return {"status": -1, "error": "AUTHORIZATION_OR_SCOPE_BLOCKED"}
     headers = {} if value == "" else {header: ("Bearer " + value) if header == "Authorization" else value}
     request = Request(url, headers=headers, method=method)
     try:
@@ -128,18 +149,24 @@ def _send(url: str, method: str, value: str, header: str, timeout: int) -> dict:
     }
 
 
-def _tier1(value: str, endpoints: list[str], timeout: int) -> dict:
+def _tier1(value: str, endpoints: list[str], timeout: int, *,
+           authorization_check=None, scope_check=None) -> dict:
     rows, accepted = [], []
     for raw_url in endpoints[:MAX_TIER1_ENDPOINTS]:
         try:
             url = _safe_read_url(raw_url)
         except ValueError:
             continue
-        anonymous = _send(url, "GET", "", "Authorization", timeout)
-        bearer = _send(url, "GET", value, "Authorization", timeout)
+        anonymous = _send(url, "GET", "", "Authorization", timeout,
+                          authorization_check=authorization_check, scope_check=scope_check)
+        if anonymous.get("status") == -1:
+            continue
+        bearer = _send(url, "GET", value, "Authorization", timeout,
+                       authorization_check=authorization_check, scope_check=scope_check)
         x_api = None
         if bearer.get("status") in (401, 403):
-            x_api = _send(url, "GET", value, "X-API-Key", timeout)
+            x_api = _send(url, "GET", value, "X-API-Key", timeout,
+                          authorization_check=authorization_check, scope_check=scope_check)
         key_status = bearer.get("status")
         if x_api and x_api.get("status") in range(200, 300):
             key_status = x_api.get("status")
@@ -156,16 +183,26 @@ def _tier1(value: str, endpoints: list[str], timeout: int) -> dict:
     return {"rows": rows, "accepted_endpoints": accepted}
 
 
-def _tier2(value: str, family: str, timeout: int) -> dict:
+def _tier2(value: str, family: str, timeout: int, *,
+           authorization_check=None, scope_check=None) -> dict:
     if family == "aws_access_key_id":
         return {"status": "GUIDANCE", "guidance": _AWS_GUIDANCE}
     probe = _FAMILY_PROBES.get(family)
     if not probe:
         return {"status": "NO_FAMILY_PROBE"}
     method, url = probe
-    result = _send(url, method, value, "Authorization", timeout)
+    if not _request_authorized(url, authorization_check, scope_check):
+        return {"status": "SKIPPED_OUT_OF_SCOPE"}
+    result = _send(url, method, value, "Authorization", timeout,
+                   authorization_check=authorization_check, scope_check=scope_check)
     status = result.get("status")
-    if status in range(200, 300):
+    if family == "slack" and status in range(200, 300):
+        try:
+            slack_body = json.loads(result.get("excerpt") or "{}")
+        except (TypeError, ValueError):
+            slack_body = {}
+        verdict = "VALID_WITH_SCOPE" if isinstance(slack_body, dict) and slack_body.get("ok") is True else "INVALID_OR_UNVERIFIED"
+    elif status in range(200, 300):
         verdict = "VALID_WITH_SCOPE"
     elif status in (401, 403):
         verdict = "INVALID_OR_REVOKED"
@@ -178,7 +215,8 @@ def _tier2(value: str, family: str, timeout: int) -> dict:
 
 
 def prove_key_impact(
-    value: str, in_scope_endpoints: list[str] | None = None, *, timeout: int = 20
+    value: str, in_scope_endpoints: list[str] | None = None, *, timeout: int = 20,
+    authorization_check=None, scope_check=None,
 ) -> dict:
     """Demonstrate what a found credential can do, minimally and read-only."""
     value = (value or "").strip()
@@ -187,8 +225,17 @@ def prove_key_impact(
     if _probe_disabled():
         return {"status": "SKIPPED_DISABLED", "key_sha256": key_sha256(value)}
     family = classify(value)
-    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout)
-    tier2 = _tier2(value, family, timeout) if family else {"status": "NO_FAMILY_PROBE"}
+    if not callable(authorization_check) or not callable(scope_check):
+        return {"status": "SKIPPED_AUTHORIZATION", "key_sha256": key_sha256(value),
+                "key_persisted": False}
+    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout,
+                   authorization_check=authorization_check, scope_check=scope_check)
+    tier2 = (
+        _tier2(value, family, timeout, authorization_check=authorization_check,
+               scope_check=scope_check)
+        if family and _tier2_enabled() else
+        {"status": "SKIPPED_DISABLED" if family else "NO_FAMILY_PROBE"}
+    )
     demonstrated = bool(tier1.get("accepted_endpoints")) or tier2.get("status") == "VALID_WITH_SCOPE"
     return {
         "status": "IMPACT_DEMONSTRATED" if demonstrated else "NO_ACCESS_DEMONSTRATED",
