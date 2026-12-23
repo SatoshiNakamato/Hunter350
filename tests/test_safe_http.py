@@ -164,10 +164,10 @@ class SafeHttpTests(unittest.TestCase):
 
     def test_rejects_raw_control_whitespace_and_backslash_in_urls(self):
         for url in (
-            "https://target.example/path\\nhttps://evil.example/",
-            "https://target.example/path\\t",
+            "https://target.example/path\nhttps://evil.example/",
+            "https://target.example/path\t",
             "https://target.example/path with-space",
-            "https://target.example\\\\@evil.example/",
+            "https://target.example\\@evil.example/",
         ):
             with self.subTest(url=url), self.assertRaises(URLError):
                 resolve_public_https_target(url)
