@@ -3,7 +3,7 @@ import socket
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import URLError
-from urllib.request import FileHandler, FTPHandler, HTTPRedirectHandler, Request
+from urllib.request import FileHandler, FTPHandler, HTTPRedirectHandler, ProxyHandler, Request
 
 from hunter350.safe_http import (
     _PinnedHTTPSConnection,
@@ -84,8 +84,8 @@ class SafeHttpTests(unittest.TestCase):
                       if type(handler).__name__ == "_PinnedHTTPSHandler")
         self.assertEqual(pinned._pinned_host, "target.example")
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
-        self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
-                             for handler in opener.handlers))
+        proxy = next(handler for handler in opener.handlers if isinstance(handler, ProxyHandler))
+        self.assertEqual(proxy.proxies, {})
         self.assertTrue(any(isinstance(handler, HTTPRedirectHandler)
                             and type(handler).__name__ == "_NoRedirect"
                             for handler in opener.handlers))
@@ -161,6 +161,24 @@ class SafeHttpTests(unittest.TestCase):
         ):
             with self.subTest(address=address):
                 self.assertFalse(_is_public_ip(address))
+
+    def test_rejects_raw_control_whitespace_and_backslash_in_urls(self):
+        for url in (
+            "https://target.example/path\\nhttps://evil.example/",
+            "https://target.example/path\\t",
+            "https://target.example/path with-space",
+            "https://target.example\\\\@evil.example/",
+        ):
+            with self.subTest(url=url), self.assertRaises(URLError):
+                resolve_public_https_target(url)
+
+    def test_custom_redirect_following_handler_is_rejected(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34"),
+        ):
+            with self.assertRaises(ValueError):
+                safe_https_opener("https://target.example/path", HTTPRedirectHandler())
 
     def test_rejects_empty_userinfo_and_port_zero(self):
         for url in (
