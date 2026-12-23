@@ -44,6 +44,20 @@ def tool_status() -> dict:
     return rows
 
 
+def _safe_tool_environment(home: str) -> dict[str, str]:
+    """Pass only runtime essentials to passive Go tools; never inherit credentials."""
+    allowed = (
+        "PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "GOMAXPROCS", "GOMEMLIMIT", "MALLOC_ARENA_MAX",
+    )
+    env = {key: os.environ[key] for key in allowed if os.environ.get(key)}
+    env["PATH"] = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env["HOME"] = home
+    env["NO_COLOR"] = "1"
+    env["TERM"] = "dumb"
+    return env
+
+
 def _run(name: str, args: list[str], *, input_text: str = "",
          timeout: int = DEFAULT_TIMEOUT, authorization_check=None,
          monitored_output_path: str | None = None) -> str:
@@ -53,10 +67,8 @@ def _run(name: str, args: list[str], *, input_text: str = "",
         raise UpstreamToolError(f"{name} is not installed")
     if not isinstance(args, list) or any(not isinstance(x, str) or "\x00" in x for x in args):
         raise UpstreamToolError("Invalid upstream tool arguments")
-    child_env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
-                "https_proxy", "all_proxy"):
-        child_env.pop(key, None)
+    tool_home = tempfile.mkdtemp(prefix="hunter350-tools-home-")
+    child_env = _safe_tool_environment(tool_home)
     bounded_timeout = max(5, min(int(timeout), 900))
     input_file = output_file = None
     process = None
@@ -137,6 +149,8 @@ def _run(name: str, args: list[str], *, input_text: str = "",
             output_file.close()
         if input_file is not None:
             input_file.close()
+        if tool_home:
+            shutil.rmtree(tool_home, ignore_errors=True)
 
 def _domain_in_scope(host: str, asset: ScopedAsset) -> bool:
     candidate = str(host or "").strip().lower().rstrip(".")
