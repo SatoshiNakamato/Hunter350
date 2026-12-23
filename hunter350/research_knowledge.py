@@ -18,6 +18,8 @@ from datetime import UTC
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .reporting import redact
+
 TRUST_TIERS = {"observed", "reported", "hypothesis", "unverified"}
 OUTCOMES = {"evidence_captured", "signal", "no_signal", "blocked", "not_tested", "hypothesis"}
 CHANNELS = {"live", "fixture", "reference"}
@@ -34,18 +36,10 @@ def _now() -> str:
 
 
 def _clean(value: object, limit: int = _MAX_TEXT) -> str:
-    """Remove common secrets and volatile URL data before persistence."""
-    text = str(value or "")
-    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
-    text = re.sub(
-        r"(?i)(authorization|cookie|set-cookie|password|token|secret|api[_-]?key)"
-        r"(\s*[:=]\s*)[^\s,;]+",
-        r"\1\2[REDACTED]", text,
-    )
-    text = re.sub(r"(?i)https?://[^\s\"'<>]+", "[URL REDACTED]", text)
-    text = re.sub(r"\b[A-Za-z0-9_-]{40,}\b", "[OPAQUE VALUE REDACTED]", text)
+    """Redact credentials centrally without corrupting long identifiers."""
+    text = redact(str(value or ""))
+    text = re.sub(r"(?i)https?://[^\\s\"'<>]+", "[URL REDACTED]", text)
     return text[:limit]
-
 
 def _endpoint_fingerprint(value: object) -> str:
     """Hash endpoint identity; never retain host, path, query, or fragment."""
