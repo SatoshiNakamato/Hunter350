@@ -509,9 +509,9 @@ def _assert_git_configuration_safe() -> str:
     raw = config_path.read_bytes()
     entries = _run(["git", "config", "--local", "--null", "--list"])
     for item in entries.split("\0"):
-        if not item or "=" not in item:
+        if not item:
             continue
-        key = item.split("=", 1)[0].lower()
+        key = item.split("\n", 1)[0].lower()
         if (key.startswith(("filter.", "include.path", "includeif.", "url."))
                 or key in {"core.fsmonitor", "core.sshcommand", "remote.origin.pushurl"}):
             raise EngineeringError(f"Unsafe local Git configuration key: {key}")
