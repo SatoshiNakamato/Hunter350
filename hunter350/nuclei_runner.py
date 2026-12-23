@@ -694,6 +694,10 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
 def _template_filter_bucket(path: Path, *, owned_oast: bool, asset=None) -> str:
     """Return a safe, coarse reason for excluding a Nuclei template."""
     try:
+        import yaml
+    except ImportError:
+        return "yaml_unavailable"
+    try:
         documents = [item for item in yaml.safe_load_all(
             path.read_text(encoding="utf-8", errors="replace")
         ) if item is not None]
