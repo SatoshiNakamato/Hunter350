@@ -515,6 +515,16 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if not result.reportable:
             pending += 1
             continue
+        identity = (
+            str(package.get("program") or program_handle).strip().lower(),
+            package_scope,
+            str(package.get("validator") or "").strip().lower(),
+            str(package_url).split("?", 1)[0].split("#", 1)[0],
+            evidence_artifact_from_package(package),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
         duplicate = memory.record_finding({
             "program": program_handle,
             "target": package_url,
@@ -528,10 +538,6 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         except Exception:  # noqa: BLE001 - do not email evidence that could not be persisted
             pending += 1
             continue
-        identity = (duplicate["fingerprint"], str(package.get("title") or ""))
-        if identity in seen:
-            continue
-        seen.add(identity)
         validated.append((package, result, duplicate, provenance))
 
     email_sent = False
