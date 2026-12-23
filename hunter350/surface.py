@@ -109,7 +109,9 @@ def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
     candidate = urljoin(base, raw.strip())
     parsed = urlsplit(candidate)
     seed_host = (urlsplit(base).hostname or "").lower().rstrip(".")
-    if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
+    if (parsed.scheme not in {"https", "http"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or "@" in parsed.netloc):
         return None
     if parsed.hostname.lower().rstrip(".") != seed_host:
         return None
