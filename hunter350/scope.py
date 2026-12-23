@@ -31,9 +31,24 @@ def safe_scope_identifier(value: object, limit: int = 200) -> str:
             return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", "", ""))[:limit]
     except (TypeError, ValueError):
         pass
-    # Also sanitize malformed or scheme-less identifiers. Never expose query
-    # strings or fragments in diagnostics, emails, or persisted coverage data.
-    return raw.split("?", 1)[0].split("#", 1)[0][:limit] or "unknown"
+    # Also sanitize malformed or scheme-less identifiers. Never expose
+    # userinfo, query strings, or fragments in diagnostics or persisted state.
+    try:
+        candidate = raw if "://" in raw else "//" + raw.lstrip("/")
+        parsed = urlsplit(candidate)
+        if parsed.hostname:
+            host = parsed.hostname.lower().rstrip(".")
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            try:
+                port = parsed.port
+            except ValueError:
+                port = None
+            netloc = host + (f":{port}" if port is not None else "")
+            return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", "", ""))[:limit]
+    except (TypeError, ValueError):
+        pass
+    return raw.split("?", 1)[0].split("#", 1)[0].split("@")[-1][:limit] or "unknown
 
 @dataclass(frozen=True)
 class ScopedAsset:
@@ -58,7 +73,8 @@ def _host(value: str) -> str:
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw) or "\\" in raw or "*" in raw:
         raise ScopeError("Invalid scope hostname or URL.")
     parsed = urlsplit(raw)
-    if parsed.username or parsed.password or not parsed.hostname:
+    if (parsed.username is not None or parsed.password is not None
+            or "@" in parsed.netloc or not parsed.hostname):
         raise ScopeError("Invalid scope hostname or URL.")
     try:
         port = parsed.port
@@ -132,7 +148,9 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         if "*" in ident:
             return None
         parsed = urlsplit(ident if "://" in ident else "https://" + ident)
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
+        if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc):
             return None
         if parsed.port == 0 or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
             return None
@@ -162,19 +180,19 @@ def target_url(asset: ScopedAsset) -> str:
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
 
 def _safe_scope_path(path: str) -> str | None:
-    """Decode path separators before scope comparison and reject traversal forms."""
+    """Decode nested escapes to a fixed point and reject path traversal."""
     decoded = str(path or "/")
-    for _ in range(8):
+    for _ in range(16):
         next_value = unquote(decoded)
         if next_value == decoded:
             break
         decoded = next_value
     else:
         return None
-    if (";" in decoded or "\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.IGNORECASE)
-            or any(part in {".", ".."} for part in decoded.split("/"))):
-        return None
-    if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
+    if (re.search(r"%(?:25)*(?:2e|2f|5c)", decoded, re.IGNORECASE)
+            or "\\" in decoded
+            or any(part.split(";", 1)[0] in {".", ".."} for part in decoded.split("/"))
+            or any(ord(char) < 32 or ord(char) == 127 for char in decoded)):
         return None
     return decoded
 
