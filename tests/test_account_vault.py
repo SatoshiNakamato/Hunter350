@@ -66,7 +66,7 @@ class AccountVaultTests(unittest.TestCase):
             def write(label, token):
                 try:
                     vault.put("wickr", label, {"status": "CREATED", "access_token": token})
-                except Exception as exc:
+                except AccountVaultError as exc:
                     failures.append(exc)
             threads = [
                 threading.Thread(target=write, args=("A", "token-a")),
