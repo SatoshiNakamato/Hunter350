@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350 import engine
-from hunter350.scope import ScopedAsset, url_is_in_scope
+from hunter350.scope import ScopedAsset, compute_scope_digest, url_is_in_scope
 from hunter350.scope_guard import clear_scope_guard_cache
 
 
@@ -44,6 +44,32 @@ class ScopePathBoundaryTests(unittest.TestCase):
         }, "sample-program")
         self.assertIsNotNone(asset)
         self.assertEqual(asset.identifier, "2606:4700:4700::1111")
+
+    def test_autonomous_recheck_uses_the_shared_scope_digest_including_policy_gaps(self):
+        program = {
+            "handle": "sample-program",
+            "policy": "automated testing is permitted",
+            "research_eligible": True,
+        }
+        raw_assets = [
+            {"id": "allowed", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "app.example",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "instruction": "", "reference": "allowed-ref",
+            }},
+            {"id": "blocked", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "blocked.example",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "instruction": "Automated testing is prohibited",
+                "reference": "blocked-ref",
+            }},
+        ]
+        expected = compute_scope_digest(program, raw_assets)
+        with patch("hunter350.hackerone.fetch_structured_scopes", return_value=raw_assets):
+            from hunter350.autonomous import _current_program_scope_digest
+            self.assertEqual(_current_program_scope_digest(program), expected)
+        without_blocked = compute_scope_digest(program, raw_assets[:1])
+        self.assertNotEqual(expected, without_blocked)
 
     def test_allows_exact_and_nested_paths(self):
         self.assertTrue(url_is_in_scope("https://example.com/app", self.asset))
