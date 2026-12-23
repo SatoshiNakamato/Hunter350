@@ -17,7 +17,7 @@ from http.client import HTTPSConnection
 from pathlib import Path
 
 from .protected_paths import PROTECTED_MODULES
-from .reporting import redact
+from .redaction import redact
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CONTEXT = 180_000
