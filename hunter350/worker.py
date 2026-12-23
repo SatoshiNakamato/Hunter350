@@ -265,7 +265,7 @@ def _startup_vault_healthcheck() -> None:
 
 def _startup_browser_healthcheck() -> bool:
     """Verify Chromium can launch with sandbox requested, without network navigation."""
-    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "true").strip().lower() not in {"1", "true", "yes", "on"}:
         print("Browser runtime: status=DISABLED_BY_HEAVY_RECON_TOGGLE; startup launch skipped.", flush=True)
         return False
     result = browser_runtime_healthcheck()
