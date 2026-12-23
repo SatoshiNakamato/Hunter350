@@ -83,7 +83,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks", return_value=False),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.dict("os.environ", {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
                 "HUNTER350_BROWSER_REQUIRED": "true",
@@ -114,6 +114,20 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("executable_exists=True", log)
         self.assertIn("uid=10001", log)
 
+    def test_idle_scheduler_wait_does_not_refresh_progress_heartbeat(self):
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            status = Path(directory) / "worker.status"
+            with patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(heartbeat),
+                "HUNTER350_WORKER_STATUS": str(status),
+            }):
+                worker._write_heartbeat()
+                before = heartbeat.stat().st_mtime_ns
+                worker._mark_worker_idle(120)
+                self.assertEqual(heartbeat.stat().st_mtime_ns, before)
+                self.assertRegex(status.read_text(encoding="ascii"), r"^IDLE_UNTIL=\d+\n$")
+
     def test_worker_continues_after_non_quota_cycle_exception(self):
         calls = []
 
@@ -126,7 +140,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
         ):
             result = worker.run_worker(
@@ -138,13 +152,20 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(len(calls), 2)
 
+    def test_worker_heartbeat_is_written_only_by_main_loop_progress(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(worker, "_run_startup_checks"):
+            heartbeat = Path(directory) / "heartbeat"
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}):
+                worker.run_worker(max_cycles=1, sleep_fn=lambda _seconds: None, hunt_fn=lambda: 0)
+            self.assertTrue(heartbeat.exists())
+
     def test_explicit_scheduler_interval_cannot_create_long_idle_gap(self):
         waits = []
 
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
         ):
             worker.run_worker(
@@ -154,13 +175,43 @@ class WorkerLifecycleTests(unittest.TestCase):
                 hunt_fn=lambda: 0,
             )
 
-        self.assertEqual(waits, [5])
+        self.assertEqual(waits, [300])
+
+    def test_signal_handler_only_sets_stop_and_defers_diagnostics(self):
+        handlers = {}
+        def previous_handler(*_args):
+            return None
+        def install_handler(sig, handler):
+            previous = handlers.get(sig, previous_handler)
+            handlers[sig] = handler
+            return previous
+        snapshot = patch.object(worker, "_log_cgroup_memory_snapshot")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks"),
+            patch.object(worker, "_write_heartbeat"),
+            patch.object(worker.signal, "signal",
+                         side_effect=install_handler),
+            snapshot as memory_log,
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+            }),
+        ):
+            def hunt():
+                handlers[worker.signal.SIGTERM](worker.signal.SIGTERM, None)
+                memory_log.assert_not_called()
+                return 0
+
+            self.assertEqual(worker.run_worker(max_cycles=1, hunt_fn=hunt), 0)
+        memory_log.assert_called_once_with(
+            f"termination_signal_{worker.signal.SIGTERM}"
+        )
 
     def test_worker_releases_unused_process_memory_after_each_cycle(self):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.object(worker, "release_process_memory", return_value=True) as reclaim,
             patch.dict("os.environ", {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),

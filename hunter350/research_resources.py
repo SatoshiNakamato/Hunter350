@@ -5,7 +5,7 @@ import hashlib
 import json
 import os
 import re
-from functools import lru_cache
+import sqlite3
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -54,47 +54,114 @@ def count_wordlist_entries() -> dict[str, int]:
     return counts
 
 
-@lru_cache(maxsize=4)
-def _wordlist_inventory(resource_root: str) -> tuple[tuple[str, ...], str]:
-    """Build one immutable, deduplicated inventory per packaged resource root.
+def _wordlist_index() -> tuple[Path, str, int]:
+    """Build/reuse a disk-backed deduplicated index; never pin 120k words in RAM."""
+    from .research_knowledge import default_database_path
 
-    Wordlists are immutable application assets during a worker lifetime. Caching
-    avoids re-reading, re-deduplicating, and re-hashing 120k+ entries on every
-    pagination request. Source lists and the temporary set are released before
-    the cached tuple is returned.
-    """
-    root = Path(resource_root) / "wordlists"
-    seen: set[str] = set()
-    words: list[str] = []
-    for filename in ("raft-large-words.txt", "common_paths.txt"):
+    database = default_database_path()
+    root = _RESOURCE_ROOT / "wordlists"
+    filenames = ("raft-large-words.txt", "common_paths.txt")
+    signature_parts = [str(root.resolve())]
+    for filename in filenames:
+        path = root / filename
         try:
-            with (root / filename).open(encoding="utf-8") as stream:
+            stat = path.stat()
+            signature_parts.append(f"{filename}:{stat.st_size}:{stat.st_mtime_ns}")
+        except OSError:
+            signature_parts.append(f"{filename}:missing")
+    signature = "|".join(signature_parts)
+
+    connection = None
+    try:
+        database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if database.is_symlink():
+            raise RuntimeError("Wordlist index database must not be a symbolic link.")
+        connection = sqlite3.connect(str(database), timeout=30)
+        try:
+            os.chmod(database, 0o600)
+        except OSError:
+            pass
+        connection.execute("PRAGMA busy_timeout=30000")
+        connection.execute("PRAGMA journal_mode=WAL")
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS wordlist_entries "
+            "(position INTEGER PRIMARY KEY, word TEXT NOT NULL UNIQUE)"
+        )
+        connection.execute(
+            "CREATE TABLE IF NOT EXISTS wordlist_index_meta "
+            "(key TEXT PRIMARY KEY, value TEXT NOT NULL)"
+        )
+        metadata = dict(connection.execute(
+            "SELECT key, value FROM wordlist_index_meta"
+        ).fetchall())
+        if (metadata.get("signature") == signature
+                and metadata.get("digest")
+                and metadata.get("total_words", "").isdigit()):
+            return database, metadata["digest"], int(metadata["total_words"])
+
+        connection.execute("BEGIN IMMEDIATE")
+        connection.execute("DELETE FROM wordlist_entries")
+        digest_builder = hashlib.sha256()
+        position = 0
+        for filename in filenames:
+            try:
+                stream = (root / filename).open(encoding="utf-8")
+            except OSError:
+                continue
+            with stream:
                 for line in stream:
                     word = line.strip()
-                    if word and not word.startswith("#") and word not in seen:
-                        seen.add(word)
-                        words.append(word)
-        except OSError:
-            continue
-    del seen
-    digest_builder = hashlib.sha256()
-    for index, word in enumerate(words):
-        if index:
-            digest_builder.update(b"\n")
-        digest_builder.update(word.encode("utf-8"))
-    return tuple(words), digest_builder.hexdigest()
+                    if not word or word.startswith("#"):
+                        continue
+                    cursor = connection.execute(
+                        "INSERT OR IGNORE INTO wordlist_entries(position, word) VALUES (?, ?)",
+                        (position, word),
+                    )
+                    if cursor.rowcount:
+                        if position:
+                            digest_builder.update(b"\n")
+                        digest_builder.update(word.encode("utf-8"))
+                        position += 1
+        digest = digest_builder.hexdigest()
+        connection.execute(
+            "INSERT INTO wordlist_index_meta(key, value) VALUES('signature', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (signature,),
+        )
+        connection.execute(
+            "INSERT INTO wordlist_index_meta(key, value) VALUES('digest', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (digest,),
+        )
+        connection.execute(
+            "INSERT INTO wordlist_index_meta(key, value) VALUES('total_words', ?) "
+            "ON CONFLICT(key) DO UPDATE SET value=excluded.value",
+            (str(position),),
+        )
+        connection.commit()
+        return database, digest, position
+    except (OSError, sqlite3.Error) as exc:
+        if connection is not None:
+            connection.rollback()
+        raise RuntimeError("Disk-backed wordlist index is unavailable.") from exc
+    finally:
+        if connection is not None:
+            connection.close()
 
 
 def wordlist_candidate_page(
     seed_url: str, asset: ScopedAsset, *, offset: int = 0, limit: int = 100
 ) -> dict:
-    """Return a deterministic, resumable page from a cached wordlist inventory."""
+    """Return a resumable page from a WAL-backed index without a resident wordlist."""
     if not url_is_in_scope(seed_url, asset):
         return {"candidates": [], "next_offset": 0, "total_words": 0,
                 "complete": True, "wordlist_digest": ""}
-    words, digest = _wordlist_inventory(str(_RESOURCE_ROOT))
-    start = max(0, min(int(offset), len(words)))
-    page_size = max(1, min(int(limit), 500))
+    database, digest, total_words = _wordlist_index()
+    try:
+        start = max(0, min(int(offset), total_words))
+        page_size = max(1, min(int(limit), 500))
+    except (TypeError, ValueError):
+        start, page_size = 0, 100
     parsed = urlsplit(seed_url)
     asset_base = urlsplit(
         asset.identifier if "://" in asset.identifier
@@ -103,31 +170,43 @@ def wordlist_candidate_page(
     base_path = (asset_base.path or "/").rstrip("/") or "/"
     rows = []
     seen_urls = set()
-    index = start
-    while index < len(words) and len(rows) < page_size:
-        word = words[index]
-        index += 1
-        clean_word = word.strip("/")
-        if (not clean_word or any(part in {".", ".."} for part in clean_word.split("/"))
-                or any(ord(char) < 32 for char in clean_word)):
-            continue
-        relative_path = quote(clean_word, safe="/-._~")
-        path = (
-            base_path.rstrip("/") + "/" + relative_path
-            if base_path != "/" else "/" + relative_path
+    next_offset = start
+    connection = sqlite3.connect(str(database), timeout=30)
+    try:
+        connection.execute("PRAGMA busy_timeout=30000")
+        cursor = connection.execute(
+            "SELECT position, word FROM wordlist_entries "
+            "WHERE position >= ? ORDER BY position",
+            (start,),
         )
-        url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
-        if url in seen_urls or not url_is_in_scope(url, asset):
-            continue
-        seen_urls.add(url)
-        rows.append({
-            "url": url, "source": "hunter350_wordlist", "word": word,
-            "wordlist_index": index - 1, "status": "CANDIDATE_NOT_REQUESTED",
-            "scope_reference": asset.scope_reference,
-        })
+        for position, word in cursor:
+            next_offset = int(position) + 1
+            clean_word = str(word).strip("/")
+            if (not clean_word or any(part in {".", ".."} for part in clean_word.split("/"))
+                    or any(ord(char) < 32 for char in clean_word)):
+                if len(rows) >= page_size:
+                    break
+                continue
+            relative_path = quote(clean_word, safe="/-._~")
+            path = (
+                base_path.rstrip("/") + "/" + relative_path
+                if base_path != "/" else "/" + relative_path
+            )
+            url = urlunsplit((parsed.scheme, parsed.netloc, path, "", ""))
+            if url not in seen_urls and url_is_in_scope(url, asset):
+                seen_urls.add(url)
+                rows.append({
+                    "url": url, "source": "hunter350_wordlist", "word": str(word),
+                    "wordlist_index": int(position), "status": "CANDIDATE_NOT_REQUESTED",
+                    "scope_reference": asset.scope_reference,
+                })
+            if len(rows) >= page_size:
+                break
+    finally:
+        connection.close()
     return {
-        "candidates": rows, "next_offset": index, "total_words": len(words),
-        "complete": index >= len(words), "wordlist_digest": digest,
+        "candidates": rows, "next_offset": next_offset, "total_words": total_words,
+        "complete": next_offset >= total_words, "wordlist_digest": digest,
     }
 
 def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) -> list[dict]:
@@ -220,11 +299,29 @@ def load_safe_live_payloads(*, custom_path: str | Path | None = None) -> list[di
             continue
         if (("{{" in marker or "}}" in marker) and payload_type != "inert_expression"):
             continue
-        if "://" in marker:
-            parsed = urlsplit(marker)
+        if payload_type == "owned_destination_canary":
+            try:
+                parsed = urlsplit(marker)
+                port = parsed.port
+            except ValueError:
+                continue
             host = (parsed.hostname or "").lower().rstrip(".")
-            if (parsed.scheme != "https" or not host.endswith(".invalid")
-                    or parsed.username or parsed.password or parsed.port not in (None, 443)):
+            if (parsed.scheme.lower() != "https" or not host.endswith(".invalid")
+                    or parsed.username is not None or parsed.password is not None
+                    or "@" in parsed.netloc or port not in (None, 443)
+                    or parsed.query or parsed.fragment):
+                continue
+        elif "://" in marker:
+            try:
+                parsed = urlsplit(marker)
+                port = parsed.port
+            except ValueError:
+                continue
+            host = (parsed.hostname or "").lower().rstrip(".")
+            if (parsed.scheme.lower() != "https" or not host.endswith(".invalid")
+                    or parsed.username is not None or parsed.password is not None
+                    or "@" in parsed.netloc or port not in (None, 443)
+                    or parsed.query or parsed.fragment):
                 continue
         safe.append(row)
     return safe

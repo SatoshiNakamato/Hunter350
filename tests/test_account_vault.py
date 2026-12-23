@@ -1,7 +1,9 @@
 """Encrypted account vault and one-shot registration lifecycle tests."""
 import json
 import os
+import stat
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,6 +45,52 @@ class AccountVaultTests(unittest.TestCase):
                 vault.put("sample-program", "C", {"status": "CREATED", "access_token": "token-c"})
             self.assertEqual(vault.tokens("sample-program"), ("token-a", "token-b"))
 
+    def test_program_and_account_keys_are_case_insensitive_and_capped_at_two(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = AccountVault(
+                path=str(Path(directory) / "vault.bin"),
+                key=Fernet.generate_key().decode(),
+            )
+            vault.put("WICKR", "a", {"status": "CREATED", "access_token": "token-a"})
+            vault.put("wickr", "b", {"status": "CREATED", "access_token": "token-b"})
+            self.assertEqual(vault.tokens("Wickr"), ("token-a", "token-b"))
+            with self.assertRaises(AccountVaultError):
+                vault.put("WiCkR", "C", {"status": "CREATED", "access_token": "token-c"})
+
+    def test_concurrent_account_updates_are_serialized(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vault = AccountVault(
+                path=str(Path(directory) / "vault.bin"),
+                key=Fernet.generate_key().decode(),
+            )
+            failures = []
+            def write(label, token):
+                try:
+                    vault.put("wickr", label, {"status": "CREATED", "access_token": token})
+                except AccountVaultError as exc:
+                    failures.append(exc)
+            threads = [
+                threading.Thread(target=write, args=("A", "token-a")),
+                threading.Thread(target=write, args=("B", "token-b")),
+            ]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+            self.assertEqual(failures, [])
+            self.assertEqual(vault.tokens("wickr"), ("token-a", "token-b"))
+
+    def test_vault_refuses_symlinked_lock_file(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            key = Fernet.generate_key().decode()
+            vault = AccountVault(path=str(root / "vault.bin"), key=key)
+            target = root / "target.lock"
+            target.write_text("lock", encoding="utf-8")
+            (root / "vault.bin.lock").symlink_to(target)
+            with self.assertRaises(AccountVaultError):
+                vault.get("wickr", "A")
+
     def test_health_status_reports_empty_and_initialized_vault_without_secret_data(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
@@ -60,7 +108,7 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(ready["file_mode"], 0o600)
             self.assertNotIn("private-token", str(ready))
 
-    def test_health_status_repairs_group_read_write_vault_permissions(self):
+    def test_health_status_does_not_mutate_insecure_vault_permissions(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
             key = Fernet.generate_key().decode()
@@ -68,10 +116,11 @@ class AccountVaultTests(unittest.TestCase):
             vault.put("sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
             os.chmod(path, 0o660)
             status = vault.health_status()
-            self.assertEqual(status["status"], "READY")
-            self.assertEqual(status["file_mode"], 0o600)
-            self.assertEqual(AccountVault(path=path, key=key).get("sample-program", "A")["access_token"],
-                             "private-token")
+            self.assertNotEqual(status["status"], "READY")
+            self.assertEqual(status["file_mode"], 0o660)
+            self.assertEqual(stat.S_IMODE(Path(path).stat().st_mode), 0o660)
+            with self.assertRaises(AccountVaultError):
+                AccountVault(path=path, key=key).get("sample-program", "A")
 
     def test_vault_refuses_to_follow_symlinked_vault_path(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -312,7 +361,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
                  patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
                  patch("hunter350.registration.ExplicitRestJsonAdapter.provision",
                        side_effect=[
+                           RegistrationResult("PREFLIGHT_VALIDATED", "rest", "A"),
                            RegistrationResult("CREATED_EPHEMERAL", "rest", "A", token="token-a", account_id="id-a"),
+                           RegistrationResult("PREFLIGHT_VALIDATED", "rest", "B"),
                            RegistrationResult("CREATED_EPHEMERAL", "rest", "B", token="token-b", account_id="id-b"),
                        ]) as provision:
                 first = provision_configured_program_accounts(program)
@@ -320,7 +371,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             self.assertEqual(first["status"], "ACCOUNTS_READY")
             self.assertEqual(first["created"], 2)
             self.assertEqual(second["status"], "ACCOUNTS_ALREADY_CONFIGURED")
-            self.assertEqual(provision.call_count, 2)
+            self.assertEqual(provision.call_count, 4)
             vault_bytes = Path(env["HUNTER350_ACCOUNT_VAULT_PATH"]).read_bytes()
             self.assertNotIn(b"token-a", vault_bytes)
             self.assertNotIn(b"token-b", vault_bytes)

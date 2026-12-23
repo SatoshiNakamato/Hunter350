@@ -8,10 +8,14 @@ from __future__ import annotations
 import ipaddress
 import os
 import re
+import selectors
+import signal
 import socket
 import subprocess
+import time
 from urllib.parse import urlsplit
 
+from .safe_http import _is_public_ip
 from .scope import ScopedAsset, url_is_in_scope
 
 COMMAND_TIMEOUT = 8
@@ -20,18 +24,67 @@ _HOST_RE = re.compile(r"^[A-Za-z0-9.-]{1,253}$")
 
 
 def _run(argv: list[str], timeout: int = COMMAND_TIMEOUT) -> tuple[int | None, str]:
-    """Run a fixed argv command with a minimal environment and bounded output."""
+    """Run fixed argv with bounded in-memory output and process-group cleanup."""
+    if not isinstance(argv, list) or not argv or any(
+        not isinstance(value, str) or "\x00" in value for value in argv
+    ):
+        return None, "InvalidArguments"
+    process = None
+    selector = selectors.DefaultSelector()
+    output = bytearray()
     try:
-        result = subprocess.run(
-            argv, shell=False, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT, timeout=timeout, check=False, close_fds=True,
-            cwd=os.path.dirname(os.path.abspath(__file__)),
+        process = subprocess.Popen(
+            argv, shell=False, stdin=subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            close_fds=True, cwd=os.path.dirname(os.path.abspath(__file__)),
             env={"PATH": "/usr/bin:/bin", "LANG": "C"},
+            start_new_session=True,
         )
-        return result.returncode, result.stdout[:OUTPUT_LIMIT].decode("utf-8", "replace")
-    except (OSError, subprocess.TimeoutExpired) as exc:
+        if process.stdout is None:
+            return None, "MissingOutputPipe"
+        selector.register(process.stdout, selectors.EVENT_READ)
+        deadline = time.monotonic() + max(1, min(int(timeout), 30))
+        while selector.get_map():
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise subprocess.TimeoutExpired(argv, timeout)
+            events = selector.select(min(0.1, remaining))
+            if not events and process.poll() is not None:
+                break
+            for key, _mask in events:
+                chunk = os.read(key.fileobj.fileno(), 8192)
+                if not chunk:
+                    selector.unregister(key.fileobj)
+                    key.fileobj.close()
+                    continue
+                if len(output) < OUTPUT_LIMIT:
+                    output.extend(chunk[:OUTPUT_LIMIT - len(output)])
+        try:
+            return_code = process.wait(timeout=max(0.1, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired as exc:
+            raise subprocess.TimeoutExpired(argv, timeout) from exc
+        return return_code, output.decode("utf-8", "replace")
+    except subprocess.TimeoutExpired:
+        if process is not None and process.poll() is None:
+            try:
+                os.killpg(process.pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                process.kill()
+            process.wait()
+        return None, "TimeoutExpired"
+    except OSError as exc:
         return None, type(exc).__name__
-
+    finally:
+        selector.close()
+        if process is not None:
+            if process.poll() is None:
+                try:
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    process.kill()
+                process.wait()
+            if process.stdout is not None and not process.stdout.closed:
+                process.stdout.close()
 
 def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
     if not _HOST_RE.fullmatch(host):
@@ -44,25 +97,49 @@ def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
     if not addresses:
         return [], False
     try:
-        public = all(ipaddress.ip_address(value).is_global for value in addresses)
+        public = all(_is_public_ip(value) for value in addresses)
     except ValueError:
         return [], False
     return addresses, public
+
+
+def _valid_dns_answer(value: str) -> bool:
+    try:
+        ipaddress.ip_address(value)
+        return True
+    except ValueError:
+        return False
+
+
+def _authorization_ok(check) -> bool:
+    if not callable(check):
+        return False
+    try:
+        return check() is True
+    except Exception:  # noqa: BLE001 - authorization uncertainty blocks all requests
+        return False
 
 
 def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -> dict:
     """Use fixed CLI commands for bounded DNS and HTTPS metadata only."""
     if not url_is_in_scope(url, asset):
         return {"status": "BLOCKED_SCOPE", "commands": []}
-    if callable(authorization_check) and not authorization_check():
+    if not _authorization_ok(authorization_check):
         return {"status": "BLOCKED_AUTHORIZATION", "commands": [],
                 "authorization_revoked": True}
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
-    port = parsed.port or (443 if parsed.scheme == "https" else 80)
+    try:
+        port = parsed.port if parsed.port is not None else (
+            443 if parsed.scheme == "https" else 80
+        )
+    except ValueError:
+        return {"status": "BLOCKED_INVALID_PORT", "commands": []}
+    if port == 0:
+        return {"status": "BLOCKED_INVALID_PORT", "commands": []}
     tls_allowed = parsed.scheme == "https" and port == 443
     addresses, public = _resolve_public(host, port)
-    if callable(authorization_check) and not authorization_check():
+    if not _authorization_ok(authorization_check):
         return {"status": "BLOCKED_AUTHORIZATION", "commands": [],
                 "authorization_revoked": True}
     if not public:
@@ -84,7 +161,10 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
         "resolved_addresses": addresses[:16],
         "dns_a_command_exit": dns_a_code,
         "dns_aaaa_command_exit": dns_aaaa_code,
-        "dns_answer_count": len([x for x in (dns_a + "\n" + dns_aaaa).splitlines() if x.strip()]),
+        "dns_answer_count": len({
+            value.strip() for value in (dns_a + "\n" + dns_aaaa).splitlines()
+            if _valid_dns_answer(value.strip())
+        }) if dns_a_code == 0 or dns_aaaa_code == 0 else 0,
         "tls": None,
         "shell_used": False,
         "arbitrary_commands_allowed": False,

@@ -23,6 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .redaction import redact
 from .safe_http import safe_https_opener
 
 ALLOWED_METHODS = {"GET", "HEAD"}
@@ -45,7 +46,7 @@ def _validate_target(url: str, allowed_hosts: list[str]) -> tuple[str, str]:
     parts = urlsplit((url or "").strip())
     if parts.scheme != "https":
         raise ValueError("BLOCKED_URL_SCHEME")
-    if parts.username or parts.password:
+    if parts.username is not None or parts.password is not None or "@" in parts.netloc:
         raise ValueError("BLOCKED_URL_USERINFO")
     host = (parts.hostname or "").lower()
     if not host:
@@ -60,6 +61,7 @@ def _validate_target(url: str, allowed_hosts: list[str]) -> tuple[str, str]:
 
 
 def _redact(text: str, secrets: list[str]) -> str:
+    text = redact(text)
     for secret in secrets:
         if secret:
             text = text.replace(secret, "[REDACTED]")
@@ -76,7 +78,7 @@ def _capture(response, secrets: list[str]) -> dict:
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "body_length": len(body),
         "body_truncated": truncated,
-        "excerpt": _redact(text[:EXCERPT_CHARS], secrets),
+        "excerpt": _redact(text, secrets)[:EXCERPT_CHARS],
         "content_type": _redact(
             str(getattr(response, "headers", {}).get("Content-Type", "") or ""), secrets
         ),

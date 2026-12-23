@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350 import engine
-from hunter350.scope import ScopedAsset, url_is_in_scope
+from hunter350.scope import ScopedAsset, compute_scope_digest, url_is_in_scope
 from hunter350.scope_guard import clear_scope_guard_cache
 
 
@@ -24,6 +24,52 @@ class ScopePathBoundaryTests(unittest.TestCase):
             scope_reference="scope-url-app",
             program_handle="sample-program",
         )
+
+    def test_scope_host_port_errors_are_normalized_and_ipv6_is_bracketed(self):
+        for host in ("example.com:invalid", "example.com:0"):
+            self.assertIsNone(engine.scope_asset_from_api({
+                "id": "invalid-host",
+                "attributes": {
+                    "asset_type": "DOMAIN", "asset_identifier": host,
+                    "eligible_for_submission": True, "eligible_for_bounty": True,
+                },
+            }, "sample-program"))
+        asset = engine.scope_asset_from_api({
+            "id": "ipv6-domain",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "2606:4700:4700::1111",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "reference": "ipv6-scope",
+            },
+        }, "sample-program")
+        self.assertIsNotNone(asset)
+        self.assertEqual(asset.identifier, "2606:4700:4700::1111")
+
+    def test_autonomous_recheck_uses_the_shared_scope_digest_including_policy_gaps(self):
+        program = {
+            "handle": "sample-program",
+            "policy": "automated testing is permitted",
+            "research_eligible": True,
+        }
+        raw_assets = [
+            {"id": "allowed", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "app.example",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "instruction": "", "reference": "allowed-ref",
+            }},
+            {"id": "blocked", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "blocked.example",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "instruction": "Automated testing is prohibited",
+                "reference": "blocked-ref",
+            }},
+        ]
+        expected = compute_scope_digest(program, raw_assets)
+        with patch("hunter350.hackerone.fetch_structured_scopes", return_value=raw_assets):
+            from hunter350.autonomous import _current_program_scope_digest
+            self.assertEqual(_current_program_scope_digest(program), expected)
+        without_blocked = compute_scope_digest(program, raw_assets[:1])
+        self.assertNotEqual(expected, without_blocked)
 
     def test_allows_exact_and_nested_paths(self):
         self.assertTrue(url_is_in_scope("https://example.com/app", self.asset))
@@ -48,6 +94,38 @@ class ScopePathBoundaryTests(unittest.TestCase):
                 "eligible_for_submission": True, "eligible_for_bounty": True,
             },
         }, "sample-program"))
+
+    def test_rejects_raw_controls_spaces_and_backslashes_before_url_parsing(self):
+        candidates = (
+            "https://example.com/app?x=1\\nhttps://evil.example/",
+            "https://example.com/app\\\\admin",
+            "https://example.com/app path",
+            "https://example.com\\\\@evil.example/app",
+        )
+        for candidate in candidates:
+            with self.subTest(candidate=candidate):
+                self.assertFalse(url_is_in_scope(candidate, self.asset))
+
+    def test_rejects_invalid_dns_labels_and_wildcard_scope_injection(self):
+        for asset_type, identifier in (
+            ("DOMAIN", "-bad.example.com"),
+            ("DOMAIN", "bad-.example.com"),
+            ("DOMAIN", "bad..example.com"),
+            ("WILDCARD", "*.com"),
+            ("WILDCARD", "*.example.com?secret=1"),
+            ("WILDCARD", "*.*.example.com"),
+        ):
+            with self.subTest(asset_type=asset_type, identifier=identifier):
+                self.assertIsNone(engine.scope_asset_from_api({
+                    "id": "invalid",
+                    "attributes": {
+                        "asset_type": asset_type,
+                        "asset_identifier": identifier,
+                        "eligible_for_submission": True,
+                        "eligible_for_bounty": True,
+                        "reference": "invalid-ref",
+                    },
+                }, "sample-program"))
 
     def test_rejects_literal_and_encoded_dot_segment_traversal(self):
         candidates = (
@@ -401,6 +479,61 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertEqual(coverage["scope_inventory_gaps"][0]["asset_identifier"],
                          "https://192.0.2.10/admin")
         self.assertNotIn("secret-value", repr(coverage["scope_inventory_gaps"]))
+
+
+    def test_rejects_empty_userinfo_and_sanitizes_scheme_less_credentials(self):
+        from hunter350.scope import safe_scope_identifier
+
+        self.assertFalse(url_is_in_scope("https://@example.com/app", self.asset))
+        self.assertIsNone(engine.scope_asset_from_api({
+            "id": "empty-userinfo",
+            "attributes": {
+                "asset_type": "URL",
+                "asset_identifier": "https://@example.com/app",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+                "reference": "empty-userinfo",
+            },
+        }, "sample-program"))
+        for value in (
+            "user:password@example.com/path?token=secret",
+            "//user:password@example.com/path?token=secret",
+        ):
+            safe = safe_scope_identifier(value)
+            self.assertNotIn("user", safe)
+            self.assertNotIn("password", safe)
+            self.assertNotIn("secret", safe)
+
+    def test_rejects_urlsplit_control_stripping_and_public_suffix_wildcards(self):
+        for raw in (
+            "https://example.com/app\\nhttps://evil.example/",
+            "https://example.com/app\\t",
+            "https://example.com\\\\@evil.example/",
+            "https://example.com/app with-space",
+        ):
+            with self.subTest(raw=raw):
+                self.assertFalse(url_is_in_scope(raw, self.asset))
+        for wildcard in ("*.co.uk", "*.com.au", "*.org.uk"):
+            with self.subTest(wildcard=wildcard):
+                self.assertIsNone(engine.scope_asset_from_api({
+                    "id": "public-suffix",
+                    "attributes": {
+                        "asset_type": "WILDCARD",
+                        "asset_identifier": wildcard,
+                        "eligible_for_submission": True,
+                        "eligible_for_bounty": True,
+                        "reference": "public-suffix",
+                    },
+                }, "sample-program"))
+
+    def test_matrix_parameter_dot_segments_are_rejected_after_decoding(self):
+        for path in (
+            "/app/..;/admin",
+            "/app/%2e%2e;v=1/admin",
+            "/app/%2525252525252525252e%2525252525252525252e/admin",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(url_is_in_scope("https://example.com" + path, self.asset))
 
 
 if __name__ == "__main__":

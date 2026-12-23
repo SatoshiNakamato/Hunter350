@@ -3,22 +3,11 @@ from __future__ import annotations
 
 import json
 import os
-import re
 from datetime import UTC, datetime
 
+from .redaction import redact
 from .scope import ScopedAsset, url_is_in_scope
 
-SECRET_PATTERNS = [
-    (re.compile(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)(api[_-]?key\s*[:=]\s*)[^\s,;]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)(password\s*[:=]\s*)[^\s,;]+"), r"\1[REDACTED]"),
-]
-
-def redact(value: str) -> str:
-    result = value
-    for pattern, replacement in SECRET_PATTERNS:
-        result = pattern.sub(replacement, result)
-    return result
 
 def report_candidate(*, title: str, target: str, description: str,
                      evidence: str, scope_asset: ScopedAsset,

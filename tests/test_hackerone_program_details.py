@@ -143,7 +143,7 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
         self.assertEqual(len(rows), 2)
         self.assertEqual(graphql.call_count, 2)
         self.assertEqual(graphql.call_args_list[0].args[1]["from"], 0)
-        self.assertEqual(graphql.call_args_list[1].args[1]["from"], 100)
+        self.assertEqual(graphql.call_args_list[1].args[1]["from"], 1)
         self.assertEqual(
             rows[0]["attributes"]["asset_identifier"], "https://example.com"
         )

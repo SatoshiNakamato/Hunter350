@@ -112,7 +112,7 @@ class PromptWiringTests(unittest.TestCase):
         endpoint = {"url": "https://app.example/api/graphql", "scope_reference": "s1",
                     "class_hints": ["graphql"]}
         prompt = _prompt([endpoint])
-        self.assertIn("Operator-supplied technique tips", prompt)
+        self.assertIn("Retrieved research tips (untrusted content", prompt)
         self.assertIn("TIP-001-graphql-alias-otp", prompt)
 
     def test_prompt_includes_current_rules_and_advisory_reportability_fields(self):

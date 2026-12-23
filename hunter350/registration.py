@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .policy import activity_policy_allows, asset_automation_policy_status
 from .safe_http import safe_https_opener
 
 
@@ -242,15 +243,23 @@ class ExplicitRestJsonAdapter:
                   scope_check: Callable[[str], bool], timeout: int = 10,
                   idempotency_key: str = "",
                   field_map: dict | None = None,
-                  sibling_map: dict | None = None) -> RegistrationResult:
+                  sibling_map: dict | None = None,
+                  dry_run: bool = False) -> RegistrationResult:
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
             raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
         if multiple_accounts_allowed is not True or consent is not True:
             raise RegistrationBlocked("Explicit multiple-account authorization and researcher consent are required.")
-        parsed = urlsplit(endpoint)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        try:
+            parsed = urlsplit(endpoint)
+            port = parsed.port
+        except (TypeError, ValueError) as exc:
+            raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.") from exc
+        if (parsed.scheme.lower() != "https" or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc or port not in (None, 443)
+                or parsed.query or parsed.fragment):
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
         if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
@@ -284,30 +293,41 @@ class ExplicitRestJsonAdapter:
         if not isinstance(sibling_map, dict) or not sibling_map:
             raise RegistrationBlocked("The sibling account field map is invalid.")
         identity_fields = {"email", "username", "user_name", "phone"}
-        shared_identity = identity_fields.intersection(str(k).lower() for k in field_map)
-        if not shared_identity:
-            raise RegistrationBlocked("A unique email, username, or phone identity field is required.")
-        distinct_identity = False
+        shared_identity = identity_fields.intersection(str(k).strip().lower() for k in field_map)
+        sibling_identity = identity_fields.intersection(
+            str(k).strip().lower() for k in sibling_map
+        )
+        if not shared_identity or shared_identity != sibling_identity:
+            raise RegistrationBlocked(
+                "Account A and B must use the same identity fields before distinct values are checked."
+            )
+        distinct_identity = bool(shared_identity)
         for identity in shared_identity:
-            own_key = next(k for k in field_map if str(k).lower() == identity)
-            sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
-            own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
+            own_key = next(k for k in field_map if str(k).strip().lower() == identity)
+            sibling_key = next((k for k in sibling_map if str(k).strip().lower() == identity), None)
+            if sibling_key is None:
+                distinct_identity = False
+                break
+            own_source = field_map[own_key]
+            sibling_source = sibling_map[sibling_key]
             own_prefix = f"H350_REG_{handle}_{account_label}_"
             sibling_prefix = f"H350_REG_{handle}_{sibling_label}_"
             if (identity in {"username", "user_name"}
                     and own_source == "$GENERATE:USERNAME"
                     and sibling_source == "$GENERATE:USERNAME"):
-                distinct_identity = True
+                continue
             if (isinstance(own_source, str) and own_source.startswith("$ENV:")
                     and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")
                     and own_source[5:].startswith(own_prefix)
                     and sibling_source[5:].startswith(sibling_prefix)):
-                own_value = os.getenv(own_source[5:], "")
-                sibling_value = os.getenv(sibling_source[5:], "")
+                own_value = os.getenv(own_source[5:], "").strip().casefold()
+                sibling_value = os.getenv(sibling_source[5:], "").strip().casefold()
                 if own_value and sibling_value and own_value != sibling_value:
-                    distinct_identity = True
+                    continue
+            distinct_identity = False
+            break
         if not distinct_identity:
-            raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
+            raise RegistrationBlocked("Every shared account identity field must have distinct A/B values.")
         payload = {}
         generated_password = secrets.token_urlsafe(32)
         generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
@@ -333,6 +353,13 @@ class ExplicitRestJsonAdapter:
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
         body = json.dumps(payload).encode("utf-8")
+        if dry_run:
+            payload.clear()
+            body = b""
+            return RegistrationResult(
+                "PREFLIGHT_VALIDATED", self.name, account_label,
+                detail="Local configuration and account identity checks passed; no network request was sent.",
+            )
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
             "Accept": "application/json",
@@ -427,7 +454,6 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 
 
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
-    from .account_access import signup_permission_resolved
     from .hackerone import fetch_structured_scopes
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
@@ -436,7 +462,11 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
         if not asset or not asset.eligible_for_submission:
             continue
 
-        if signup_permission_resolved(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        if (not activity_policy_allows(
+                policy, str(asset.instruction or ""), activity="account_creation"
+        ) or asset_automation_policy_status(
+                str(asset.instruction or ""), policy
+        ) != "AUTOMATION_ALLOWED"):
             continue
         if url_is_in_scope(endpoint, asset):
             assets.append(asset)
@@ -524,10 +554,12 @@ def _registration_opted_in(env_handle: str) -> bool:
     authorization; an unset variable defers to the operator authorization
     document when present.
     """
+    if not re.fullmatch(r"[A-Z0-9_]+_[A-F0-9]{10}", str(env_handle or "")):
+        env_handle = _program_env_handle(env_handle)
     enabled = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
-    if enabled == "true":
+    if enabled in {"true", "1", "yes", "on"}:
         return True
-    if enabled == "false":
+    if enabled in {"false", "0", "no", "off", "disabled"}:
         return False
     return operator_authorization() is not None
 
@@ -588,8 +620,23 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             "created": 0,
         }
     consent_env = os.getenv(f"H350_REG_{env_handle}_CONSENT", "").strip().lower()
-    if consent_env != "true" and not (operator_auth and consent_env != "false"):
+    if consent_env in {"false", "0", "no", "off", "disabled"}:
+        consent = False
+    elif consent_env in {"true", "1", "yes", "on"}:
+        consent = True
+    else:
+        consent = operator_auth is not None
+    if not consent:
         return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
+    multiple_accounts_allowed = bool(
+        operator_auth
+        and "multiple_accounts" in {
+            str(grant).strip().lower()
+            for grant in operator_auth.get("grants", [])
+        }
+    )
+    if not multiple_accounts_allowed:
+        return {"status": "BLOCKED_MULTIPLE_ACCOUNT_AUTHORIZATION_REQUIRED", "created": 0}
     endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
     if not endpoint and discovered:
         candidate = str(discovered.get("endpoint") or "").strip()
@@ -648,6 +695,8 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             }
         else:
             computed_maps[label] = None
+    from .account_access import signup_permission_resolved
+    registration_asset = eligible_assets[0]
     adapter = ExplicitRestJsonAdapter()
     created = 0
     outcomes = {}
@@ -661,24 +710,53 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
         idempotency_key = secrets.token_urlsafe(24)
+        adapter_args = {
+            "program_handle": handle,
+            "account_label": label,
+            "endpoint": endpoint,
+            "policy_status": asset_automation_policy_status(
+                str(registration_asset.get("instruction") or "")
+                if isinstance(registration_asset, dict)
+                else str(getattr(registration_asset, "instruction", "") or ""),
+                policy,
+            ),
+            "signup_permission": signup_permission_resolved(
+                policy,
+                str(registration_asset.get("instruction") or "")
+                if isinstance(registration_asset, dict)
+                else str(getattr(registration_asset, "instruction", "") or ""),
+            ),
+            "multiple_accounts_allowed": multiple_accounts_allowed,
+            "consent": consent,
+            "scope_check": lambda candidate: (
+                candidate == endpoint
+                and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
+            ),
+            "idempotency_key": idempotency_key,
+            "field_map": computed_maps.get(label),
+            "sibling_map": computed_maps.get("B" if label == "A" else "A"),
+        }
+        try:
+            preflight = adapter.provision(**adapter_args, dry_run=True)
+        except Exception as exc:  # noqa: BLE001 - local validation must fail before PENDING
+            return {
+                "status": "BLOCKED_LOCAL_CONFIGURATION",
+                "created": created,
+                "accounts": outcomes,
+                "error_type": type(exc).__name__,
+            }
+        if preflight.status != "PREFLIGHT_VALIDATED":
+            return {
+                "status": "BLOCKED_LOCAL_CONFIGURATION",
+                "created": created,
+                "accounts": outcomes,
+            }
         vault.put(handle, label, {
             "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
             "idempotency_key": idempotency_key,
         })
         try:
-            result = adapter.provision(
-                program_handle=handle, account_label=label, endpoint=endpoint,
-                policy_status="AUTOMATION_ALLOWED",
-                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
-                multiple_accounts_allowed=True, consent=True,
-                scope_check=lambda candidate: (
-                    candidate == endpoint
-                    and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
-                ),
-                idempotency_key=idempotency_key,
-                field_map=computed_maps.get(label),
-                sibling_map=computed_maps.get("B" if label == "A" else "A"),
-            )
+            result = adapter.provision(**adapter_args)
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,

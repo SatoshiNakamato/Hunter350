@@ -178,5 +178,62 @@ class EmailOutboxTests(unittest.TestCase):
         sender.assert_called_once_with("body", "Finding")
 
 
+    def test_all_transient_smtp_response_subclasses_are_retried(self):
+        failures = (
+            smtplib.SMTPHeloError(450, b"temporary HELO failure"),
+            smtplib.SMTPSenderRefused(451, b"temporary sender rejection", "sender@example.test"),
+            smtplib.SMTPRecipientsRefused({"reviewer@example.test": (452, b"temporary recipient rejection")}),
+        )
+        for index, failure in enumerate(failures):
+            with self.subTest(failure=type(failure).__name__):
+                path = Path(self.temp.name) / f"response-{index}.sqlite3"
+                key = enqueue_report("Finding", f"body-{index}", path=path)
+                result = deliver_pending(
+                    path=path,
+                    sender=lambda *_args, error=failure: (_ for _ in ()).throw(error),
+                    now=1000,
+                )
+                self.assertEqual(result["pending"], 1)
+                status = report_status(key, path=path)
+                self.assertEqual(status["state"], "PENDING")
+                self.assertEqual(status["attempts"], 1)
+
+    def test_missing_smtp_configuration_stays_pending_without_consuming_attempts(self):
+        key = enqueue_report("Finding", "body", path=self.database)
+        result = deliver_pending(
+            path=self.database,
+            sender=lambda *_: (_ for _ in ()).throw(
+                RuntimeError("SMTP is not configured.")
+            ),
+            now=1000,
+        )
+        self.assertEqual(result["pending"], 1)
+        status = report_status(key, path=self.database)
+        self.assertEqual(status["state"], "PENDING")
+        self.assertEqual(status["attempts"], 0)
+        self.assertEqual(status["next_attempt_at"], 1300)
+
+    def test_subject_header_newlines_are_removed_before_persistence(self):
+        seen = []
+        key = enqueue_report(
+            "Finding\\r\\nBcc: attacker@example.test",
+            "body",
+            path=self.database,
+        )
+        result = deliver_pending(
+            path=self.database,
+            sender=lambda _body, subject: seen.append(subject),
+            now=1000,
+        )
+        self.assertEqual(result["sent"], 1)
+        self.assertEqual(report_status(key, path=self.database)["state"], "SENT")
+        self.assertEqual(seen, ["Finding Bcc: attacker@example.test"])
+        with _connection(self.database) as connection:
+            subject = connection.execute(
+                "SELECT subject FROM report_emails"
+            ).fetchone()["subject"]
+        self.assertEqual(subject, "Finding Bcc: attacker@example.test")
+
+
 if __name__ == "__main__":
     unittest.main()

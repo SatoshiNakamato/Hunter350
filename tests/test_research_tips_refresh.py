@@ -8,6 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350.research_tips import (
+    _valid_tip,
     load_research_tips,
     refresh_public_research_tips,
     tips_prompt_block,
@@ -71,7 +72,7 @@ class RefreshTests(unittest.TestCase):
             self.assertEqual(result["ingested"], 1)
             status = next(iter(result["source_statuses"].values()))
             self.assertTrue(status.startswith("INGESTED"))
-            stored_file = next(store.glob("*.json"))
+            stored_file = next(store.glob("*-tips-*.json"))
             merged = json.loads(stored_file.read_text())
             self.assertEqual(merged["tips"][0]["id"], "EXT-001-sample-technique")
             with patch("hunter350.research_tips._external_tips_dir", return_value=store):
@@ -162,6 +163,31 @@ class PromptWiringTests(unittest.TestCase):
         self.assertIn("resources/research_tips/*.json", module_source)
         self.assertIn("sources.json", module_source)
         self.assertIn("guardrails are required", module_source)
+
+
+    def test_tip_fields_are_redacted_and_marked_untrusted(self):
+        token = "sk_live_" + "a" * 24
+        tip = {
+            **GOOD_TIP,
+            "title": "Leaked credential " + token,
+            "technique": "api_key=private-secret and https://example.test/path?token=query-secret",
+            "how_to_test": ["Cookie: session=step-secret"],
+            "impact_signals": ["Authorization: Basic dXNlcjpwYXNz"],
+        }
+        clean = _valid_tip(tip)
+        self.assertIsNotNone(clean)
+        serialized = json.dumps(clean)
+        for secret in (token, "private-secret", "query-secret", "step-secret", "dXNlcjpwYXNz"):
+            self.assertNotIn(secret, serialized)
+        self.assertEqual(clean["trust_tier"], "untrusted_methodology_only")
+
+    def test_tip_with_non_list_fields_is_rejected_without_crashing(self):
+        malformed = {
+            **GOOD_TIP,
+            "classes": "xss",
+            "how_to_test": "not-a-list",
+        }
+        self.assertIsNone(_valid_tip(malformed))
 
 
 if __name__ == "__main__":

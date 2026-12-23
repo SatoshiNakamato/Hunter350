@@ -10,8 +10,10 @@ import fcntl
 import json
 import os
 import pathlib
+import re
 import stat
 import tempfile
+from contextlib import contextmanager
 # isort: on
 
 
@@ -39,11 +41,66 @@ class AccountVault:
         except Exception as exc:
             raise AccountVaultError("Account vault encryption is unavailable or the key is invalid.") from exc
         self.path = pathlib.Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
-        self.path.parent.mkdir(parents=True, exist_ok=True)
         self._recovery_marker = self.path.with_name(self.path.name + ".recovery-complete")
         self.recovery_info: dict | None = None
         self._recover_if_explicitly_requested()
         self._load_recovery_info()
+
+    def _ensure_storage_ready(self) -> None:
+        data_root = pathlib.Path("/data")
+        requires_mount = self.path == data_root or data_root in self.path.parents
+        if requires_mount and not data_root.is_mount():
+            raise AccountVaultError("Persistent account vault volume is not mounted.")
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        except OSError as exc:
+            raise AccountVaultError("Account vault directory is unavailable.") from exc
+
+    @staticmethod
+    def _program_key(program_handle: str) -> str:
+        handle = str(program_handle or "").strip().lower()
+        if not re.fullmatch(r"[a-z0-9][a-z0-9_-]{0,127}", handle):
+            raise AccountVaultError("Program handle is invalid.")
+        return handle
+
+    @staticmethod
+    def _account_key(account_label: str) -> str:
+        label = str(account_label or "").strip().upper()
+        if label not in ACCOUNT_LABELS:
+            raise AccountVaultError("Account label must be A or B.")
+        return label
+
+    @contextmanager
+    def _locked(self):
+        self._ensure_storage_ready()
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = None
+        locked = False
+        try:
+            lock_fd = os.open(lock_path, flags, 0o600)
+            info = os.fstat(lock_fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise AccountVaultError("Account vault lock must be a regular file.")
+            os.fchmod(lock_fd, 0o600)
+            fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            locked = True
+        except AccountVaultError:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            raise
+        except OSError as exc:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            raise AccountVaultError("Account vault lock could not be acquired safely.") from exc
+        try:
+            yield
+        finally:
+            if locked:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            if lock_fd is not None:
+                os.close(lock_fd)
+
 
     def _load_recovery_info(self) -> None:
         if not self._recovery_marker.exists():
@@ -55,13 +112,17 @@ class AccountVault:
             self.recovery_info = {"status": "RECOVERY_MARKER_UNREADABLE"}
 
     def _sync_parent_directory(self) -> None:
-        fd = os.open(self.path.parent, os.O_RDONLY)
         try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+            fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise AccountVaultError("Account vault directory durability could not be confirmed.") from exc
 
     def _write_recovery_marker(self, value: dict) -> None:
+        self._ensure_storage_ready()
         fd, temporary = tempfile.mkstemp(prefix=".account-vault-recovery-", dir=str(self.path.parent))
         try:
             os.fchmod(fd, 0o600)
@@ -84,9 +145,17 @@ class AccountVault:
         if os.getenv(RECOVERY_ENV, "").strip() != RECOVERY_CONFIRMATION:
             return
 
+        self._ensure_storage_ready()
         lock_path = self.path.with_name(self.path.name + ".recovery.lock")
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
         try:
+            lock_fd = os.open(
+                lock_path, os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0), 0o600
+            )
+        except OSError as exc:
+            raise AccountVaultError("Account vault recovery lock could not be opened safely.") from exc
+        try:
+            if not stat.S_ISREG(os.fstat(lock_fd).st_mode):
+                raise AccountVaultError("Account vault recovery lock must be a regular file.")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             # The persistent marker makes the operation one-shot even if the
@@ -117,8 +186,13 @@ class AccountVault:
                         self.path.name + ".recovery-backup-" + stamp + "-" + str(suffix)
                     )
                     suffix += 1
+                self._write_recovery_marker({
+                    "status": "RECOVERY_IN_PROGRESS",
+                    "started_at": datetime.datetime.now(datetime.UTC).isoformat(),
+                    "backup_path": str(backup_path),
+                })
                 os.replace(self.path, backup_path)
-                os.chmod(backup_path, 0o600)
+                os.chmod(backup_path, 0o600, follow_symlinks=False)
                 self._sync_parent_directory()
 
             try:
@@ -168,8 +242,18 @@ class AccountVault:
             return {**base, "decryptable": None, "file_mode": None, "status": "PERSISTENT_VOLUME_NOT_MOUNTED"}
         if not parent_exists or not writable:
             return {**base, "decryptable": None, "file_mode": None, "status": "VAULT_PATH_NOT_WRITABLE"}
-        # _read decrypts and validates existing ciphertext; a missing file is not created.
-        self._read()
+        # Health diagnostics report insecure/corrupt files without mutating them.
+        try:
+            self._read()
+        except AccountVaultError as exc:
+            if "permissions" not in str(exc).lower():
+                raise
+            mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
+            return {
+                **base, "decryptable": False, "file_mode": mode,
+                "status": "INSECURE_FILE_PERMISSIONS",
+                "error_type": type(exc).__name__,
+            }
         mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
         return {**base, "decryptable": True if file_exists else None, "file_mode": mode,
                 "status": ("INSECURE_FILE_PERMISSIONS" if file_exists and mode != 0o600
@@ -185,21 +269,27 @@ class AccountVault:
             raise AccountVaultError("Account vault permissions could not be verified.") from exc
         if not stat.S_ISREG(info.st_mode):
             raise AccountVaultError("Account vault path must be a regular file; refusing to follow links.")
-        try:
-            if stat.S_IMODE(info.st_mode) != 0o600:
-                os.chmod(self.path, 0o600, follow_symlinks=False)
-            verified = self.path.lstat()
-        except OSError as exc:
-            raise AccountVaultError("Account vault permissions could not be secured.") from exc
-        if not stat.S_ISREG(verified.st_mode) or stat.S_IMODE(verified.st_mode) != 0o600:
-            raise AccountVaultError("Account vault permissions remain insecure; credentials were not loaded.")
+        if stat.S_IMODE(info.st_mode) != 0o600:
+            raise AccountVaultError(
+                "Account vault permissions are not 0600; refusing to mutate permissions or load credentials."
+            )
 
     def _read(self) -> dict:
         self._secure_existing_vault_file()
-        if not self.path.exists():
-            return {"version": 1, "programs": {}}
         try:
-            encrypted = self.path.read_bytes()
+            try:
+                fd = os.open(
+                    self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                )
+            except FileNotFoundError:
+                return {"version": 1, "programs": {}}
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise AccountVaultError("Account vault path must be a regular file.")
+                encrypted = stream.read(1_048_577)
+            if len(encrypted) > 1_048_576:
+                raise AccountVaultError("Account vault exceeds the maximum encrypted size.")
             try:
                 token = base64.b64decode(encrypted, altchars=b"-_", validate=True)
             except (binascii.Error, ValueError) as exc:
@@ -218,6 +308,8 @@ class AccountVault:
             value = json.loads(plaintext.decode("utf-8"))
         except self._invalid_token as exc:
             raise AccountVaultError("Account vault key does not match the stored vault.") from exc
+        except AccountVaultError:
+            raise
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise AccountVaultError("Account vault is unreadable; no credentials were loaded.") from exc
         if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("programs"), dict):
@@ -225,65 +317,90 @@ class AccountVault:
         return value
 
     def _write(self, value: dict) -> None:
-        encrypted = self._fernet.encrypt(json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-        fd, temporary = tempfile.mkstemp(prefix=".account-vault-", dir=str(self.path.parent))
+        self._ensure_storage_ready()
+        encrypted = self._fernet.encrypt(
+            json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        )
+        temporary = None
         try:
+            fd, temporary = tempfile.mkstemp(
+                prefix=".account-vault-", dir=str(self.path.parent)
+            )
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(encrypted)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
-            os.chmod(self.path, 0o600)
+            os.chmod(self.path, 0o600, follow_symlinks=False)
+            self._sync_parent_directory()
+        except AccountVaultError:
+            raise
+        except OSError as exc:
+            raise AccountVaultError(
+                "Account vault write failed; credentials were not confirmed persisted."
+            ) from exc
         finally:
             try:
-                if os.path.exists(temporary):
+                if temporary and os.path.exists(temporary):
                     os.unlink(temporary)
             except OSError:
                 pass
 
     def get(self, program_handle: str, account_label: str) -> dict:
-        if account_label not in ACCOUNT_LABELS:
-            raise AccountVaultError("Account label must be A or B.")
-        value = self._read()
-        row = value["programs"].get(str(program_handle), {}).get(account_label, {})
-        return dict(row) if isinstance(row, dict) else {}
+        handle = self._program_key(program_handle)
+        label = self._account_key(account_label)
+        with self._locked():
+            value = self._read()
+            row = value["programs"].get(handle, {}).get(label, {})
+            return dict(row) if isinstance(row, dict) else {}
 
     def put(self, program_handle: str, account_label: str, row: dict) -> None:
-        if account_label not in ACCOUNT_LABELS or not isinstance(row, dict):
+        handle = self._program_key(program_handle)
+        label = self._account_key(account_label)
+        if not isinstance(row, dict):
             raise AccountVaultError("Invalid account vault entry; only Account A and Account B are permitted.")
-        value = self._read()
-        program = value["programs"].setdefault(str(program_handle), {})
-        existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
-        if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
-            raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
-        program[account_label] = dict(row)
-        self._write(value)
+        with self._locked():
+            value = self._read()
+            program = value["programs"].setdefault(handle, {})
+            existing_labels = {key for key in ACCOUNT_LABELS if program.get(key)}
+            if label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
+                raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
+            program[label] = dict(row)
+            self._write(value)
 
     def import_manual_pair(self, program_handle: str, token_a: str, token_b: str) -> bool:
         """Atomically import two researcher-supplied bearer tokens once; never overwrite existing state."""
+        handle = self._program_key(program_handle)
         if (not isinstance(token_a, str) or not isinstance(token_b, str)
                 or not token_a.strip() or not token_b.strip() or token_a.strip() == token_b.strip()):
             raise AccountVaultError("Two non-empty, distinct account tokens are required.")
-        value = self._read()
-        program = value["programs"].setdefault(str(program_handle), {})
-        if program.get("A") or program.get("B"):
-            return False
-        imported_at = datetime.datetime.now(datetime.UTC).isoformat()
-        program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
-                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
-        program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
-                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
-        self._write(value)
-        return True
+        with self._locked():
+            value = self._read()
+            program = value["programs"].setdefault(handle, {})
+            if program.get("A") or program.get("B"):
+                return False
+            imported_at = datetime.datetime.now(datetime.UTC).isoformat()
+            program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
+                            "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+            program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
+                            "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+            self._write(value)
+            return True
 
     def tokens(self, program_handle: str) -> tuple[str, str]:
-        a, b = self.get(program_handle, "A"), self.get(program_handle, "B")
-        token_a = a.get("access_token", "") if a.get("status") == "CREATED" else ""
-        token_b = b.get("access_token", "") if b.get("status") == "CREATED" else ""
-        if not isinstance(token_a, str) or not isinstance(token_b, str) or not token_a or not token_b or token_a == token_b:
-            return "", ""
-        return token_a, token_b
+        handle = self._program_key(program_handle)
+        with self._locked():
+            value = self._read()
+            program = value["programs"].get(handle, {})
+            a = program.get("A", {})
+            b = program.get("B", {})
+            token_a = a.get("access_token", "") if a.get("status") == "CREATED" else ""
+            token_b = b.get("access_token", "") if b.get("status") == "CREATED" else ""
+            if (not isinstance(token_a, str) or not isinstance(token_b, str)
+                    or not token_a or not token_b or token_a == token_b):
+                return "", ""
+            return token_a, token_b
 
 
 def load_vault_tokens(program_handle: str) -> tuple[str, str]:

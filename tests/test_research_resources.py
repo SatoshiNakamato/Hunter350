@@ -1,5 +1,9 @@
 import hashlib
+import os
+import sqlite3
+import tempfile
 import unittest
+from unittest.mock import patch
 from urllib.parse import urlsplit
 
 from hunter350.research_resources import (
@@ -16,6 +20,12 @@ from hunter350.scope import ScopedAsset, scope_asset_from_api
 
 class ResearchResourceTests(unittest.TestCase):
     def setUp(self):
+        self._temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._temp.cleanup)
+        self._database = os.path.join(self._temp.name, "research-knowledge.sqlite3")
+        self._env = patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": self._database})
+        self._env.start()
+        self.addCleanup(self._env.stop)
         self.asset = scope_asset_from_api({
             "id": "scope-1",
             "attributes": {
@@ -40,21 +50,20 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertEqual(counts["paths"], len(lists["paths"]))
         self.assertEqual(counts["parameters"], len(lists["parameters"]))
 
-    def test_wordlist_inventory_is_built_once_and_reused_across_pages(self):
-        from hunter350 import research_resources
-
-        research_resources._wordlist_inventory.cache_clear()
+    def test_wordlist_index_is_disk_backed_and_reused_across_pages(self):
         first = wordlist_candidate_page("https://example.com/", self.asset, limit=10)
         second = wordlist_candidate_page(
             "https://example.com/", self.asset,
             offset=first["next_offset"], limit=10,
         )
-        info = research_resources._wordlist_inventory.cache_info()
-        self.assertEqual(info.misses, 1)
-        self.assertEqual(info.hits, 1)
         self.assertEqual(first["wordlist_digest"], second["wordlist_digest"])
         self.assertTrue(first["candidates"])
         self.assertTrue(second["candidates"])
+        with sqlite3.connect(self._database) as connection:
+            mode = connection.execute("PRAGMA journal_mode").fetchone()[0]
+            count = connection.execute("SELECT COUNT(*) FROM wordlist_entries").fetchone()[0]
+        self.assertEqual(mode.lower(), "wal")
+        self.assertEqual(count, first["total_words"])
 
     def test_wordlist_digest_matches_legacy_join_algorithm(self):
         lists = load_wordlists()
@@ -203,6 +212,18 @@ class ResearchResourceTests(unittest.TestCase):
                      "status": "signal_only"},
                     {"id": "external-redirect", "class": "open_redirect",
                      "type": "owned_destination_canary", "marker": "https://evil.example/",
+                     "status": "signal_only"},
+                    {"id": "scheme-less-redirect", "class": "open_redirect",
+                     "type": "owned_destination_canary", "marker": "evil.example.com",
+                     "status": "signal_only"},
+                    {"id": "protocol-relative-redirect", "class": "open_redirect",
+                     "type": "owned_destination_canary", "marker": "//attacker.example/steal",
+                     "status": "signal_only"},
+                    {"id": "empty-userinfo-redirect", "class": "open_redirect",
+                     "type": "owned_destination_canary", "marker": "https://@foo.invalid/",
+                     "status": "signal_only"},
+                    {"id": "query-redirect", "class": "open_redirect",
+                     "type": "owned_destination_canary", "marker": "https://foo.invalid/?token=secret",
                      "status": "signal_only"},
                     {"id": "template-object-access", "class": "server_side_template_injection",
                      "type": "inert_expression", "marker": "{{config.__class__}}",

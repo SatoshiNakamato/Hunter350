@@ -4,10 +4,26 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from hunter350.engineering_agent import PROTECTED_NAMES
+from hunter350.protected_paths import PROTECTED_MODULES
 from hunter350.self_maintenance import MaintenanceError, allowed_change
 
 
 class SelfMaintenanceProtectedRuntimeTests(unittest.TestCase):
+    def test_both_agents_share_complete_critical_module_protection(self):
+        required = {
+            "__init__.py", "registration_discovery.py", "secret_impact.py",
+            "rate_policy.py", "research_tips.py", "resource_guard.py",
+            "authz_matrix.py", "self_evolution.py", "adaptive_research.py",
+            "contextual_learning.py",
+        }
+        self.assertTrue(required.issubset(PROTECTED_MODULES))
+        self.assertEqual(PROTECTED_NAMES, PROTECTED_MODULES)
+        for name in required:
+            with self.subTest(name=name):
+                with self.assertRaises(MaintenanceError):
+                    allowed_change("hunter350/" + name, "update")
+
     def test_worker_and_runtime_health_are_protected(self):
         for path in ("hunter350/worker.py", "hunter350/runtime_health.py", "hunter350/scope_guard.py",
          "hunter350/nuclei_runner.py", "hunter350/live_proof_registry.py",

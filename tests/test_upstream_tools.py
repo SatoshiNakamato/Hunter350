@@ -10,6 +10,7 @@ from hunter350.upstream_tools import (
     _domain_in_scope,
     _katana_scope_regex,
     _run,
+    _safe_tool_environment,
     run_passive_amass,
     tool_status,
 )
@@ -24,6 +25,25 @@ class UpstreamToolTests(unittest.TestCase):
         self.path = ScopedAsset("https://example.com/api", "URL", True, True, "", "high", "scope-2", "demo")
         self.wild = ScopedAsset("*.example.com", "WILDCARD", True, True, "", "high", "scope-3", "demo")
 
+
+    def test_go_tool_environment_never_inherits_repository_credentials(self):
+        with patch.dict(os.environ, {
+            "PATH": "/usr/bin",
+            "LANG": "C",
+            "FREEPI_API_KEY": "provider-secret",
+            "GH_TOKEN": "github-secret",
+            "SMTP_APP_PASSWORD": "mail-secret",
+            "H350_WICKR_A_TOKEN": "account-secret",
+            "HTTP_PROXY": "http://proxy.invalid",
+        }, clear=True):
+            env = _safe_tool_environment("/tmp/hunter350-isolated-home")
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertEqual(env["HOME"], "/tmp/hunter350-isolated-home")
+        self.assertNotIn("FREEPI_API_KEY", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertNotIn("SMTP_APP_PASSWORD", env)
+        self.assertNotIn("H350_WICKR_A_TOKEN", env)
+        self.assertNotIn("HTTP_PROXY", env)
 
     def test_katana_scope_regex_preserves_exact_url_path(self):
         pattern = _katana_scope_regex(self.path)
@@ -54,7 +74,7 @@ class UpstreamToolTests(unittest.TestCase):
         with patch("hunter350.upstream_tools.resolve_public_https_target",
                    return_value=("example.com", "93.184.216.34", 443)), \
              patch("hunter350.upstream_tools._run", return_value=raw) as run:
-            result = run_tlsx_inventory(self.domain, ["https://example.com/"])
+            result = run_tlsx_inventory(self.domain, ["https://example.com/"], authorization_check=lambda: True)
         args = run.call_args.args[1]
         self.assertEqual(args[args.index("-u") + 1], "93.184.216.34")
         self.assertEqual(args[args.index("-sni") + 1], "example.com")
@@ -166,7 +186,7 @@ class UpstreamToolTests(unittest.TestCase):
                  patch("hunter350.upstream_tools.time.monotonic", return_value=0.0), \
                  patch("hunter350.upstream_tools.time.sleep"):
                 with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
-                    _run("amass", ["enum"], monitored_output_path=output.name)
+                    _run("amass", ["enum"], monitored_output_path=output.name, authorization_check=lambda: True)
             killpg.assert_called_once()
 
     def test_amass_output_file_is_size_checked_before_reading(self):
@@ -201,7 +221,7 @@ class UpstreamToolTests(unittest.TestCase):
              patch("hunter350.upstream_tools.time.monotonic", return_value=0.0), \
              patch("hunter350.upstream_tools.time.sleep"):
             with self.assertRaisesRegex(UpstreamToolError, "output exceeded"):
-                _run("httpx", ["-version"], timeout=60)
+                _run("httpx", ["-version"], timeout=60, authorization_check=lambda: True)
         killpg.assert_called_once()
 
 

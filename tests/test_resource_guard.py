@@ -1,7 +1,9 @@
 """Resource guard: defer heavy stages under container memory/CPU pressure."""
+import io
 import os
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -169,18 +171,25 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertIn("memory_available=40MB<floor=64MB", reason)
 
 
-    def test_production_headroom_reserve_defers_heavy_work_before_browser_launch(self):
-        # On a 512 MB service, keep at least half the cgroup limit free before
-        # launching Chromium or other memory-heavy subprocesses.
-        self.cgroup.set_memory(current_mb=280, limit_mb=512)
+    def test_production_headroom_reserve_uses_one_consistent_available_memory_floor(self):
+        self.cgroup.set_memory(current_mb=417, limit_mb=512)
         with patch.dict(os.environ, self._env(
-            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
-            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=96,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("memory=280MB>=ceiling=220MB", reason)
-        self.assertIn("memory_available=232MB<floor=256MB", reason)
+        self.assertIn("memory_available=95MB<floor=96MB", reason)
+        self.cgroup.set_memory(current_mb=416, limit_mb=512)
+        resource_guard.reset_resource_guard_state()
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=96,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
+        )):
+            deferred_at_floor, reason_at_floor = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertFalse(deferred_at_floor, reason_at_floor)
 
     def test_cpu_spike_defers_and_zero_ceilings_disable_all_checks(self):
         self.cgroup.set_memory(current_mb=100, limit_mb=512)
@@ -231,6 +240,27 @@ class ResourceGuardTests(unittest.TestCase):
             self.assertEqual(resource_guard.cpu_ceiling(), 0.0)
             self.assertEqual(resource_guard.memory_floor_mb(), 64)
 
+    def test_stage_resource_sample_records_wall_cpu_and_memory(self):
+        snapshots = [
+            {"current_mb": 100, "memory_peak_mb": 120, "memory_events": {}},
+            {"current_mb": 110, "memory_peak_mb": 130, "memory_events": {"oom_kill": 0}},
+        ]
+        output = io.StringIO()
+        with (
+            patch.object(resource_guard, "_cpu_stat_now", side_effect=[1_000_000, 2_000_000]),
+            patch.object(resource_guard, "memory_snapshot", side_effect=snapshots),
+            patch.object(resource_guard.time, "monotonic", side_effect=[10.0, 11.0]),
+            redirect_stdout(output),
+        ):
+            with resource_guard.stage_resource_sample("browser/recon"):
+                pass
+        rendered = output.getvalue()
+        self.assertIn("stage=browser_recon", rendered)
+        self.assertIn("elapsed_seconds=1.00", rendered)
+        self.assertIn("cpu_cores=1.0", rendered)
+        self.assertIn("cgroup_start_mb=100", rendered)
+        self.assertIn("cgroup_end_mb=110", rendered)
+
     def test_healthy_worker_never_defers(self):
         self.cgroup.set_memory(current_mb=180, limit_mb=512)
         # 0.1s CPU over a 10s window = 0.01 of one core, far below the ceiling.
@@ -254,11 +284,11 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, self._env()):
             resource_guard.heavy_stage_deferred("nuclei")
         self.cgroup.set_memory(current_mb=120, limit_mb=512)
-        real_time = resource_guard.time.time
+        clock = [resource_guard.time.monotonic() + 31.0]
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS=30,
-        )), patch("hunter350.resource_guard.time.time",
-                  side_effect=lambda: real_time() + 31):
+        )), patch("hunter350.resource_guard.time.monotonic",
+                  side_effect=lambda: clock[0]):
             deferred, _reason = resource_guard.heavy_stage_deferred("nuclei")
         self.assertFalse(deferred)
 

@@ -224,7 +224,9 @@ class DiscoveryTests(unittest.TestCase):
         with patcher:
             outcome = rd.probe_verification_enforcement(
                 "https://admin.example.com/api/v1/auth/login", "h350-a-x", "pw",
-                allowed_origins=self.ORIGINS)
+                allowed_origins=self.ORIGINS,
+                authorization_check=lambda: True,
+                scope_check=lambda _url: True)
         self.assertFalse(outcome["enforced"])
 
     def test_verification_probe_reports_enforcement_on_401(self):
@@ -232,8 +234,46 @@ class DiscoveryTests(unittest.TestCase):
         with patcher:
             outcome = rd.probe_verification_enforcement(
                 "https://admin.example.com/api/v1/auth/login", "h350-a-x", "pw",
-                allowed_origins=self.ORIGINS)
+                allowed_origins=self.ORIGINS,
+                authorization_check=lambda: True,
+                scope_check=lambda _url: True)
         self.assertTrue(outcome["enforced"])
+
+    def test_verification_probe_requires_scope_and_policy_guards(self):
+        with patch("hunter350.registration_discovery._fetch") as fetch:
+            outcome = rd.probe_verification_enforcement(
+                "https://admin.example.com/api/v1/auth/login", "user", "pw",
+                allowed_origins=self.ORIGINS,
+            )
+        self.assertIsNone(outcome["enforced"])
+        self.assertEqual(outcome["reason"], "BLOCKED_SCOPE_OR_POLICY")
+        fetch.assert_not_called()
+
+    def test_generic_422_is_inconclusive_not_verification_enforced(self):
+        patcher, _ = _install_opener(
+            lambda url, method: _FakeResponse(422, b'{"error":"invalid field"}')
+        )
+        with patcher:
+            outcome = rd.probe_verification_enforcement(
+                "https://admin.example.com/api/v1/auth/login", "h350-a-x", "pw",
+                allowed_origins=self.ORIGINS,
+                authorization_check=lambda: True,
+                scope_check=lambda _url: True,
+            )
+        self.assertIsNone(outcome["enforced"])
+
+    def test_false_authentication_flags_and_null_user_are_not_sessions(self):
+        patcher, _ = _install_opener(
+            lambda url, method: _FakeResponse(200, b'{"authenticated":false,"user":null}')
+        )
+        with patcher:
+            outcome = rd.probe_verification_enforcement(
+                "https://admin.example.com/api/v1/auth/login", "h350-a-x", "pw",
+                allowed_origins=self.ORIGINS,
+                authorization_check=lambda: True,
+                scope_check=lambda _url: True,
+            )
+        self.assertIsNone(outcome["enforced"])
 
     def test_verification_probe_refuses_origins_outside_scope(self):
         outcome = rd.probe_verification_enforcement(

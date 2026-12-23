@@ -42,7 +42,7 @@ class TerminalReconScopeTests(unittest.TestCase):
         asset = self._asset("http://example.com/app")
         with patch("hunter350.terminal._resolve_public", return_value=(["93.184.216.34"], True)) as resolve, \
              patch("hunter350.terminal._run", side_effect=[(0, "93.184.216.34"), (0, "")]) as run:
-            result = run_terminal_recon("http://example.com/app", asset)
+            result = run_terminal_recon("http://example.com/app", asset, authorization_check=lambda: True)
         resolve.assert_called_once_with("example.com", 80)
         self.assertEqual(run.call_count, 2)
         self.assertTrue(all("openssl" not in call.args[0] for call in run.call_args_list))
@@ -55,11 +55,18 @@ class TerminalReconScopeTests(unittest.TestCase):
              patch("hunter350.terminal._run", side_effect=[
                  (0, "93.184.216.34"), (0, ""), (0, "Protocol version: TLSv1.3\nCiphersuite: TLS_AES_128_GCM_SHA256\n")
              ]) as run:
-            result = run_terminal_recon("https://example.com/app", asset)
+            result = run_terminal_recon("https://example.com/app", asset, authorization_check=lambda: True)
         resolve.assert_called_once_with("example.com", 443)
         self.assertEqual(run.call_count, 3)
         self.assertIn("openssl", run.call_args.args[0][0])
         self.assertEqual(result["tls"]["protocol"], "TLSv1.3")
+
+    def test_missing_authorization_callback_fails_closed(self):
+        asset = self._asset("https://example.com/app")
+        with patch("hunter350.terminal._resolve_public") as resolve:
+            result = run_terminal_recon("https://example.com/app", asset)
+        self.assertEqual(result["status"], "BLOCKED_AUTHORIZATION")
+        resolve.assert_not_called()
 
     def test_out_of_scope_url_runs_no_dns_or_cli_command(self):
         asset = self._asset("http://example.com/app")

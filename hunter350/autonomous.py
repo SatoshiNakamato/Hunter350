@@ -27,18 +27,12 @@ from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .hackerone import discover_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
-from .nuclei_runner import (
-    nuclei_scope_fingerprint,
-    nuclei_template_fingerprint,
-    owned_interactsh_url,
-    run_nuclei_batch,
-)
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .research_memory import ResearchMemory
-from .resource_guard import heavy_stage_deferred, memory_snapshot
+from .resource_guard import heavy_stage_deferred, memory_snapshot, stage_resource_sample
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
@@ -710,10 +704,12 @@ def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory:
 
 
 
-def _process_chain_component_evidence(results: list[dict], program: dict) -> dict:
+def _process_chain_component_evidence(results: list[dict], program: dict, memory: ResearchMemory | None = None) -> dict:
     """Use the same current-policy/current-scope report gate for chain components."""
     handle = str(program.get("handle") or "")
-    return process_live_evidence_results(results, handle, program=program)
+    if memory is None:
+        return process_live_evidence_results(results, handle, program=program)
+    return process_live_evidence_results(results, handle, program=program, memory=memory)
 
 
 def _ensure_scope_root_validation_endpoints(scan_result: dict) -> int:
@@ -787,6 +783,13 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
 def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
+    # Keep the optional scanner completely out of the normal worker import graph.
+    from .nuclei_runner import (
+        nuclei_scope_fingerprint,
+        nuclei_template_fingerprint,
+        owned_interactsh_url,
+        run_nuclei_batch,
+    )
     handle = str(program.get("handle") or "")
     targets = _nuclei_stage("target_inventory", lambda: _nuclei_target_inventory(scan_result))
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
@@ -943,11 +946,12 @@ def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
     """Resume browser page coverage without silently skipping failed pages."""
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, phase)
-    outcome = run_browser_recon(
-        program, scan_result, max_pages=max_pages,
-        start_offset=int(cursor.get("next_offset", 0) or 0),
-        cursor_digest=str(cursor.get("inventory_digest") or ""),
-    )
+    with stage_resource_sample("browser_recon"):
+        outcome = run_browser_recon(
+            program, scan_result, max_pages=max_pages,
+            start_offset=int(cursor.get("next_offset", 0) or 0),
+            cursor_digest=str(cursor.get("inventory_digest") or ""),
+        )
     if outcome.get("rate_limited") is True:
         memory.set_work_rate_limit(
             handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
@@ -1000,18 +1004,19 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "rate_limited": True,
             }
         else:
-            scan_result = scan_program(
-                selected,
-                max_assets=_positive_int("HUNTER350_MAX_ASSETS", 100, 1),
-                delay=delay,
-                asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
-                asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
-                surface_cursors=memory.surface_cursors_for(handle),
-                wildcard_cursors=memory.wildcard_cursors_for(handle),
-                wildcard_inventory=memory.wildcard_inventory_for(handle),
-                rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
-                    handle, "surface_discovery", asset=url, scope_reference=scope_ref
-                ),
+            with stage_resource_sample("surface_scan"):
+                scan_result = scan_program(
+                    selected,
+                    max_assets=_positive_int("HUNTER350_MAX_ASSETS", 100, 1),
+                    delay=delay,
+                    asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
+                    asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
+                    surface_cursors=memory.surface_cursors_for(handle),
+                    wildcard_cursors=memory.wildcard_cursors_for(handle),
+                    wildcard_inventory=memory.wildcard_inventory_for(handle),
+                    rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
+                        handle, "surface_discovery", asset=url, scope_reference=scope_ref
+                    ),
             )
         for surface_row in scan_result.get("observations", []):
             if isinstance(surface_row, dict) and surface_row.get("rate_limited") is True:
@@ -1393,10 +1398,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 )
             else:
                 try:
-                    nuclei_validation = _run_resumable_nuclei(
-                        memory, selected, scan_result,
-                        max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
-                    )
+                    with stage_resource_sample("nuclei_validation"):
+                        nuclei_validation = _run_resumable_nuclei(
+                            memory, selected, scan_result,
+                            max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
+                        )
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     nuclei_validation = {
                         "status": "NUCLEI_RUNTIME_ERROR",
@@ -1489,12 +1495,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if auto_tips:
                 print(f"Self-evolution @{handle}: drafted {auto_tips} technique tip(s) "
                       "from captured evidence into the runtime tips library.", flush=True)
-            coverage = coverage_heatmap(memory, handle, research_inventory)
+            heatmap = coverage_heatmap(memory, handle, research_inventory)
             print(
-                f"Coverage @{handle}: endpoints={coverage.get('endpoints', 0)} "
-                f"tested={coverage.get('tested', 0)} ({coverage.get('coverage_pct', 0)}%); "
-                f"ledger_tests={coverage.get('ledger_tests', 0)}; "
-                f"classes={len(coverage.get('by_class', {}))}.",
+                f"Coverage @{handle}: endpoints={heatmap.get('endpoints', 0)} "
+                f"tested={heatmap.get('tested', 0)} ({heatmap.get('coverage_pct', 0)}%); "
+                f"ledger_tests={heatmap.get('ledger_tests', 0)}; "
+                f"classes={len(heatmap.get('by_class', {}))}.",
                 flush=True,
             )
         except Exception as evolution_exc:  # noqa: BLE001 - self-evolution is optional
@@ -1836,7 +1842,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
         try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
+            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected, memory=memory)
         except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
@@ -2015,6 +2021,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 delay=delay,
                 component_inventory=component_inventory,
                 start_offset=component_start_offset,
+                cursor_state=(
+                    component_cursor.get("cursor_state")
+                    if str(component_cursor.get("inventory_digest") or "") == component_digest
+                    else None
+                ),
                 max_components=min(
                     _positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 5, 1), 8
                 ),
@@ -2051,6 +2062,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         cursor_state={
             "coverage_complete": chain_execution.get("coverage_complete") is True,
             "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+            **(chain_execution.get("cursor_state") or {}),
             "status": str(chain_execution.get("status") or "")[:80],
         },
     )
@@ -2188,7 +2200,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     combined_live_results.extend(chain_edge_fixture_validation.get("results", []))
     try:
         chain_evidence_report = (
-            _process_chain_component_evidence(chain_component_results, selected)
+            _process_chain_component_evidence(chain_component_results, selected, memory)
             if chain_component_results else
             {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
         )
@@ -2523,51 +2535,13 @@ def _program_policy_digest(program: dict) -> str:
 
 
 def _current_program_scope_digest(program: dict) -> str:
-    """Fetch and fingerprint structured scope using engine.scan_program's digest contract."""
+    """Fetch and fingerprint scope using the shared engine/browser digest contract."""
     from .hackerone import fetch_structured_scopes
-    from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api
+    from .scope import compute_scope_digest
 
     handle = str(program.get("handle") or "")
-    context_assets = []
-    scope_inventory_gaps = []
-    for raw in fetch_structured_scopes(handle):
-        asset = scope_asset_from_api(raw, handle)
-        if asset is None:
-            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
-            attrs = attrs if isinstance(attrs, dict) else {}
-            scope_inventory_gaps.append({
-                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
-                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
-                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
-            })
-            continue
-        if not asset.eligible_for_submission:
-            continue
-        context_assets.append(asset)
-        if asset.asset_type != "WILDCARD":
-            try:
-                observation_targets(asset)
-            except ValueError:
-                scope_inventory_gaps.append({
-                    "scope_reference": asset.scope_reference,
-                    "asset_type": asset.asset_type,
-                    "asset_identifier": asset.identifier,
-                    "reason": "UNSCANNABLE_SCOPE_ASSET",
-                    "active_requests_made": 0,
-                })
-    material = "\n".join(
-        sorted(
-            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
-            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
-            for asset in context_assets
-        )
-        + sorted(
-            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
-            for row in scope_inventory_gaps
-        )
-    )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
-
+    raw_assets = fetch_structured_scopes(handle)
+    return compute_scope_digest(program, raw_assets)
 
 def _completed_scope_recheck_interval_seconds() -> int:
     """Revalidate completed-program scope periodically without repeating target scans."""

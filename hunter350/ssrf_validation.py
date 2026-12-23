@@ -2,10 +2,8 @@
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import secrets
-import socket
 import ssl
 import tempfile
 import time
@@ -17,7 +15,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .hackerone import fetch_program_details, fetch_structured_scopes
 from .policy import activity_policy_allows
-from .safe_http import safe_https_opener
+from .safe_http import resolve_public_https_target, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .validation import ValidationError, _asset_allows_automation
@@ -30,17 +28,18 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 def _public_origin(url: str) -> tuple[str, str, int]:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in (None, 443):
-        raise ValidationError("Callback and verifier must be HTTPS URLs without credentials on port 443.")
-    host = parsed.hostname.lower().rstrip(".")
     try:
-        addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-    except OSError as exc:
-        raise ValidationError("Researcher callback hostname did not resolve.") from exc
-    if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
-        raise ValidationError("Callback service must resolve only to public IP addresses.")
-    return ("https", host, 443)
+        parsed = urlparse(str(url or ""))
+        if (parsed.scheme.lower() != "https" or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc):
+            raise ValidationError("Callback and verifier must be HTTPS URLs without credentials.")
+        host, _pinned_ip, port = resolve_public_https_target(url)
+        return ("https", host, port)
+    except (TypeError, ValueError, URLError) as exc:
+        raise ValidationError(
+            "Callback and verifier must resolve only to public HTTPS destinations."
+        ) from exc
 
 class RateLimitedError(ValidationError):
     def __init__(self, retry_after_seconds: int):
@@ -49,7 +48,10 @@ class RateLimitedError(ValidationError):
         super().__init__("Server requested a rate-limit wait; no further SSRF requests were sent.")
 
 
-def _get(url: str, json_expected: bool = False, authorization_check=None) -> tuple[int, bytes]:
+def _get(
+    url: str, json_expected: bool = False, authorization_check=None, *,
+    rate_limit_scope: str = "target",
+) -> tuple[int, bytes]:
     if callable(authorization_check) and not authorization_check():
         raise ValidationError("Current authorization was revoked; request stopped.")
     req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
@@ -58,13 +60,23 @@ def _get(url: str, json_expected: bool = False, authorization_check=None) -> tup
             status, body = response.status, response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
         if exc.code in {429, 503}:
-            raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
             try:
-                retry_after = max(1, min(int(raw_retry), 86400))
-            except (TypeError, ValueError):
-                retry_after = 60
-            raise RateLimitedError(retry_after) from exc
-        status, body = exc.code, exc.read(MAX_RESPONSE + 1)
+                if rate_limit_scope != "target":
+                    raise ValidationError(
+                        "Researcher-owned callback/verifier is rate-limited; no further callback requests were sent."
+                    ) from exc
+                raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+                try:
+                    retry_after = max(1, min(int(raw_retry), 86400))
+                except (TypeError, ValueError):
+                    retry_after = 60
+                raise RateLimitedError(retry_after) from exc
+            finally:
+                exc.close()
+        try:
+            status, body = exc.code, exc.read(MAX_RESPONSE + 1)
+        finally:
+            exc.close()
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Bounded request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_RESPONSE:
@@ -155,8 +167,9 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         tokens.append(token)
         callback_url = plan["callback_url_template"].replace("{{token}}", token)
         verifier_url = plan["verifier_url_template"].replace("{{token}}", token)
-        if _public_origin(callback_url) != callback_origin:
-            raise ValidationError("Callback URL origin changed after token substitution.")
+        if (_public_origin(callback_url) != callback_origin
+                or _public_origin(verifier_url) != verifier_origin):
+            raise ValidationError("Callback or verifier URL origin changed after token substitution.")
 
         delivery_url = callback_url
         if redirector_template:
@@ -173,7 +186,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         token_verified = False
         matching_events = 0
         for attempt in range(MAX_POLLS):
-            status, body = _get(verifier_url, True, authorization_check=authorization_check)
+            status, body = _get(verifier_url, True, authorization_check=authorization_check, rate_limit_scope="callback")
             if 200 <= status < 300:
                 try:
                     payload = json.loads(body.decode("utf-8"))
@@ -222,7 +235,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         "scope_reference": plan["scope_reference"],
         "program_policy_url": f"https://hackerone.com/{program['handle']}",
         "scope_snapshot_at": datetime.now(UTC).isoformat(),
-        "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
+        "root_cause": "server-side-request-forgery", "validator": "ssrf", "impact_type": "ssrf",
         "root_cause_explanation": (
             "A server-side URL fetch accepted a researcher-controlled destination. "
             "Two distinct callback tokens are generated and independently verified against the researcher's callback event log."
@@ -283,30 +296,19 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             "repetition_count": 2,
             "policy_checked_at": datetime.now(UTC).isoformat(),
         },
-        "class_proof": ({
-            "redirect_dependency_proven": bool(verified and redirector_template),
-            "unique_callback_observed": verified,
-            "combined_impact_reproduced": bool(verified and redirector_template),
-            "callback_event_count": int(events_seen),
-            "independent_token_matches": len(verified_tokens),
-            "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
-            "redirector_scope_reference": str(plan.get("redirector_scope_reference") or ""),
-            "redirector_dependency_verified": bool(verified and redirector_template),
-            "researcher_callback_owned": True,
-            "local_file_read": False, "internal_network_access": False,
-            "third_party_data_accessed": False,
-        } if redirector_template else {
+        "class_proof": {
             "callback_verified": verified, "researcher_callback_endpoint": True,
             "unique_correlation_token": verified, "unique_callback_observed": verified,
             "callback_token_match": verified, "scope_rechecked": True,
             "callback_event_count": int(events_seen),
+            "independent_token_matches": len(verified_tokens),
             "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "callback_host": callback_origin[1],
             "target_request_count": 2,
             "researcher_callback_owned": True,
             "local_file_read": False, "internal_network_access": False,
             "third_party_data_accessed": False,
-        }),
+        },
         "artifacts": [{
             "label": "SSRF callback verification",
             "type": "sanitized_validation_summary",
@@ -336,13 +338,14 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
                 "public callback. Hunter350 did not follow redirects itself."
             ),
             "components": [
-                {"class": "server_side_request_forgery", "target": safe_target,
+                {"class": "ssrf", "target": safe_target,
                  "scope_reference": plan["scope_reference"]},
                 {"class": "open_redirect", "target": redirector_safe_target,
                  "scope_reference": plan["redirector_scope_reference"]},
             ],
             "combined_impact_reproduced": bool(verified),
             "proof_adapter": "owned_callback_ssrf_redirect_chain.v1",
+            "chain_contract": "ssrf_open_redirect_chain",
             "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "combined_impact": impact,
             "evidence_artifact": (
@@ -370,6 +373,8 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     if return_evidence:
         return {"proof_status": "EVIDENCE_CAPTURED" if qualification.reportable else "NOT_PROVEN",
                 "evidence_package": package["packages"][0],
+                "proof_adapter": package["packages"][0]["proof_adapter"],
+                "proof_origin": package["packages"][0]["proof_origin"],
                 "scope_reference": plan["scope_reference"],
                 "target": safe_target,
                 "qualification_status": qualification.status}

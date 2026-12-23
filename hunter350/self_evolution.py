@@ -20,6 +20,8 @@ from __future__ import annotations
 import hashlib
 from urllib.parse import urlsplit
 
+from .redaction import redact
+
 MAX_AUTO_TIPS_PER_CYCLE = 3
 MAX_AUTO_TIPS_PER_PROGRAM = 40
 SCOPE_WATCH_INTERVAL_SECONDS = 86_400
@@ -34,9 +36,14 @@ _TIP_GUARDRAILS = (
 def _endpoint_fingerprint(url: str) -> str:
     try:
         parsed = urlsplit(str(url or ""))
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return ""
+        port = parsed.port
+        if port == 0 or parsed.username or parsed.password:
+            return ""
         identity = "|".join((
             parsed.scheme.lower(), (parsed.hostname or "").lower(),
-            str(parsed.port or ""), parsed.path or "/",
+            str(port or ""), parsed.path or "/",
         ))
     except (TypeError, ValueError):
         identity = ""
@@ -246,7 +253,10 @@ def draft_tips_from_proven_findings(memory, handle: str, results: list[dict]) ->
         tip_key = f"{kind}|{host}"[:130]
         if tip_key in emitted:
             continue
-        signals = [str(s)[:100] for s in (result.get("signals") or [])[:6] if str(s).strip()]
+        signals = [redact(str(s))[:100] for s in (result.get("signals") or [])[:6] if str(s).strip()]
+        detail = redact(
+            str(result.get("detail") or result.get("rationale") or "see evidence package")
+        )[:600]
         tip = {
             "id": f"AUTO-{handle[:20].upper()}-{kind[:30].upper()}-"
                   + hashlib.sha256(tip_key.encode()).hexdigest()[:8].upper(),
@@ -256,7 +266,7 @@ def draft_tips_from_proven_findings(memory, handle: str, results: list[dict]) ->
             "technique": (
                 f"On @{handle}, the {kind} technique captured reproducible evidence at "
                 f"{host} (researcher-owned context). Root-cause detail: "
-                + str(result.get("detail") or result.get("rationale") or "see evidence package")[:600]
+                + detail
             ),
             "how_to_test": [
                 "Replay the same technique shape against a researcher-owned account or synthetic record first.",

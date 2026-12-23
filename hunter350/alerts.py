@@ -2,13 +2,20 @@
 from __future__ import annotations
 
 import os
+import re
 import smtplib
+import ssl
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import parseaddr
 
 DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
+
+
+def _safe_subject(value: object) -> str:
+    """Return a bounded, single-line email subject."""
+    return re.sub(r"[\r\n]+", " ", str(value or "")).strip()[:180]
 
 
 def alert_recipient() -> str:
@@ -45,6 +52,9 @@ def _send(msg: EmailMessage) -> None:
     host, port, user, password = _smtp_settings()
     if not 1 <= port <= 65535:
         raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
+    subject = msg.get("Subject")
+    if subject is not None:
+        msg.replace_header("Subject", re.sub(r"[\r\n]+", " ", str(subject))[:180])
     msg["From"] = user
     msg["To"] = alert_recipient()
     try:
@@ -54,24 +64,32 @@ def _send(msg: EmailMessage) -> None:
     last_error = None
     for attempt in range(attempts):
         send_started = False
+        send_completed = False
         try:
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.ehlo()
                 server.login(user, password)
                 # Do not retry an ambiguous send failure: the server may already
                 # have accepted the message, and a retry could create duplicate reports.
                 send_started = True
                 server.send_message(msg)
+                send_completed = True
             return
         except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
                 smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError):
+            raise
+        except smtplib.SMTPResponseException:
+            # Preserve explicit SMTP 4xx/5xx responses for outbox classification.
             raise
         except (OSError, TimeoutError, smtplib.SMTPServerDisconnected,
                 smtplib.SMTPConnectError) as exc:
             # SMTP authentication/recipient exceptions also inherit OSError;
             # the permanent cases above must never enter the retry branch.
+            if send_completed:
+                # SMTP accepted the message; a QUIT/close failure cannot undo delivery.
+                return
             if send_started:
                 raise SMTPDeliveryUncertain(
                     "SMTP disconnected after message transmission began; delivery outcome is unknown."
@@ -90,7 +108,7 @@ def smtp_healthcheck() -> dict:
     host, port, user, password = _smtp_settings()
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.ehlo()
-        server.starttls()
+        server.starttls(context=ssl.create_default_context())
         server.ehlo()
         server.login(user, password)
         return {"status": "SMTP_AUTHENTICATED", "host": host, "port": port,
@@ -114,7 +132,7 @@ def send_program_digest(body: str) -> None:
 def send_alert(finding: dict) -> None:
     """Legacy helper retained for manually supplied, sanitized potential findings."""
     msg = EmailMessage()
-    msg["Subject"] = f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}"
+    msg["Subject"] = _safe_subject(f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}")
     msg.set_content("HUNTER-350 POTENTIAL FINDING — MANUAL VERIFICATION REQUIRED\n\n" + f"Title: {finding.get('title')}\nTarget: {finding.get('target')}\n" + f"Observed: {finding.get('observed_at')}\nConfidence: {finding.get('confidence', 'low')}\n" + f"Status: {finding.get('status', 'UNVERIFIED')}\n\n" + f"Observation:\n{finding.get('description', '')}\n\n" + f"Evidence (sanitized):\n{finding.get('evidence', '')}\n\n" + f"PoC / reproduction notes:\n{finding.get('poc_steps', 'Not yet available')}\n\n" + "This is a potential finding, not a confirmed vulnerability. Verify only within current, explicitly authorized program scope.\n")
     _send(msg)
     print("Finding alert email sent.")
@@ -125,7 +143,7 @@ def _send_detailed_report_now(
 ) -> None:
     """Send one already-queued, sanitized report email through SMTP."""
     msg = EmailMessage()
-    msg["Subject"] = subject[:180]
+    msg["Subject"] = _safe_subject(subject)
     msg.set_content(
         body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n"
     )

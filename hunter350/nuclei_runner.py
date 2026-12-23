@@ -17,14 +17,13 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-import yaml
-
 from .hackerone import fetch_structured_scopes
 from .policy import (
     activity_policy_allows,
     asset_automation_policy_status,
     automation_policy_status,
 )
+from .rate_policy import policy_rate_limit
 from .scope import scope_asset_from_api, url_is_in_scope
 
 __all__ = ["_current_assets", "_safe_targets", "asset_automation_policy_status",
@@ -317,7 +316,14 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         if key in seen:
             continue
         seen.add(key)
-        safe.append({"url": url, "scope_reference": scope_ref})
+        if not activity_policy_allows(
+            "Automated testing is permitted.", asset.instruction, activity="scanner"
+        ):
+            continue
+        safe.append({
+            "url": url, "scope_reference": scope_ref,
+            "instruction": asset.instruction,
+        })
     safe.sort(key=lambda item: (item["scope_reference"], item["url"]))
     return safe, assets
 
@@ -391,10 +397,44 @@ def _path_stays_within_url_scope(value: str, asset) -> bool:
     return url_is_in_scope(candidate, asset)
 
 
-def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None) -> bool:
+_SAFE_TEMPLATE_MACROS = {
+    "baseurl", "rooturl", "scheme", "hostname", "port", "randstr", "interactsh-url",
+}
+
+
+def _template_macros_are_safe(value: object, *, owned_oast: bool,
+                              allowed_variables: set[str] | None = None) -> bool:
+    text = str(value or "")
+    macros = re.findall(r"\{\{\s*([A-Za-z0-9_-]+)\s*\}\}", text)
+    remainder = re.sub(r"\{\{\s*[A-Za-z0-9_-]+\s*\}\}", "", text)
+    if "{{" in remainder or "}}" in remainder:
+        return False
+    return all(
+        (macro.lower() in _SAFE_TEMPLATE_MACROS or macro in (allowed_variables or set()))
+        and (macro.lower() != "interactsh-url" or owned_oast)
+        for macro in macros
+    )
+
+
+def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None,
+                                 allowed_query_variables: set[str] | None = None) -> bool:
     """Accept relative target paths and exact target/OAST macros, never foreign authorities."""
     text = str(value or "").strip().strip("\"'")
     if not text or text.startswith("//") or "\\" in text:
+        return False
+    unknown_macros = [
+        name for name in re.findall(r"\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}", text)
+        if name.lower() not in _SAFE_TEMPLATE_MACROS
+    ]
+    query_start = text.find("?")
+    for name in unknown_macros:
+        marker = "{{" + name + "}}"
+        if name not in (allowed_query_variables or set()) or query_start < 0 or text.find(marker) < query_start:
+            return False
+    sanitized = text
+    for name in unknown_macros:
+        sanitized = sanitized.replace("{{" + name + "}}", "payload")
+    if not _template_macros_are_safe(sanitized, owned_oast=owned_oast):
         return False
     if any(ord(char) < 32 or ord(char) == 127 for char in text):
         return False
@@ -415,6 +455,8 @@ def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None)
         return _path_stays_within_url_scope(text, asset)
     if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.IGNORECASE):
         return owned_oast
+    if re.match(r"^\{\{[^}]+\}\}\s*://", text, re.IGNORECASE):
+        return False
     return _path_stays_within_url_scope(text, asset) and not text.startswith("\\\\")
 
 
@@ -517,6 +559,10 @@ def _validate_template_fuzzing(document: dict, request: dict, method: str,
 def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool:
     """Accept scope-bound HTTP templates and non-destructive query DAST payloads."""
     try:
+        import yaml
+    except ImportError:
+        return False
+    try:
         source = path.read_text(encoding="utf-8", errors="replace")
         documents = [item for item in yaml.safe_load_all(source) if item is not None]
     except (OSError, yaml.YAMLError, TypeError, ValueError):
@@ -545,6 +591,26 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             return False
         if document.get("self-contained") is True or document.get("unsafe") is True:
             return False
+        variables = document.get("variables")
+        allowed_query_variables = set(variables) if isinstance(variables, dict) else set()
+        payload_variables = document.get("payloads")
+        if isinstance(payload_variables, dict):
+            allowed_query_variables.update(str(name) for name in payload_variables)
+        if variables is not None:
+            if not isinstance(variables, dict):
+                return False
+            for variable_name, variable_value in variables.items():
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(variable_name)):
+                    return False
+                if not isinstance(variable_value, (str, int, float, bool)):
+                    return False
+                if isinstance(variable_value, str):
+                    if re.search(r"(?i)(?:https?://|//)", variable_value):
+                        return False
+                    if not _template_macros_are_safe(
+                        variable_value, owned_oast=owned_oast
+                    ):
+                        return False
         info = document.get("info")
         if not isinstance(info, dict):
             return False
@@ -602,7 +668,10 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             if paths is not None:
                 path_values = paths if isinstance(paths, list) else [paths]
                 if not all(
-                    _is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
+                    _is_target_bound_request_url(
+                        value, owned_oast=owned_oast, asset=asset,
+                        allowed_query_variables=allowed_query_variables,
+                    )
                     for value in path_values
                 ):
                     return False
@@ -641,14 +710,20 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                             return False
             if paths is None and raw_requests is None:
                 return False
-            if not owned_oast:
-                request_text = json.dumps(request, sort_keys=True, default=str)
-                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.IGNORECASE):
-                    return False
+            request_text = json.dumps(request, sort_keys=True, default=str)
+            if not _template_macros_are_safe(
+                request_text, owned_oast=owned_oast,
+                allowed_variables=allowed_query_variables,
+            ):
+                return False
     return True
 
 def _template_filter_bucket(path: Path, *, owned_oast: bool, asset=None) -> str:
     """Return a safe, coarse reason for excluding a Nuclei template."""
+    try:
+        import yaml
+    except ImportError:
+        return "yaml_unavailable"
     try:
         documents = [item for item in yaml.safe_load_all(
             path.read_text(encoding="utf-8", errors="replace")
@@ -811,31 +886,7 @@ def nuclei_template_fingerprint(*, cache_ttl_seconds: int = TEMPLATE_FINGERPRINT
 
 
 def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
-    """Honor explicit RPS/RPM or per-N-second limits without imposing a hidden ceiling."""
-    text = re.sub(r"\s+", " ", str(policy or "").lower())
-    pattern = re.compile(
-        r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
-        r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
-        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*"
-        r"(?:per|/|every)\s*(?:(\d+)\s*)?"
-        r"(second|seconds|sec|s|minute|minutes|min|m)\b"
-    )
-    limits = []
-    for match in pattern.finditer(text):
-        count = max(1, int(match.group(1)))
-        interval = max(1, int(match.group(2) or 1))
-        unit = match.group(3)
-        multiplier = 60 if unit in {"minute", "minutes", "min", "m"} else 1
-        duration = interval * multiplier
-        limits.append((count / duration, count, duration))
-    if not limits:
-        return max(1, int(configured_rate)), "1s"
-    _, count, duration = min(limits, key=lambda item: item[0])
-    if count / duration < max(1, int(configured_rate)):
-        duration_text = f"{duration // 60}m" if duration >= 60 and duration % 60 == 0 else f"{duration}s"
-        return count, duration_text
-    return max(1, int(configured_rate)), "1s"
-
+    return policy_rate_limit(policy, configured_rate)
 
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
     """Fail closed when current program policy or exact structured scope changes."""
@@ -1397,7 +1448,13 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": False,
                 "template_update": update}
     configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
-    rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
+    asset_policy_text = "\\n".join(
+        str(row.get("instruction") or "") for row in page
+    )
+    rate, rate_duration = _policy_rate_limit(
+        str(program.get("policy") or "") + "\\n" + asset_policy_text,
+        configured_rate,
+    )
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
     # Keep the default worker footprint appropriate for small 0.2-vCPU containers;

@@ -3,7 +3,13 @@ import socket
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import URLError
-from urllib.request import Request
+from urllib.request import (
+    FileHandler,
+    FTPHandler,
+    HTTPRedirectHandler,
+    ProxyHandler,
+    Request,
+)
 
 from hunter350.safe_http import (
     _PinnedHTTPSConnection,
@@ -84,8 +90,37 @@ class SafeHttpTests(unittest.TestCase):
                       if type(handler).__name__ == "_PinnedHTTPSHandler")
         self.assertEqual(pinned._pinned_host, "target.example")
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
-        self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
+        proxy = next(handler for handler in opener.handlers if isinstance(handler, ProxyHandler))
+        self.assertEqual(proxy.proxies, {})
+        self.assertTrue(any(isinstance(handler, HTTPRedirectHandler)
+                            and type(handler).__name__ == "_NoRedirect"
+                            for handler in opener.handlers))
+        self.assertFalse(any(isinstance(handler, FTPHandler) for handler in opener.handlers))
+        self.assertFalse(any(isinstance(handler, FileHandler) for handler in opener.handlers))
+        self.assertFalse(any(type(handler).__name__ in {"DataHandler", "UnknownHandler"}
                              for handler in opener.handlers))
+
+    def test_https_opener_rejects_http_scheme_handler(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34"),
+        ):
+            opener = safe_https_opener("https://target.example/path")
+        blocked = next(handler for handler in opener.handlers
+                       if type(handler).__name__ == "_BlockedHTTPHandler")
+        with self.assertRaises(URLError):
+            blocked.http_open(Request("http://169.254.169.254/latest/meta-data/"))
+
+    def test_http_opener_rejects_https_scheme_handler(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34", 80),
+        ):
+            opener = safe_https_opener("http://target.example/path")
+        blocked = next(handler for handler in opener.handlers
+                       if type(handler).__name__ == "_BlockedHTTPSHandler")
+        with self.assertRaises(URLError):
+            blocked.https_open(Request("https://target.example/path"))
 
     def test_https_handler_uses_context_without_private_check_hostname_attribute(self):
         with patch(
@@ -119,6 +154,47 @@ class SafeHttpTests(unittest.TestCase):
         connect.assert_called_once_with(("93.184.216.34", 443), 4, None)
         context.wrap_socket.assert_called_once_with(raw_socket, server_hostname="target.example")
         self.assertIs(connection.sock, wrapped_socket)
+
+
+    def test_rejects_public_looking_transition_addresses_with_private_embedded_ipv4(self):
+        from hunter350.safe_http import _is_public_ip
+
+        for address in (
+            "64:ff9b::a9fe:a9fe",
+            "64:ff9b:1::a9fe:a9fe",
+            "::ffff:169.254.169.254",
+            "2002:a9fe:a9fe::1",
+        ):
+            with self.subTest(address=address):
+                self.assertFalse(_is_public_ip(address))
+
+    def test_rejects_raw_control_whitespace_and_backslash_in_urls(self):
+        for url in (
+            "https://target.example/path\nhttps://evil.example/",
+            "https://target.example/path\t",
+            "https://target.example/path with-space",
+            "https://target.example\\@evil.example/",
+        ):
+            with self.subTest(url=url), self.assertRaises(URLError):
+                resolve_public_https_target(url)
+
+    def test_custom_redirect_following_handler_is_rejected(self):
+        with patch(
+            "hunter350.safe_http.socket.getaddrinfo",
+            return_value=_answer("93.184.216.34"),
+        ):
+            with self.assertRaises(ValueError):
+                safe_https_opener("https://target.example/path", HTTPRedirectHandler())
+
+    def test_rejects_empty_userinfo_and_port_zero(self):
+        for url in (
+            "https://@target.example/",
+            "https://target.example:0/",
+            "http://@target.example/",
+            "http://target.example:0/",
+        ):
+            with self.subTest(url=url), self.assertRaises(URLError):
+                resolve_public_https_target(url)
 
 
 if __name__ == "__main__":

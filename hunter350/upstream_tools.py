@@ -44,6 +44,20 @@ def tool_status() -> dict:
     return rows
 
 
+def _safe_tool_environment(home: str) -> dict[str, str]:
+    """Pass only runtime essentials to passive Go tools; never inherit credentials."""
+    allowed = (
+        "PATH", "LANG", "LC_ALL", "TMPDIR", "SSL_CERT_FILE", "SSL_CERT_DIR",
+        "GOMAXPROCS", "GOMEMLIMIT", "MALLOC_ARENA_MAX",
+    )
+    env = {key: os.environ[key] for key in allowed if os.environ.get(key)}
+    env["PATH"] = env.get("PATH", "/usr/local/bin:/usr/bin:/bin")
+    env["HOME"] = home
+    env["NO_COLOR"] = "1"
+    env["TERM"] = "dumb"
+    return env
+
+
 def _run(name: str, args: list[str], *, input_text: str = "",
          timeout: int = DEFAULT_TIMEOUT, authorization_check=None,
          monitored_output_path: str | None = None) -> str:
@@ -53,10 +67,8 @@ def _run(name: str, args: list[str], *, input_text: str = "",
         raise UpstreamToolError(f"{name} is not installed")
     if not isinstance(args, list) or any(not isinstance(x, str) or "\x00" in x for x in args):
         raise UpstreamToolError("Invalid upstream tool arguments")
-    child_env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
-                "https_proxy", "all_proxy"):
-        child_env.pop(key, None)
+    tool_home = tempfile.mkdtemp(prefix="hunter350-tools-home-")
+    child_env = _safe_tool_environment(tool_home)
     bounded_timeout = max(5, min(int(timeout), 900))
     input_file = output_file = None
     process = None
@@ -109,15 +121,15 @@ def _run(name: str, args: list[str], *, input_text: str = "",
             if now >= deadline:
                 stop_process()
                 raise UpstreamToolError(f"{name} timed out")
-            if callable(authorization_check) and now - last_auth_check >= 1.0:
+            if now - last_auth_check >= 1.0:
                 last_auth_check = now
-                if not authorization_check():
+                if not _authorization_is_current(authorization_check):
                     stop_process()
                     raise UpstreamToolError("authorization changed during upstream scan")
             time.sleep(0.1)
         if process.returncode:
             raise UpstreamToolError(f"{name} exited with status {process.returncode}")
-        if callable(authorization_check) and not authorization_check():
+        if not _authorization_is_current(authorization_check):
             raise UpstreamToolError("authorization changed after upstream scan")
         output_size = os.fstat(output_file.fileno()).st_size
         if output_size > MAX_OUTPUT_BYTES:
@@ -137,6 +149,8 @@ def _run(name: str, args: list[str], *, input_text: str = "",
             output_file.close()
         if input_file is not None:
             input_file.close()
+        if tool_home:
+            shutil.rmtree(tool_home, ignore_errors=True)
 
 def _domain_in_scope(host: str, asset: ScopedAsset) -> bool:
     candidate = str(host or "").strip().lower().rstrip(".")
@@ -272,6 +286,9 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
 
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
+    if not _authorization_is_current(authorization_check):
+        return {"status": "BLOCKED_AUTHORIZATION", "results": [],
+                "authorization_revoked": True}
     hosts = set()
     for url in urls:
         if not isinstance(url, str) or not url_is_in_scope(url, asset):
@@ -298,6 +315,9 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                 "-san", "-cn", "-tv", "-cipher", "-c", "1", "-timeout", "8",
                 "-retry", "0", "-delay", "1s", "-vc", "-duc"], timeout=timeout, authorization_check=authorization_check)
         except UpstreamToolError:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "results": results,
+                        "authorization_revoked": True}
             errors += 1
             continue
         for row in _json_lines(raw):
@@ -366,11 +386,23 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
             "signal_only": True, "form_submission": False}
 
 
+def _authorization_is_current(check) -> bool:
+    if not callable(check):
+        return False
+    try:
+        return check() is True
+    except Exception:  # noqa: BLE001 - authorization uncertainty must block
+        return False
+
+
 def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
                         *, delay_seconds: float = 2.0, authorization_check=None) -> dict:
     """Run installed upstream tools and return only scope-verified inventory metadata."""
     if not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_SUBMISSION_ELIGIBLE", "tools": {}}
+    if not _authorization_is_current(authorization_check):
+        return {"status": "BLOCKED_AUTHORIZATION", "tools": {},
+                "authorization_revoked": True}
     rate = max(1, min(int(1 / max(float(delay_seconds), 1.0)), 10))
     manifest = surface_manifest if isinstance(surface_manifest, dict) else {}
     urls = sorted({
@@ -389,16 +421,34 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
         try:
             results["httpx"] = run_httpx_inventory(asset, urls, rate=rate, authorization_check=authorization_check)
         except UpstreamToolError as exc:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                        "authorization_revoked": True}
             results["httpx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
+        if not _authorization_is_current(authorization_check):
+            return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                    "authorization_revoked": True}
     if shutil.which("tlsx"):
         try:
             results["tlsx"] = run_tlsx_inventory(asset, urls, authorization_check=authorization_check)
         except UpstreamToolError as exc:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                        "authorization_revoked": True}
             results["tlsx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
+        if not _authorization_is_current(authorization_check):
+            return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                    "authorization_revoked": True}
     if shutil.which("katana") and base:
         try:
             results["katana"] = run_katana_crawl(asset, base, rate=rate, delay_seconds=delay_seconds, authorization_check=authorization_check)
         except UpstreamToolError as exc:
+            if not _authorization_is_current(authorization_check):
+                return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                        "authorization_revoked": True}
             results["katana"] = {"status": "ERROR", "error": str(exc)[:160], "endpoints": []}
+        if not _authorization_is_current(authorization_check):
+            return {"status": "BLOCKED_AUTHORIZATION", "tools": results,
+                    "authorization_revoked": True}
     return {"status": "COMPLETED", "tools": results,
             "signal_only": True, "scope_reference": asset.scope_reference}

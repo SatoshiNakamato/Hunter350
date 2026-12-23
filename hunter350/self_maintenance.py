@@ -17,20 +17,10 @@ import traceback
 from pathlib import Path
 from urllib.request import HTTPRedirectHandler
 
+from .protected_paths import PROTECTED_MODULES
+
 ROOT = Path(__file__).resolve().parents[1]
-PROTECTED = {
-    "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
-    "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
-    "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
-    "operations.py", "policy.py", "self_maintenance.py",
-    "safe_http.py", "scope_guard.py", "nuclei_runner.py", "live_proof_registry.py",
-    "research_resources.py", "wildcard_discovery.py", "registration.py", "browser.py",
-    "account_vault.py", "account_access.py", "approved_fixture_validators.py",
-    "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
-    "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
-    "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
-    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py", "research_knowledge.py", "email_outbox.py", "evidence_provenance.py",
-}
+PROTECTED = PROTECTED_MODULES
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
 MAX_CONTEXT_CHARS = 100_000
@@ -181,7 +171,7 @@ Repository context follows:
     errors = []
     attempted = False
     for name, key, model in candidates:
-        if not _provider_available(name):
+        if not _provider_available(name, key=key, model=model):
             continue
         attempted = True
         try:
@@ -193,10 +183,10 @@ Repository context follows:
             parsed = json.loads(text)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("changes"), list):
                 raise MaintenanceError("AI provider returned an invalid JSON proposal.")
-            _clear_provider_failure(name)
+            _clear_provider_failure(name, key=key, model=model)
             return parsed
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            _record_provider_failure(name, type(exc).__name__, exc)
+            _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model)
             diagnostic = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             diagnostic = diagnostic.replace(key, "[REDACTED_PROVIDER_KEY]")
             print(
@@ -234,14 +224,24 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
         child_env["GH_TOKEN"] = os.environ["GH_TOKEN"]
     if extra_env:
         child_env.update(extra_env)
+    args = list(command)
+    if args and Path(args[0]).name == "git":
+        args = [
+            args[0],
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "core.fsmonitor=false",
+            "-c", "core.pager=cat",
+            "-c", "diff.external=",
+            *args[1:],
+        ]
     result = subprocess.run(
-        command, cwd=ROOT, text=True, capture_output=True, check=False,
+        args, cwd=ROOT, text=True, capture_output=True, check=False,
         env=child_env,
     )
     if result.returncode:
         detail = (result.stdout + "\n" + result.stderr)[-4000:]
         raise MaintenanceError(f"Command failed ({command[0]}):\n{detail}")
-    return result.stdout.strip()
+    return result.stdout.rstrip("\r\n")
 
 
 def _snapshot_changed_files(paths: list[str]) -> dict[str, tuple[str, int]]:
@@ -322,6 +322,90 @@ def propose() -> int:
     return 0
 
 
+def _git_status_paths() -> list[str]:
+    raw = _run(["git", "status", "--porcelain=v1", "-z"])
+    paths = []
+    for field in raw.split("\0"):
+        if not field:
+            continue
+        if len(field) < 4:
+            raise MaintenanceError("Malformed NUL-delimited Git status.")
+        status = field[:2]
+        if any(flag in status for flag in ("D", "R", "C", "T")):
+            raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
+        paths.append(field[3:])
+    return paths
+
+
+def _git_security_snapshot() -> dict:
+    git_dir_text = _run(["git", "rev-parse", "--git-dir"])
+    git_dir = Path(git_dir_text)
+    if not git_dir.is_absolute():
+        git_dir = (ROOT / git_dir).resolve()
+    if not git_dir.is_dir() or git_dir.is_symlink():
+        raise MaintenanceError("Unsafe Git metadata directory.")
+    paths = (
+        git_dir / "config", git_dir / "info" / "attributes",
+        git_dir / "info" / "exclude", git_dir / "info" / "sparse-checkout",
+        git_dir / "objects" / "info" / "alternates",
+        ROOT / ".gitattributes", _metadata_path(),
+    )
+    files = {}
+    for path in paths:
+        if path.is_symlink():
+            raise MaintenanceError(f"Protected Git metadata path is a symlink: {path.name}")
+        if not path.exists():
+            files[str(path)] = None
+            continue
+        if not path.is_file():
+            raise MaintenanceError(f"Protected Git metadata path is not a regular file: {path.name}")
+        info = path.stat()
+        files[str(path)] = (
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+            stat.S_IMODE(info.st_mode),
+        )
+    remotes = _run(["git", "remote", "-v"])
+    return {
+        "head": _run(["git", "rev-parse", "HEAD"]),
+        "branch": _run(["git", "branch", "--show-current"]),
+        "remotes": hashlib.sha256(remotes.encode("utf-8")).hexdigest(),
+        "files": files,
+    }
+
+
+def _assert_git_configuration_safe() -> None:
+    repository = os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350").strip()
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise MaintenanceError("Invalid GitHub repository identifier.")
+    expected = f"https://github.com/{repository}.git"
+    entries = _run(["git", "config", "--local", "--null", "--list"])
+    origins = []
+    for entry in entries.split("\0"):
+        if not entry:
+            continue
+        key, _, value = entry.partition("\n")
+        key, value = key.strip().lower(), value.strip()
+        if key == "remote.origin.fetch":
+            if value != "+refs/heads/*:refs/remotes/origin/*":
+                raise MaintenanceError("Unexpected Git origin fetch refspec.")
+            continue
+        if key == "remote.origin.url":
+            origins.append(value.rstrip("/"))
+            continue
+        if key.startswith((
+            "filter.", "include.", "includeif.", "url.", "credential.",
+            "http.", "diff.external", "remote.",
+        )) or key in {
+            "core.fsmonitor", "core.hookspath", "core.sshcommand",
+            "core.pager", "core.attributesfile", "core.excludesfile",
+            "core.worktree", "core.gitproxy",
+        }:
+            raise MaintenanceError(f"Unsafe local Git configuration key: {key}")
+    allowed = {expected.rstrip("/"), expected.removesuffix(".git").rstrip("/")}
+    if len(origins) != 1 or origins[0] not in allowed:
+        raise MaintenanceError("Git origin must be the validated HTTPS repository.")
+
+
 def validate() -> int:
     try:
         metadata = json.loads(_metadata_path().read_text(encoding="utf-8"))
@@ -336,45 +420,26 @@ def validate() -> int:
         print("No proposed changes; validation is a no-op.")
         return 0
 
-    expected_head = _run(["git", "rev-parse", "HEAD"])
-    expected_branch = _run(["git", "branch", "--show-current"])
+    git_snapshot_before = _git_security_snapshot()
+    _assert_git_configuration_safe()
+    expected_branch = git_snapshot_before["branch"]
     if expected_branch != "main":
         raise MaintenanceError("Validation must run from main.")
-    expected_remote = "https://github.com/" + os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350") + ".git"
-    # Generated tests are untrusted executable code. Fingerprint every file
-    # before running them so a test cannot rewrite an approved source/test file
-    # after the checks and smuggle the altered bytes into the published PR.
+    actual_paths_before = _git_status_paths()
+    if set(actual_paths_before) != set(changed):
+        raise MaintenanceError("Unexpected initial changed paths; refusing to validate.")
     expected_file_digests = _snapshot_changed_files(changed)
     _run([sys.executable, "-m", "compileall", "-q", "hunter350", "tests"])
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
-    _run(["git", "diff", "--check"])
-    diff_status = _run(["git", "diff", "--name-status", "HEAD"]).splitlines()
-    if any(line.startswith(("D\\t", "R", "C", "T")) for line in diff_status):
-        raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
+    _run(["git", "diff", "--check", "HEAD"])
     _assert_snapshot_unchanged(expected_file_digests)
-
-    if _run(["git", "rev-parse", "HEAD"]) != expected_head:
-        raise MaintenanceError("Generated tests changed the checked-out Git commit; refusing to publish.")
-    if _run(["git", "branch", "--show-current"]) != expected_branch:
-        raise MaintenanceError("Generated tests changed the active branch; refusing to publish.")
-    actual_remote = _run(["git", "remote", "get-url", "origin"])
-    if actual_remote != expected_remote:
-        raise MaintenanceError("Generated tests changed the Git remote; refusing to publish.")
-    local_config = _run(["git", "config", "--local", "--list"]).splitlines()
-    risky_keys = ("filter.", "url.", "core.fsmonitor", "core.hooksPath",
-                  "core.attributesFile", "core.sshCommand", "remote.origin.pushurl")
-    if any(line.split("=", 1)[0].lower().startswith(risky_keys) for line in local_config):
-        raise MaintenanceError("Generated tests changed Git execution/transport configuration; refusing to publish.")
-    info_attributes = ROOT / ".git" / "info" / "attributes"
-    if info_attributes.exists() and info_attributes.read_text(encoding="utf-8").strip():
-        raise MaintenanceError("Generated tests changed Git info attributes; refusing to publish.")
-    if (ROOT / ".gitattributes").exists():
-        raise MaintenanceError("Generated tests created a Git attributes file; refusing to publish.")
-    status = _run(["git", "status", "--porcelain"])
-    actual_paths = {line[3:] for line in status.splitlines() if len(line) >= 4}
-    if actual_paths != set(changed):
+    actual_paths_after = _git_status_paths()
+    if set(actual_paths_after) != set(changed):
         raise MaintenanceError("Tests or generated code changed unexpected repository files; refusing to publish.")
-
+    if _git_security_snapshot() != git_snapshot_before:
+        raise MaintenanceError(
+            "Tests modified Git metadata, remotes, branch, HEAD, attributes, excludes, or proposal metadata."
+        )
     metadata["validated"] = True
     _metadata_path().write_text(json.dumps(metadata), encoding="utf-8")
     print("Compilation, full unit tests, diff checks, and changed-file allowlist passed.")
@@ -397,6 +462,11 @@ def publish() -> int:
     run_id = os.getenv("GITHUB_RUN_ID", "").strip()
     if not token or not repository or not run_id:
         raise MaintenanceError("Missing GitHub publication credentials/context.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise MaintenanceError("Invalid GitHub repository identifier.")
+    if not re.fullmatch(r"[0-9]{1,32}", run_id):
+        raise MaintenanceError("Invalid GitHub workflow run identifier.")
+    _assert_git_configuration_safe()
 
     expected_remote = "https://github.com/" + repository + ".git"
     _run(["git", "remote", "set-url", "origin", expected_remote])

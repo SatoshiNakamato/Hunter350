@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import hashlib
 import os
+import re
 import smtplib
 import sqlite3
 import time
@@ -85,11 +86,15 @@ def enqueue_report(
     path: str | os.PathLike[str] | None = None,
 ) -> str:
     """Persist one sanitized report; identical content is inserted only once."""
-    subject_text = str(subject or "").strip()[:180]
+    subject_text = re.sub(
+        r"\s+", " ",
+        re.sub(r"[\r\n]+", " ", str(subject or ""))
+        .replace("\\r", " ").replace("\\n", " "),
+    ).strip()[:180]
     body_text = str(body or "")
     if not subject_text or not body_text:
         raise EmailOutboxError("A non-empty report subject and body are required.")
-    if len(body_text) > 300_000:
+    if len(body_text.encode("utf-8")) > 300_000:
         raise EmailOutboxError("Report email exceeds the 300 KB outbox limit.")
     key = hashlib.sha256((subject_text + "\0" + body_text).encode("utf-8")).hexdigest()
     now = time.time()
@@ -161,15 +166,19 @@ def _set_state(
     now: float,
     error_type: str = "",
     next_attempt_at: float = 0,
+    attempts: int,
+    restore_attempt: bool = False,
 ) -> None:
     try:
         with _connection(path) as connection:
             connection.execute(
                 """UPDATE report_emails
                    SET state = ?, updated_at = ?, lease_until = 0,
-                       next_attempt_at = ?, last_error_type = ?
-                   WHERE idempotency_key = ?""",
-                (state, now, next_attempt_at, error_type[:100], key),
+                       next_attempt_at = ?, last_error_type = ?,
+                       attempts = CASE WHEN ? THEN MAX(0, attempts - 1) ELSE attempts END
+                   WHERE idempotency_key = ? AND state = 'SENDING' AND attempts = ?""",
+                (state, now, next_attempt_at, error_type[:100], restore_attempt,
+                 key, attempts),
             )
     except sqlite3.Error as exc:
         raise EmailOutboxError("Email outbox delivery state could not be saved.") from exc
@@ -216,6 +225,7 @@ def deliver_pending(
         raise EmailOutboxError("Pending email reports could not be loaded.") from exc
 
     for row in rows:
+        row_timestamp = time.time() if now is None else float(now)
         key = str(row["idempotency_key"])
         # Claim under a write lock so multiple worker processes cannot send the
         # same pending report concurrently.
@@ -227,7 +237,7 @@ def deliver_pending(
                     (key,),
                 ).fetchone()
                 if (current is None or current["state"] != "PENDING"
-                        or float(current["next_attempt_at"]) > timestamp):
+                        or float(current["next_attempt_at"]) > row_timestamp):
                     connection.rollback()
                     continue
                 attempts = int(current["attempts"]) + 1
@@ -235,7 +245,7 @@ def deliver_pending(
                     """UPDATE report_emails
                        SET state = 'SENDING', attempts = ?, updated_at = ?, lease_until = ?
                        WHERE idempotency_key = ?""",
-                    (attempts, timestamp, timestamp + LEASE_SECONDS, key),
+                    (attempts, row_timestamp, row_timestamp + LEASE_SECONDS, key),
                 )
                 connection.commit()
         except sqlite3.Error as exc:
@@ -246,48 +256,50 @@ def deliver_pending(
             send(str(row["body"]), str(row["subject"]))
         except SMTPDeliveryUncertain:
             _set_state(
-                key, "UNCERTAIN", path=path, now=timestamp,
-                error_type="SMTPDeliveryUncertain",
+                key, "UNCERTAIN", path=path, now=row_timestamp,
+                error_type="SMTPDeliveryUncertain", attempts=attempts,
             )
             counts["uncertain"] += 1
-        except (
-            smtplib.SMTPAuthenticationError,
-            smtplib.SMTPRecipientsRefused,
-            smtplib.SMTPSenderRefused,
-            smtplib.SMTPHeloError,
-            smtplib.SMTPNotSupportedError,
-        ) as exc:
+        except smtplib.SMTPRecipientsRefused as exc:
+            codes = []
+            for response in (exc.recipients or {}).values():
+                try:
+                    codes.append(int(response[0]))
+                except (TypeError, ValueError, IndexError):
+                    continue
+            if codes and all(400 <= code < 500 for code in codes) and attempts < MAX_ATTEMPTS:
+                state = "PENDING"
+                counts["pending"] += 1
+                next_attempt = row_timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+            else:
+                state = "FAILED"
+                counts["failed"] += 1
+                next_attempt = 0
             _set_state(
-                key, "FAILED", path=path, now=timestamp,
-                error_type=type(exc).__name__,
+                key, state, path=path, now=row_timestamp,
+                error_type=type(exc).__name__, next_attempt_at=next_attempt,
+                attempts=attempts,
             )
-            counts["failed"] += 1
-        except smtplib.SMTPDataError as exc:
+        except smtplib.SMTPResponseException as exc:
             if 400 <= int(exc.smtp_code) < 500 and attempts < MAX_ATTEMPTS:
                 state = "PENDING"
                 counts["pending"] += 1
-                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+                next_attempt = row_timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
             else:
                 state = "FAILED"
                 counts["failed"] += 1
                 next_attempt = 0
             _set_state(
-                key, state, path=path, now=timestamp,
+                key, state, path=path, now=row_timestamp,
                 error_type=type(exc).__name__, next_attempt_at=next_attempt,
+                attempts=attempts,
             )
-        except smtplib.SMTPConnectError as exc:
-            if int(exc.smtp_code) >= 500 or attempts >= MAX_ATTEMPTS:
-                state = "FAILED"
-                counts["failed"] += 1
-                next_attempt = 0
-            else:
-                state = "PENDING"
-                counts["pending"] += 1
-                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+        except smtplib.SMTPNotSupportedError as exc:
             _set_state(
-                key, state, path=path, now=timestamp,
-                error_type=type(exc).__name__, next_attempt_at=next_attempt,
+                key, "FAILED", path=path, now=row_timestamp,
+                error_type=type(exc).__name__, attempts=attempts,
             )
+            counts["failed"] += 1
         except (OSError, TimeoutError, smtplib.SMTPServerDisconnected) as exc:
             if attempts >= MAX_ATTEMPTS:
                 state = "FAILED"
@@ -296,19 +308,35 @@ def deliver_pending(
             else:
                 state = "PENDING"
                 counts["pending"] += 1
-                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+                next_attempt = row_timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
             _set_state(
-                key, state, path=path, now=timestamp,
+                key, state, path=path, now=row_timestamp,
                 error_type=type(exc).__name__, next_attempt_at=next_attempt,
+                attempts=attempts,
             )
+        except RuntimeError as exc:
+            if "SMTP is not configured" in str(exc) or "SMTP_PORT" in str(exc):
+                _set_state(
+                    key, "PENDING", path=path, now=row_timestamp,
+                    error_type=type(exc).__name__,
+                    next_attempt_at=row_timestamp + 300,
+                    attempts=attempts, restore_attempt=True,
+                )
+                counts["pending"] += 1
+            else:
+                _set_state(
+                    key, "FAILED", path=path, now=row_timestamp,
+                    error_type=type(exc).__name__, attempts=attempts,
+                )
+                counts["failed"] += 1
         except Exception as exc:  # noqa: BLE001 - unexpected sender failures are quarantined, never retried
             _set_state(
-                key, "FAILED", path=path, now=timestamp,
-                error_type=type(exc).__name__,
+                key, "FAILED", path=path, now=row_timestamp,
+                error_type=type(exc).__name__, attempts=attempts,
             )
             counts["failed"] += 1
         else:
-            _set_state(key, "SENT", path=path, now=timestamp)
+            _set_state(key, "SENT", path=path, now=row_timestamp, attempts=attempts)
             counts["sent"] += 1
 
     return counts

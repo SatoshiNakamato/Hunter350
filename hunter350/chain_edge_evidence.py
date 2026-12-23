@@ -20,9 +20,16 @@ _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 
 
 def _https(value):
-    p = urlsplit(str(value or ""))
-    return bool(p.scheme == "https" and p.hostname and not p.username and not p.password
-                and p.port in (None, 443))
+    try:
+        p = urlsplit(str(value or ""))
+        port = p.port
+    except (TypeError, ValueError):
+        return False
+    return bool(
+        p.scheme.lower() == "https" and p.hostname
+        and p.username is None and p.password is None and "@" not in p.netloc
+        and port in (None, 443)
+    )
 
 
 def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict], component_observations: list[dict] | None = None) -> dict:
@@ -68,7 +75,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     "evidence_sha256": chain.get("evidence_sha256"),
                     "independent_reproduction_count": int(proof.get("independent_token_matches", 0) or 0),
                     "class_proof_verified": source_proof_trusted,
-                    "chain_contract": str(package.get("validator") or ""),
+                    "chain_contract": str(chain.get("chain_contract") or package.get("validator") or ""),
                     "proof_adapter": str(chain.get("proof_adapter") or ""),
                     "proof_origin": str(chain.get("proof_origin") or ""),
                     "component_manifest": [
@@ -79,9 +86,13 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     ],
                 }
         if isinstance(edge, dict):
-            if (row.get("fixture_only") is True
-                    or str(row.get("proof_origin") or edge.get("proof_origin") or "").upper()
-                    == "APPROVED_FIXTURE_ONLY"):
+            origins = {
+                str(row.get("proof_origin") or "").upper(),
+                str(edge.get("proof_origin") or "").upper(),
+                str(package.get("proof_origin") or "").upper()
+                if isinstance(package, dict) else "",
+            }
+            if row.get("fixture_only") is True or "APPROVED_FIXTURE_ONLY" in origins:
                 fixture_edges.append({
                     "from_endpoint": str(edge.get("from_endpoint") or ""),
                     "to_endpoint": str(edge.get("to_endpoint") or ""),
@@ -123,6 +134,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
         origin_verified = bool(
             adapter_spec
             and str(row.get("proof_adapter") or "") == adapter_id
+            and str(package.get("proof_adapter") or "") == adapter_id
             and str(row.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
             and str(package.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
         )
@@ -131,31 +143,6 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                 and origin_verified
                 and trusted_live_adapter(adapter_id, kind)):
             component_proofs.add((target, kind, scope_ref))
-    for edge in candidates:
-        source = str(edge.get("from_endpoint") or "")
-        target = str(edge.get("to_endpoint") or "")
-        source_class = str(edge.get("from_class") or "").lower()
-        target_class = str(edge.get("to_class") or "").lower()
-        matching = any(
-            any(str(c.get("endpoint") or "") == source and str(c.get("class") or "").lower() == source_class
-                for c in (p.get("components") or []) if isinstance(c, dict))
-            and any(str(c.get("endpoint") or "") == target and str(c.get("class") or "").lower() == target_class
-                    for c in (p.get("components") or []) if isinstance(c, dict))
-            for p in plan_rows
-        )
-        manifest = edge.get("component_manifest")
-        if not matching and isinstance(manifest, list) and len(manifest) >= 2:
-            # A class-specific validator may emit its own scope-bound component
-            # manifest. It is a proof artifact, not an AI-generated chain plan.
-            plan_rows.append({
-                "id": "evidence-package-bound-edge",
-                "program": handle,
-                "components": [
-                    {"endpoint": item.get("endpoint"), "class": item.get("class"),
-                     "scope_reference": item.get("scope_reference")}
-                    for item in manifest if isinstance(item, dict)
-                ],
-            })
     for plan in plan_rows:
         components = plan.get("components") if isinstance(plan.get("components"), list) else []
         by_endpoint = {(str(c.get("endpoint") or ""), str(c.get("class") or "").lower()): c

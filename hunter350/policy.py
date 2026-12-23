@@ -4,7 +4,17 @@ from __future__ import annotations
 import re
 
 PROHIBITED = (
+    r"\bno (?:automated )?(?:scanners?|scanning|automation|testing|tools)\b",
+    r"\bautomation (?:is )?(?:prohibited|forbidden|not allowed|not permitted)\b",
+    r"\bautomated scanners? (?:are )?(?:prohibited|forbidden|not allowed|not permitted)\b",
+    r"\bautomated scanning (?:is )?(?:prohibited|forbidden|not allowed|not permitted)\b",
+    r"\b(?:do|does|did|must|should|will) not use automated (?:scanners?|scanning|tools)\b",
+    r"\b(?:can not|will not|do not|must not|should not) (?:allow|use|perform|conduct|run) (?:automated )?(?:scanners?|scanning|testing|automation)\b",
+    r"\bdo not allow (?:automated )?(?:scanners?|scanning|testing|automation)\b",
+    r"\b(?:must|should|will) not (?:perform|conduct|run) automated (?:scanning|testing)\b",
     r"no automated (?:scanning|testing|tools)",
+    r"\b(?:scanning|testing) is disallowed\b",
+    r"\bdisallowed\b.{0,60}\b(?:scanning|testing|automation)\b",
     r"automated (?:scanning|testing|tools).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}automated (?:scanning|testing|tools)",
     r"do not use automated (?:scanners|tools)",
@@ -16,6 +26,11 @@ PRIOR_APPROVAL = (
     r"(?:automated|security) testing.{0,120}(?:prior approval|permission required)",
     r"must (?:request|obtain|receive).{0,80}(?:permission|approval).{0,80}(?:testing|scanning)",
     r"contact.{0,80}(?:before|prior to).{0,80}(?:testing|scanning)",
+    r"\b(?:active|intrusive) testing\b.{0,100}\b(?:requires|subject to|needs)\b.{0,40}\bprior approval\b",
+    r"\bprior approval\b.{0,100}\b(?:active|intrusive) testing\b",
+    r"\bscanning\b.{0,100}\b(?:requires|subject to)\b.{0,40}\bprior approval\b",
+    r"\b(?:unless|only if|except with|except after)\b.{0,120}\b(?:prior )?(?:written )?(?:approval|permission)\b.{0,80}\b(?:active|intrusive|automated|security )?(?:testing|scanning|automation)\b",
+    r"\b(?:active|intrusive|automated) (?:testing|scanning)\b.{0,100}\b(?:unless|only if)\b.{0,80}\b(?:approval|permission)\b",
 )
 # Broad permission is deliberately limited to explicit automated security
 # testing. A statement that permits scanners is a narrower authorization.
@@ -54,10 +69,30 @@ SCANNER_LIMIT_PERMISSION = (
 )
 
 
-def automation_policy_status(policy: str) -> str:
-    # Strip common Markdown emphasis so policy wording can be evaluated consistently.
+def _normalize_policy_text(policy: str) -> str:
+    """Normalize Markdown, whitespace, and common English contractions."""
     text = re.sub(r"[*_`#]", "", str(policy or "").lower())
-    text = re.sub(r"\s+", " ", text)
+    text = text.replace("’", "'")
+    for contraction, expanded in (
+        (r"\bdon't\b", "do not"),
+        (r"\bdoesn't\b", "does not"),
+        (r"\bdidn't\b", "did not"),
+        (r"\bcan't\b", "can not"),
+        (r"\bcannot\b", "can not"),
+        (r"\bwon't\b", "will not"),
+        (r"\bwouldn't\b", "would not"),
+        (r"\bshouldn't\b", "should not"),
+        (r"\bmustn't\b", "must not"),
+        (r"\bisn't\b", "is not"),
+        (r"\baren't\b", "are not"),
+    ):
+        text = re.sub(contraction, expanded, text)
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def automation_policy_status(policy: str) -> str:
+    # Strip common Markdown emphasis and normalize negations before evaluation.
+    text = _normalize_policy_text(policy)
     if not text.strip():
         return "POLICY_MISSING"
     if any(re.search(p, text) for p in PROHIBITED):
@@ -114,6 +149,13 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     if not text:
         return program_status
     asset_status = automation_policy_status(text)
+    normalized_asset = _normalize_policy_text(text)
+    asset_scanner_only = any(re.search(pattern, normalized_asset) for pattern in SCANNER_ONLY_RESTRICTIONS)
+
+    # A prior-approval clause limited to active/intrusive testing still
+    # permits scanner-only reconnaissance; broader approval gates do not.
+    if asset_status == "PRIOR_APPROVAL_REQUIRED" and asset_scanner_only:
+        return "AUTOMATED_SCANNING_ALLOWED"
 
     # Explicit prohibitions at either level always win.
     if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
@@ -123,8 +165,8 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
 
     # Scanner-only asset instructions narrow active validation even when the
     # broader program policy is missing or ambiguous.
-    if asset_status == "AUTOMATED_SCANNING_ALLOWED":
-        return asset_status
+    if asset_status == "AUTOMATED_SCANNING_ALLOWED" or asset_scanner_only:
+        return "AUTOMATED_SCANNING_ALLOWED"
 
     # An asset note cannot grant broader permission than the program policy.
     if program_status in {"POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",

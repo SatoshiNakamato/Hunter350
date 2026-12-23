@@ -13,11 +13,10 @@ from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
-from .reporting import redact
-from .research_memory import ResearchMemory
+from .redaction import redact
+from .research_memory import ResearchMemory, fingerprint_finding
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
-from .vulnerability_chaining import discover_chains
 
 
 class EvidencePackageError(ValueError):
@@ -179,134 +178,26 @@ def load_package(path: str) -> dict:
     return value
 
 def process_evidence_package(path: str) -> int:
-    case = load_package(path)
-    memory = ResearchMemory()
-    validated, pending, duplicates = [], [], []
-    for item in case["packages"]:
-        if not isinstance(item, dict):
-            raise EvidencePackageError("Every package entry must be an object.")
-        result = validate_evidence_package(item)
-        record = {
-            "program": item.get("program"), "target": item.get("target"),
-            "root_cause": item.get("root_cause") or item.get("validator"),
-            "vulnerability_type": item.get("validator"),
-            "impact_type": item.get("impact_type", "unknown"),
-            "status": result.status,
-        }
-        duplicate = memory.record_finding(record)
-        summary = {"package": item, "result": result, "duplicate": duplicate}
-        if result.reportable:
-            try:
-                summary["provenance"] = _record_validated_evidence(item, result, duplicate)
-            except Exception as exc:  # noqa: BLE001 - evidence must be persisted before report delivery
-                summary["provenance_error"] = type(exc).__name__
-                pending.append(summary)
-                continue
-            validated.append(summary)
-            if duplicate["disposition"] == "POSSIBLE_DUPLICATE_REVIEW":
-                duplicates.append(summary)
-        else:
-            pending.append(summary)
+    """Reject standalone JSON packages: they carry no trusted live-adapter attestation.
 
-    chain_findings = []
-    for row in validated:
-        item, result = row["package"], row["result"]
-        proof = item["evidence"]
-        chain_findings.append({
-            "id": str(item.get("id") or result.validator + "-" + row["duplicate"]["fingerprint"][:12]),
-            "program": str(item.get("program") or ""),
-            "target": str(item.get("target") or ""),
-            "root_cause": str(item.get("root_cause") or result.validator),
-            "impact_type": result.impact_type,
-            "scope_confirmed": proof.get("scope_confirmed") is True,
-            "policy_allows_test": proof.get("policy_allows_test") is True,
-            "reproducible": proof.get("reproducible") is True,
-            "actual_security_failure": proof.get("actual_security_failure") is True,
-            "demonstrated_impact": proof.get("demonstrated_impact") is True,
-            "researcher_controlled_data": proof.get("researcher_controlled_data") is True,
-            "evidence_artifact": (
-                _safe_text(proof.get("evidence_artifact"))
-                + "; normalized-record-sha256=" + row["provenance"]["sha256"]
-            ),
-            "impact_statement": _safe_text(proof.get("impact_statement")),
-            "reproduction_steps": _safe_text(proof.get("reproduction_steps")),
-        })
-    dependencies = case.get("dependencies", [])
-    if not isinstance(dependencies, list):
-        raise EvidencePackageError("dependencies must be an array.")
-    chains = discover_chains(chain_findings, dependencies) if chain_findings else []
-    memory.record_run("EVIDENCE_INGESTED", {
-        "validated": len(validated), "pending": len(pending),
-        "possible_duplicates": len(duplicates), "chains": len(chains),
-    })
+    Live evidence is promoted only by process_live_evidence_results(), which binds
+    the captured package to the runtime adapter, current HackerOne policy, and
+    current structured scope. A caller-supplied JSON file can spoof those fields.
+    """
+    load_package(path)  # Retain strict file/shape/size diagnostics before rejecting.
+    raise EvidencePackageError(
+        "Standalone evidence-package ingestion is disabled: only packages emitted "
+        "by the live, scope-bound adapter pipeline can be reported."
+    )
 
-    # Do not email weak leads. Validated packages get one consolidated, redacted PoC email.
-    if validated:
-        lines = [
-            "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
-            "Manual review only. No HackerOne report was submitted.",
-            f"Validated packages: {len(validated)}",
-            f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
-            f"Evidence-backed chains: {len(chains)}", "",
-        ]
-        for row in validated:
-            item, result, dup = row["package"], row["result"], row["duplicate"]
-            program_url = f"https://hackerone.com/{str(item.get('program') or '').strip()}"
-            lines.extend([
-                render_poc_report(item, result, dup, program_url=program_url),
-                "Evidence record: " + row["provenance"]["relative_path"],
-                "Evidence record SHA-256: " + row["provenance"]["sha256"],
-                "Provenance event: #" + str(row["provenance"]["sequence"]),
-                "Provenance event SHA-256: " + row["provenance"]["event_hash"],
-                "Record type: normalized validator record, not raw HTTP capture.",
-                "", "---", "",
-            ])
-        if chains:
-            lines += ["## Demonstrated vulnerability chains", "",
-                      "A chain is included only when each component passed its own evidence gate and every dependency edge passed the explicit combined-impact contract.", ""]
-            for chain_index, chain in enumerate(chains, 1):
-                lines += [
-                    f"### Chain {chain_index}: {' → '.join(chain['finding_ids'])}",
-                    f"**Program:** {_safe_text(chain['program'], 120)}",
-                    f"**Combined demonstrated impact:** {_safe_text(chain['combined_impact'], 2500)}",
-                    f"**Severity:** {chain['combined_severity']} — {chain['severity_status']}",
-                    f"**Internal priority:** {chain['priority_score']}/100 (not a CVSS score or automatic severity upgrade)",
-                    "**Component targets:**",
-                ]
-                lines.extend(f"- {_safe_text(target, 500)}" for target in chain.get("targets", []))
-                lines.append("**Component evidence artifacts:**")
-                lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
-                lines.append("**Dependency-edge evidence:**")
-                lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
-                lines += [
-                    "",
-                    "Severity must be assessed against the current program rubric; chain length and component labels do not independently increase severity.",
-                    "",
-                ]
-        lines += [
-            "## Manual review",
-            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, compare possible duplicates, and submit manually if appropriate. The linked normalized record is not a raw HTTP capture.",
-            "Email content is redacted and excludes URL query values. Do not put credentials or real-user data in evidence packages.",
-        ]
-        program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
-        subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
-        delivery = send_detailed_report("\n".join(lines), subject=subject)
-        print(
-            "Evidence report email outbox: "
-            + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
-        )
-    print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
-    return 0
-
-
-def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
+def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None, memory: ResearchMemory | None = None) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
 
     Ordinary scanner observations, AI hypotheses, and chain components are ignored.
     Each package must be bound to the same program and endpoint as its originating
     result, then pass validate_evidence_package before any email is sent.
     """
-    memory = ResearchMemory()
+    memory = memory if memory is not None else ResearchMemory()
     validated, pending, fixture_only_withheld = [], 0, 0
     seen = set()
     handle = str(program_handle or "").strip()
@@ -349,6 +240,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         # Researcher-owned fixtures validate adapter behavior only. They are never
         # bounty-target findings and must never enter the email/report pipeline.
         if (row.get("fixture_only") is True
+                or package.get("fixture_only") is True
                 or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
                 or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
             # Synthetic fixture evidence is intentionally withheld from the live
@@ -372,18 +264,25 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if str(package.get("proof_adapter") or "") != adapter:
             pending += 1
             continue
-        vulnerability_class = str(
-            package.get("vulnerability_class") or package.get("class")
-            or package.get("validator") or ""
-        ).strip().lower()
         aliases = {
             "server_side_request_forgery": "ssrf",
             "cross_site_scripting": "xss",
             "isolated_browser_dom_canary": "xss",
             "owned_callback_ssrf": "ssrf",
         }
-        vulnerability_class = aliases.get(vulnerability_class, vulnerability_class)
-        if not trusted_live_adapter(adapter, vulnerability_class):
+        validator_class = aliases.get(
+            str(package.get("validator") or "").strip().lower(),
+            str(package.get("validator") or "").strip().lower(),
+        )
+        declared_class = str(
+            package.get("vulnerability_class") or package.get("class") or ""
+        ).strip().lower()
+        declared_class = aliases.get(declared_class, declared_class)
+        # The adapter registry is keyed by the validator that will actually
+        # execute. A separately supplied class label must agree, never override it.
+        if (not validator_class
+                or (declared_class and declared_class != validator_class)
+                or not trusted_live_adapter(adapter, validator_class)):
             pending += 1
             continue
         if str(package.get("program") or "") != str(program_handle or ""):
@@ -421,22 +320,29 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if not result.reportable:
             pending += 1
             continue
-        duplicate = memory.record_finding({
+        finding = {
             "program": program_handle,
             "target": package_url,
             "root_cause": package.get("root_cause") or package.get("validator"),
             "vulnerability_type": package.get("validator"),
             "impact_type": package.get("impact_type"),
             "status": result.status,
-        })
-        try:
-            provenance = _record_validated_evidence(package, result, duplicate)
-        except Exception:  # noqa: BLE001 - do not email evidence that could not be persisted
-            pending += 1
-            continue
-        identity = (duplicate["fingerprint"], str(package.get("title") or ""))
+        }
+        fingerprint = fingerprint_finding(finding)
+        identity = (fingerprint, str(package.get("title") or ""))
         if identity in seen:
             continue
+        # Persist the provenance artifact before mutating research memory. A
+        # failed artifact/ledger write must not leave a reportable finding in
+        # memory without its corresponding durable evidence record.
+        try:
+            provenance = _record_validated_evidence(
+                package, result, {"fingerprint": fingerprint}
+            )
+        except Exception:  # noqa: BLE001 - do not record or email unpersisted evidence
+            pending += 1
+            continue
+        duplicate = memory.record_finding(finding)
         seen.add(identity)
         validated.append((package, result, duplicate, provenance))
 

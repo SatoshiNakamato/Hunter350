@@ -15,7 +15,10 @@ from __future__ import annotations
 import ctypes
 import gc
 import os
+import re
+import threading
 import time
+from contextlib import contextmanager
 
 
 def _cgroup_root() -> str:
@@ -109,12 +112,11 @@ def memory_snapshot() -> dict:
         },
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
-        "memory_peak_mb": (
-            _read_int_file(f"{root}/memory.peak") // (1024 * 1024)
-            if _read_int_file(f"{root}/memory.peak") is not None else None
-        ),
+        "memory_peak_mb": None,
         "memory_events": _memory_events(root),
     }
+    peak = _read_int_file(f"{root}/memory.peak")
+    snapshot["memory_peak_mb"] = peak // (1024 * 1024) if peak is not None else None
     if limit is not None and current is not None:
         snapshot["available_mb"] = max(0, snapshot["limit_mb"] - snapshot["current_mb"])
         snapshot["effective_available_mb"] = max(
@@ -199,39 +201,29 @@ def cooldown_seconds() -> int:
 
 
 _CPU_SAMPLE: dict = {"usage_usec": None, "wall": None}
+_SAMPLE_LOCK = threading.Lock()
+
+
+def _sample_cpu_usage() -> float | None:
+    with _SAMPLE_LOCK:
+        usage = _cpu_stat_now()
+        now = time.monotonic()
+        previous_usage = _CPU_SAMPLE["usage_usec"]
+        previous_wall = _CPU_SAMPLE["wall"]
+        _CPU_SAMPLE["usage_usec"] = usage
+        _CPU_SAMPLE["wall"] = now
+        if usage is None or previous_usage is None or previous_wall is None:
+            return None
+        elapsed = now - previous_wall
+        if elapsed <= 0:
+            return None
+        used_seconds = max(0, usage - previous_usage) / 1_000_000
+        return min(8.0, used_seconds / elapsed)
 
 
 def cpu_fraction() -> float | None:
-    """Fraction of one core used since the previous call (cgroup v2 cpu.stat).
-
-    The first call only primes the sample and returns None (unknown). The
-    sample is deliberately process-lifetime wide: a bursty single reading is
-    less meaningful than sustained usage between research cycles.
-    """
-    try:
-        with open(f"{_cgroup_root()}/cpu.stat", encoding="utf-8") as handle:
-            fields = dict(
-                (parts[0], int(parts[1]))
-                for parts in (line.split() for line in handle if len(line.split()) >= 2)
-            )
-    except (OSError, ValueError, IndexError):
-        return None
-    usage = fields.get("usage_usec")
-    if usage is None:
-        return None
-    now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
-    _CPU_SAMPLE["usage_usec"] = usage
-    _CPU_SAMPLE["wall"] = now
-    if previous_usage is None or previous_wall is None:
-        return None
-    elapsed = now - previous_wall
-    if elapsed <= 0:
-        return None
-    used_seconds = max(0, usage - previous_usage) / 1_000_000
-    return min(1.0, used_seconds / elapsed / 1.0)
-
+    """CPU cores used since the previous serialized cgroup sample."""
+    return _sample_cpu_usage()
 
 def _cpu_stat_now() -> int | None:
     try:
@@ -245,24 +237,10 @@ def _cpu_stat_now() -> int | None:
 
 
 def measure_pressure() -> dict:
-    """One-shot pressure snapshot: memory plus CPU use since the last call."""
+    """One-shot pressure snapshot: memory plus CPU use since the last sample."""
     snapshot = memory_snapshot()
-    usage_now = _cpu_stat_now()
-    now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
-    cpu = None
-    if (usage_now is not None and previous_usage is not None
-            and previous_wall is not None and now - previous_wall > 0):
-        cpu = min(
-            1.0,
-            max(0, usage_now - previous_usage) / 1_000_000 / (now - previous_wall),
-        )
-    _CPU_SAMPLE["usage_usec"] = usage_now
-    _CPU_SAMPLE["wall"] = now
-    snapshot["cpu_fraction"] = cpu
+    snapshot["cpu_fraction"] = _sample_cpu_usage()
     return snapshot
-
 
 # Stage -> (deferred_until, reason). Process-local: a worker restart clears
 # pressure anyway, so persistence would only delay recovery.
@@ -271,8 +249,9 @@ _COOLDOWNS: dict[str, tuple[float, str]] = {}
 
 def reset_resource_guard_state() -> None:
     _COOLDOWNS.clear()
-    _CPU_SAMPLE["usage_usec"] = None
-    _CPU_SAMPLE["wall"] = None
+    with _SAMPLE_LOCK:
+        _CPU_SAMPLE["usage_usec"] = None
+        _CPU_SAMPLE["wall"] = None
 
 
 def release_process_memory() -> bool:
@@ -299,15 +278,15 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     Within a stage's cooldown the answer is cached, so repeated calls in one
     cycle never re-sample. Ceiling value 0 disables the corresponding check.
     """
-    now = time.time()
+    now = time.monotonic()
     cached = _COOLDOWNS.get(stage)
     if cached and cached[0] > now:
         return True, cached[1]
     if cached:
         _COOLDOWNS.pop(stage, None)
     if sample:
-        release_process_memory()
         pressure = measure_pressure()
+        release_process_memory()
     else:
         pressure = {}
     reasons: list[str] = []
@@ -335,3 +314,31 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     reason = ";".join(reasons)
     _COOLDOWNS[stage] = (now + cooldown_seconds(), reason)
     return True, reason
+
+
+@contextmanager
+def stage_resource_sample(stage: str):
+    """Measure wall time, cgroup CPU consumption, and memory around one stage."""
+    label = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(stage or "unknown"))[:60] or "unknown"
+    started = time.monotonic()
+    cpu_started = _cpu_stat_now()
+    memory_started = memory_snapshot()
+    try:
+        yield
+    finally:
+        elapsed = max(0.0, time.monotonic() - started)
+        cpu_finished = _cpu_stat_now()
+        memory_finished = memory_snapshot()
+        cpu_cores = None
+        if cpu_started is not None and cpu_finished is not None and elapsed > 0:
+            cpu_cores = max(0.0, (cpu_finished - cpu_started) / 1_000_000 / elapsed)
+        print(
+            "Resource stage sample: "
+            f"stage={label}; elapsed_seconds={elapsed:.2f}; "
+            f"cpu_cores={cpu_cores if cpu_cores is not None else 'unknown'}; "
+            f"cgroup_start_mb={memory_started.get('current_mb', 'unknown')}; "
+            f"cgroup_end_mb={memory_finished.get('current_mb', 'unknown')}; "
+            f"cgroup_peak_mb={memory_finished.get('memory_peak_mb', 'unknown')}; "
+            f"memory_events={memory_finished.get('memory_events') or 'unavailable'}.",
+            flush=True,
+        )

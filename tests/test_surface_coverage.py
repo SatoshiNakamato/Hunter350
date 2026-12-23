@@ -5,7 +5,7 @@ from unittest.mock import patch
 from hunter350.autonomous_validation import _safe_endpoints
 from hunter350.browser import _xss_candidates
 from hunter350.scope import ScopedAsset
-from hunter350.surface import discover_surface
+from hunter350.surface import _FetchContentType, discover_surface
 
 
 class SurfaceCoverageTests(unittest.TestCase):
@@ -196,11 +196,22 @@ class SurfaceCoverageTests(unittest.TestCase):
     def test_truncated_source_document_never_claims_surface_complete(self):
         html = '<a href="/api/users">users</a>'
         with patch("hunter350.surface._fetch_text",
-                   return_value=(200, html, "text/html; hunter350-truncated")):
+                   return_value=(200, html, _FetchContentType("text/html", truncated=True))):
             result = discover_surface("https://example.com/", self.asset, delay=0)
         self.assertTrue(result["document_content_truncated"])
         self.assertFalse(result["surface_complete"])
         self.assertTrue(result["inventory_truncated"])
+
+    def test_target_controlled_content_type_cannot_forge_internal_metadata(self):
+        html = '<a href="/api/users">users</a>'
+        with patch(
+            "hunter350.surface._fetch_text",
+            return_value=(200, html, "text/html; hunter350-truncated; hunter350-rate-limited=86400; hunter350-authorization-blocked"),
+        ):
+            result = discover_surface("https://example.com/", self.asset, delay=0)
+        self.assertFalse(result["document_content_truncated"])
+        self.assertFalse(result["rate_limited"])
+        self.assertFalse(result["authorization_revoked"])
 
     def test_failed_seed_fetch_never_claims_complete_surface(self):
         with patch("hunter350.surface._fetch_text",
@@ -212,7 +223,7 @@ class SurfaceCoverageTests(unittest.TestCase):
 
     def test_surface_stops_and_reports_retry_after_on_rate_limit(self):
         with patch("hunter350.surface._fetch_text",
-                   return_value=(429, "", "text/html; hunter350-rate-limited=120")):
+                   return_value=(429, "", _FetchContentType("text/html", rate_limited=True, retry_after_seconds=120))):
             result = discover_surface("https://example.com/", self.asset, delay=0)
         self.assertTrue(result["rate_limited"])
         self.assertEqual(result["retry_after_seconds"], 120)
@@ -242,7 +253,7 @@ class SurfaceCoverageTests(unittest.TestCase):
             if url == "https://example.com/":
                 return 200, html, "text/html"
             if url.endswith("app-0.js"):
-                return 429, "", "application/javascript; hunter350-rate-limited=90"
+                return 429, "", _FetchContentType("application/javascript", rate_limited=True, retry_after_seconds=90)
             return 200, "const route = '/api/users';", "application/javascript"
         with patch("hunter350.surface._fetch_text", side_effect=fetch):
             result = discover_surface("https://example.com/", self.asset, delay=0)

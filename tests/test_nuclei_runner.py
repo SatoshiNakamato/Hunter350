@@ -287,6 +287,50 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertEqual(_policy_rate_limit("1 request every 0 seconds", 10), (1, "1s"))
         self.assertEqual(_policy_rate_limit("automated testing allowed", 10), (10, "1s"))
 
+    def test_top_level_variables_cannot_inject_unowned_oast_or_unknown_hosts(self):
+        with tempfile.TemporaryDirectory() as directory:
+            template = Path(directory, "variables.yaml")
+            template.write_text(
+                "id: variable-injection\n"
+                "info:\n  name: test\n  author: test\n  severity: info\n"
+                "variables:\n  callback: '{{interactsh-url}}'\n"
+                "http:\n  - method: GET\n    path:\n      - '{{BaseURL}}/{{callback}}'\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(_template_is_scope_safe(template, owned_oast=False, asset=self.asset))
+
+            template.write_text(
+                "id: variable-injection\n"
+                "info:\n  name: test\n  author: test\n  severity: info\n"
+                "variables:\n  host: '{{attacker-host}}'\n"
+                "http:\n  - method: GET\n    path:\n      - '{{BaseURL}}/{{host}}'\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(_template_is_scope_safe(template, owned_oast=True, asset=self.asset))
+
+    def test_variable_macro_cannot_create_an_unbound_authority(self):
+        with tempfile.TemporaryDirectory() as directory:
+            template = Path(directory, "authority.yaml")
+            template.write_text(
+                "id: authority-injection\n"
+                "info:\n  name: test\n  author: test\n  severity: info\n"
+                "http:\n  - method: GET\n    path:\n      - '{{randstr}}://evil.example/'\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(_template_is_scope_safe(template, owned_oast=True, asset=self.asset))
+
+    def test_owned_oast_macro_is_allowed_only_when_explicitly_owned(self):
+        with tempfile.TemporaryDirectory() as directory:
+            template = Path(directory, "owned-oast.yaml")
+            template.write_text(
+                "id: owned-oast\n"
+                "info:\n  name: test\n  author: test\n  severity: info\n  tags: oast\n"
+                "http:\n  - method: GET\n    path:\n      - '{{interactsh-url}}/callback'\n",
+                encoding="utf-8",
+            )
+            self.assertFalse(_template_is_scope_safe(template, owned_oast=False, asset=self.asset))
+            self.assertTrue(_template_is_scope_safe(template, owned_oast=True, asset=self.asset))
+
     def test_query_parameter_targets_are_kept_for_dast_fuzzing(self):
         with patch("hunter350.nuclei_runner._current_assets", return_value=[self.asset]):
             rows, _ = _safe_targets(self.program, [{
@@ -715,6 +759,7 @@ http:
             }])
         self.assertEqual(rows, [{
             "url": "http://10.20.30.40/admin", "scope_reference": "private-scope",
+            "instruction": "",
         }])
 
     def test_private_ip_is_scanned_alone_without_broadening_other_targets(self):
@@ -1046,11 +1091,11 @@ http:
             "next_offset": 0, "inventory_digest": target_digest,
             "cycle_complete": True, "coverage_complete": True,
         }
-        with patch("hunter350.autonomous.nuclei_template_fingerprint",
+        with patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": "template-v2"}), \
-             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+             patch("hunter350.nuclei_runner.nuclei_scope_fingerprint",
                    return_value={"digest": "scope-v2", "eligible_assets": 1}), \
-             patch("hunter350.autonomous.run_nuclei_batch", return_value=completed) as run:
+             patch("hunter350.nuclei_runner.run_nuclei_batch", return_value=completed) as run:
             outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
         run.assert_called_once()
         self.assertEqual(outcome["status"], "COMPLETED")
@@ -1087,11 +1132,11 @@ http:
             "cycle_complete": True,
             "updated_at": datetime.now(UTC).isoformat(),
         })
-        with patch("hunter350.autonomous.nuclei_template_fingerprint",
+        with patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": template_digest}), \
-             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+             patch("hunter350.nuclei_runner.nuclei_scope_fingerprint",
                    return_value={"digest": "scope-v1", "eligible_assets": 1}), \
-             patch("hunter350.autonomous.run_nuclei_batch") as run:
+             patch("hunter350.nuclei_runner.run_nuclei_batch") as run:
             outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
         run.assert_not_called()
         self.assertEqual(outcome["status"], "INVENTORY_ALREADY_SCANNED")

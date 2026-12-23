@@ -9,8 +9,6 @@ on:
         type: string
   issues:
     types: [labeled]
-  schedule:
-    - cron: "17 4 * * *"
 
 permissions:
   contents: write

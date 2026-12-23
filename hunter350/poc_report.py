@@ -6,29 +6,26 @@ short, sanitized excerpts captured by an adapter.
 """
 from __future__ import annotations
 
-import re
 from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 
-from .reporting import redact
-
-_SECRET_VALUE = re.compile(
-    r"(?i)(authorization|cookie|set-cookie|x-api-key|password|token|secret)"
-    r"(\s*[:=]\s*)([^\s,;]+)"
-)
-_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
+from .redaction import redact
 
 
 def safe_text(value, limit: int = 2400) -> str:
     text = redact(str(value or ""))
-    text = _BEARER.sub("Bearer [REDACTED]", text)
-    text = _SECRET_VALUE.sub(r"\1\2[REDACTED]", text)
     return text[:max(1, min(int(limit), 12000))]
 
 
 def safe_url(value: str) -> str:
-    parsed = urlsplit(str(value or ""))
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+    try:
+        parsed = urlsplit(str(value or ""))
+        port = parsed.port
+    except (TypeError, ValueError):
+        return "[URL withheld: invalid or credential-bearing URL]"
+    if (parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or "@" in parsed.netloc or port == 0):
         return "[URL withheld: invalid or credential-bearing URL]"
     query_names = []
     for pair in parsed.query.split("&") if parsed.query else []:
@@ -63,7 +60,7 @@ def score_report_quality(package: dict) -> dict:
         ("demonstrated_impact", bool(str(proof.get("impact_statement") or "").strip()), 10),
         ("captured_artifacts", bool(package.get("artifacts")), 10),
         ("root_cause", bool(str(package.get("root_cause_explanation") or "").strip()), 5),
-        ("remediation", bool(str(package.get("remediation") or package.get("recommended_fix") or "").strip()), 10),
+        ("remediation", bool(str(package.get("remediation") or package.get("recommended_fix") or "").strip()), 5),
         ("regression_tests", bool(_items(package.get("regression_tests"), 15)), 5),
         ("severity_rationale", bool(str(package.get("severity_rationale") or "").strip()), 5),
     ]
