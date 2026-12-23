@@ -69,6 +69,38 @@ class ScopePathBoundaryTests(unittest.TestCase):
             },
         }, "sample-program"))
 
+    def test_rejects_raw_controls_spaces_and_backslashes_before_url_parsing(self):
+        candidates = (
+            "https://example.com/app?x=1\\nhttps://evil.example/",
+            "https://example.com/app\\\\admin",
+            "https://example.com/app path",
+            "https://example.com\\\\@evil.example/app",
+        )
+        for candidate in candidates:
+            with self.subTest(candidate=candidate):
+                self.assertFalse(url_is_in_scope(candidate, self.asset))
+
+    def test_rejects_invalid_dns_labels_and_wildcard_scope_injection(self):
+        for asset_type, identifier in (
+            ("DOMAIN", "-bad.example.com"),
+            ("DOMAIN", "bad-.example.com"),
+            ("DOMAIN", "bad..example.com"),
+            ("WILDCARD", "*.com"),
+            ("WILDCARD", "*.example.com?secret=1"),
+            ("WILDCARD", "*.*.example.com"),
+        ):
+            with self.subTest(asset_type=asset_type, identifier=identifier):
+                self.assertIsNone(engine.scope_asset_from_api({
+                    "id": "invalid",
+                    "attributes": {
+                        "asset_type": asset_type,
+                        "asset_identifier": identifier,
+                        "eligible_for_submission": True,
+                        "eligible_for_bounty": True,
+                        "reference": "invalid-ref",
+                    },
+                }, "sample-program"))
+
     def test_rejects_literal_and_encoded_dot_segment_traversal(self):
         candidates = (
             "https://example.com/app/../admin",
