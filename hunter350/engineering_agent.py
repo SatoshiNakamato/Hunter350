@@ -10,8 +10,8 @@ import hashlib
 import json
 import os
 import re
-import subprocess
 import stat
+import subprocess
 import sys
 import time
 from http.client import HTTPSConnection
@@ -479,7 +479,7 @@ def _metadata() -> dict:
 def _git_status_paths() -> tuple[set[str], list[str]]:
     """Parse NUL-delimited porcelain status without lossy quoting."""
     raw = _run(["git", "status", "--porcelain=v1", "-z"])
-    entries = raw.split("\\0") if raw else []
+    entries = raw.split("\0") if raw else []
     paths: set[str] = set()
     forbidden: list[str] = []
     index = 0
@@ -508,7 +508,7 @@ def _assert_git_configuration_safe() -> str:
         raise EngineeringError("Git local configuration is missing or unsafe.")
     raw = config_path.read_bytes()
     entries = _run(["git", "config", "--local", "--null", "--list"])
-    for item in entries.split("\\0"):
+    for item in entries.split("\0"):
         if not item or "=" not in item:
             continue
         key = item.split("=", 1)[0].lower()
