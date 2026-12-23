@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
+from .evidence_artifacts import evidence_artifact_from_package
 from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
@@ -24,6 +25,29 @@ class EvidencePackageError(ValueError):
     pass
 
 _URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.IGNORECASE)
+
+
+def _stable_report_identity(rows: list[dict]) -> str:
+    """Hash stable finding identity, excluding volatile report rendering timestamps."""
+    identities = []
+    for row in rows or []:
+        package = row.get("package") if isinstance(row, dict) else None
+        if not isinstance(package, dict):
+            continue
+        provenance = row.get("provenance") if isinstance(row.get("provenance"), dict) else {}
+        artifact = evidence_artifact_from_package(package)
+        proof = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
+        digest = str(proof.get("evidence_artifact_sha256") or provenance.get("sha256") or "")
+        if not digest and artifact:
+            digest = hashlib.sha256(artifact.encode("utf-8")).hexdigest()
+        identities.append("|".join((
+            str(package.get("program") or "").strip().lower(),
+            str(package.get("scope_reference") or "").strip(),
+            str(package.get("vulnerability_class") or package.get("class") or package.get("validator") or "").strip().lower(),
+            str(package.get("target") or "").split("?", 1)[0].split("#", 1)[0],
+            digest,
+        )))
+    return hashlib.sha256("\n".join(sorted(identities)).encode("utf-8")).hexdigest()
 
 
 def _endpoint_identity(value: str) -> tuple[str, str, int, str] | None:
@@ -290,7 +314,7 @@ def process_evidence_package(path: str) -> int:
         ]
         program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
-        delivery = send_detailed_report("\n".join(lines), subject=subject)
+        delivery = send_detailed_report("\n".join(lines), subject=subject, idempotency_material=_stable_report_identity(validated))
         print(
             "Evidence report email outbox: "
             + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
