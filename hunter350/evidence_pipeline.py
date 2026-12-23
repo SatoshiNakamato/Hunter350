@@ -372,18 +372,25 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if str(package.get("proof_adapter") or "") != adapter:
             pending += 1
             continue
-        vulnerability_class = str(
-            package.get("vulnerability_class") or package.get("class")
-            or package.get("validator") or ""
-        ).strip().lower()
         aliases = {
             "server_side_request_forgery": "ssrf",
             "cross_site_scripting": "xss",
             "isolated_browser_dom_canary": "xss",
             "owned_callback_ssrf": "ssrf",
         }
-        vulnerability_class = aliases.get(vulnerability_class, vulnerability_class)
-        if not trusted_live_adapter(adapter, vulnerability_class):
+        validator_class = aliases.get(
+            str(package.get("validator") or "").strip().lower(),
+            str(package.get("validator") or "").strip().lower(),
+        )
+        declared_class = str(
+            package.get("vulnerability_class") or package.get("class") or ""
+        ).strip().lower()
+        declared_class = aliases.get(declared_class, declared_class)
+        # The adapter registry is keyed by the validator that will actually
+        # execute. A separately supplied class label must agree, never override it.
+        if (not validator_class
+                or (declared_class and declared_class != validator_class)
+                or not trusted_live_adapter(adapter, validator_class)):
             pending += 1
             continue
         if str(package.get("program") or "") != str(program_handle or ""):
