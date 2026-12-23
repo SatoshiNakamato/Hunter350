@@ -17,6 +17,7 @@ from .policy import activity_policy_allows
 from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
 
@@ -202,6 +203,56 @@ def load_package(path: str) -> dict:
         raise EvidencePackageError("Evidence package exceeds the 50-finding processing limit.")
     return value
 
+def _assert_live_package_current(item: dict) -> None:
+    """Require a registered production adapter and fresh program/scope authorization."""
+    if item.get("fixture_only") is True or str(item.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY":
+        raise EvidencePackageError("Fixture-only evidence cannot enter the live report pipeline.")
+    adapter = str(item.get("proof_adapter") or "")
+    spec = LIVE_PROOF_ADAPTERS.get(adapter)
+    origin = str(item.get("proof_origin") or "").upper()
+    if spec is None or origin != spec.evidence_origin:
+        raise EvidencePackageError("Evidence package does not use a registered live proof adapter.")
+    if not str(item.get("program") or "").strip():
+        raise EvidencePackageError("Evidence package is missing its HackerOne program handle.")
+    kind = str(item.get("vulnerability_class") or item.get("class") or item.get("validator") or "").strip().lower()
+    aliases = {
+        "server_side_request_forgery": "ssrf",
+        "cross_site_scripting": "xss",
+        "owned_callback_ssrf_redirect_chain": "ssrf_open_redirect_chain",
+    }
+    kind = aliases.get(kind, kind)
+    if not trusted_live_adapter(adapter, kind):
+        raise EvidencePackageError("Evidence package adapter/class pairing is not trusted.")
+    handle = str(item.get("program") or "")
+    target = str(item.get("target") or "")
+    scope_ref = str(item.get("scope_reference") or "").strip()
+    if not target or not scope_ref:
+        raise EvidencePackageError("Evidence package is missing its exact target or scope reference.")
+    try:
+        program = fetch_program_details(handle)
+        assets = [
+            asset for raw in fetch_structured_scopes(handle)
+            if (asset := scope_asset_from_api(raw, handle)) is not None
+        ]
+    except Exception as exc:  # noqa: BLE001 - fail closed on current policy/scope retrieval
+        raise EvidencePackageError("Current program policy/scope could not be refreshed.") from exc
+    policy = str(program.get("policy") or "")
+    if not activity_policy_allows(policy, activity="active_validation"):
+        raise EvidencePackageError("Current program policy does not permit active validation.")
+    asset = next((
+        candidate for candidate in assets
+        if candidate.eligible_for_submission
+        and candidate.scope_reference == scope_ref
+        and activity_policy_allows(policy, candidate.instruction, activity="active_validation")
+        and url_is_in_scope(target, candidate)
+    ), None)
+    if asset is None:
+        raise EvidencePackageError("Evidence target is not in current eligible structured scope.")
+    guard = ScopeAuthorizationGuard(program, asset, target)
+    if not guard(force=True):
+        raise EvidencePackageError("Fresh scope/policy authorization check failed.")
+
+
 def process_evidence_package(path: str) -> int:
     case = load_package(path)
     memory = ResearchMemory()
@@ -209,6 +260,7 @@ def process_evidence_package(path: str) -> int:
     for item in case["packages"]:
         if not isinstance(item, dict):
             raise EvidencePackageError("Every package entry must be an object.")
+        _assert_live_package_current(item)
         result = validate_evidence_package(item)
         record = {
             "program": item.get("program"), "target": item.get("target"),
