@@ -2,8 +2,8 @@
 from __future__ import annotations
 
 import ast
-from pathlib import Path
 import unittest
+from pathlib import Path
 
 from hunter350 import autonomous
 
