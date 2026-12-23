@@ -21,6 +21,7 @@ from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
+MAX_SECRET_PROBES_PER_BUNDLE = 3
 API_PATH = re.compile(
     r"/(?:api|rest|graphql|gql|v[0-9]+|auth|oauth|sso|session|token|"
     r"account|accounts|user|users|admin|internal|webhook|upload|download|"
@@ -236,6 +237,7 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
         ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.IGNORECASE)),
     )
     results = []
+    secret_probe_count = 0
     for line_number, line in enumerate(source.splitlines(), 1):
         for kind, pattern in patterns:
             if pattern.search(line):
@@ -255,11 +257,14 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
                 "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
                 "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
             }
-            if secret_probe is not None:
+            if secret_probe is not None and secret_probe_count < MAX_SECRET_PROBES_PER_BUNDLE:
+                secret_probe_count += 1
                 try:
                     row["impact_probe"] = secret_probe(value)
                 except Exception as exc:  # noqa: BLE001 - probing must never break discovery
                     row["impact_probe"] = {"status": "PROBE_ERROR_" + type(exc).__name__}
+            elif secret_probe is not None:
+                row["impact_probe"] = {"status": "SKIPPED_BUNDLE_PROBE_BUDGET"}
             results.append(row)
     return results
 
