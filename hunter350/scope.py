@@ -110,7 +110,7 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         return None
     if kind == "WILDCARD":
         if (not ident.startswith("*.") or "/" in ident
-                or any(char in ident for char in "?#:@\\\\")):
+                or any(char in ident for char in "?#:@") or "\\" in ident):
             return None
         root = _host(ident[2:])
         if len(root.split(".")) < 2:
