@@ -202,14 +202,26 @@ def _redacted_js_line(line: str) -> str:
     return re.sub(r"""(['"]).*?\1""", '"[STRING_REDACTED]"', line)[:240]
 
 
-def _probe_with_urls(secret_probe, seed_url: str, endpoints: dict):
-    """Wrap a (value, urls) impact prober into the (value) callback used at scan time."""
+def _probe_with_urls(secret_probe, seed_url: str, endpoints: dict, *,
+                      authorization_check=None, scope_check=None):
+    """Wrap a scope- and authorization-gated impact prober for static JS signals."""
     if secret_probe is None:
         return None
 
     def _probe(value):
         try:
-            return secret_probe(value, [seed_url, *list(endpoints)[:2]])
+            if not callable(authorization_check) or authorization_check() is not True:
+                return {"status": "SKIPPED_AUTHORIZATION"}
+            if not callable(scope_check):
+                return {"status": "SKIPPED_SCOPE"}
+            urls = [seed_url, *list(endpoints)[:2]]
+            scoped_urls = [url for url in urls if scope_check(url) is True]
+            if not scoped_urls:
+                return {"status": "SKIPPED_SCOPE"}
+            return secret_probe(
+                value, scoped_urls, authorization_check=authorization_check,
+                scope_check=scope_check,
+            )
         except Exception as exc:  # noqa: BLE001 - probing must never break discovery
             return {"status": "PROBE_ERROR_" + type(exc).__name__}
 
@@ -477,7 +489,14 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             continue
         code_signals.extend(_javascript_signals(
             js_text, script_url,
-            secret_probe=_probe_with_urls(secret_probe, seed_url, endpoints),
+            secret_probe=_probe_with_urls(
+                secret_probe, seed_url, endpoints,
+                authorization_check=authorization_check,
+                scope_check=lambda candidate: any(
+                    url_is_in_scope(candidate, allowed_asset)
+                    for allowed_asset in [asset, *(program_assets or [])]
+                ),
+            ),
         ))
         for route_match in JS_ROUTE.finditer(js_text):
             raw = route_match.group(1)
