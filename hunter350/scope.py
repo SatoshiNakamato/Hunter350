@@ -49,6 +49,8 @@ def _host(value: str) -> str:
     raw = str(value or "")
     if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in raw) or "*" in raw:
         raise ScopeError("Invalid scope hostname characters.")
+    if "://" not in raw and raw.count(":") > 1 and not raw.startswith("["):
+        raw = f"[{raw}]"
     parsed = urlparse(raw if "://" in raw else "https://" + raw)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
