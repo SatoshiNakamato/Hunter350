@@ -17,8 +17,6 @@ import urllib.error
 import urllib.request
 from urllib.request import HTTPRedirectHandler
 
-from hunter350.safe_http import safe_https_opener
-
 ON_ACTIONS = os.getenv("GITHUB_ACTIONS") == "true"
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
 DEFAULT_WORKER_MODEL = "deepseek-v4.1-flash"
@@ -35,6 +33,8 @@ def _redact_secret(message: str) -> str:
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
+
+from hunter350.safe_http import safe_https_opener
 
 
 def _note_mvp_limit(body: str) -> None:
