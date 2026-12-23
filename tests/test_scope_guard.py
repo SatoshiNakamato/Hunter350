@@ -6,7 +6,11 @@ from unittest.mock import patch
 
 from hunter350.hackerone import HackerOneError
 from hunter350.scope import ScopedAsset
-from hunter350.scope_guard import ScopeAuthorizationGuard, _LOCK, clear_scope_guard_cache
+from hunter350.scope_guard import (
+    _LOCK,
+    ScopeAuthorizationGuard,
+    clear_scope_guard_cache,
+)
 
 
 class ScopeAuthorizationGuardTests(unittest.TestCase):
