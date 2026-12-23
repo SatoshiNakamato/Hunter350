@@ -151,7 +151,7 @@ class ResearchMemory:
                     os.fsync(directory_fd)
                 finally:
                     os.close(directory_fd)
-            except OSError as exc:
+            except OSError:
                 # The SQLite rows are committed; retaining the batch is safe and
                 # the primary-key event IDs make the next replay idempotent.
                 return False, self._pending_knowledge_count()
