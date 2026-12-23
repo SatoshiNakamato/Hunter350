@@ -3,8 +3,8 @@ import os
 import sqlite3
 import tempfile
 import unittest
-from urllib.parse import urlsplit
 from unittest.mock import patch
+from urllib.parse import urlsplit
 
 from hunter350.research_resources import (
     count_wordlist_entries,
