@@ -1,8 +1,8 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
 
-import re
 import ipaddress
+import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
 
