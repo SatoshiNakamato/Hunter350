@@ -1,11 +1,11 @@
 """Load curated Hunter350 wordlists and payload metadata without network access."""
 from __future__ import annotations
 
-from functools import lru_cache
 import hashlib
 import json
 import os
 import re
+from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
