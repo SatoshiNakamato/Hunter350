@@ -14,7 +14,7 @@ JSON_SECRET = re.compile(
     r"""(?i)(["']?(?:access_token|refresh_token|api[_-]?key|password|client_secret|secret|authorization|cookie)["']?\s*:\s*)(["'])(.*?)\2"""
 )
 TOKEN = re.compile(
-    r"""(?i)(\\b(?:access_token|refresh_token|api[_-]?key|password|client_secret|secret)\\b\\s*[=:]\\s*)(?!["'])([^\\s&,;}]+)"""
+    r"""(?i)(\b(?:access_token|refresh_token|api[_-]?key|password|client_secret|secret)\b\s*[=:]\s*)(?!["'])([^\s&,;}]+)"""
 )
 KEY_PREFIX = re.compile(
     r"(?i)\b(?:sk_live_|rk_live_|sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA)[A-Za-z0-9_\-]{8,}\b"
