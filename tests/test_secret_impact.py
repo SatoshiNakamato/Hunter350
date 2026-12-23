@@ -188,5 +188,34 @@ class SecretImpactTests(unittest.TestCase):
         self.assertEqual(secret_rows[0]["status"], "STATIC_SIGNAL_ONLY_VALUE_REDACTED")
 
 
+    def test_anthropic_key_is_not_classified_as_openai(self):
+        self.assertEqual(
+            secret_impact.classify("sk-ant-api03-" + "a" * 32),
+            "",
+        )
+
+    def test_secret_impact_rejects_empty_userinfo(self):
+        with self.assertRaises(ValueError):
+            secret_impact._safe_read_url("https://@app.target.test/api")
+
+    def test_secret_impact_probes_are_capped_per_javascript_bundle(self):
+        calls = []
+        source = "\\n".join(
+            f'var api_key_{index} = "value-{index}-abcdefghijklmnop";'
+            for index in range(6)
+        )
+        rows = surface._javascript_signals(
+            source,
+            "https://app.target.test/app.js",
+            secret_probe=lambda value: calls.append(value) or {"status": "SKIPPED_DISABLED"},
+        )
+        self.assertEqual(len(calls), surface.MAX_SECRET_PROBES_PER_BUNDLE)
+        statuses = [
+            row.get("impact_probe", {}).get("status")
+            for row in rows if row["type"] == "possible_client_secret"
+        ]
+        self.assertEqual(statuses.count("SKIPPED_BUNDLE_PROBE_BUDGET"), 3)
+
+
 if __name__ == "__main__":
     unittest.main()
