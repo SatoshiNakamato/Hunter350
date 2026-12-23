@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .account_access import canonical_auth_class
 from .class_validators import CLASS_SPECS
-from .reporting import redact
+from .redaction import redact
 from .safe_http import safe_https_opener
 
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
