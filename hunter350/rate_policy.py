@@ -2,7 +2,7 @@
 from __future__ import annotations
 
 import re
-from decimal import ROUND_CEILING, Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
 
 
 _RATE_PATTERN = re.compile(
@@ -28,7 +28,7 @@ def _bounded_integer_rate(rate: Decimal) -> tuple[int, str]:
     if rate <= 0:
         return 1, "1s"
     if rate >= 1:
-        return max(1, int(rate.to_integral_value(rounding="ROUND_FLOOR"))), "1s"
+        return max(1, int(rate.to_integral_value(rounding=ROUND_FLOOR))), "1s"
     seconds = int((Decimal(1) / rate).to_integral_value(rounding=ROUND_CEILING))
     return 1, _duration_text(max(1, seconds))
 
