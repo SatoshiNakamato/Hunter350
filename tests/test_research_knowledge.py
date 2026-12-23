@@ -246,6 +246,50 @@ class ResearchKnowledgeTests(unittest.TestCase):
             self.assertEqual(second["knowledge_sync_pending"], 0)
             self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 2)
 
+    def test_deferred_knowledge_events_survive_restart_outside_state_snapshot(self):
+        from hunter350.research_knowledge import KnowledgeStoreError
+
+        state_path = self.root / "durable-research.json"
+        db_path = self.root / "durable-retry.sqlite3"
+        with patch.dict(os.environ, {"HUNTER350_KNOWLEDGE_DB": str(db_path)}):
+            memory = ResearchMemory(str(state_path))
+            with patch("hunter350.research_knowledge.KnowledgeStore.record_events",
+                       side_effect=KnowledgeStoreError("temporary")):
+                first = memory.record_validation_outcomes("program-a", [
+                    {"class": "cors", "status": "COMPLETED", "proof_status": "NOT_PROVEN"}
+                ])
+            self.assertEqual(first["knowledge_sync_status"], "DEFERRED")
+            self.assertEqual(first["knowledge_sync_pending"], 1)
+
+            snapshot = json.loads(state_path.read_text(encoding="utf-8"))
+            self.assertEqual(snapshot.get("knowledge_sync_pending", []), [])
+            spool = state_path.with_name(state_path.name + ".knowledge-pending")
+            self.assertEqual(len(list(spool.glob("batch-*.json"))), 1)
+
+            restarted = ResearchMemory(str(state_path))
+            recovered = restarted.record_validation_outcomes("program-a", [])
+            self.assertEqual(recovered["knowledge_sync_status"], "SYNCED")
+            self.assertEqual(recovered["knowledge_sync_pending"], 0)
+            self.assertEqual(len(KnowledgeStore(db_path).prior_tests("program-a")), 1)
+            self.assertEqual(list(spool.glob("batch-*.json")), [])
+
+    def test_legacy_in_state_knowledge_queue_is_migrated_to_durable_spool(self):
+        state_path = self.root / "legacy-research.json"
+        event = prepare_validation_events("program-a", [{
+            "class": "idor", "status": "BLOCKED_SCOPE_RECHECK",
+        }])[0]
+        state_path.write_text(json.dumps({
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": [],
+            "knowledge_sync_pending": [event],
+        }), encoding="utf-8")
+
+        memory = ResearchMemory(str(state_path))
+        self.assertEqual(memory.state["knowledge_sync_pending"], [])
+        spool = state_path.with_name(state_path.name + ".knowledge-pending")
+        batches = list(spool.glob("batch-*.json"))
+        self.assertEqual(len(batches), 1)
+        self.assertIn(event["event_id"], batches[0].read_text(encoding="utf-8"))
+
     def test_private_lessons_require_and_respect_program_context(self):
         self.store.add_document(
             "Private lesson", "unique engagement-specific finding pattern",
