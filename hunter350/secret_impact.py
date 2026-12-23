@@ -233,7 +233,7 @@ def prove_key_impact(
     tier2 = (
         _tier2(value, family, timeout, authorization_check=authorization_check,
                scope_check=scope_check)
-        if family and _tier2_enabled() else
+        if family == "aws_access_key_id" or (family and _tier2_enabled()) else
         {"status": "SKIPPED_DISABLED" if family else "NO_FAMILY_PROBE"}
     )
     demonstrated = bool(tier1.get("accepted_endpoints")) or tier2.get("status") == "VALID_WITH_SCOPE"
