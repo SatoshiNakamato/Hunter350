@@ -8,7 +8,6 @@ artifact-hash-verified response from the researcher's fixture service.
 from __future__ import annotations
 
 import hashlib
-import ipaddress
 import json
 import secrets
 import socket
