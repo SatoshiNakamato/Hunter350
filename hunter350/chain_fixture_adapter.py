@@ -28,19 +28,6 @@ from .safe_http import _is_public_ip, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 
-from .approved_fixture_validators import (
-    ACK_VALUE,
-    _fixture_endpoint,
-    _fixture_map,
-    _valid_service_base,
-)
-from .hackerone import fetch_structured_scopes
-from .policy import asset_automation_policy_status, automation_policy_status  # noqa: F401
-from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
-from .safe_http import _is_public_ip, safe_https_opener
-from .scope import scope_asset_from_api, url_is_in_scope
-from .scope_guard import ScopeAuthorizationGuard
-
 ADAPTER_ID = "approved_chain_edge_fixture.v1"
 PROTOCOL = "hunter350.approved-chain-edge.v1"
 MAX_RESPONSE_BYTES = 32768
