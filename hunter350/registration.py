@@ -22,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-from .policy import automation_policy_status
+from .policy import activity_policy_allows, asset_automation_policy_status
 from .safe_http import safe_https_opener
 
 
@@ -456,6 +456,7 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
     from .account_access import signup_permission_resolved
     from .hackerone import fetch_structured_scopes
+    from .policy import activity_policy_allows, asset_automation_policy_status
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
     for raw in fetch_structured_scopes(program_handle):
@@ -463,7 +464,11 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
         if not asset or not asset.eligible_for_submission:
             continue
 
-        if signup_permission_resolved(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        if (not activity_policy_allows(
+                policy, str(asset.instruction or ""), activity="account_creation"
+        ) or asset_automation_policy_status(
+                str(asset.instruction or ""), policy
+        ) != "AUTOMATION_ALLOWED"):
             continue
         if url_is_in_scope(endpoint, asset):
             assets.append(asset)
@@ -690,6 +695,8 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             }
         else:
             computed_maps[label] = None
+    from .account_access import signup_permission_resolved
+    registration_asset = eligible_assets[0]
     adapter = ExplicitRestJsonAdapter()
     created = 0
     outcomes = {}
@@ -707,8 +714,12 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             "program_handle": handle,
             "account_label": label,
             "endpoint": endpoint,
-            "policy_status": automation_policy_status(policy),
-            "signup_permission": signup_permission_status(policy),
+            "policy_status": asset_automation_policy_status(
+                registration_asset.instruction, policy
+            ),
+            "signup_permission": signup_permission_resolved(
+                policy, registration_asset.instruction
+            ),
             "multiple_accounts_allowed": multiple_accounts_allowed,
             "consent": consent,
             "scope_check": lambda candidate: (
