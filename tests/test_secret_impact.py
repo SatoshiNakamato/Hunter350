@@ -201,7 +201,7 @@ class SecretImpactTests(unittest.TestCase):
     def test_secret_impact_probes_are_capped_per_javascript_bundle(self):
         calls = []
         source = "\\n".join(
-            f'var api_key_{index} = "value-{index}-abcdefghijklmnop";'
+            f'var api_key = "value-{index}-abcdefghijklmnop";'
             for index in range(6)
         )
         rows = surface._javascript_signals(
