@@ -5,6 +5,8 @@ import re
 
 PROHIBITED = (
     r"no automated (?:scanning|testing|tools)",
+    r"\\b(?:scanning|testing) is disallowed\\b",
+    r"\\bdisallowed\\b.{0,60}\\b(?:scanning|testing|automation)\\b",
     r"automated (?:scanning|testing|tools).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}automated (?:scanning|testing|tools)",
     r"do not use automated (?:scanners|tools)",
@@ -16,6 +18,7 @@ PRIOR_APPROVAL = (
     r"(?:automated|security) testing.{0,120}(?:prior approval|permission required)",
     r"must (?:request|obtain|receive).{0,80}(?:permission|approval).{0,80}(?:testing|scanning)",
     r"contact.{0,80}(?:before|prior to).{0,80}(?:testing|scanning)",
+    r"\\bscanning\\b.{0,100}\\b(?:requires|subject to)\\b.{0,40}\\bprior approval\\b",
 )
 # Broad permission is deliberately limited to explicit automated security
 # testing. A statement that permits scanners is a narrower authorization.
@@ -114,6 +117,8 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     if not text:
         return program_status
     asset_status = automation_policy_status(text)
+    normalized_asset = re.sub(r"\\s+", " ", re.sub(r"[*_`#]", "", text.lower()))
+    asset_scanner_only = any(re.search(pattern, normalized_asset) for pattern in SCANNER_ONLY_RESTRICTIONS)
 
     # Explicit prohibitions at either level always win.
     if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
@@ -123,8 +128,8 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
 
     # Scanner-only asset instructions narrow active validation even when the
     # broader program policy is missing or ambiguous.
-    if asset_status == "AUTOMATED_SCANNING_ALLOWED":
-        return asset_status
+    if asset_status == "AUTOMATED_SCANNING_ALLOWED" or asset_scanner_only:
+        return "AUTOMATED_SCANNING_ALLOWED"
 
     # An asset note cannot grant broader permission than the program policy.
     if program_status in {"POLICY_PERMISSION_UNCLEAR", "POLICY_MISSING",
