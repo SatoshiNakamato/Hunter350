@@ -39,7 +39,7 @@ def redact(text):
     text = re.sub(r"([?&][A-Za-z0-9_.-]+=)[^&#\s]+", r"\1[REDACTED]", text)
     # Also cover JSON-quoted secret fields (e.g. {"api_key":"value"}).
     text = re.sub(
-        r'(?i)("(?:[^"\\\\]*(?:token|secret|password|api[_-]?key|authorization)[^"\\\\]*)"\\s*:\\s*")((?:\\\\.|[^"\\\\])*)(")',
+        r'(?i)("(?:[^"\\]*(?:token|secret|password|api[_-]?key|authorization)[^"\\]*)"\s*:\s*")((?:\\.|[^"\\])*)(")',
         r"\1[REDACTED]\3",
         text,
     )
