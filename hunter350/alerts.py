@@ -15,7 +15,7 @@ DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
 
 def _safe_subject(value: object) -> str:
     """Return a bounded, single-line email subject."""
-    return re.sub(r"[\\r\\n]+", " ", str(value or "")).strip()[:180]
+    return re.sub(r"[\r\n]+", " ", str(value or "")).strip()[:180]
 
 
 def alert_recipient() -> str:
