@@ -30,6 +30,7 @@ class LiveProofRegistryTests(unittest.TestCase):
 
     def test_only_explicit_adapter_class_pairs_are_trusted(self):
         self.assertTrue(trusted_live_adapter("owned_callback_ssrf.v1", "ssrf"))
+        self.assertTrue(trusted_live_adapter("owned_redirector_canary.v1", "open_redirect"))
         self.assertTrue(trusted_live_adapter("owned_synthetic_authorization.v1", "authorization"))
         self.assertTrue(trusted_live_adapter("owned_synthetic_authorization.v1", "idor"))
         self.assertTrue(trusted_live_adapter("owned_synthetic_authorization.v1", "api_exposure"))
