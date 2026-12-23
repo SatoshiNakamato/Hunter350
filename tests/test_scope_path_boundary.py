@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350 import engine
-from hunter350.scope import ScopeError, ScopedAsset, url_is_in_scope, _host
+from hunter350.scope import ScopedAsset, url_is_in_scope
 from hunter350.scope_guard import clear_scope_guard_cache
 
 
@@ -26,11 +26,24 @@ class ScopePathBoundaryTests(unittest.TestCase):
         )
 
     def test_scope_host_port_errors_are_normalized_and_ipv6_is_bracketed(self):
-        with self.assertRaises(ScopeError):
-            _host("example.com:invalid")
-        with self.assertRaises(ScopeError):
-            _host("example.com:0")
-        self.assertEqual(_host("2606:4700:4700::1111"), "[2606:4700:4700::1111]")
+        for host in ("example.com:invalid", "example.com:0"):
+            self.assertIsNone(engine.scope_asset_from_api({
+                "id": "invalid-host",
+                "attributes": {
+                    "asset_type": "DOMAIN", "asset_identifier": host,
+                    "eligible_for_submission": True, "eligible_for_bounty": True,
+                },
+            }, "sample-program"))
+        asset = engine.scope_asset_from_api({
+            "id": "ipv6-domain",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "2606:4700:4700::1111",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "reference": "ipv6-scope",
+            },
+        }, "sample-program")
+        self.assertIsNotNone(asset)
+        self.assertEqual(asset.identifier, "[2606:4700:4700::1111]")
 
     def test_allows_exact_and_nested_paths(self):
         self.assertTrue(url_is_in_scope("https://example.com/app", self.asset))
