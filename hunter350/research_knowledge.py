@@ -38,8 +38,9 @@ def _now() -> str:
 def _clean(value: object, limit: int = _MAX_TEXT) -> str:
     """Redact credentials centrally without corrupting long identifiers."""
     text = redact(str(value or ""))
-    text = re.sub(r"(?i)https?://[^\\s\"'<>]+", "[URL REDACTED]", text)
+    text = re.sub(r"(?i)https?://[^\s\"'<>]+", "[URL REDACTED]", text)
     return text[:limit]
+
 
 def _endpoint_fingerprint(value: object) -> str:
     """Hash endpoint identity; never retain host, path, query, or fragment."""
