@@ -25,6 +25,7 @@ from .research_resources import safe_payload_marker
 from .resource_guard import heavy_stage_deferred
 from .safe_http import safe_https_opener
 from .scope import (
+    compute_scope_digest,
     observation_targets,
     safe_scope_identifier,
     scope_asset_from_api,
@@ -396,17 +397,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     assets = unique_assets
     # Hash declared scope only. Passive CT cursor and host growth are a separate
     # queue frontier and must not reset the target pagination cursor.
-    scope_digest = hashlib.sha256("\n".join(
-        sorted(
-            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
-            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
-            for asset in context_assets
-        )
-        + sorted(
-            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
-            for row in scope_inventory_gaps
-        )
-    ).encode("utf-8")).hexdigest()
+    scope_digest = compute_scope_digest(program, raw_assets)
     total_assets = len(assets)
     try:
         requested_offset = max(0, int(asset_offset))
