@@ -41,6 +41,16 @@ class PolicyNegationTests(unittest.TestCase):
                     program, instruction, activity="scanner"
                 ))
 
+    def test_conditional_scanner_rate_limit_requires_prior_approval(self):
+        for policy in (
+            "Scanners are configured not send more than 10 requests per second unless prior approval is obtained for scanning.",
+            "Scanners are configured not send more than 10 requests per second only if prior approval is obtained for scanning.",
+        ):
+            with self.subTest(policy=policy):
+                self.assertEqual(
+                    automation_policy_status(policy), "PRIOR_APPROVAL_REQUIRED"
+                )
+
     def test_asset_instruction_cannot_override_program_prohibition(self):
         self.assertEqual(
             asset_automation_policy_status(
