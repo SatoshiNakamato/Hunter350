@@ -184,27 +184,40 @@ class KnowledgeStore:
                     disposition TEXT NOT NULL DEFAULT 'OPEN',
                     created_at TEXT NOT NULL
                 );
+                CREATE TABLE IF NOT EXISTS schema_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
             """)
-            # Existing workers have accumulated repeated same-day test rows
-            # because each retry has a fresh UUID. Keep the latest identical
-            # observation per program/class/technique/result/endpoint/day.
-            connection.execute("""
-                DELETE FROM test_ledger
-                WHERE rowid NOT IN (
-                    SELECT MAX(rowid) FROM test_ledger
-                    GROUP BY program, vulnerability_class, technique, outcome,
-                             status, proof_status, evidence_tier, channel,
-                             endpoint_fingerprint, substr(occurred_at, 1, 10)
-                )
-            """)
-            connection.execute("""
-                CREATE UNIQUE INDEX IF NOT EXISTS uq_test_ledger_daily_observation
-                ON test_ledger(
-                    program, vulnerability_class, technique, outcome, status,
-                    proof_status, evidence_tier, channel, endpoint_fingerprint,
-                    substr(occurred_at, 1, 10)
-                )
-            """)
+            # Deduplicate historical retry rows exactly once. Running this
+            # database-wide GROUP BY during every record_events() call caused
+            # repeated full-ledger scans on the small worker allocation.
+            migration = connection.execute(
+                "SELECT 1 FROM schema_migrations WHERE version=1"
+            ).fetchone()
+            if migration is None:
+                with connection:
+                    connection.execute("""
+                        DELETE FROM test_ledger
+                        WHERE rowid NOT IN (
+                            SELECT MAX(rowid) FROM test_ledger
+                            GROUP BY program, vulnerability_class, technique, outcome,
+                                     status, proof_status, evidence_tier, channel,
+                                     endpoint_fingerprint, substr(occurred_at, 1, 10)
+                        )
+                    """)
+                    connection.execute("""
+                        CREATE UNIQUE INDEX IF NOT EXISTS uq_test_ledger_daily_observation
+                        ON test_ledger(
+                            program, vulnerability_class, technique, outcome, status,
+                            proof_status, evidence_tier, channel, endpoint_fingerprint,
+                            substr(occurred_at, 1, 10)
+                        )
+                    """)
+                    connection.execute(
+                        "INSERT INTO schema_migrations(version, applied_at) VALUES(1, ?)",
+                        (_now(),),
+                    )
             try:
                 connection.execute("""
                     CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts
