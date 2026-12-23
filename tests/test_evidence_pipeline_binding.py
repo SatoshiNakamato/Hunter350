@@ -560,5 +560,49 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         validate.assert_not_called()
 
 
+    def test_package_fixture_only_never_reaches_live_validator_or_provenance(self):
+        row = {
+            "url": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program",
+                "target": "https://app.example/api/item",
+                "validator": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "scope_reference": "scope-a",
+                "fixture_only": True,
+            },
+        }
+        scope = {
+            "id": "scope-a",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "app.example",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "instruction": "", "max_severity": "critical", "reference": "scope-a",
+            },
+        }
+        with patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
+                 "handle": "sample-program", "policy": "automated testing allowed",
+                 "research_eligible": True,
+             }), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[scope]), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package") as validate, \
+             patch("hunter350.evidence_pipeline._record_validated_evidence") as provenance, \
+             patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+            result = process_live_evidence_results(
+                [row], "sample-program",
+                program={"handle": "sample-program", "policy": "automated testing allowed"},
+            )
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["pending"], 0)
+        self.assertEqual(result["fixture_only_withheld"], 1)
+        validate.assert_not_called()
+        provenance.assert_not_called()
+        send.assert_not_called()
+
 if __name__ == "__main__":
     unittest.main()

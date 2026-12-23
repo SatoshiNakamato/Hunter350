@@ -240,6 +240,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         # Researcher-owned fixtures validate adapter behavior only. They are never
         # bounty-target findings and must never enter the email/report pipeline.
         if (row.get("fixture_only") is True
+                or package.get("fixture_only") is True
                 or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
                 or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
             # Synthetic fixture evidence is intentionally withheld from the live

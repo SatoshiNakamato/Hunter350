@@ -2,6 +2,7 @@
 import unittest
 
 from hunter350.reporting import ReportError, https_url, redact, render_report
+from hunter350.poc_report import score_report_quality
 
 
 class ReportingRedactionTests(unittest.TestCase):
@@ -79,6 +80,22 @@ class ReportingRedactionTests(unittest.TestCase):
         self.assertIn("~~~~~text", rendered)
         self.assertIn("https://app.example.test/api", rendered)
         self.assertNotIn("access_token", rendered)
+
+    def test_poc_report_completeness_rubric_maximum_is_100(self):
+        package = {
+            "title": "Title", "scope_reference": "scope-a",
+            "technical_details": "Details", "preconditions": ["Precondition"],
+            "reproduction_steps": ["Step"], "request_examples": ["GET /"],
+            "expected_behavior": "Expected", "observed_behavior": "Observed",
+            "root_cause_explanation": "Root cause", "remediation": "Fix",
+            "regression_tests": ["Regression"], "severity_rationale": "Rationale",
+            "artifacts": [{"label": "capture"}],
+            "evidence": {
+                "reproduction_steps": ["Step"], "expected_behavior": "Expected",
+                "observed_behavior": "Observed", "impact_statement": "Impact",
+            },
+        }
+        self.assertEqual(score_report_quality(package)["score"], 100)
 
     def test_report_urls_reject_empty_userinfo_and_nonstandard_ports(self):
         for value in (

@@ -8,6 +8,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .redaction import redact
 
+
 class ReportError(ValueError):
     pass
 

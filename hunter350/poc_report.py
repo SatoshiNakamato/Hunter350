@@ -11,6 +11,7 @@ from urllib.parse import urlsplit, urlunsplit
 
 from .redaction import redact
 
+
 def safe_text(value, limit: int = 2400) -> str:
     text = redact(str(value or ""))
     return text[:max(1, min(int(limit), 12000))]
@@ -19,7 +20,7 @@ def safe_text(value, limit: int = 2400) -> str:
 def safe_url(value: str) -> str:
     try:
         parsed = urlsplit(str(value or ""))
-        _port = parsed.port
+        port = parsed.port
     except (TypeError, ValueError):
         return "[URL withheld: invalid or credential-bearing URL]"
     if (parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
@@ -59,7 +60,7 @@ def score_report_quality(package: dict) -> dict:
         ("demonstrated_impact", bool(str(proof.get("impact_statement") or "").strip()), 10),
         ("captured_artifacts", bool(package.get("artifacts")), 10),
         ("root_cause", bool(str(package.get("root_cause_explanation") or "").strip()), 5),
-        ("remediation", bool(str(package.get("remediation") or package.get("recommended_fix") or "").strip()), 10),
+        ("remediation", bool(str(package.get("remediation") or package.get("recommended_fix") or "").strip()), 5),
         ("regression_tests", bool(_items(package.get("regression_tests"), 15)), 5),
         ("severity_rationale", bool(str(package.get("severity_rationale") or "").strip()), 5),
     ]
