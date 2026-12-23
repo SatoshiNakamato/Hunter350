@@ -371,7 +371,9 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
     """Run installed upstream tools and return only scope-verified inventory metadata."""
     if not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_SUBMISSION_ELIGIBLE", "tools": {}}
-    rate = max(1, min(int(1 / max(float(delay_seconds), 1.0)), 10))
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        return {"status": "HEAVY_RECON_DISABLED", "tools": {}, "signal_only": True}
+    rate = max(1, min(int(1 / max(float(delay_seconds), 0.1)), 10))
     manifest = surface_manifest if isinstance(surface_manifest, dict) else {}
     urls = sorted({
         str(row.get("url")) for row in manifest.get("endpoints", [])
