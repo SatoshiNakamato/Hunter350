@@ -6,22 +6,7 @@ import re
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-SECRET_HEADER = re.compile(r"(?im)^([ \t]*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)[ \t]*:)[^\r\n]*$")
-AUTH_INLINE = re.compile(r"(?i)\b(?:proxy-)?authorization\s*:\s*(?:bearer|basic)\s+[^\s,;]+")
-COOKIE_INLINE = re.compile(r"(?i)\b(?:set-cookie|cookie)\s*:\s*[^\r\n]+")
-BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
-JSON_SECRET = re.compile(
-    r"""(?i)(["']?(?:access_token|refresh_token|api[_-]?key|password|client_secret|secret|token|authorization|cookie)["']?\s*:\s*)(["'])(.*?)\2"""
-)
-TOKEN = re.compile(
-    r"""(?i)(\b(?:access_token|refresh_token|api[_-]?key|password|client_secret|secret|token)\b\s*[=:]\s*)(?!["'])([^\s&,;}]+)"""
-)
-KEY_PREFIX = re.compile(
-    r"(?i)\b(?:sk_live_|rk_live_|sk-|gh[pousr]_|github_pat_|xox[baprs]-|AKIA|ASIA)[A-Za-z0-9_\-]{8,}\b"
-)
-JWT = re.compile(r"\beyJ[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\.[A-Za-z0-9_-]{8,}\b")
-URL_QUERY_VALUE = re.compile(r"([?&#][A-Za-z][A-Za-z0-9_.~-]{0,63}=)[^&#\s]+")
-
+from .redaction import redact
 
 class ReportError(ValueError):
     pass
@@ -60,20 +45,6 @@ def _code_fence(value: str) -> str:
 
 def _clean(value: object) -> str:
     return redact(str(value or ""))
-
-def redact(text):
-    """Redact credentials and URL parameter values before any truncation."""
-    value = str(text or "")
-    value = SECRET_HEADER.sub(r"\1 [REDACTED]", value)
-    value = AUTH_INLINE.sub(lambda match: match.group(0).split(":", 1)[0] + ": [REDACTED]", value)
-    value = COOKIE_INLINE.sub(lambda match: match.group(0).split(":", 1)[0] + ": [REDACTED]", value)
-    value = JSON_SECRET.sub(lambda match: match.group(1) + match.group(2) + "[REDACTED]" + match.group(2), value)
-    value = TOKEN.sub(r"\1[REDACTED]", value)
-    value = BEARER.sub("Bearer [REDACTED]", value)
-    value = KEY_PREFIX.sub("[REDACTED]", value)
-    value = JWT.sub("[REDACTED]", value)
-    return URL_QUERY_VALUE.sub(r"\1[REDACTED]", value)
-
 
 def load_case(path):
     try:
