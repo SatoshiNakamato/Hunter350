@@ -131,6 +131,7 @@ def _send(url: str, method: str, value: str, header: str, timeout: int) -> dict:
 
 def _tier1(value: str, endpoints: list[str], timeout: int, *, program: dict, asset) -> dict:
     rows, accepted = [], []
+    requests_made = 0
     for raw_url in endpoints[:MAX_TIER1_ENDPOINTS]:
         try:
             url = _safe_read_url(raw_url)
@@ -142,12 +143,15 @@ def _tier1(value: str, endpoints: list[str], timeout: int, *, program: dict, ass
         if not guard():
             continue
         anonymous = _send(url, "GET", "", "Authorization", timeout)
+        requests_made += 1
         if not guard():
             continue
         bearer = _send(url, "GET", value, "Authorization", timeout)
+        requests_made += 1
         x_api = None
         if bearer.get("status") in (401, 403) and guard():
             x_api = _send(url, "GET", value, "X-API-Key", timeout)
+            requests_made += 1
         key_status = bearer.get("status")
         if x_api and x_api.get("status") in range(200, 300):
             key_status = x_api.get("status")
@@ -161,7 +165,7 @@ def _tier1(value: str, endpoints: list[str], timeout: int, *, program: dict, ass
         rows.append(row)
         if key_status in range(200, 300) and anon_status in (401, 403, 404):
             accepted.append(url)
-    return {"rows": rows, "accepted_endpoints": accepted}
+    return {"rows": rows, "accepted_endpoints": accepted, "requests_made": requests_made}
 
 
 def _tier2(value: str, family: str, timeout: int, *, program: dict, asset) -> dict:
@@ -172,10 +176,10 @@ def _tier2(value: str, family: str, timeout: int, *, program: dict, asset) -> di
         return {"status": "NO_FAMILY_PROBE"}
     method, url = probe
     if not url_is_in_scope(url, asset):
-        return {"status": "SKIPPED_UNSCOPED_IDENTITY_ENDPOINT"}
+        return {"status": "SKIPPED_UNSCOPED_IDENTITY_ENDPOINT", "requests_made": 0}
     guard = ScopeAuthorizationGuard(program, asset, url, required_permission="active_validation")
     if not guard():
-        return {"status": "BLOCKED_AUTHORIZATION"}
+        return {"status": "BLOCKED_AUTHORIZATION", "requests_made": 0}
     result = _send(url, method, value, "Authorization", timeout)
     status = result.get("status")
     if status in range(200, 300):
@@ -186,7 +190,7 @@ def _tier2(value: str, family: str, timeout: int, *, program: dict, asset) -> di
         verdict = "UNVERIFIED"
     return {
         "status": verdict, "family": family, "endpoint": url, "method": method,
-        "http_status": status, "excerpt": result.get("excerpt", ""),
+        "http_status": status, "excerpt": result.get("excerpt", ""), "requests_made": 1,
     }
 
 
@@ -213,7 +217,7 @@ def prove_key_impact(
         "key_sha256": key_sha256(value),
         "key_persisted": False,
         "read_only": True,
-        "requests_made": len(tier1.get("rows", [])) * 2 + (1 if tier2.get("http_status") is not None else 0),
+        "requests_made": int(tier1.get("requests_made", 0) or 0) + int(tier2.get("requests_made", 0) or 0),
         "tier1_in_scope": tier1,
         "tier2_identity": tier2,
     }
