@@ -30,6 +30,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
+from .scope import ScopeAuthorizationGuard, url_is_in_scope
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -88,7 +89,7 @@ def _redact(text: str, value: str) -> str:
 
 
 def _probe_disabled() -> bool:
-    return os.getenv("HUNTER350_SECRET_IMPACT_PROOF", "on").strip().lower() in {
+    return os.getenv("HUNTER350_SECRET_IMPACT_PROOF", "off").strip().lower() in {
         "off", "0", "false", "no",
     }
 
@@ -128,17 +129,24 @@ def _send(url: str, method: str, value: str, header: str, timeout: int) -> dict:
     }
 
 
-def _tier1(value: str, endpoints: list[str], timeout: int) -> dict:
+def _tier1(value: str, endpoints: list[str], timeout: int, *, program: dict, asset) -> dict:
     rows, accepted = [], []
     for raw_url in endpoints[:MAX_TIER1_ENDPOINTS]:
         try:
             url = _safe_read_url(raw_url)
         except ValueError:
             continue
+        if not url_is_in_scope(url, asset):
+            continue
+        guard = ScopeAuthorizationGuard(program, asset, url, required_permission="active_validation")
+        if not guard():
+            continue
         anonymous = _send(url, "GET", "", "Authorization", timeout)
+        if not guard():
+            continue
         bearer = _send(url, "GET", value, "Authorization", timeout)
         x_api = None
-        if bearer.get("status") in (401, 403):
+        if bearer.get("status") in (401, 403) and guard():
             x_api = _send(url, "GET", value, "X-API-Key", timeout)
         key_status = bearer.get("status")
         if x_api and x_api.get("status") in range(200, 300):
@@ -156,13 +164,18 @@ def _tier1(value: str, endpoints: list[str], timeout: int) -> dict:
     return {"rows": rows, "accepted_endpoints": accepted}
 
 
-def _tier2(value: str, family: str, timeout: int) -> dict:
+def _tier2(value: str, family: str, timeout: int, *, program: dict, asset) -> dict:
     if family == "aws_access_key_id":
         return {"status": "GUIDANCE", "guidance": _AWS_GUIDANCE}
     probe = _FAMILY_PROBES.get(family)
     if not probe:
         return {"status": "NO_FAMILY_PROBE"}
     method, url = probe
+    if not url_is_in_scope(url, asset):
+        return {"status": "SKIPPED_UNSCOPED_IDENTITY_ENDPOINT"}
+    guard = ScopeAuthorizationGuard(program, asset, url, required_permission="active_validation")
+    if not guard():
+        return {"status": "BLOCKED_AUTHORIZATION"}
     result = _send(url, method, value, "Authorization", timeout)
     status = result.get("status")
     if status in range(200, 300):
@@ -178,7 +191,8 @@ def _tier2(value: str, family: str, timeout: int) -> dict:
 
 
 def prove_key_impact(
-    value: str, in_scope_endpoints: list[str] | None = None, *, timeout: int = 20
+    value: str, in_scope_endpoints: list[str] | None = None, *, timeout: int = 20,
+    program: dict | None = None, asset=None
 ) -> dict:
     """Demonstrate what a found credential can do, minimally and read-only."""
     value = (value or "").strip()
@@ -186,9 +200,11 @@ def prove_key_impact(
         return {"status": "NO_INPUT"}
     if _probe_disabled():
         return {"status": "SKIPPED_DISABLED", "key_sha256": key_sha256(value)}
+    if not isinstance(program, dict) or asset is None:
+        return {"status": "BLOCKED_SCOPE_AUTHORIZATION_CONTEXT_MISSING", "requests_made": 0}
     family = classify(value)
-    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout)
-    tier2 = _tier2(value, family, timeout) if family else {"status": "NO_FAMILY_PROBE"}
+    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout, program=program, asset=asset)
+    tier2 = _tier2(value, family, timeout, program=program, asset=asset) if family else {"status": "NO_FAMILY_PROBE"}
     demonstrated = bool(tier1.get("accepted_endpoints")) or tier2.get("status") == "VALID_WITH_SCOPE"
     return {
         "status": "IMPACT_DEMONSTRATED" if demonstrated else "NO_ACCESS_DEMONSTRATED",
