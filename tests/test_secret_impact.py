@@ -36,7 +36,7 @@ class SecretImpactTests(unittest.TestCase):
     def _prove(self, *args, **kwargs):
         kwargs.setdefault("authorization_check", lambda: True)
         kwargs.setdefault("scope_check", lambda _url: True)
-        return self._prove(*args, **kwargs)
+        return secret_impact.prove_key_impact(*args, **kwargs)
 
     def test_tier1_demonstrates_access_where_anonymous_is_denied(self):
         def dispatch(request):
@@ -46,7 +46,7 @@ class SecretImpactTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(
+            result = self._prove(
                 KEY, ["https://app.target.test/api/invoices"]
             )
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
@@ -61,7 +61,7 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: _Resp(200, (KEY + " leaked").encode()))):
-            result = secret_impact.prove_key_impact(
+            result = self._prove(
                 KEY, ["https://app.target.test/api/me"]
             )
         serialized = json.dumps(result)
@@ -77,7 +77,7 @@ class SecretImpactTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(KEY, [])
+            result = self._prove(KEY, [])
         self.assertEqual(result["family"], "stripe_live")
         self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
@@ -91,7 +91,7 @@ class SecretImpactTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(SLACK, [])
+            result = self._prove(SLACK, [])
         self.assertEqual(len(seen), 1)
         self.assertEqual(seen[0][0], "https://slack.com/api/auth.test")
         self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
@@ -100,7 +100,7 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no request expected"))):
-            result = secret_impact.prove_key_impact("AKIA" + "A" * 16, [])
+            result = self._prove("AKIA" + "A" * 16, [])
         self.assertEqual(result["tier2_identity"]["status"], "GUIDANCE")
         self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
 
@@ -108,7 +108,7 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no request expected"))):
-            result = secret_impact.prove_key_impact(KEY, ["https://app.target.test/api"])
+            result = self._prove(KEY, ["https://app.target.test/api"])
         self.assertEqual(result["status"], "SKIPPED_AUTHORIZATION")
 
     def test_tier2_is_disabled_by_default_even_when_tier1_is_enabled(self):
@@ -122,7 +122,7 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "off"}), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no request expected"))):
-            result = secret_impact.prove_key_impact(KEY, ["https://app.target.test/x"])
+            result = self._prove(KEY, ["https://app.target.test/x"])
         self.assertEqual(result["status"], "SKIPPED_DISABLED")
 
     def test_tier1_falls_back_to_x_api_key_header(self):
@@ -140,7 +140,7 @@ class SecretImpactTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(
+            result = self._prove(
                 "first-party-service-token-value", ["https://app.target.test/api"]
             )
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
