@@ -13,6 +13,11 @@ from email.utils import parseaddr
 DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
 
 
+def _safe_subject(value: object) -> str:
+    """Return a bounded, single-line email subject."""
+    return re.sub(r"[\\r\\n]+", " ", str(value or "")).strip()[:180]
+
+
 def alert_recipient() -> str:
     """Return exactly one validated researcher email destination."""
     recipient = os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
@@ -127,7 +132,7 @@ def send_program_digest(body: str) -> None:
 def send_alert(finding: dict) -> None:
     """Legacy helper retained for manually supplied, sanitized potential findings."""
     msg = EmailMessage()
-    msg["Subject"] = f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}"
+    msg["Subject"] = _safe_subject(f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}")
     msg.set_content("HUNTER-350 POTENTIAL FINDING — MANUAL VERIFICATION REQUIRED\n\n" + f"Title: {finding.get('title')}\nTarget: {finding.get('target')}\n" + f"Observed: {finding.get('observed_at')}\nConfidence: {finding.get('confidence', 'low')}\n" + f"Status: {finding.get('status', 'UNVERIFIED')}\n\n" + f"Observation:\n{finding.get('description', '')}\n\n" + f"Evidence (sanitized):\n{finding.get('evidence', '')}\n\n" + f"PoC / reproduction notes:\n{finding.get('poc_steps', 'Not yet available')}\n\n" + "This is a potential finding, not a confirmed vulnerability. Verify only within current, explicitly authorized program scope.\n")
     _send(msg)
     print("Finding alert email sent.")
@@ -138,7 +143,7 @@ def _send_detailed_report_now(
 ) -> None:
     """Send one already-queued, sanitized report email through SMTP."""
     msg = EmailMessage()
-    msg["Subject"] = subject[:180]
+    msg["Subject"] = _safe_subject(subject)
     msg.set_content(
         body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n"
     )
