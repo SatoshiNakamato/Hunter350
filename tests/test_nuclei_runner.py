@@ -1046,11 +1046,11 @@ http:
             "next_offset": 0, "inventory_digest": target_digest,
             "cycle_complete": True, "coverage_complete": True,
         }
-        with patch("hunter350.autonomous.nuclei_template_fingerprint",
+        with patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": "template-v2"}), \
-             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+             patch("hunter350.nuclei_runner.nuclei_scope_fingerprint",
                    return_value={"digest": "scope-v2", "eligible_assets": 1}), \
-             patch("hunter350.autonomous.run_nuclei_batch", return_value=completed) as run:
+             patch("hunter350.nuclei_runner.run_nuclei_batch", return_value=completed) as run:
             outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
         run.assert_called_once()
         self.assertEqual(outcome["status"], "COMPLETED")
@@ -1087,11 +1087,11 @@ http:
             "cycle_complete": True,
             "updated_at": datetime.now(UTC).isoformat(),
         })
-        with patch("hunter350.autonomous.nuclei_template_fingerprint",
+        with patch("hunter350.nuclei_runner.nuclei_template_fingerprint",
                    return_value={"status": "READY", "digest": template_digest}), \
-             patch("hunter350.autonomous.nuclei_scope_fingerprint",
+             patch("hunter350.nuclei_runner.nuclei_scope_fingerprint",
                    return_value={"digest": "scope-v1", "eligible_assets": 1}), \
-             patch("hunter350.autonomous.run_nuclei_batch") as run:
+             patch("hunter350.nuclei_runner.run_nuclei_batch") as run:
             outcome = _run_resumable_nuclei(memory, self.program, scan, max_targets=1)
         run.assert_not_called()
         self.assertEqual(outcome["status"], "INVENTORY_ALREADY_SCANNED")
