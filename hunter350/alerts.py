@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import re
 import smtplib
 import ssl
 import time
@@ -46,6 +47,9 @@ def _send(msg: EmailMessage) -> None:
     host, port, user, password = _smtp_settings()
     if not 1 <= port <= 65535:
         raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
+    subject = msg.get("Subject")
+    if subject is not None:
+        msg.replace_header("Subject", re.sub(r"[\r\n]+", " ", str(subject))[:180])
     msg["From"] = user
     msg["To"] = alert_recipient()
     try:
