@@ -60,17 +60,23 @@ def _get(
             status, body = response.status, response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
         if exc.code in {429, 503}:
-            if rate_limit_scope != "target":
-                raise ValidationError(
-                    "Researcher-owned callback/verifier is rate-limited; no further callback requests were sent."
-                ) from exc
-            raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
             try:
-                retry_after = max(1, min(int(raw_retry), 86400))
-            except (TypeError, ValueError):
-                retry_after = 60
-            raise RateLimitedError(retry_after) from exc
-        status, body = exc.code, exc.read(MAX_RESPONSE + 1)
+                if rate_limit_scope != "target":
+                    raise ValidationError(
+                        "Researcher-owned callback/verifier is rate-limited; no further callback requests were sent."
+                    ) from exc
+                raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+                try:
+                    retry_after = max(1, min(int(raw_retry), 86400))
+                except (TypeError, ValueError):
+                    retry_after = 60
+                raise RateLimitedError(retry_after) from exc
+            finally:
+                exc.close()
+        try:
+            status, body = exc.code, exc.read(MAX_RESPONSE + 1)
+        finally:
+            exc.close()
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Bounded request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_RESPONSE:
