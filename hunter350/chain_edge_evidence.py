@@ -20,9 +20,16 @@ _SHA256 = re.compile(r"^[a-f0-9]{64}$")
 
 
 def _https(value):
-    p = urlsplit(str(value or ""))
-    return bool(p.scheme == "https" and p.hostname and not p.username and not p.password
-                and p.port in (None, 443))
+    try:
+        p = urlsplit(str(value or ""))
+        port = p.port
+    except (TypeError, ValueError):
+        return False
+    return bool(
+        p.scheme.lower() == "https" and p.hostname
+        and p.username is None and p.password is None and "@" not in p.netloc
+        and port in (None, 443)
+    )
 
 
 def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict], component_observations: list[dict] | None = None) -> dict:
@@ -68,7 +75,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                     "evidence_sha256": chain.get("evidence_sha256"),
                     "independent_reproduction_count": int(proof.get("independent_token_matches", 0) or 0),
                     "class_proof_verified": source_proof_trusted,
-                    "chain_contract": str(package.get("validator") or ""),
+                    "chain_contract": str(chain.get("chain_contract") or package.get("validator") or ""),
                     "proof_adapter": str(chain.get("proof_adapter") or ""),
                     "proof_origin": str(chain.get("proof_origin") or ""),
                     "component_manifest": [
