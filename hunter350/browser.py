@@ -3,14 +3,12 @@ from __future__ import annotations
 
 import atexit
 import hashlib
-import ipaddress
 import json
 import os
 import re
 import secrets
 import shutil
 import signal
-import socket
 import subprocess
 import sys
 import tempfile
@@ -20,6 +18,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
 from .registration import discover_browser_form_metadata
+from .safe_http import resolve_public_https_target
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
@@ -343,9 +342,8 @@ def _public_host(host: str) -> bool:
     if host in _HOST_CACHE:
         return _HOST_CACHE[host]
     try:
-        rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-        addresses = {row[4][0].split("%", 1)[0] for row in rows}
-        result = bool(addresses) and all(ipaddress.ip_address(value).is_global for value in addresses)
+        resolve_public_https_target("https://" + host + "/")
+        result = True
     except (OSError, ValueError):
         result = False
     _HOST_CACHE[host] = result
@@ -532,12 +530,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         host = urlsplit(seed).hostname or ""
         if host not in pinned_hosts:
             try:
-                rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-                ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
-                if ips and all(ipaddress.ip_address(value).is_global for value in ips):
-                    pinned_hosts[host] = ips[0]
-                else:
+                resolved_host, pinned_ip, _port = resolve_public_https_target(seed)
+                if resolved_host != host:
                     dns_failed = True
+                else:
+                    pinned_hosts[host] = pinned_ip
             except (OSError, ValueError):
                 dns_failed = True
     if dns_failed:
@@ -597,8 +594,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     request = route.request
                     method = request.method.upper()
                     parsed = urlsplit(request.url)
+                    try:
+                        port = parsed.port
+                    except ValueError:
+                        port = -1
                     safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
-                            and parsed.hostname and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
+                            and parsed.hostname and port in (None, 443 if parsed.scheme == "https" else 80)
                             and not parsed.username and not parsed.password
                             and parsed.hostname.lower().rstrip(".") in pinned_hosts
                             and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
