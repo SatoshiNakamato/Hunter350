@@ -954,7 +954,11 @@ def _record_provider_failure(
         return delay
 
 
-def _clear_provider_failure(name: str) -> None:
+def _clear_provider_failure(name: str, *, key: str = "", model: str = "") -> None:
+    # Accept the active credentials/model so callers use the same provider
+    # identity contract as availability and failure recording. Clearing is
+    # deliberately unconditional for this provider after a successful call.
+    del key, model
     with _AI_STATE_LOCK:
         _load_provider_state()["providers"].pop(name, None)
         _save_provider_state()
