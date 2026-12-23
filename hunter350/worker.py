@@ -75,6 +75,11 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
         )
 
 
+def _heartbeat_loop(stop_event: threading.Event) -> None:
+    """Deprecated compatibility shim; the daemon heartbeat is no longer started."""
+    return None
+
+
 def _write_heartbeat() -> None:
     """Record real main-loop progress; a blocked research cycle cannot refresh this."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
