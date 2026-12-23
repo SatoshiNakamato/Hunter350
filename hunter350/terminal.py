@@ -52,6 +52,8 @@ def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
 
 def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -> dict:
     """Use fixed CLI commands for bounded DNS and HTTPS metadata only."""
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        return {"status": "HEAVY_RECON_DISABLED", "commands": [], "signal_only": True}
     if not url_is_in_scope(url, asset):
         return {"status": "BLOCKED_SCOPE", "commands": []}
     if callable(authorization_check) and not authorization_check():
@@ -59,6 +61,8 @@ def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -
                 "authorization_revoked": True}
     parsed = urlsplit(url)
     host = (parsed.hostname or "").lower().rstrip(".")
+    if parsed.port == 0:
+        return {"status": "BLOCKED_SCOPE", "commands": []}
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     tls_allowed = parsed.scheme == "https" and port == 443
     addresses, public = _resolve_public(host, port)
