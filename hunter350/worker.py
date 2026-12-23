@@ -7,6 +7,7 @@ import pathlib
 import re
 import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -75,14 +76,49 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
         )
 
 
+def _worker_status_path() -> Path:
+    heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    return Path(os.getenv("HUNTER350_WORKER_STATUS", str(heartbeat.parent / "worker.status")))
+
+
+def _write_worker_status(value: str) -> None:
+    """Atomically publish main-loop state for healthchecks without a heartbeat thread."""
+    path = _worker_status_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    fd, temporary = tempfile.mkstemp(prefix="worker-status-", dir=str(path.parent))
+    try:
+        with os.fdopen(fd, "w", encoding="ascii") as stream:
+            stream.write(value[:80] + "\\n")
+            stream.flush()
+            os.fsync(stream.fileno())
+        os.replace(temporary, path)
+        try:
+            os.chmod(path, 0o600)
+        except OSError:
+            pass
+    finally:
+        if os.path.exists(temporary):
+            os.unlink(temporary)
+
+
 def _write_heartbeat() -> None:
     """Mark real main-loop progress; never refresh while a research stage is stalled."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
     try:
         heartbeat.parent.mkdir(parents=True, exist_ok=True)
         heartbeat.touch()
+        _write_worker_status("RUNNING")
     except OSError as exc:
         print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+
+
+def _mark_worker_idle(wait_seconds: int) -> None:
+    """Mark an intentional bounded scheduler wait; healthcheck still verifies PID 1."""
+    idle_until = int(time.time()) + max(0, min(int(wait_seconds), 172800))
+    try:
+        _write_worker_status("IDLE_UNTIL=" + str(idle_until))
+    except OSError as exc:
+        print("Worker idle status write failed: error_type=" + type(exc).__name__ + ".", flush=True)
 
 
 def _exception_location(exc: Exception) -> str:
@@ -480,7 +516,9 @@ def run_worker(
             else:
                 quota_delay = 0
                 wait_for = interval
-            # A short yield prevents a hot loop while keeping the continuous worker responsive.
+            # A deliberate wait is recorded separately; the heartbeat itself remains
+            # tied to real work progress, so a stuck stage still becomes unhealthy.
+            _mark_worker_idle(wait_for)
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
     finally:
         for sig, handler in previous.items():
