@@ -46,7 +46,116 @@ class ResearchMemory:
     def __init__(self, path: str | None = None):
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
+        self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
         self.state = self._load()
+        # Move legacy in-memory backlog to an independently durable, bounded-read
+        # spool before any further research can append to the state snapshot.
+        legacy_pending = self.state.get("knowledge_sync_pending", [])
+        if legacy_pending:
+            self._queue_knowledge_events(legacy_pending)
+            self.state["knowledge_sync_pending"] = []
+            self.save()
+
+    def _queue_knowledge_events(self, events: list[dict]) -> int:
+        """Atomically persist one validation batch outside the growing JSON state.
+
+        A batch is written to a private temporary file, fsynced, and renamed into
+        the spool. A crash before rename leaves no visible partial batch; a crash
+        after SQLite commit but before spool deletion is safe because event IDs
+        are idempotent in the knowledge ledger.
+        """
+        rows = [row for row in (events or [])
+                if isinstance(row, dict) and str(row.get("event_id") or "").strip()]
+        if not rows:
+            return 0
+        self._knowledge_spool.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            os.chmod(self._knowledge_spool, 0o700)
+        except OSError:
+            pass
+        fd, temporary = tempfile.mkstemp(
+            prefix="batch-", suffix=".tmp", dir=str(self._knowledge_spool)
+        )
+        final = str(Path(temporary).with_suffix(".json"))
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                for row in rows:
+                    stream.write(json.dumps(row, sort_keys=True, separators=(",", ":")))
+                    stream.write("\n")
+                stream.flush()
+                os.fsync(stream.fileno())
+            os.replace(temporary, final)
+            directory_fd = os.open(
+                self._knowledge_spool, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            )
+            try:
+                os.fsync(directory_fd)
+            finally:
+                os.close(directory_fd)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
+        return len(rows)
+
+    def _pending_knowledge_files(self) -> list[Path]:
+        if not self._knowledge_spool.is_dir():
+            return []
+        return sorted(self._knowledge_spool.glob("batch-*.json"))
+
+    def _pending_knowledge_count(self) -> int:
+        """Count queued rows without retaining the backlog in process memory."""
+        count = 0
+        for path in self._pending_knowledge_files():
+            try:
+                with path.open("r", encoding="utf-8") as stream:
+                    for line in stream:
+                        if line.strip():
+                            count += 1
+            except OSError as exc:
+                raise MemoryError("Durable research knowledge queue could not be read.") from exc
+        return count
+
+    def _sync_knowledge_spool(self, *, batch_size: int = 250) -> tuple[bool, int]:
+        """Replay durable batches in bounded chunks; retain a file until all rows commit."""
+        from .research_knowledge import KnowledgeStore, KnowledgeStoreError
+
+        store = KnowledgeStore()
+        for path in self._pending_knowledge_files():
+            try:
+                with path.open("r", encoding="utf-8") as stream:
+                    while True:
+                        batch = []
+                        for _ in range(max(1, min(int(batch_size), 1000))):
+                            line = stream.readline()
+                            if not line:
+                                break
+                            if not line.strip():
+                                continue
+                            row = json.loads(line)
+                            if not isinstance(row, dict) or not row.get("event_id"):
+                                raise MemoryError("Durable research knowledge queue contains an invalid event.")
+                            batch.append(row)
+                        if not batch:
+                            break
+                        store.record_events(batch)
+            except KnowledgeStoreError:
+                return False, self._pending_knowledge_count()
+            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+                raise MemoryError("Durable research knowledge queue is unreadable; refusing to discard it.") from exc
+            try:
+                path.unlink()
+                directory_fd = os.open(
+                    self._knowledge_spool, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                )
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except OSError as exc:
+                # The SQLite rows are committed; retaining the batch is safe and
+                # the primary-key event IDs make the next replay idempotent.
+                return False, self._pending_knowledge_count()
+        return True, 0
 
     def _load(self):
         backup = self.path.with_suffix(self.path.suffix + ".bak")
@@ -565,33 +674,25 @@ class ResearchMemory:
             row["updated_at"] = _now()
             recorded += 1
         # Preserve every returned outcome (including blocked/skipped/no-signal rows)
-        # in a separate append-only ledger. A quiet result is not treated as a refutation.
-        from .research_knowledge import (
-            KnowledgeStore,
-            KnowledgeStoreError,
-            prepare_validation_events,
+        # in an atomic disk spool, not in the full research.json snapshot. Replay
+        # in bounded batches so a prolonged SQLite outage cannot inflate worker RSS.
+        from .research_knowledge import prepare_validation_events
+        queued = self._queue_knowledge_events(
+            prepare_validation_events(handle, results)
         )
-        pending = self.state.setdefault("knowledge_sync_pending", [])
-        pending.extend(prepare_validation_events(handle, results))
-        if recorded or pending:
+        if recorded or queued:
             self.save()
         knowledge_sync_status = "NOT_NEEDED"
-        if pending:
-            try:
-                KnowledgeStore().record_events(pending)
-                pending.clear()
-                self.save()
-                knowledge_sync_status = "SYNCED"
-            except KnowledgeStoreError:
-                # Do not lose test history or stop the research cycle because the
-                # secondary index is temporarily unavailable. Retry on next write.
-                self.save()
-                knowledge_sync_status = "DEFERRED"
+        if self._pending_knowledge_files():
+            synced, pending_count = self._sync_knowledge_spool()
+            knowledge_sync_status = "SYNCED" if synced else "DEFERRED"
+        else:
+            pending_count = 0
         stats = self.class_research_stats(handle)
         return {"recorded_attempts": recorded, "total_attempts": stats["_total_attempts"],
                 "classes_observed": len([key for key in stats if not key.startswith("_")]),
                 "knowledge_sync_status": knowledge_sync_status,
-                "knowledge_sync_pending": len(pending)}
+                "knowledge_sync_pending": pending_count}
 
     def record_contextual_outcomes(self, handle: str, results: list[dict]) -> dict:
         """Persist contextual Bayesian outcomes; fixture rewards remain separate from live."""
