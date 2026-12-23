@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import os
 import smtplib
+import ssl
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
@@ -57,7 +58,7 @@ def _send(msg: EmailMessage) -> None:
         try:
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.ehlo()
                 server.login(user, password)
                 # Do not retry an ambiguous send failure: the server may already
@@ -66,10 +67,11 @@ def _send(msg: EmailMessage) -> None:
                 server.send_message(msg)
             return
         except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
-                smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError):
+                smtplib.SMTPSenderRefused, smtplib.SMTPDataError,
+                smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError,
+                smtplib.SMTPConnectError):
             raise
-        except (OSError, TimeoutError, smtplib.SMTPServerDisconnected,
-                smtplib.SMTPConnectError) as exc:
+        except (OSError, TimeoutError, smtplib.SMTPServerDisconnected) as exc:
             # SMTP authentication/recipient exceptions also inherit OSError;
             # the permanent cases above must never enter the retry branch.
             if send_started:
@@ -90,7 +92,7 @@ def smtp_healthcheck() -> dict:
     host, port, user, password = _smtp_settings()
     with smtplib.SMTP(host, port, timeout=15) as server:
         server.ehlo()
-        server.starttls()
+        server.starttls(context=ssl.create_default_context())
         server.ehlo()
         server.login(user, password)
         return {"status": "SMTP_AUTHENTICATED", "host": host, "port": port,

@@ -40,6 +40,23 @@ class SafeHttpTests(unittest.TestCase):
             with self.assertRaises(URLError):
                 resolve_public_https_target("https://target.example/")
 
+    def test_rejects_empty_userinfo_zero_port_and_control_character_urls(self):
+        for url in (
+            "https://@target.example/", "https://target.example:0/",
+            "https://target.example/ok\\nhttps://evil.example/",
+            "https://target.example/path\\\\..\\\\admin",
+        ):
+            with self.subTest(url=url), self.assertRaises(URLError):
+                resolve_public_https_target(url)
+
+    def test_rejects_private_ipv4_embedded_in_nat64(self):
+        self.assertFalse(__import__("hunter350.safe_http", fromlist=["_is_public_ip"])._is_public_ip(
+            "64:ff9b::a9fe:a9fe"
+        ))
+        self.assertFalse(__import__("hunter350.safe_http", fromlist=["_is_public_ip"])._is_public_ip(
+            "::ffff:169.254.169.254"
+        ))
+
     def test_rejects_credentials_and_nonstandard_ports(self):
         for url in (
             "https://user:pass@target.example/",
@@ -86,6 +103,13 @@ class SafeHttpTests(unittest.TestCase):
         self.assertEqual(pinned._pinned_ip, "93.184.216.34")
         self.assertFalse(any(type(handler).__name__ == "ProxyHandler"
                              for handler in opener.handlers))
+        default_transport_handlers = {
+            "HTTPHandler", "HTTPSHandler", "HTTPRedirectHandler", "FTPHandler",
+            "FileHandler", "DataHandler", "UnknownHandler",
+        }
+        self.assertFalse(default_transport_handlers.intersection(
+            type(handler).__name__ for handler in opener.handlers
+        ))
 
     def test_https_handler_uses_context_without_private_check_hostname_attribute(self):
         with patch(

@@ -1489,12 +1489,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if auto_tips:
                 print(f"Self-evolution @{handle}: drafted {auto_tips} technique tip(s) "
                       "from captured evidence into the runtime tips library.", flush=True)
-            coverage = coverage_heatmap(memory, handle, research_inventory)
+            coverage_metrics = coverage_heatmap(memory, handle, research_inventory)
             print(
-                f"Coverage @{handle}: endpoints={coverage.get('endpoints', 0)} "
-                f"tested={coverage.get('tested', 0)} ({coverage.get('coverage_pct', 0)}%); "
-                f"ledger_tests={coverage.get('ledger_tests', 0)}; "
-                f"classes={len(coverage.get('by_class', {}))}.",
+                f"Coverage @{handle}: endpoints={coverage_metrics.get('endpoints', 0)} "
+                f"tested={coverage_metrics.get('tested', 0)} ({coverage_metrics.get('coverage_pct', 0)}%); "
+                f"ledger_tests={coverage_metrics.get('ledger_tests', 0)}; "
+                f"classes={len(coverage_metrics.get('by_class', {}))}.",
                 flush=True,
             )
         except Exception as evolution_exc:  # noqa: BLE001 - self-evolution is optional
@@ -2430,7 +2430,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
         "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
-        "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
+        # Full chain plans are persisted in the resumable queue already. Keep
+        # run-history telemetry bounded; duplicating the plans here made each
+        # state rewrite retain large copies for hundreds of cycles.
+        "chain_validation_plans": [
+            {
+                "plan_id": str(plan.get("plan_id") or plan.get("id") or "")[:100],
+                "status": str(plan.get("status") or "")[:40],
+                "component_count": len(plan.get("components", []))
+                if isinstance(plan.get("components"), list) else 0,
+            }
+            for plan in chain_plans[:12] if isinstance(plan, dict)
+        ], "chain_validation_plan_count": len(chain_plans),
         "chain_execution_status": chain_execution.get("status"),
         "chain_edge_assessment": chain_edge_assessment,
         "chain_edge_fixture_validation": chain_edge_fixture_validation,

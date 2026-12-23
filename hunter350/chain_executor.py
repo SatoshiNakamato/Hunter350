@@ -29,6 +29,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                                component_inventory: list[dict] | None = None,
                                start_offset: int = 0,
                                cursor_digest: str = "",
+                               cursor_state: dict | None = None,
                                max_components: int = 10000,
                                rate_limit_checker=None) -> dict:
     """Page through component revalidation without losing failed or deferred work."""
@@ -82,8 +83,17 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     offset = max(0, int(start_offset or 0))
     # A changed inventory invalidates its numeric cursor; restart rather than skip
     # newly inserted or reordered in-scope components.
-    if cursor_digest and cursor_digest != inventory_digest:
+    digest_changed = bool(cursor_digest and cursor_digest != inventory_digest)
+    if digest_changed:
         offset = 0
+    prior_state = cursor_state if isinstance(cursor_state, dict) else {}
+    if (digest_changed or offset == 0 or prior_state.get("cycle_complete") is True
+            or prior_state.get("inventory_digest") != inventory_digest):
+        prior_pages_clean = True
+        prior_completed = 0
+    else:
+        prior_pages_clean = prior_state.get("pages_clean") is True
+        prior_completed = max(0, int(prior_state.get("completed_count", 0) or 0))
     if total:
         offset %= total
     else:
@@ -96,8 +106,6 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     rate_limited = False
     retry_after_seconds = 0
     retryable_pending = False
-    validator_status_counts = {}
-    nested_status_counts = {}
 
     for component in page:
         endpoint = str(component["endpoint"])
@@ -112,10 +120,6 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "coverage_complete": False, "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
-            # This component was visited, but the asset-level cooldown means
-            # its revalidation is still outstanding. Keep the cycle incomplete
-            # so the persisted cursor cannot report a clean pass.
-            retryable_pending = True
             processed += 1
             continue
         parameter_names = [
@@ -145,7 +149,6 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             outcome = validator(program, inventory, max_checks=1, delay=delay)
             checks_run = int(outcome.get("checks_run", 0) or 0)
             validator_status = str(outcome.get("status") or "UNKNOWN").upper()
-            validator_status_counts[validator_status] = validator_status_counts.get(validator_status, 0) + 1
             if outcome.get("rate_limited") is True:
                 rate_limited = True
                 retry_after_seconds = int(outcome.get("retry_after_seconds", 60) or 60)
@@ -180,39 +183,13 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                     # perpetually deferred component.
                     break
                 processed += 1
-                terminal_statuses = {
+                terminal_skip = validator_status in {
                     "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
                     "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                     "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
                     "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
-                    "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
                 }
-                nested_statuses = {
-                    str(row.get("status") or "").upper()
-                    for row in outcome.get("results", [])
-                    if isinstance(row, dict)
-                }
-                terminal_skip = (
-                    validator_status in terminal_statuses
-                    or (bool(nested_statuses) and nested_statuses.issubset(terminal_statuses))
-                )
-                # PARTIAL_DEFERRED is an aggregate status. Its nested results
-                # identify terminal policy/fixture skips versus genuinely
-                # retryable transport, authorization, or response failures.
-                for nested_status in nested_statuses:
-                    nested_status_counts[nested_status] = nested_status_counts.get(nested_status, 0) + 1
-                retryable_nested = any(
-                    status in {"RATE_LIMITED_STOP", "DEFERRED_REQUEST_BUDGET",
-                               "DEFERRED_ENDPOINT_BUDGET"}
-                    or status.startswith("AUTH_VALIDATOR_ERROR")
-                    for status in nested_statuses
-                )
-                if (
-                    not terminal_skip
-                    or retryable_nested
-                    or outcome.get("response_incomplete") is True
-                    or outcome.get("rate_limited") is True
-                ):
+                if not terminal_skip or outcome.get("response_incomplete") is True:
                     retryable_pending = True
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
@@ -230,30 +207,37 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             break
 
     next_offset = offset + processed
-    # Retryable-pending components stay visible as unfinished work even after
-    # the cursor rotated past them; only a fully clean pass is "cycle complete".
+    page_clean = (processed == len(page) and not pending and not retryable_pending
+                  and not rate_limited)
+    pages_clean = prior_pages_clean and page_clean
+    completed_total = prior_completed + completed
     cycle_complete = next_offset >= total and not retryable_pending
     if next_offset >= total:
         next_offset = 0
+    coverage_complete = cycle_complete and pages_clean
     return {
         "status": ("NO_CHAIN_COMPONENTS" if not components
-                   else ("COMPONENTS_REVALIDATED" if cycle_complete and completed == total
+                   else ("COMPONENTS_REVALIDATED" if coverage_complete
                          else ("COMPONENTS_PROCESSED_WITH_GAPS" if cycle_complete
                                else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed
                                      else "COMPONENTS_REVALIDATION_PENDING")))),
-        "components_revalidated": completed,
+        "components_revalidated": completed_total,
         "components_processed": processed,
         "candidate_components": total,
         "pending_components": pending,
-        "validator_status_counts": validator_status_counts,
-        "nested_status_counts": nested_status_counts,
-        "coverage_complete": cycle_complete and completed == total and not rate_limited,
+        "coverage_complete": coverage_complete,
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
         "cycle_complete": cycle_complete,
         "inventory_digest": inventory_digest,
         "start_offset": offset,
         "next_offset": next_offset,
+        "cursor_state": {
+            "inventory_digest": inventory_digest,
+            "pages_clean": pages_clean,
+            "completed_count": completed_total,
+            "cycle_complete": cycle_complete,
+        },
         "processed_components": processed,
         "results": results,
         "note": (

@@ -23,6 +23,7 @@ disables all probing.
 from __future__ import annotations
 
 import hashlib
+import json
 import os
 import re
 from urllib.error import HTTPError
@@ -49,7 +50,7 @@ _FAMILY_PATTERNS = [
     ("stripe_live", re.compile(r"^(?:sk|rk)_live_[A-Za-z0-9]{8,}$")),
     ("slack", re.compile(r"^xox[baprs]-[A-Za-z0-9\-]{10,}$")),
     ("github", re.compile(r"^(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}$|^github_pat_[A-Za-z0-9_]{20,}$")),
-    ("openai", re.compile(r"^sk-[A-Za-z0-9_\-]{20,}$")),
+    ("openai", re.compile(r"^sk-(?!ant-)[A-Za-z0-9_\-]{20,}$")),
     ("aws_access_key_id", re.compile(r"^(?:AKIA|ASIA)[A-Z0-9]{16}$")),
 ]
 
@@ -93,6 +94,12 @@ def _probe_disabled() -> bool:
     }
 
 
+def _third_party_probe_enabled() -> bool:
+    return os.getenv("HUNTER350_SECRET_IMPACT_THIRD_PARTY_PROBES", "off").strip().lower() in {
+        "on", "1", "true", "yes",
+    }
+
+
 def _safe_read_url(url: str) -> str:
     parts = urlsplit((url or "").strip())
     if parts.scheme != "https" or parts.username or parts.password:
@@ -102,7 +109,17 @@ def _safe_read_url(url: str) -> str:
     return parts._replace(fragment="").geturl()
 
 
-def _send(url: str, method: str, value: str, header: str, timeout: int) -> dict:
+def _send(
+    url: str, method: str, value: str, header: str, timeout: int,
+    authorization_check=None,
+) -> dict:
+    if authorization_check is None:
+        return {"status": -1, "error": "AUTHORIZATION_GUARD_REQUIRED"}
+    try:
+        if not authorization_check():
+            return {"status": -1, "error": "AUTHORIZATION_REVOKED"}
+    except Exception:  # noqa: BLE001 - authorization uncertainty must fail closed
+        return {"status": -1, "error": "AUTHORIZATION_CHECK_FAILED"}
     headers = {} if value == "" else {header: ("Bearer " + value) if header == "Authorization" else value}
     request = Request(url, headers=headers, method=method)
     try:
@@ -124,28 +141,28 @@ def _send(url: str, method: str, value: str, header: str, timeout: int) -> dict:
         "status": status,
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "body_length": len(body),
-        "excerpt": _redact(text[:EXCERPT_CHARS], value),
+        "excerpt": _redact(text, value)[:EXCERPT_CHARS],
     }
 
 
-def _tier1(value: str, endpoints: list[str], timeout: int) -> dict:
+def _tier1(value: str, endpoints: list[str], timeout: int, authorization_check) -> dict:
     rows, accepted = [], []
     for raw_url in endpoints[:MAX_TIER1_ENDPOINTS]:
         try:
             url = _safe_read_url(raw_url)
         except ValueError:
             continue
-        anonymous = _send(url, "GET", "", "Authorization", timeout)
-        bearer = _send(url, "GET", value, "Authorization", timeout)
+        anonymous = _send(url, "GET", "", "Authorization", timeout, authorization_check)
+        bearer = _send(url, "GET", value, "Authorization", timeout, authorization_check)
         x_api = None
         if bearer.get("status") in (401, 403):
-            x_api = _send(url, "GET", value, "X-API-Key", timeout)
+            x_api = _send(url, "GET", value, "X-API-Key", timeout, authorization_check)
         key_status = bearer.get("status")
         if x_api and x_api.get("status") in range(200, 300):
             key_status = x_api.get("status")
         anon_status = anonymous.get("status")
         row = {
-            "url": url,
+            "url": url.split("?", 1)[0].split("#", 1)[0],
             "anonymous_status": anon_status,
             "key_status": key_status,
             "key_excerpt": (x_api or bearer).get("excerpt", ""),
@@ -156,17 +173,24 @@ def _tier1(value: str, endpoints: list[str], timeout: int) -> dict:
     return {"rows": rows, "accepted_endpoints": accepted}
 
 
-def _tier2(value: str, family: str, timeout: int) -> dict:
+def _tier2(value: str, family: str, timeout: int, authorization_check) -> dict:
     if family == "aws_access_key_id":
         return {"status": "GUIDANCE", "guidance": _AWS_GUIDANCE}
     probe = _FAMILY_PROBES.get(family)
     if not probe:
         return {"status": "NO_FAMILY_PROBE"}
     method, url = probe
-    result = _send(url, method, value, "Authorization", timeout)
+    result = _send(url, method, value, "Authorization", timeout, authorization_check)
     status = result.get("status")
     if status in range(200, 300):
         verdict = "VALID_WITH_SCOPE"
+        if family == "slack":
+            try:
+                slack_result = json.loads(str(result.get("excerpt") or ""))
+            except (TypeError, ValueError):
+                slack_result = {}
+            if not isinstance(slack_result, dict) or slack_result.get("ok") is not True:
+                verdict = "INVALID_OR_REVOKED"
     elif status in (401, 403):
         verdict = "INVALID_OR_REVOKED"
     else:
@@ -178,7 +202,8 @@ def _tier2(value: str, family: str, timeout: int) -> dict:
 
 
 def prove_key_impact(
-    value: str, in_scope_endpoints: list[str] | None = None, *, timeout: int = 20
+    value: str, in_scope_endpoints: list[str] | None = None, *, timeout: int = 20,
+    authorization_check=None,
 ) -> dict:
     """Demonstrate what a found credential can do, minimally and read-only."""
     value = (value or "").strip()
@@ -186,9 +211,15 @@ def prove_key_impact(
         return {"status": "NO_INPUT"}
     if _probe_disabled():
         return {"status": "SKIPPED_DISABLED", "key_sha256": key_sha256(value)}
+    if authorization_check is None:
+        return {"status": "SKIPPED_AUTHORIZATION_GUARD_REQUIRED",
+                "key_sha256": key_sha256(value), "key_persisted": False}
     family = classify(value)
-    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout)
-    tier2 = _tier2(value, family, timeout) if family else {"status": "NO_FAMILY_PROBE"}
+    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout, authorization_check)
+    if family and _third_party_probe_enabled():
+        tier2 = _tier2(value, family, timeout, authorization_check)
+    else:
+        tier2 = {"status": "SKIPPED_THIRD_PARTY_PROBES_DISABLED"}
     demonstrated = bool(tier1.get("accepted_endpoints")) or tier2.get("status") == "VALID_WITH_SCOPE"
     return {
         "status": "IMPACT_DEMONSTRATED" if demonstrated else "NO_ACCESS_DEMONSTRATED",

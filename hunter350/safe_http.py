@@ -11,30 +11,65 @@ import ipaddress
 import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, build_opener
+from urllib.request import (
+    HTTPDefaultErrorHandler,
+    HTTPErrorProcessor,
+    HTTPHandler,
+    HTTPSHandler,
+    OpenerDirector,
+)
+
+
+def _is_public_ip(value: str) -> bool:
+    """Reject special-use and tunneled addresses even when platform flags say global."""
+    try:
+        address = ipaddress.ip_address(str(value).split("%", 1)[0])
+    except ValueError:
+        return False
+    if not (address.is_global and not (
+        address.is_reserved or address.is_multicast or address.is_unspecified
+        or address.is_link_local or address.is_loopback or address.is_private
+    )):
+        return False
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            return _is_public_ip(str(address.ipv4_mapped))
+        if address.sixtofour is not None:
+            return _is_public_ip(str(address.sixtofour))
+        if address.teredo is not None:
+            server, client = address.teredo
+            return _is_public_ip(str(server)) and _is_public_ip(str(client))
+        if address in ipaddress.ip_network("64:ff9b::/96"):
+            return _is_public_ip(str(ipaddress.IPv4Address(int(address) & 0xffffffff)))
+        if address in ipaddress.ip_network("64:ff9b:1::/48"):
+            return False
+    return True
 
 
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
     """Return (hostname, pinned_ip, port), rejecting private or mixed DNS."""
     try:
-        parsed = urlsplit(str(url or ""))
+        raw_url = str(url or "")
+        if (not raw_url or "\\" in raw_url
+                or any(ord(char) <= 32 or ord(char) == 127 for char in raw_url)):
+            raise ValueError("HTTP(S) URL contains unsafe characters")
+        parsed = urlsplit(raw_url)
         scheme = parsed.scheme.lower()
         if (scheme not in {"https", "http"} or not parsed.hostname
-                or parsed.username or parsed.password):
+                or "@" in parsed.netloc):
             raise ValueError("HTTP(S) URL without credentials required")
-        port = parsed.port or (443 if scheme == "https" else 80)
+        port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
         if port != (443 if scheme == "https" else 80):
             raise ValueError("Only default HTTP(S) ports are supported")
         host = parsed.hostname.rstrip(".").lower()
         rows = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        addresses = sorted({
-            row[4][0].split("%", 1)[0]
-            for row in rows
-        })
+        addresses = sorted(
+            {row[4][0].split("%", 1)[0] for row in rows},
+            key=lambda value: (ipaddress.ip_address(value).version, int(ipaddress.ip_address(value))),
+        )
         if not addresses:
             raise ValueError("hostname did not resolve")
-        parsed_addresses = [ipaddress.ip_address(value) for value in addresses]
-        if not all(address.is_global for address in parsed_addresses):
+        if not all(_is_public_ip(value) for value in addresses):
             raise ValueError("hostname resolves to a non-public or mixed address set")
         return host, addresses[0], port
     except (OSError, ValueError, TypeError) as exc:
@@ -54,10 +89,16 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         sock = socket.create_connection(
             (self._pinned_ip, self.port), self.timeout, self.source_address
         )
-        if self._tunnel_host:
-            self.sock = sock
-            self._tunnel()
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        try:
+            if self._tunnel_host:
+                self.sock = sock
+                self._tunnel()
+                sock = self.sock
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except Exception:
+            self.sock = None
+            sock.close()
+            raise
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
@@ -69,10 +110,16 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         sock = socket.create_connection(
             (self._pinned_ip, self.port), self.timeout, self.source_address
         )
-        if self._tunnel_host:
+        try:
+            if self._tunnel_host:
+                self.sock = sock
+                self._tunnel()
+                sock = self.sock
             self.sock = sock
-            self._tunnel()
-        self.sock = sock
+        except Exception:
+            self.sock = None
+            sock.close()
+            raise
 
 
 class _PinnedHTTPHandler(HTTPHandler):
@@ -132,4 +179,16 @@ def safe_https_opener(url: str, *handlers):
         if parsed.scheme.lower() == "https"
         else _PinnedHTTPHandler(host, pinned_ip, port)
     )
-    return build_opener(ProxyHandler({}), pinned_handler, *handlers)
+    # Do not use build_opener(): its defaults include general HTTP and redirect
+    # handlers plus FTP/file/data handlers. A redirect could otherwise escape
+    # the one-host DNS pin. Register only the handlers needed for urllib's
+    # response/error processing and this pinned scheme.
+    opener = OpenerDirector()
+    for handler in (
+        HTTPDefaultErrorHandler(),
+        HTTPErrorProcessor(),
+        pinned_handler,
+        *handlers,
+    ):
+        opener.add_handler(handler)
+    return opener

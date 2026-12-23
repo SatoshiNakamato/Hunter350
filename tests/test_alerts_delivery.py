@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import smtplib
+import ssl
 import unittest
 from email.message import EmailMessage
 from unittest.mock import patch
@@ -17,6 +18,7 @@ from hunter350.alerts import (
 class _SMTP:
     def __init__(self):
         self.sent = 0
+        self.tls_contexts = []
 
     def __enter__(self):
         return self
@@ -27,7 +29,8 @@ class _SMTP:
     def ehlo(self):
         return 250, b"ok"
 
-    def starttls(self):
+    def starttls(self, *, context=None):
+        self.tls_contexts.append(context)
         return 220, b"ready"
 
     def login(self, user, password):
@@ -66,6 +69,11 @@ class SMTPDeliveryTests(unittest.TestCase):
             _send(self._message())
         self.assertEqual(connect.call_count, 2)
         self.assertEqual(smtp.sent, 1)
+        self.assertEqual(len(smtp.tls_contexts), 1)
+        context = smtp.tls_contexts[0]
+        self.assertIsInstance(context, ssl.SSLContext)
+        self.assertEqual(context.verify_mode, ssl.CERT_REQUIRED)
+        self.assertTrue(context.check_hostname)
         sleep.assert_called_once_with(1)
 
     def test_authentication_failure_is_not_retried(self):
