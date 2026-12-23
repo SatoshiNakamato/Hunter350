@@ -121,15 +121,15 @@ def _run(name: str, args: list[str], *, input_text: str = "",
             if now >= deadline:
                 stop_process()
                 raise UpstreamToolError(f"{name} timed out")
-            if callable(authorization_check) and now - last_auth_check >= 1.0:
+            if now - last_auth_check >= 1.0:
                 last_auth_check = now
-                if not authorization_check():
+                if not _authorization_is_current(authorization_check):
                     stop_process()
                     raise UpstreamToolError("authorization changed during upstream scan")
             time.sleep(0.1)
         if process.returncode:
             raise UpstreamToolError(f"{name} exited with status {process.returncode}")
-        if callable(authorization_check) and not authorization_check():
+        if not _authorization_is_current(authorization_check):
             raise UpstreamToolError("authorization changed after upstream scan")
         output_size = os.fstat(output_file.fileno()).st_size
         if output_size > MAX_OUTPUT_BYTES:
@@ -286,6 +286,9 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
 
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
+    if not _authorization_is_current(authorization_check):
+        return {"status": "BLOCKED_AUTHORIZATION", "results": [],
+                "authorization_revoked": True}
     hosts = set()
     for url in urls:
         if not isinstance(url, str) or not url_is_in_scope(url, asset):
@@ -385,7 +388,7 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
 
 def _authorization_is_current(check) -> bool:
     if not callable(check):
-        return True
+        return False
     try:
         return check() is True
     except Exception:  # noqa: BLE001 - authorization uncertainty must block
