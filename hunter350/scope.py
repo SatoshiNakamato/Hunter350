@@ -1,6 +1,7 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import re
 from dataclasses import dataclass
@@ -216,6 +217,68 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
                 or candidate_path.startswith(base_path.rstrip("/") + "/"))
     except (ScopeError, ValueError):
         return False
+
+def compute_scope_digest(program: dict, raw_assets: list[dict] | None) -> str:
+    """Canonical fingerprint for declared scope and all scope-inventory gaps.
+
+    Engine pagination, completed-program rechecks, and browser cursors must use
+    this exact serialization so policy-blocked or malformed assets cannot
+    silently desynchronize their cursors.
+    """
+    from .policy import activity_policy_allows
+
+    handle = str(program.get("handle") or "") if isinstance(program, dict) else ""
+    policy = str(program.get("policy") or "") if isinstance(program, dict) else ""
+    context_assets = []
+    gaps = []
+    for raw in raw_assets or []:
+        asset = scope_asset_from_api(raw, handle)
+        if asset is None:
+            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
+            attrs = attrs if isinstance(attrs, dict) else {}
+            gaps.append({
+                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
+                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
+                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
+            })
+            continue
+        if not asset.eligible_for_submission:
+            continue
+        context_assets.append(asset)
+        if not activity_policy_allows(
+            policy, asset.instruction, activity="passive_recon",
+        ):
+            gaps.append({
+                "scope_reference": asset.scope_reference,
+                "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "reason": "ASSET_POLICY_BLOCKS_AUTOMATION",
+                "active_requests_made": 0,
+            })
+        if asset.asset_type != "WILDCARD":
+            try:
+                observation_targets(asset)
+            except (ScopeError, ValueError):
+                gaps.append({
+                    "scope_reference": asset.scope_reference,
+                    "asset_type": asset.asset_type,
+                    "asset_identifier": asset.identifier,
+                    "reason": "UNSCANNABLE_SCOPE_ASSET",
+                    "active_requests_made": 0,
+                })
+    material = "\\n".join(
+        sorted(
+            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
+            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
+            for asset in context_assets
+        )
+        + sorted(
+            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
+            for row in gaps
+        )
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+
 
 def observation_targets(asset: ScopedAsset) -> list[str]:
     """Return exact in-scope web origins, including both default domain ports."""
