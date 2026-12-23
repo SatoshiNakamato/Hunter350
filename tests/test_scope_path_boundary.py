@@ -504,6 +504,28 @@ class ScopePathBoundaryTests(unittest.TestCase):
             self.assertNotIn("password", safe)
             self.assertNotIn("secret", safe)
 
+    def test_rejects_urlsplit_control_stripping_and_public_suffix_wildcards(self):
+        for raw in (
+            "https://example.com/app\\nhttps://evil.example/",
+            "https://example.com/app\\t",
+            "https://example.com\\\\@evil.example/",
+            "https://example.com/app with-space",
+        ):
+            with self.subTest(raw=raw):
+                self.assertFalse(url_is_in_scope(raw, self.asset))
+        for wildcard in ("*.co.uk", "*.com.au", "*.org.uk"):
+            with self.subTest(wildcard=wildcard):
+                self.assertIsNone(engine.scope_asset_from_api({
+                    "id": "public-suffix",
+                    "attributes": {
+                        "asset_type": "WILDCARD",
+                        "asset_identifier": wildcard,
+                        "eligible_for_submission": True,
+                        "eligible_for_bounty": True,
+                        "reference": "public-suffix",
+                    },
+                }, "sample-program"))
+
     def test_matrix_parameter_dot_segments_are_rejected_after_decoding(self):
         for path in (
             "/app/..;/admin",
