@@ -24,7 +24,8 @@ from .approved_fixture_validators import (
 )
 from .hackerone import fetch_structured_scopes
 from .policy import asset_automation_policy_status, automation_policy_status  # noqa: F401
-from .safe_http import safe_https_opener
+from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
+from .safe_http import _is_public_ip, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 
@@ -82,16 +83,24 @@ def _public_host(host: str) -> bool:
     try:
         addresses = {item[4][0].split("%", 1)[0]
                      for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-        return bool(addresses) and all(ipaddress.ip_address(value).is_global for value in addresses)
+        return bool(addresses) and all(_is_public_ip(value) for value in addresses)
     except (OSError, ValueError):
         return False
 
 
 def _proof_artifact_digest(package: dict) -> str:
+    artifact = str(package.get("evidence_artifact") or "")
+    if not artifact:
+        return ""
+    actual = hashlib.sha256(artifact.encode("utf-8")).hexdigest()
     supplied = str(package.get("evidence_artifact_sha256") or "").strip().lower()
-    if len(supplied) == 64 and all(char in "0123456789abcdef" for char in supplied):
-        return supplied
-    return hashlib.sha256(str(package.get("evidence_artifact") or "").encode()).hexdigest()
+    if supplied and (
+        len(supplied) != 64
+        or any(char not in "0123456789abcdef" for char in supplied)
+        or supplied != actual
+    ):
+        return ""
+    return actual
 
 
 def _component_proofs(results: list[dict]) -> dict:
@@ -138,7 +147,16 @@ def _component_proofs(results: list[dict]) -> dict:
             "authorization_bypass": "authorization",
         }.get(raw_kind, raw_kind)
         scope_ref = str(package.get("scope_reference") or row.get("scope_reference") or "")
-        if target and kind and scope_ref:
+        adapter_id = str(row.get("proof_adapter") or package.get("proof_adapter") or "")
+        adapter = LIVE_PROOF_ADAPTERS.get(adapter_id)
+        origin_verified = bool(
+            adapter
+            and str(row.get("proof_adapter") or "") == adapter_id
+            and str(row.get("proof_origin") or "").upper() == adapter.evidence_origin
+            and str(package.get("proof_origin") or "").upper() == adapter.evidence_origin
+            and trusted_live_adapter(adapter_id, kind)
+        )
+        if target and kind and scope_ref and origin_verified:
             proofs[(target, kind, scope_ref)] = package
     return proofs
 
