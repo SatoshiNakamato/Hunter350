@@ -51,7 +51,7 @@ _FAMILY_PATTERNS = [
     ("stripe_live", re.compile(r"^(?:sk|rk)_live_[A-Za-z0-9]{8,}$")),
     ("slack", re.compile(r"^xox[baprs]-[A-Za-z0-9\-]{10,}$")),
     ("github", re.compile(r"^(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}$|^github_pat_[A-Za-z0-9_]{20,}$")),
-    ("openai", re.compile(r"^sk-[A-Za-z0-9_\-]{20,}$")),
+    ("openai", re.compile(r"^sk-(?!ant-)[A-Za-z0-9_\-]{20,}$")),
     ("aws_access_key_id", re.compile(r"^(?:AKIA|ASIA)[A-Z0-9]{16}$")),
 ]
 
