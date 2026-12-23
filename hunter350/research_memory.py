@@ -1827,6 +1827,7 @@ class ResearchMemory:
                 )
             self.state["runs"].append(row)
             self.state["runs"] = self.state["runs"][-200:]
+            self.save()
         except sqlite3.Error as exc:
             raise MemoryError("SQLite research run could not be persisted.") from exc
         finally:
