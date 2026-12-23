@@ -17,6 +17,7 @@ import gc
 import os
 import re
 import time
+import threading
 from contextlib import contextmanager
 
 
@@ -111,12 +112,11 @@ def memory_snapshot() -> dict:
         },
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
-        "memory_peak_mb": (
-            _read_int_file(f"{root}/memory.peak") // (1024 * 1024)
-            if _read_int_file(f"{root}/memory.peak") is not None else None
-        ),
+        "memory_peak_mb": None,
         "memory_events": _memory_events(root),
     }
+    peak = _read_int_file(f"{root}/memory.peak")
+    snapshot["memory_peak_mb"] = peak // (1024 * 1024) if peak is not None else None
     if limit is not None and current is not None:
         snapshot["available_mb"] = max(0, snapshot["limit_mb"] - snapshot["current_mb"])
         snapshot["effective_available_mb"] = max(
@@ -201,39 +201,28 @@ def cooldown_seconds() -> int:
 
 
 _CPU_SAMPLE: dict = {"usage_usec": None, "wall": None}
+_SAMPLE_LOCK = threading.Lock()
+
+
+def _sample_cpu_usage(usage: int | None) -> float | None:
+    with _SAMPLE_LOCK:
+        now = time.monotonic()
+        previous_usage = _CPU_SAMPLE["usage_usec"]
+        previous_wall = _CPU_SAMPLE["wall"]
+        _CPU_SAMPLE["usage_usec"] = usage
+        _CPU_SAMPLE["wall"] = now
+        if usage is None or previous_usage is None or previous_wall is None:
+            return None
+        elapsed = now - previous_wall
+        if elapsed <= 0:
+            return None
+        used_seconds = max(0, usage - previous_usage) / 1_000_000
+        return min(8.0, used_seconds / elapsed)
 
 
 def cpu_fraction() -> float | None:
-    """Fraction of one core used since the previous call (cgroup v2 cpu.stat).
-
-    The first call only primes the sample and returns None (unknown). The
-    sample is deliberately process-lifetime wide: a bursty single reading is
-    less meaningful than sustained usage between research cycles.
-    """
-    try:
-        with open(f"{_cgroup_root()}/cpu.stat", encoding="utf-8") as handle:
-            fields = dict(
-                (parts[0], int(parts[1]))
-                for parts in (line.split() for line in handle if len(line.split()) >= 2)
-            )
-    except (OSError, ValueError, IndexError):
-        return None
-    usage = fields.get("usage_usec")
-    if usage is None:
-        return None
-    now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
-    _CPU_SAMPLE["usage_usec"] = usage
-    _CPU_SAMPLE["wall"] = now
-    if previous_usage is None or previous_wall is None:
-        return None
-    elapsed = now - previous_wall
-    if elapsed <= 0:
-        return None
-    used_seconds = max(0, usage - previous_usage) / 1_000_000
-    return min(1.0, used_seconds / elapsed / 1.0)
-
+    """CPU cores used since the previous serialized cgroup sample."""
+    return _sample_cpu_usage(_cpu_stat_now())
 
 def _cpu_stat_now() -> int | None:
     try:
@@ -247,24 +236,10 @@ def _cpu_stat_now() -> int | None:
 
 
 def measure_pressure() -> dict:
-    """One-shot pressure snapshot: memory plus CPU use since the last call."""
+    """One-shot pressure snapshot: memory plus CPU use since the last sample."""
     snapshot = memory_snapshot()
-    usage_now = _cpu_stat_now()
-    now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
-    cpu = None
-    if (usage_now is not None and previous_usage is not None
-            and previous_wall is not None and now - previous_wall > 0):
-        cpu = min(
-            1.0,
-            max(0, usage_now - previous_usage) / 1_000_000 / (now - previous_wall),
-        )
-    _CPU_SAMPLE["usage_usec"] = usage_now
-    _CPU_SAMPLE["wall"] = now
-    snapshot["cpu_fraction"] = cpu
+    snapshot["cpu_fraction"] = _sample_cpu_usage(_cpu_stat_now())
     return snapshot
-
 
 # Stage -> (deferred_until, reason). Process-local: a worker restart clears
 # pressure anyway, so persistence would only delay recovery.
@@ -273,8 +248,9 @@ _COOLDOWNS: dict[str, tuple[float, str]] = {}
 
 def reset_resource_guard_state() -> None:
     _COOLDOWNS.clear()
-    _CPU_SAMPLE["usage_usec"] = None
-    _CPU_SAMPLE["wall"] = None
+    with _SAMPLE_LOCK:
+        _CPU_SAMPLE["usage_usec"] = None
+        _CPU_SAMPLE["wall"] = None
 
 
 def release_process_memory() -> bool:
@@ -301,15 +277,15 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     Within a stage's cooldown the answer is cached, so repeated calls in one
     cycle never re-sample. Ceiling value 0 disables the corresponding check.
     """
-    now = time.time()
+    now = time.monotonic()
     cached = _COOLDOWNS.get(stage)
     if cached and cached[0] > now:
         return True, cached[1]
     if cached:
         _COOLDOWNS.pop(stage, None)
     if sample:
-        release_process_memory()
         pressure = measure_pressure()
+        release_process_memory()
     else:
         pressure = {}
     reasons: list[str] = []
