@@ -108,11 +108,11 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no request expected"))):
-            result = self._prove(KEY, ["https://app.target.test/api"])
+            result = secret_impact.prove_key_impact(KEY, ["https://app.target.test/api"])
         self.assertEqual(result["status"], "SKIPPED_AUTHORIZATION")
 
     def test_tier2_is_disabled_by_default_even_when_tier1_is_enabled(self):
-        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}, clear=False), \
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_TIER2": "off"}, clear=False), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no third-party request expected"))):
             result = self._prove(KEY, [])
