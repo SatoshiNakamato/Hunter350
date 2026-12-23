@@ -217,6 +217,35 @@ class SecretImpactTests(unittest.TestCase):
         self.assertEqual(statuses.count("SKIPPED_BUNDLE_PROBE_BUDGET"), 3)
 
 
+    def test_safe_read_url_rejects_empty_userinfo_and_invalid_ports_and_strips_query(self):
+        for url in (
+            "https://@example.test/",
+            "https://example.test:0/",
+            "https://example.test:invalid/",
+        ):
+            with self.subTest(url=url), self.assertRaises(ValueError):
+                _safe_read_url(url)
+        self.assertEqual(
+            _safe_read_url("https://example.test/api?access_token=private#fragment"),
+            "https://example.test/api",
+        )
+
+    def test_requests_made_counts_anonymous_bearer_and_x_api_key_attempts(self):
+        with (
+            patch("hunter350.secret_impact._send", side_effect=[
+                {"status": 401}, {"status": 403}, {"status": 200},
+            ]) as send,
+            patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}),
+        ):
+            result = secret_impact.prove_key_impact(
+                KEY,
+                ["https://app.target.test/api"],
+                authorization_check=lambda: True,
+                scope_check=lambda _url: True,
+            )
+        self.assertEqual(send.call_count, 3)
+        self.assertEqual(result["requests_made"], 3)
+
     def test_secret_is_redacted_before_excerpt_truncation(self):
         body = ("A" * 230 + KEY + " trailing").encode()
         with patch("hunter350.secret_impact.safe_https_opener",
