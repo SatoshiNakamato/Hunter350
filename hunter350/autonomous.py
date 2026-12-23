@@ -27,12 +27,6 @@ from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .hackerone import discover_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
-from .nuclei_runner import (
-    nuclei_scope_fingerprint,
-    nuclei_template_fingerprint,
-    owned_interactsh_url,
-    run_nuclei_batch,
-)
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
@@ -789,6 +783,13 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
 def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
+    # Keep the optional scanner completely out of the normal worker import graph.
+    from .nuclei_runner import (
+        nuclei_scope_fingerprint,
+        nuclei_template_fingerprint,
+        owned_interactsh_url,
+        run_nuclei_batch,
+    )
     handle = str(program.get("handle") or "")
     targets = _nuclei_stage("target_inventory", lambda: _nuclei_target_inventory(scan_result))
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
