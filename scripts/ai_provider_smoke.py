@@ -15,6 +15,14 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from urllib.request import HTTPRedirectHandler
+
+from hunter350.safe_http import safe_https_opener
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 ON_ACTIONS = os.getenv("GITHUB_ACTIONS") == "true"
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
@@ -35,6 +43,9 @@ def _note_mvp_limit(body: str) -> None:
 
 def emit(level: str, message: str) -> None:
     message = " ".join(message.split())
+    secret = os.getenv("FREEPI_API_KEY", "").strip()
+    if secret:
+        message = message.replace(secret, "[FREEPI_API_KEY REDACTED]")
     if ON_ACTIONS:
         print(f"::{level}::{message}")
     print(f"[{level.upper()}] {message}")
@@ -59,7 +70,7 @@ def call_chat(key: str, model: str, messages: list,
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=120) as response:
+    with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=120) as response:
         return json.loads(response.read().decode())
 
 
@@ -177,7 +188,7 @@ def main() -> int:
             FREEPI_BASE_URL + "/models",
             headers={"Authorization": "Bearer " + key},
         )
-        with urllib.request.urlopen(req, timeout=60) as response:
+        with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=60) as response:
             models = json.loads(response.read().decode())
         ids = [row.get("id") for row in (models.get("data") or []) if row.get("id")]
         note(f"key works; FreePI models include: {ids[:30]}")
