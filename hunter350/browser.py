@@ -496,6 +496,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "pages_rendered": 0, "endpoints_discovered": 0,
             "candidate_pages": len(observations), "processed_pages": 0,
             "coverage_complete": False, "cycle_complete": False,
+            "inventory_digest": inventory_digest,
+            "next_offset": min(len(eligible_pages), offset + blocked_page_count),
         }
     if not pages:
         if blocked_asset_policy_count and observations:
@@ -1019,11 +1021,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     page.close()
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
-                    if page_results[-1].get("status") not in {
+                    if page_results[-1].get("status") != "BROWSER_RATE_LIMITED":
+                        processed_pages += 1
+                    if page_results[-1].get("status") in {
                         "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED"
                     }:
-                        processed_pages += 1
-                    else:
                         break
             context.close()
             browser.close()
