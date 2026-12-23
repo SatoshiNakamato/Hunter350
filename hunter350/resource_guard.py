@@ -199,6 +199,7 @@ def cooldown_seconds() -> int:
 
 
 _CPU_SAMPLES: dict[str, dict] = {}
+_CPU_SAMPLE = _CPU_SAMPLES.setdefault("default", {"usage_usec": None, "wall": None})
 
 
 def cpu_fraction(stage: str = "default") -> float | None:
