@@ -517,7 +517,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "pages_rendered": 0, "endpoints_discovered": 0,
             "coverage_complete": not observations,
             "cycle_complete": not observations,
-            "inventory_digest": inventory_digest, "next_offset": 0,
+            "inventory_digest": inventory_digest, "next_offset": min(len(eligible_pages), offset + len(observations)),
             "candidate_pages": len(observations), "processed_pages": 0,
         }
 
@@ -1053,8 +1053,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     cycle_complete = next_offset >= len(eligible_pages)
     if cycle_complete:
         next_offset = 0
+    blocking_status = next((
+        str(row.get("status")) for row in page_results
+        if isinstance(row, dict) and str(row.get("status") or "") in {
+            "BLOCKED_AUTHORIZATION", "BLOCKED_SCOPE", "BLOCKED_POLICY",
+        }
+    ), "")
     return {
-        "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
+        "status": blocking_status or ("COMPLETED" if rendered else "NO_PAGES_RENDERED"),
         "pages_rendered": rendered, "endpoints_discovered": discovered,
         "coverage_complete": cycle_complete and rendered == len(pages) and not rate_limited,
         "rate_limited": rate_limited,
