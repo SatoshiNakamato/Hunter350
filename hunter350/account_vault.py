@@ -112,11 +112,14 @@ class AccountVault:
             self.recovery_info = {"status": "RECOVERY_MARKER_UNREADABLE"}
 
     def _sync_parent_directory(self) -> None:
-        fd = os.open(self.path.parent, os.O_RDONLY)
         try:
-            os.fsync(fd)
-        finally:
-            os.close(fd)
+            fd = os.open(self.path.parent, os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        except OSError as exc:
+            raise AccountVaultError("Account vault directory durability could not be confirmed.") from exc
 
     def _write_recovery_marker(self, value: dict) -> None:
         self._ensure_storage_ready()
@@ -303,19 +306,32 @@ class AccountVault:
         return value
 
     def _write(self, value: dict) -> None:
-        encrypted = self._fernet.encrypt(json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8"))
-        fd, temporary = tempfile.mkstemp(prefix=".account-vault-", dir=str(self.path.parent))
+        self._ensure_storage_ready()
+        encrypted = self._fernet.encrypt(
+            json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        )
+        temporary = None
         try:
+            fd, temporary = tempfile.mkstemp(
+                prefix=".account-vault-", dir=str(self.path.parent)
+            )
             os.fchmod(fd, 0o600)
             with os.fdopen(fd, "wb") as stream:
                 stream.write(encrypted)
                 stream.flush()
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
-            os.chmod(self.path, 0o600)
+            os.chmod(self.path, 0o600, follow_symlinks=False)
+            self._sync_parent_directory()
+        except AccountVaultError:
+            raise
+        except OSError as exc:
+            raise AccountVaultError(
+                "Account vault write failed; credentials were not confirmed persisted."
+            ) from exc
         finally:
             try:
-                if os.path.exists(temporary):
+                if temporary and os.path.exists(temporary):
                     os.unlink(temporary)
             except OSError:
                 pass
