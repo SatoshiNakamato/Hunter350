@@ -880,7 +880,7 @@ def _provider_available(
         fingerprint = _provider_config_fingerprint(key, model)
         if fingerprint == state.get("configuration_fingerprint"):
             return False
-        _clear_provider_failure(name)
+        _clear_provider_failure(name, key=key, model=model)
         return True
     return float(state.get("retry_at", 0) or 0) <= (time.time() if now is None else now)
 
