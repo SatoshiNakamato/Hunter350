@@ -10,6 +10,7 @@ from hunter350.upstream_tools import (
     _domain_in_scope,
     _katana_scope_regex,
     _run,
+    _safe_tool_environment,
     run_passive_amass,
     tool_status,
 )
@@ -24,6 +25,25 @@ class UpstreamToolTests(unittest.TestCase):
         self.path = ScopedAsset("https://example.com/api", "URL", True, True, "", "high", "scope-2", "demo")
         self.wild = ScopedAsset("*.example.com", "WILDCARD", True, True, "", "high", "scope-3", "demo")
 
+
+    def test_go_tool_environment_never_inherits_repository_credentials(self):
+        with patch.dict(os.environ, {
+            "PATH": "/usr/bin",
+            "LANG": "C",
+            "FREEPI_API_KEY": "provider-secret",
+            "GH_TOKEN": "github-secret",
+            "SMTP_APP_PASSWORD": "mail-secret",
+            "H350_WICKR_A_TOKEN": "account-secret",
+            "HTTP_PROXY": "http://proxy.invalid",
+        }, clear=True):
+            env = _safe_tool_environment("/tmp/hunter350-isolated-home")
+        self.assertEqual(env["PATH"], "/usr/bin")
+        self.assertEqual(env["HOME"], "/tmp/hunter350-isolated-home")
+        self.assertNotIn("FREEPI_API_KEY", env)
+        self.assertNotIn("GH_TOKEN", env)
+        self.assertNotIn("SMTP_APP_PASSWORD", env)
+        self.assertNotIn("H350_WICKR_A_TOKEN", env)
+        self.assertNotIn("HTTP_PROXY", env)
 
     def test_katana_scope_regex_preserves_exact_url_path(self):
         pattern = _katana_scope_regex(self.path)
