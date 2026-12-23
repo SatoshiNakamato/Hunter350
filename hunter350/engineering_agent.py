@@ -52,7 +52,17 @@ def _run(args: list[str], *, token: str | None = None, extra_env: dict | None = 
         env["GH_TOKEN"] = token
     if extra_env:
         env.update(extra_env)
-    result = subprocess.run(args, cwd=ROOT, env=env, text=True,
+    command = list(args)
+    if command and Path(command[0]).name == "git":
+        command = [
+            command[0],
+            "-c", "core.hooksPath=/dev/null",
+            "-c", "core.fsmonitor=false",
+            "-c", "core.pager=cat",
+            "-c", "diff.external=",
+            *command[1:],
+        ]
+    result = subprocess.run(command, cwd=ROOT, env=env, text=True,
                             capture_output=True, check=False, timeout=timeout)
     if result.returncode:
         raise EngineeringError(
@@ -463,7 +473,9 @@ def _metadata() -> dict:
 def _git_status_paths() -> list[str]:
     """Parse NUL-delimited porcelain status and reject renames/deletions."""
     raw = subprocess.run(
-        ["git", "status", "--porcelain=v1", "-z"], cwd=ROOT,
+        ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false",
+         "-c", "core.pager=cat", "-c", "diff.external=",
+         "status", "--porcelain=v1", "-z"], cwd=ROOT,
         capture_output=True, check=True,
     ).stdout
     fields = raw.split(b"\0")
@@ -482,21 +494,90 @@ def _git_status_paths() -> list[str]:
 
 
 def _assert_git_configuration_safe() -> str:
-    """Reject dangerous local Git config and fingerprint the config file."""
-    config_path = ROOT / ".git" / "config"
+    """Reject executable Git configuration and pin origin to this GitHub repository."""
+    git_dir_text = _run(["git", "rev-parse", "--git-dir"]).strip()
+    git_dir = Path(git_dir_text)
+    if not git_dir.is_absolute():
+        git_dir = (ROOT / git_dir).resolve()
+    if not git_dir.is_dir() or git_dir.is_symlink():
+        raise EngineeringError("Missing or unsafe Git metadata directory.")
+    config_path = git_dir / "config"
     if not config_path.is_file() or config_path.is_symlink():
         raise EngineeringError("Missing or unsafe local Git configuration.")
-    values = _run(["git", "config", "--local", "--null", "--list"])
-    for entry in values.split("\0"):
+    repository = os.getenv("GITHUB_REPOSITORY", "").strip()
+    expected_origin = (
+        f"https://github.com/{repository}.git" if re.fullmatch(
+            r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
+        ) else ""
+    )
+    entries = _run(["git", "config", "--local", "--null", "--list"])
+    origin_urls = []
+    for entry in entries.split("\0"):
         if not entry:
             continue
-        key = entry.split("\n", 1)[0].strip().lower()
-        if (key.startswith("filter.") or key.startswith("include.path")
-                or key.startswith("includeif.") or key.startswith("url.")
-                or key in {"core.fsmonitor", "core.sshcommand", "remote.origin.pushurl"}):
+        key, _, value = entry.partition("\n")
+        key = key.strip().lower()
+        value = value.strip()
+        if (
+            key.startswith((
+                "filter.", "include.", "includeif.", "url.", "credential.",
+                "http.", "diff.external", "remote.",
+            )) and key != "remote.origin.url"
+        ) or key in {
+            "core.fsmonitor", "core.sshcommand", "core.hookspath",
+            "core.pager", "core.attributesfile", "core.excludesfile",
+            "core.worktree", "core.gitproxy",
+        }:
             raise EngineeringError(f"Unsafe local Git configuration key: {key}")
+        if key == "remote.origin.url":
+            origin_urls.append(value.rstrip("/"))
+    allowed_origins = {
+        expected_origin.rstrip("/"),
+        expected_origin.removesuffix(".git").rstrip("/"),
+    } if expected_origin else set()
+    if len(origin_urls) != 1 or (
+        allowed_origins and origin_urls[0] not in allowed_origins
+    ) or (not allowed_origins and not origin_urls[0].startswith("https://github.com/")):
+        raise EngineeringError("Git origin must be the validated HTTPS GitHub repository.")
     return hashlib.sha256(config_path.read_bytes()).hexdigest()
 
+
+def _git_security_snapshot() -> dict:
+    """Fingerprint Git metadata, proposal metadata, branch, and HEAD around tests."""
+    git_dir_text = _run(["git", "rev-parse", "--git-dir"]).strip()
+    git_dir = Path(git_dir_text)
+    if not git_dir.is_absolute():
+        git_dir = (ROOT / git_dir).resolve()
+    tracked_paths = (
+        git_dir / "config",
+        git_dir / "info" / "attributes",
+        git_dir / "info" / "exclude",
+        git_dir / "info" / "sparse-checkout",
+        git_dir / "objects" / "info" / "alternates",
+        ROOT / ".gitattributes",
+        METADATA,
+    )
+    files = {}
+    for path in tracked_paths:
+        if path.is_symlink():
+            raise EngineeringError(f"Protected Git metadata path is a symlink: {path.name}")
+        if not path.exists():
+            files[str(path)] = None
+            continue
+        if not path.is_file():
+            raise EngineeringError(f"Protected Git metadata path is not a regular file: {path.name}")
+        info = path.stat()
+        files[str(path)] = (
+            hashlib.sha256(path.read_bytes()).hexdigest(),
+            info.st_mode & 0o7777,
+        )
+    remotes = _run(["git", "remote", "-v"])
+    return {
+        "head": _run(["git", "rev-parse", "HEAD"]),
+        "branch": _run(["git", "branch", "--show-current"]),
+        "remotes": hashlib.sha256(remotes.encode("utf-8")).hexdigest(),
+        "files": files,
+    }
 
 def validate() -> int:
     metadata = _metadata()
