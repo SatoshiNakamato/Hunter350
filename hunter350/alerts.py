@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import os
 import smtplib
+import ssl
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import parseaddr
 
-DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
-
 
 def alert_recipient() -> str:
     """Return exactly one validated researcher email destination."""
-    recipient = os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
+    recipient = os.getenv("ALERT_TO", "").strip()
+    if not recipient:
+        raise RuntimeError("ALERT_TO must be configured; no personal-email fallback is permitted.")
     _display_name, parsed = parseaddr(recipient)
     if (parsed != recipient or recipient.count("@") != 1
             or any(char.isspace() for char in recipient)
@@ -57,7 +58,7 @@ def _send(msg: EmailMessage) -> None:
         try:
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.ehlo()
                 server.login(user, password)
                 # Do not retry an ambiguous send failure: the server may already
@@ -136,11 +137,13 @@ def _send_detailed_report_now(
 def send_detailed_report(
     body: str,
     subject: str = "[Hunter-350] Validated vulnerability report — manual review",
+    *,
+    idempotency_material: str | None = None,
 ) -> dict:
     """Persist a deduplicated report before attempting SMTP delivery."""
     from .email_outbox import queue_and_deliver
 
-    return queue_and_deliver(subject, body)
+    return queue_and_deliver(subject, body, idempotency_material=idempotency_material)
 
 def send_scan_digest(body: str) -> None:
     """Suppress low-confidence posture-only digests; these are not report candidates."""
