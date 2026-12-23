@@ -425,7 +425,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     rate_limited = False
     retry_after_seconds = None
     observations = scan_result.get("observations", [])
-    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "true").strip().lower() not in {"1", "true", "yes", "on"}:
         return {
             "status": "HEAVY_RECON_DISABLED", "pages_rendered": 0,
             "endpoints_discovered": 0, "candidate_pages": len(observations),
