@@ -225,7 +225,7 @@ def _browser_runtime_healthcheck_local() -> dict:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as playwright:
             browser = _launch_chromium(
-                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
+                playwright, resolver_rules="MAP * ~NOTFOUND"
             )
             version = str(browser.version)
             try:
