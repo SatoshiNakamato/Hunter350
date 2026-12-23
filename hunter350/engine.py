@@ -503,6 +503,8 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
             secret_probe=prove_key_impact,
+            program_handle=handle,
+            program_policy=str(program.get("policy") or ""),
         )
         result["surface_cursor_key"] = asset_key
         result["surface_cursor_start"] = (
