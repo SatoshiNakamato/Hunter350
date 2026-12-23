@@ -5,8 +5,8 @@ import re
 
 PROHIBITED = (
     r"no automated (?:scanning|testing|tools)",
-    r"\b(?:scanning|testing) is disallowed\\b",
-    r"\bdisallowed\\b.{0,60}\\b(?:scanning|testing|automation)\\b",
+    r"\b(?:scanning|testing) is disallowed\b",
+    r"\bdisallowed\b.{0,60}\b(?:scanning|testing|automation)\b",
     r"automated (?:scanning|testing|tools).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}automated (?:scanning|testing|tools)",
     r"do not use automated (?:scanners|tools)",
@@ -18,7 +18,7 @@ PRIOR_APPROVAL = (
     r"(?:automated|security) testing.{0,120}(?:prior approval|permission required)",
     r"must (?:request|obtain|receive).{0,80}(?:permission|approval).{0,80}(?:testing|scanning)",
     r"contact.{0,80}(?:before|prior to).{0,80}(?:testing|scanning)",
-    r"\bscanning\\b.{0,100}\\b(?:requires|subject to)\\b.{0,40}\\bprior approval\\b",
+    r"\bscanning\b.{0,100}\b(?:requires|subject to)\b.{0,40}\bprior approval\b",
 )
 # Broad permission is deliberately limited to explicit automated security
 # testing. A statement that permits scanners is a narrower authorization.
