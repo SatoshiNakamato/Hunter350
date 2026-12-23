@@ -143,13 +143,6 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
                 and origin_verified
                 and trusted_live_adapter(adapter_id, kind)):
             component_proofs.add((target, kind, scope_ref))
-    for edge in candidates:
-        source = str(edge.get("from_endpoint") or "")
-        target = str(edge.get("to_endpoint") or "")
-        source_class = str(edge.get("from_class") or "").lower()
-        target_class = str(edge.get("to_class") or "").lower()
-
-
     for plan in plan_rows:
         components = plan.get("components") if isinstance(plan.get("components"), list) else []
         by_endpoint = {(str(c.get("endpoint") or ""), str(c.get("class") or "").lower()): c
