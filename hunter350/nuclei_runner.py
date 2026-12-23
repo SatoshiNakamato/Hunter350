@@ -18,12 +18,12 @@ from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
-from .rate_policy import policy_rate_limit
 from .policy import (
     activity_policy_allows,
     asset_automation_policy_status,
     automation_policy_status,
 )
+from .rate_policy import policy_rate_limit
 from .scope import scope_asset_from_api, url_is_in_scope
 
 __all__ = ["_current_assets", "_safe_targets", "asset_automation_policy_status",
@@ -541,6 +541,10 @@ def _validate_template_fuzzing(document: dict, request: dict, method: str,
 
 def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool:
     """Accept scope-bound HTTP templates and non-destructive query DAST payloads."""
+    try:
+        import yaml
+    except ImportError:
+        return False
     try:
         source = path.read_text(encoding="utf-8", errors="replace")
         documents = [item for item in yaml.safe_load_all(source) if item is not None]
