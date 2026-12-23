@@ -18,7 +18,7 @@ from datetime import UTC
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .reporting import redact
+from .redaction import redact
 
 TRUST_TIERS = {"observed", "reported", "hypothesis", "unverified"}
 OUTCOMES = {"evidence_captured", "signal", "no_signal", "blocked", "not_tested", "hypothesis"}
