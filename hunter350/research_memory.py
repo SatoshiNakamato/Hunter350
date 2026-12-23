@@ -11,6 +11,7 @@ import os
 import shutil
 import tempfile
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -40,9 +41,9 @@ def _compact_state_collections(state: dict) -> None:
         if isinstance(value, dict):
             excess = len(value) - max(1, limit)
             if excess > 0:
-                for key in list(value)[:excess]:
+                for key in islice(value, excess):
                     del value[key]
-            for key, child in list(value.items()):
+            for key, child in value.items():
                 trim(child, STATE_COLLECTION_LIMITS.get(str(key), MAX_NESTED_COLLECTION_ITEMS), depth + 1)
         elif isinstance(value, list):
             if len(value) > max(1, limit):
