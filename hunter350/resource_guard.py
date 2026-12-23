@@ -198,7 +198,7 @@ def cooldown_seconds() -> int:
     return _int_setting("HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS", 60, 30, 3600)
 
 
-_CPU_SAMPLE: dict = {"usage_usec": None, "wall": None}
+_CPU_SAMPLES: dict[str, dict] = {}
 
 
 def cpu_fraction() -> float | None:
@@ -220,8 +220,9 @@ def cpu_fraction() -> float | None:
     if usage is None:
         return None
     now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
+    sample = _CPU_SAMPLES.setdefault(str(stage or "default"), {"usage_usec": None, "wall": None})
+    previous_usage = sample["usage_usec"]
+    previous_wall = sample["wall"]
     _CPU_SAMPLE["usage_usec"] = usage
     _CPU_SAMPLE["wall"] = now
     if previous_usage is None or previous_wall is None:
@@ -244,7 +245,7 @@ def _cpu_stat_now() -> int | None:
     return None
 
 
-def measure_pressure() -> dict:
+def measure_pressure(stage: str = "default") -> dict:
     """One-shot pressure snapshot: memory plus CPU use since the last call."""
     snapshot = memory_snapshot()
     usage_now = _cpu_stat_now()
@@ -258,8 +259,8 @@ def measure_pressure() -> dict:
             1.0,
             max(0, usage_now - previous_usage) / 1_000_000 / (now - previous_wall),
         )
-    _CPU_SAMPLE["usage_usec"] = usage_now
-    _CPU_SAMPLE["wall"] = now
+    sample["usage_usec"] = usage_now
+    sample["wall"] = now
     snapshot["cpu_fraction"] = cpu
     return snapshot
 
@@ -271,8 +272,7 @@ _COOLDOWNS: dict[str, tuple[float, str]] = {}
 
 def reset_resource_guard_state() -> None:
     _COOLDOWNS.clear()
-    _CPU_SAMPLE["usage_usec"] = None
-    _CPU_SAMPLE["wall"] = None
+    _CPU_SAMPLES.clear()
 
 
 def release_process_memory() -> bool:
@@ -307,7 +307,7 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         _COOLDOWNS.pop(stage, None)
     if sample:
         release_process_memory()
-        pressure = measure_pressure()
+        pressure = measure_pressure(stage)
     else:
         pressure = {}
     reasons: list[str] = []
