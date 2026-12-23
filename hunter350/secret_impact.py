@@ -30,7 +30,8 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
-from .scope import ScopeAuthorizationGuard, url_is_in_scope
+from .scope import url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 
 
 class _NoRedirect(HTTPRedirectHandler):
