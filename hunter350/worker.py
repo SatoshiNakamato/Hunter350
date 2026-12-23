@@ -414,13 +414,14 @@ def run_worker(
     hunt_fn: Callable[[], int] = run_autonomous_hunt,
 ) -> int:
     """Run continuously; quota exhaustion pauses work and retries, not exits."""
-    interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 5))
+    interval = _interval_seconds() if interval_seconds is None else max(30, min(int(interval_seconds), 300))
     stop = threading.Event()
+    signal_received = [None]
     quota_delay = 0
 
-    def request_stop(signum, frame):
-        print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
-        _log_cgroup_memory_snapshot(f"termination_signal_{signum}")
+    def request_stop(signum, _frame):
+        # Signal handlers must not print, inspect /proc, allocate, or acquire locks.
+        signal_received[0] = signum
         stop.set()
 
     previous = {}
@@ -522,6 +523,12 @@ def run_worker(
             _mark_worker_idle(wait_for)
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
     finally:
+        if signal_received[0] is not None:
+            print(
+                f"Worker received signal {signal_received[0]}; stopped after the current research cycle.",
+                flush=True,
+            )
+            _log_cgroup_memory_snapshot(f"termination_signal_{signal_received[0]}")
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return 0
