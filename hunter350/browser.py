@@ -883,7 +883,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         "validator": "xss",
                                         "proof_adapter": "isolated_browser_dom_canary.v1",
                                         "proof_origin": "ISOLATED_BROWSER_CANARY",
-                                        "impact_type": "unknown",
+                                        "impact_type": "reflected_xss",
                                         "root_cause": "unescaped-reflected-input-in-html-context",
                                         "root_cause_explanation": (
                                             "A query parameter was reflected into an executable HTML context. "
