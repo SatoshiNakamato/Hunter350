@@ -342,7 +342,8 @@ def _public_host(host: str) -> bool:
     if host in _HOST_CACHE:
         return _HOST_CACHE[host]
     try:
-        resolve_public_https_target("https://" + host + "/")
+        authority = "[" + host + "]" if ":" in host else host
+        resolve_public_https_target("https://" + authority + "/")
         result = True
     except (OSError, ValueError):
         result = False
