@@ -5,7 +5,7 @@ import json
 import os
 from datetime import UTC, datetime
 
-from .reporting import redact
+from .redaction import redact
 from .scope import ScopedAsset, url_is_in_scope
 
 
