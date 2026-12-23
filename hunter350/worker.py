@@ -446,9 +446,9 @@ def run_worker(
                 consecutive_failures = 0
                 _write_heartbeat()
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
-            except Exception as exc:
+            except Exception as exc:  # noqa: BLE001 - worker boundary records and backs off
                 consecutive_failures = min(consecutive_failures + 1, 8)
-                _write_heartbeat()  # noqa: BLE001 - fail-closed external boundary; caller records status
+                _write_heartbeat()
                 quota_limited = _is_quota_limited(exc)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
