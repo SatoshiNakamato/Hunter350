@@ -175,7 +175,32 @@ class WorkerLifecycleTests(unittest.TestCase):
                 hunt_fn=lambda: 0,
             )
 
-        self.assertEqual(waits, [5])
+        self.assertEqual(waits, [300])
+
+    def test_signal_handler_only_sets_stop_and_defers_diagnostics(self):
+        handlers = {}
+        previous_handler = lambda *_args: None
+        snapshot = patch.object(worker, "_log_cgroup_memory_snapshot")
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks"),
+            patch.object(worker, "_write_heartbeat"),
+            patch.object(worker.signal, "signal",
+                         side_effect=lambda sig, handler: handlers.setdefault(sig, previous_handler)),
+            snapshot as memory_log,
+            patch.dict("os.environ", {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+            }),
+        ):
+            def hunt():
+                handlers[worker.signal.SIGTERM](worker.signal.SIGTERM, None)
+                memory_log.assert_not_called()
+                return 0
+
+            self.assertEqual(worker.run_worker(max_cycles=1, hunt_fn=hunt), 0)
+        memory_log.assert_called_once_with(
+            f"termination_signal_{worker.signal.SIGTERM}"
+        )
 
     def test_worker_releases_unused_process_memory_after_each_cycle(self):
         with (
