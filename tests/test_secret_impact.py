@@ -75,7 +75,7 @@ class SecretImpactTests(unittest.TestCase):
             self.assertEqual(request.get_header("Authorization"), "Bearer " + KEY)
             return _Resp(200, b'{"id":"acct_target","object":"account"}')
 
-        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_TIER2": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
             result = self._prove(KEY, [])
         self.assertEqual(result["family"], "stripe_live")
@@ -89,7 +89,7 @@ class SecretImpactTests(unittest.TestCase):
             seen.append((request.full_url, request.get_header("Authorization")))
             return _Resp(200, b'{"ok":true,"team":"Target Corp"}')
 
-        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on", "HUNTER350_SECRET_IMPACT_TIER2": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
             result = self._prove(SLACK, [])
         self.assertEqual(len(seen), 1)
