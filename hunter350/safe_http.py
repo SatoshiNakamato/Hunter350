@@ -11,7 +11,13 @@ import ipaddress
 import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPHandler, HTTPRedirectHandler, HTTPSHandler, ProxyHandler, build_opener
+from urllib.request import (
+    build_opener,
+    HTTPHandler,
+    HTTPRedirectHandler,
+    HTTPSHandler,
+    ProxyHandler,
+)
 
 
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
