@@ -64,10 +64,14 @@ class ResearchMemory:
         after SQLite commit but before spool deletion is safe because event IDs
         are idempotent in the knowledge ledger.
         """
-        rows = [row for row in (events or [])
-                if isinstance(row, dict) and str(row.get("event_id") or "").strip()]
+        rows = list(events or [])
         if not rows:
             return 0
+        # Never silently filter malformed rows: callers may be migrating the only
+        # durable copy of historical validation evidence.
+        if any(not isinstance(row, dict)
+               or not str(row.get("event_id") or "").strip() for row in rows):
+            raise MemoryError("Validation event batch is malformed; refusing to discard evidence.")
         self._knowledge_spool.mkdir(parents=True, exist_ok=True, mode=0o700)
         try:
             os.chmod(self._knowledge_spool, 0o700)
@@ -97,10 +101,19 @@ class ResearchMemory:
                 os.unlink(temporary)
         return len(rows)
 
-    def _pending_knowledge_files(self) -> list[Path]:
+    def _pending_knowledge_files(self):
+        """Iterate spool entries without materializing/sorting an unbounded filename list."""
         if not self._knowledge_spool.is_dir():
-            return []
-        return sorted(self._knowledge_spool.glob("batch-*.json"))
+            return iter(())
+
+        def _files():
+            with os.scandir(self._knowledge_spool) as entries:
+                for entry in entries:
+                    if (entry.name.startswith("batch-") and entry.name.endswith(".json")
+                            and entry.is_file(follow_symlinks=False)):
+                        yield Path(entry.path)
+
+        return _files()
 
     def _pending_knowledge_count(self) -> int:
         """Count queued rows without retaining the backlog in process memory."""
@@ -683,7 +696,7 @@ class ResearchMemory:
         if recorded or queued:
             self.save()
         knowledge_sync_status = "NOT_NEEDED"
-        if self._pending_knowledge_files():
+        if any(self._pending_knowledge_files()):
             synced, pending_count = self._sync_knowledge_spool()
             knowledge_sync_status = "SYNCED" if synced else "DEFERRED"
         else:
