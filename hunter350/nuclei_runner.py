@@ -398,10 +398,28 @@ def _path_stays_within_url_scope(value: str, asset) -> bool:
     return url_is_in_scope(candidate, asset)
 
 
+_SAFE_TEMPLATE_MACROS = {
+    "baseurl", "rooturl", "scheme", "hostname", "port", "randstr", "interactsh-url",
+}
+
+
+def _template_macros_are_safe(value: object, *, owned_oast: bool) -> bool:
+    text = str(value or "")
+    macros = re.findall(r"\{\{\s*([A-Za-z0-9_-]+)\s*\}\}", text)
+    if re.search(r"\{\{[^{}]*\}\}", text) and not macros:
+        return False
+    return all(
+        macro.lower() in _SAFE_TEMPLATE_MACROS
+        and (macro.lower() != "interactsh-url" or owned_oast)
+        for macro in macros
+    )
+
+
 def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None) -> bool:
     """Accept relative target paths and exact target/OAST macros, never foreign authorities."""
     text = str(value or "").strip().strip("\"'")
-    if not text or text.startswith("//") or "\\" in text:
+    if (not text or text.startswith("//") or "\\" in text
+            or not _template_macros_are_safe(text, owned_oast=owned_oast)):
         return False
     if any(ord(char) < 32 or ord(char) == 127 for char in text):
         return False
@@ -552,6 +570,22 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             return False
         if document.get("self-contained") is True or document.get("unsafe") is True:
             return False
+        variables = document.get("variables")
+        if variables is not None:
+            if not isinstance(variables, dict):
+                return False
+            for variable_name, variable_value in variables.items():
+                if not re.fullmatch(r"[A-Za-z_][A-Za-z0-9_]*", str(variable_name)):
+                    return False
+                if not isinstance(variable_value, (str, int, float, bool)):
+                    return False
+                if isinstance(variable_value, str):
+                    if re.search(r"(?i)(?:https?://|//)", variable_value):
+                        return False
+                    if not _template_macros_are_safe(
+                        variable_value, owned_oast=owned_oast
+                    ):
+                        return False
         info = document.get("info")
         if not isinstance(info, dict):
             return False
@@ -648,10 +682,9 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                             return False
             if paths is None and raw_requests is None:
                 return False
-            if not owned_oast:
-                request_text = json.dumps(request, sort_keys=True, default=str)
-                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.IGNORECASE):
-                    return False
+            request_text = json.dumps(request, sort_keys=True, default=str)
+            if not _template_macros_are_safe(request_text, owned_oast=owned_oast):
+                return False
     return True
 
 def _template_filter_bucket(path: Path, *, owned_oast: bool, asset=None) -> str:
