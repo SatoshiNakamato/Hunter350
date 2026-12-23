@@ -15,7 +15,9 @@ from __future__ import annotations
 import ctypes
 import gc
 import os
+import re
 import time
+from contextlib import contextmanager
 
 
 def _cgroup_root() -> str:
@@ -335,3 +337,31 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     reason = ";".join(reasons)
     _COOLDOWNS[stage] = (now + cooldown_seconds(), reason)
     return True, reason
+
+
+@contextmanager
+def stage_resource_sample(stage: str):
+    """Measure wall time, cgroup CPU consumption, and memory around one stage."""
+    label = re.sub(r"[^A-Za-z0-9_.-]+", "_", str(stage or "unknown"))[:60] or "unknown"
+    started = time.monotonic()
+    cpu_started = _cpu_stat_now()
+    memory_started = memory_snapshot()
+    try:
+        yield
+    finally:
+        elapsed = max(0.0, time.monotonic() - started)
+        cpu_finished = _cpu_stat_now()
+        memory_finished = memory_snapshot()
+        cpu_cores = None
+        if cpu_started is not None and cpu_finished is not None and elapsed > 0:
+            cpu_cores = max(0.0, (cpu_finished - cpu_started) / 1_000_000 / elapsed)
+        print(
+            "Resource stage sample: "
+            f"stage={label}; elapsed_seconds={elapsed:.2f}; "
+            f"cpu_cores={cpu_cores if cpu_cores is not None else 'unknown'}; "
+            f"cgroup_start_mb={memory_started.get('current_mb', 'unknown')}; "
+            f"cgroup_end_mb={memory_finished.get('current_mb', 'unknown')}; "
+            f"cgroup_peak_mb={memory_finished.get('memory_peak_mb', 'unknown')}; "
+            f"memory_events={memory_finished.get('memory_events') or 'unavailable'}.",
+            flush=True,
+        )
