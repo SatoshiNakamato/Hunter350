@@ -2529,51 +2529,13 @@ def _program_policy_digest(program: dict) -> str:
 
 
 def _current_program_scope_digest(program: dict) -> str:
-    """Fetch and fingerprint structured scope using engine.scan_program's digest contract."""
+    """Fetch and fingerprint scope using the shared engine/browser digest contract."""
     from .hackerone import fetch_structured_scopes
-    from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api
+    from .scope import compute_scope_digest
 
     handle = str(program.get("handle") or "")
-    context_assets = []
-    scope_inventory_gaps = []
-    for raw in fetch_structured_scopes(handle):
-        asset = scope_asset_from_api(raw, handle)
-        if asset is None:
-            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
-            attrs = attrs if isinstance(attrs, dict) else {}
-            scope_inventory_gaps.append({
-                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
-                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
-                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
-            })
-            continue
-        if not asset.eligible_for_submission:
-            continue
-        context_assets.append(asset)
-        if asset.asset_type != "WILDCARD":
-            try:
-                observation_targets(asset)
-            except ValueError:
-                scope_inventory_gaps.append({
-                    "scope_reference": asset.scope_reference,
-                    "asset_type": asset.asset_type,
-                    "asset_identifier": asset.identifier,
-                    "reason": "UNSCANNABLE_SCOPE_ASSET",
-                    "active_requests_made": 0,
-                })
-    material = "\n".join(
-        sorted(
-            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
-            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
-            for asset in context_assets
-        )
-        + sorted(
-            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
-            for row in scope_inventory_gaps
-        )
-    )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
-
+    raw_assets = fetch_structured_scopes(handle)
+    return compute_scope_digest(program, raw_assets)
 
 def _completed_scope_recheck_interval_seconds() -> int:
     """Revalidate completed-program scope periodically without repeating target scans."""
