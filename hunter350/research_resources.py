@@ -74,7 +74,13 @@ def _wordlist_index() -> tuple[Path, str, int]:
     connection = None
     try:
         database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if database.is_symlink():
+            raise RuntimeError("Wordlist index database must not be a symbolic link.")
         connection = sqlite3.connect(str(database), timeout=30)
+        try:
+            os.chmod(database, 0o600)
+        except OSError:
+            pass
         connection.execute("PRAGMA busy_timeout=30000")
         connection.execute("PRAGMA journal_mode=WAL")
         connection.execute(
