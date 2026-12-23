@@ -20,7 +20,7 @@ MAX_CHECKPOINT_EVENTS = 1000
 
 MAX_RUNS = 50
 _RUN_DETAIL_DROP_KEYS = {
-    "chain_validation_plans", "approved_fixture_validation", "tasks",
+    "chain_validation_plans", "approved_fixture_validation", "tasks", "task_hypotheses",
     "hypotheses", "ai_hypotheses", "recommendations", "chain_candidates",
     "component_proofs", "findings", "leads", "endpoints", "evidence",
     "evidence_artifact", "response_body", "raw_response", "payload",
