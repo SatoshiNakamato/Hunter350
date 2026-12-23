@@ -433,6 +433,7 @@ def run_worker(
 
     cycles = 0
     try:
+        _write_heartbeat()
         identity = _runtime_build_identity()
         print(
             "Hotd0g (Hunter350) runtime identity: "
