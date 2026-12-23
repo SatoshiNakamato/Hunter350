@@ -234,7 +234,7 @@ def _assert_live_package_current(item: dict) -> None:
             asset for raw in fetch_structured_scopes(handle)
             if (asset := scope_asset_from_api(raw, handle)) is not None
         ]
-    except Exception as exc:  # noqa: BLE001 - fail closed on current policy/scope retrieval
+    except Exception as exc:
         raise EvidencePackageError("Current program policy/scope could not be refreshed.") from exc
     policy = str(program.get("policy") or "")
     if not activity_policy_allows(policy, activity="active_validation"):
