@@ -323,7 +323,25 @@ def process_evidence_package(path: str) -> int:
     return 0
 
 
-def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None, memory: ResearchMemory | None = None) -> dict:
+def deliver_deferred_report(draft: dict | None) -> dict:
+    """Deliver a previously validated report only after chain assessment/handoff."""
+    if not isinstance(draft, dict) or not draft.get("body") or not draft.get("subject"):
+        return {"email_sent": False, "email_status": "NOT_QUEUED", "error_type": ""}
+    try:
+        delivery = send_detailed_report(
+            str(draft["body"]), subject=str(draft["subject"]),
+            idempotency_material=str(draft.get("idempotency_material") or ""),
+        )
+        status = str(delivery.get("state") or "UNKNOWN") if isinstance(delivery, dict) else "UNKNOWN"
+        return {
+            "email_sent": status == "SENT", "email_status": status,
+            "error_type": str(delivery.get("last_error_type") or "") if isinstance(delivery, dict) else "",
+        }
+    except Exception as exc:  # noqa: BLE001 - durable outbox owns retry state
+        return {"email_sent": False, "email_status": "OUTBOX_ERROR", "error_type": type(exc).__name__}
+
+
+def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None, memory: ResearchMemory | None = None, defer_email: bool = False) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
 
     Ordinary scanner observations, AI hypotheses, and chain components are ignored.
@@ -467,6 +485,7 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     email_sent = False
     email_status = "NOT_QUEUED"
     error_type = ""
+    email_draft = None
     if validated:
         memory.save()
         lines = [
@@ -494,25 +513,31 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
         )
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
-        try:
-            delivery = send_detailed_report("\n".join(lines), subject=subject)
-            print(
-                "Evidence report email outbox: "
-                + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
-            )
-            if isinstance(delivery, dict):
-                email_status = str(delivery.get("state") or "UNKNOWN")
-                email_sent = email_status == "SENT"
-                error_type = str(delivery.get("last_error_type") or "")
-            else:
-                email_status = "UNKNOWN"
-                email_sent = False
-        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            error_type = type(exc).__name__
-            email_status = "OUTBOX_ERROR"
+        report_body = "\n".join(lines)
+        report_identity = _stable_report_identity(validated)
+        if defer_email:
+            email_draft = {"body": report_body, "subject": subject,
+                           "idempotency_material": report_identity}
+            email_status = "DEFERRED_CHAIN_ASSESSMENT"
+        else:
+            try:
+                delivery = send_detailed_report(
+                    report_body, subject=subject, idempotency_material=report_identity,
+                )
+                print("Evidence report email outbox: " + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN"))
+                if isinstance(delivery, dict):
+                    email_status = str(delivery.get("state") or "UNKNOWN")
+                    email_sent = email_status == "SENT"
+                    error_type = str(delivery.get("last_error_type") or "")
+                else:
+                    email_status = "UNKNOWN"
+                    email_sent = False
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                error_type = type(exc).__name__
+                email_status = "OUTBOX_ERROR"
     else:
         print("Evidence report email: NOT_QUEUED (normal; no finding passed the live evidence gate).")
     return {"validated": len(validated), "pending": pending,
             "fixture_only_withheld": fixture_only_withheld,
             "email_sent": email_sent, "email_status": email_status,
-            "error_type": error_type, "hackerone_submissions": 0}
+            "error_type": error_type, "email_draft": email_draft, "hackerone_submissions": 0}
