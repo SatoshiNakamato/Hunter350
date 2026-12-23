@@ -609,8 +609,23 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             "created": 0,
         }
     consent_env = os.getenv(f"H350_REG_{env_handle}_CONSENT", "").strip().lower()
-    if consent_env != "true" and not (operator_auth and consent_env != "false"):
+    if consent_env in {"false", "0", "no", "off", "disabled"}:
+        consent = False
+    elif consent_env in {"true", "1", "yes", "on"}:
+        consent = True
+    else:
+        consent = operator_auth is not None
+    if not consent:
         return {"status": "BLOCKED_RESEARCHER_CONSENT_REQUIRED", "created": 0}
+    multiple_accounts_allowed = bool(
+        operator_auth
+        and "multiple_accounts" in {
+            str(grant).strip().lower()
+            for grant in operator_auth.get("grants", [])
+        }
+    )
+    if not multiple_accounts_allowed:
+        return {"status": "BLOCKED_MULTIPLE_ACCOUNT_AUTHORIZATION_REQUIRED", "created": 0}
     endpoint = os.getenv(f"H350_REG_{env_handle}_ENDPOINT", "").strip()
     if not endpoint and discovered:
         candidate = str(discovered.get("endpoint") or "").strip()
@@ -682,24 +697,43 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
         idempotency_key = secrets.token_urlsafe(24)
+        adapter_args = {
+            "program_handle": handle,
+            "account_label": label,
+            "endpoint": endpoint,
+            "policy_status": automation_policy_status(policy),
+            "signup_permission": signup_permission_status(policy),
+            "multiple_accounts_allowed": multiple_accounts_allowed,
+            "consent": consent,
+            "scope_check": lambda candidate: (
+                candidate == endpoint
+                and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
+            ),
+            "idempotency_key": idempotency_key,
+            "field_map": computed_maps.get(label),
+            "sibling_map": computed_maps.get("B" if label == "A" else "A"),
+        }
+        try:
+            preflight = adapter.provision(**adapter_args, dry_run=True)
+        except Exception as exc:  # noqa: BLE001 - local validation must fail before PENDING
+            return {
+                "status": "BLOCKED_LOCAL_CONFIGURATION",
+                "created": created,
+                "accounts": outcomes,
+                "error_type": type(exc).__name__,
+            }
+        if preflight.status != "PREFLIGHT_VALIDATED":
+            return {
+                "status": "BLOCKED_LOCAL_CONFIGURATION",
+                "created": created,
+                "accounts": outcomes,
+            }
         vault.put(handle, label, {
             "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
             "idempotency_key": idempotency_key,
         })
         try:
-            result = adapter.provision(
-                program_handle=handle, account_label=label, endpoint=endpoint,
-                policy_status="AUTOMATION_ALLOWED",
-                signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
-                multiple_accounts_allowed=True, consent=True,
-                scope_check=lambda candidate: (
-                    candidate == endpoint
-                    and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
-                ),
-                idempotency_key=idempotency_key,
-                field_map=computed_maps.get(label),
-                sibling_map=computed_maps.get("B" if label == "A" else "A"),
-            )
+            result = adapter.provision(**adapter_args)
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
