@@ -30,6 +30,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .reporting import redact
 from .safe_http import safe_https_opener
 
 
@@ -84,6 +85,7 @@ def classify(value: str) -> str:
 
 
 def _redact(text: str, value: str) -> str:
+    text = redact(text)
     if value:
         text = text.replace(value, "[REDACTED]")
     return _SECRET_TOKEN_RE.sub("[REDACTED]", text)
@@ -147,7 +149,7 @@ def _send(url: str, method: str, value: str, header: str, timeout: int, *,
         "status": status,
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "body_length": len(body),
-        "excerpt": _redact(text[:EXCERPT_CHARS], value),
+        "excerpt": _redact(text, value)[:EXCERPT_CHARS],
     }
 
 
