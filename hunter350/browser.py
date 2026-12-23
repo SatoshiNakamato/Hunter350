@@ -536,13 +536,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     pinned_hosts = {}
     dns_failed = False
     for _observation, seed, _asset in pages:
-        host = urlsplit(seed).hostname or ""
+        host = (urlsplit(seed).hostname or "").lower().rstrip(".")
         if host not in pinned_hosts:
             try:
                 rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
                 ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
                 if ips and all(ipaddress.ip_address(value).is_global for value in ips):
-                    pinned_hosts[host] = ips[0]
+                    pinned_hosts[host] = next((ip for ip in ips if ipaddress.ip_address(ip).version == 4), ips[0])
                 else:
                     dns_failed = True
             except (OSError, ValueError):
@@ -561,7 +561,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
-    resolver_rules += ",EXCLUDE localhost"
+    resolver_rules += ",MAP * ~NOTFOUND,EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
@@ -619,7 +619,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         item = _candidate(request.url, "browser_" + request.resource_type, method, allowed_assets)
                         if item:
                             page_requests.append(item)
-                    route.continue_()
+                    try:
+                        response = await route.fetch(max_redirects=0)
+                        await route.fulfill(response=response)
+                    except Exception:
+                        blocked_requests += 1
+                        await route.abort()
 
                 page.route("**/*", route_request)
                 page.on("console", lambda msg, errors=console_errors: errors.append(
@@ -800,17 +805,22 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             and request_origin == expected_origin
                                             and request_url.username is None
                                             and request_url.password is None
-                                            and request_url.hostname in allowed_hosts
+                                            and request_url.hostname.lower().rstrip(".") in allowed_hosts
                                             and any(url_is_in_scope(request.url.split("#", 1)[0], current)
                                                     for current in scoped_assets)
                                             and request_counts["document"] == 0
                                         )
                                         if safe_document:
                                             request_counts["document"] += 1
-                                            route.continue_()
+                                            try:
+                                                response = await route.fetch(max_redirects=0)
+                                                await route.fulfill(response=response)
+                                            except Exception:
+                                                request_counts["blocked"] += 1
+                                                await route.abort()
                                         else:
                                             request_counts["blocked"] += 1
-                                            route.abort()
+                                            await route.abort()
 
                                     xss_page.route("**/*", xss_route)
                                     try:
