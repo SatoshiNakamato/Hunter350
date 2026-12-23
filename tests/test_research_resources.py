@@ -40,6 +40,22 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertEqual(counts["paths"], len(lists["paths"]))
         self.assertEqual(counts["parameters"], len(lists["parameters"]))
 
+    def test_wordlist_inventory_is_built_once_and_reused_across_pages(self):
+        from hunter350 import research_resources
+
+        research_resources._wordlist_inventory.cache_clear()
+        first = wordlist_candidate_page("https://example.com/", self.asset, limit=10)
+        second = wordlist_candidate_page(
+            "https://example.com/", self.asset,
+            offset=first["next_offset"], limit=10,
+        )
+        info = research_resources._wordlist_inventory.cache_info()
+        self.assertEqual(info.misses, 1)
+        self.assertEqual(info.hits, 1)
+        self.assertEqual(first["wordlist_digest"], second["wordlist_digest"])
+        self.assertTrue(first["candidates"])
+        self.assertTrue(second["candidates"])
+
     def test_wordlist_digest_matches_legacy_join_algorithm(self):
         lists = load_wordlists()
         words = list(dict.fromkeys(lists["raft_large_words"] + lists["paths"]))

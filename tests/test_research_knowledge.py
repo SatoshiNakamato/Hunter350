@@ -54,6 +54,46 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertEqual(self.store.record_events([duplicate]), 0)
         self.assertEqual(len(self.store.prior_tests("program-a")), 1)
 
+    def test_ledger_deduplication_is_a_one_time_schema_migration(self):
+        import sqlite3
+
+        self.store.initialize()
+        connection = sqlite3.connect(self.db)
+        try:
+            versions = connection.execute(
+                "SELECT version FROM schema_migrations ORDER BY version"
+            ).fetchall()
+        finally:
+            connection.close()
+        self.assertEqual(versions, [(1,)])
+
+        statements = []
+        original_connect = self.store._connect
+
+        def traced_connect():
+            connection = original_connect()
+            connection.set_trace_callback(statements.append)
+            return connection
+
+        with patch.object(self.store, "_connect", side_effect=traced_connect):
+            self.store.initialize()
+            self.store.initialize()
+
+        self.assertFalse(any(
+            statement.lstrip().upper().startswith("DELETE FROM TEST_LEDGER")
+            for statement in statements
+        ))
+        connection = sqlite3.connect(self.db)
+        try:
+            self.assertEqual(
+                connection.execute(
+                    "SELECT COUNT(*) FROM schema_migrations WHERE version=1"
+                ).fetchone()[0],
+                1,
+            )
+        finally:
+            connection.close()
+
     def test_same_observation_on_a_later_day_is_retained(self):
         first = prepare_validation_events("program-a", [{
             "class": "xss", "check": "reflected_parameter", "status": "COMPLETED",
