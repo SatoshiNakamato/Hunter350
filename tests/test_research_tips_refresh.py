@@ -11,7 +11,6 @@ from hunter350.research_tips import (
     _valid_tip,
     load_research_tips,
     refresh_public_research_tips,
-    tips_for_classes,
     tips_prompt_block,
 )
 
