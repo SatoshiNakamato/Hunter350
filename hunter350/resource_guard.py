@@ -204,8 +204,9 @@ _CPU_SAMPLE: dict = {"usage_usec": None, "wall": None}
 _SAMPLE_LOCK = threading.Lock()
 
 
-def _sample_cpu_usage(usage: int | None) -> float | None:
+def _sample_cpu_usage() -> float | None:
     with _SAMPLE_LOCK:
+        usage = _cpu_stat_now()
         now = time.monotonic()
         previous_usage = _CPU_SAMPLE["usage_usec"]
         previous_wall = _CPU_SAMPLE["wall"]
@@ -222,7 +223,7 @@ def _sample_cpu_usage(usage: int | None) -> float | None:
 
 def cpu_fraction() -> float | None:
     """CPU cores used since the previous serialized cgroup sample."""
-    return _sample_cpu_usage(_cpu_stat_now())
+    return _sample_cpu_usage()
 
 def _cpu_stat_now() -> int | None:
     try:
@@ -238,7 +239,7 @@ def _cpu_stat_now() -> int | None:
 def measure_pressure() -> dict:
     """One-shot pressure snapshot: memory plus CPU use since the last sample."""
     snapshot = memory_snapshot()
-    snapshot["cpu_fraction"] = _sample_cpu_usage(_cpu_stat_now())
+    snapshot["cpu_fraction"] = _sample_cpu_usage()
     return snapshot
 
 # Stage -> (deferred_until, reason). Process-local: a worker restart clears
