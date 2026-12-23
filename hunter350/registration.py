@@ -454,9 +454,7 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 
 
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
-    from .account_access import signup_permission_resolved
     from .hackerone import fetch_structured_scopes
-    from .policy import activity_policy_allows, asset_automation_policy_status
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
     for raw in fetch_structured_scopes(program_handle):
