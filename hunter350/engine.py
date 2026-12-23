@@ -511,7 +511,8 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
-            secret_probe=lambda value, endpoints: prove_key_impact(\n                value, endpoints, program=program, asset=asset,\n            ),
+            secret_probe=lambda value, endpoints: prove_key_impact(
+                value, endpoints, program=program, asset=asset,\n            ),
         )
         result["surface_cursor_key"] = asset_key
         result["surface_cursor_start"] = (
