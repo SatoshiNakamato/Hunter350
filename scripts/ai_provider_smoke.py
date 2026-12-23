@@ -15,10 +15,23 @@ import os
 import sys
 import urllib.error
 import urllib.request
+from urllib.request import HTTPRedirectHandler
+
+from hunter350.safe_http import safe_https_opener
 
 ON_ACTIONS = os.getenv("GITHUB_ACTIONS") == "true"
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
 DEFAULT_WORKER_MODEL = "deepseek-v4.1-flash"
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+def _redact_secret(message: str) -> str:
+    secret = os.getenv("FREEPI_API_KEY", "")
+    return str(message).replace(secret, "[FREEPI_API_KEY REDACTED]") if secret else str(message)
 _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
@@ -34,7 +47,7 @@ def _note_mvp_limit(body: str) -> None:
 
 
 def emit(level: str, message: str) -> None:
-    message = " ".join(message.split())
+    message = _redact_secret(" ".join(str(message).split()))
     if ON_ACTIONS:
         print(f"::{level}::{message}")
     print(f"[{level.upper()}] {message}")
@@ -59,7 +72,7 @@ def call_chat(key: str, model: str, messages: list,
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
         method="POST",
     )
-    with urllib.request.urlopen(req, timeout=120) as response:
+    with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=120) as response:
         return json.loads(response.read().decode())
 
 
