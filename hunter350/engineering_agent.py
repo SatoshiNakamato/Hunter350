@@ -518,6 +518,10 @@ def _assert_git_configuration_safe() -> str:
         key, _, value = entry.partition("\n")
         key = key.strip().lower()
         value = value.strip()
+        if key == "remote.origin.fetch":
+            if value != "+refs/heads/*:refs/remotes/origin/*":
+                raise EngineeringError("Unexpected Git origin fetch refspec.")
+            continue
         if (
             key.startswith((
                 "filter.", "include.", "includeif.", "url.", "credential.",
