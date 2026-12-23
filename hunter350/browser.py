@@ -19,7 +19,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from .hackerone import fetch_structured_scopes
 from .registration import discover_browser_form_metadata
 from .safe_http import resolve_public_https_target
-from .scope import scope_asset_from_api, url_is_in_scope
+from .scope import compute_scope_digest, scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
 
@@ -454,10 +454,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                       and url_is_in_scope(seed, item)), None)
         if asset:
             eligible_pages.append((observation, seed, asset))
-    inventory_digest = hashlib.sha256("\n".join(
+    observation_material = "\\n".join(
         str(row.get("scope_reference") or "") + "|" + str(row.get("url") or "")
         for row in observations if isinstance(row, dict)
-    ).encode("utf-8")).hexdigest()
+    )
+    scope_digest = compute_scope_digest(program, raw_assets)
+    inventory_digest = hashlib.sha256(
+        (scope_digest + "\\n" + observation_material).encode("utf-8")
+    ).hexdigest()
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
