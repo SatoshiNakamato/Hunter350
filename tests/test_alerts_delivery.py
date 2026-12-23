@@ -27,7 +27,8 @@ class _SMTP:
     def ehlo(self):
         return 250, b"ok"
 
-    def starttls(self):
+    def starttls(self, *, context=None):
+        self.tls_context = context
         return 220, b"ready"
 
     def login(self, user, password):
@@ -67,6 +68,23 @@ class SMTPDeliveryTests(unittest.TestCase):
         self.assertEqual(connect.call_count, 2)
         self.assertEqual(smtp.sent, 1)
         sleep.assert_called_once_with(1)
+
+    def test_starttls_uses_default_certificate_verifying_context(self):
+        smtp = _SMTP()
+        with patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
+            _send(self._message())
+        self.assertIsNotNone(smtp.tls_context)
+        self.assertTrue(smtp.tls_context.check_hostname)
+        self.assertEqual(smtp.tls_context.verify_mode, 2)
+
+    def test_smtp_data_response_is_preserved_for_outbox_classification(self):
+        failure = smtplib.SMTPDataError(451, b"temporary server failure")
+        with patch("hunter350.alerts.smtplib.SMTP", return_value=_SMTP()) as connect:
+            smtp = connect.return_value
+            smtp.send_message = __import__("unittest").mock.Mock(side_effect=failure)
+            with self.assertRaises(smtplib.SMTPDataError):
+                _send(self._message())
+        connect.assert_called_once()
 
     def test_authentication_failure_is_not_retried(self):
         failure = smtplib.SMTPAuthenticationError(535, b"denied")
