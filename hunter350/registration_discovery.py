@@ -480,38 +480,71 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     return finalize("NO_CANDIDATE")
 
 
-def probe_verification_enforcement(login_endpoint: str, username: str, password: str, *,
-                                   allowed_origins: set[str] | list[str]) -> dict:
-    """One login attempt with the account's own credentials; evidence only.
-
-    This is the "missing server-side verification" test: if a registration
-    flow reports that verification is required but the application still
-    issues a working session to the unverified account, that discrepancy is a
-    genuine vulnerability candidate. A single attempt is made; nothing is
-    bypassed, brute-forced, or retried, and credentials are never persisted.
-    """
+def probe_verification_enforcement(
+    login_endpoint: str, username: str, password: str, *,
+    allowed_origins: set[str] | list[str],
+    identity_field: str = "username",
+    authorization_check=None,
+    scope_check=None,
+) -> dict:
+    """Make one guarded login attempt using exactly one configured identity field."""
     origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
     if not _origin_allowed(login_endpoint, origins):
         return {"enforced": None, "status": 0, "reason": "LOGIN_ENDPOINT_OUT_OF_ALLOWED_ORIGINS"}
-    response = _fetch(login_endpoint, method="POST", timeout=10,
-                      body=json.dumps({"username": username, "email": username,
-                                       "password": password}).encode("utf-8"),
-                      content_type="application/json")
+    if (not callable(authorization_check) or not callable(scope_check)
+            or authorization_check() is not True or scope_check(login_endpoint) is not True):
+        return {"enforced": None, "status": 0, "reason": "BLOCKED_SCOPE_OR_POLICY"}
+    field = str(identity_field or "").strip().lower()
+    if field not in {"username", "user_name", "email"}:
+        return {"enforced": None, "status": 0, "reason": "INVALID_IDENTITY_FIELD"}
+    if not username or not password:
+        return {"enforced": None, "status": 0, "reason": "MISSING_OWN_ACCOUNT_CREDENTIALS"}
+    if authorization_check() is not True or scope_check(login_endpoint) is not True:
+        return {"enforced": None, "status": 0, "reason": "AUTHORIZATION_REVOKED"}
+
+    response = _fetch(
+        login_endpoint, method="POST", timeout=10,
+        body=json.dumps({field: username, "password": password}).encode("utf-8"),
+        content_type="application/json",
+    )
     status = int(response.get("status") or 0)
     document = _parse_json(response["body"]) if status else None
-    token_present = isinstance(document, dict) and bool(
-        document.get("access_token") or document.get("token"))
-    if status in {200, 201} and (token_present or _looks_authenticated(document)):
-        return {"enforced": False, "status": status,
-                "reason": "unverified own-account credentials issued a working session"}
-    if status in {401, 403, 422, 423}:
-        return {"enforced": True, "status": status,
-                "reason": "server refused the unverified own-account session"}
+    body_text = str(response.get("body") or b"").decode("utf-8", errors="replace")[:4096] \
+        if isinstance(response.get("body"), bytes) else str(response.get("body") or "")[:4096]
+    response_text = (json.dumps(document, sort_keys=True, default=str)
+                     if isinstance(document, dict) else body_text).lower()
+    verification_signal = bool(re.search(
+        r"\b(?:email|account|identity)\s+verification\b|\bverify\s+(?:your\s+)?email\b"
+        r"|\bunverified\b|\bverification_required\b|\bverification is required\b",
+        response_text,
+    ))
+    if status in {200, 201} and _looks_authenticated(document):
+        return {
+            "enforced": False, "status": status,
+            "reason": "unverified own-account credentials issued a working session",
+        }
+    if verification_signal:
+        return {
+            "enforced": True, "status": status,
+            "reason": "response explicitly required account or email verification",
+        }
     return {"enforced": None, "status": status, "reason": "inconclusive response"}
-
 
 def _looks_authenticated(document: object) -> bool:
     if not isinstance(document, dict):
         return False
-    keys = {str(k).lower() for k in document.keys()}
-    return bool(keys & {"session", "session_token", "authenticated", "user", "user_id", "account_id"})
+    for key in ("access_token", "token", "session", "session_token"):
+        value = document.get(key)
+        if isinstance(value, str) and value.strip():
+            return True
+    if document.get("authenticated") is True:
+        return True
+    for key in ("user_id", "account_id"):
+        value = document.get(key)
+        if value is not None and str(value).strip():
+            return True
+    user = document.get("user")
+    return isinstance(user, dict) and any(
+        user.get(key) is not None and str(user.get(key)).strip()
+        for key in ("id", "user_id", "account_id")
+    )
