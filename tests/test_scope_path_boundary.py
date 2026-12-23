@@ -481,5 +481,38 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertNotIn("secret-value", repr(coverage["scope_inventory_gaps"]))
 
 
+    def test_rejects_empty_userinfo_and_sanitizes_scheme_less_credentials(self):
+        from hunter350.scope import safe_scope_identifier
+
+        self.assertFalse(url_is_in_scope("https://@example.com/app", self.asset))
+        self.assertIsNone(engine.scope_asset_from_api({
+            "id": "empty-userinfo",
+            "attributes": {
+                "asset_type": "URL",
+                "asset_identifier": "https://@example.com/app",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+                "reference": "empty-userinfo",
+            },
+        }, "sample-program"))
+        for value in (
+            "user:password@example.com/path?token=secret",
+            "//user:password@example.com/path?token=secret",
+        ):
+            safe = safe_scope_identifier(value)
+            self.assertNotIn("user", safe)
+            self.assertNotIn("password", safe)
+            self.assertNotIn("secret", safe)
+
+    def test_matrix_parameter_dot_segments_are_rejected_after_decoding(self):
+        for path in (
+            "/app/..;/admin",
+            "/app/%2e%2e;v=1/admin",
+            "/app/%2525252525252525252e%2525252525252525252e/admin",
+        ):
+            with self.subTest(path=path):
+                self.assertFalse(url_is_in_scope("https://example.com" + path, self.asset))
+
+
 if __name__ == "__main__":
     unittest.main()
