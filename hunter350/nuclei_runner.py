@@ -402,24 +402,39 @@ _SAFE_TEMPLATE_MACROS = {
 }
 
 
-def _template_macros_are_safe(value: object, *, owned_oast: bool) -> bool:
+def _template_macros_are_safe(value: object, *, owned_oast: bool,
+                              allowed_variables: set[str] | None = None) -> bool:
     text = str(value or "")
     macros = re.findall(r"\{\{\s*([A-Za-z0-9_-]+)\s*\}\}", text)
     remainder = re.sub(r"\{\{\s*[A-Za-z0-9_-]+\s*\}\}", "", text)
     if "{{" in remainder or "}}" in remainder:
         return False
     return all(
-        macro.lower() in _SAFE_TEMPLATE_MACROS
+        (macro.lower() in _SAFE_TEMPLATE_MACROS or macro in (allowed_variables or set()))
         and (macro.lower() != "interactsh-url" or owned_oast)
         for macro in macros
     )
 
 
-def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None) -> bool:
+def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None,
+                                 allowed_query_variables: set[str] | None = None) -> bool:
     """Accept relative target paths and exact target/OAST macros, never foreign authorities."""
     text = str(value or "").strip().strip("\"'")
-    if (not text or text.startswith("//") or "\\" in text
-            or not _template_macros_are_safe(text, owned_oast=owned_oast)):
+    if not text or text.startswith("//") or "\\" in text:
+        return False
+    unknown_macros = [
+        name for name in re.findall(r"\{\{\s*([A-Za-z_][A-Za-z0-9_-]*)\s*\}\}", text)
+        if name.lower() not in _SAFE_TEMPLATE_MACROS
+    ]
+    query_start = text.find("?")
+    for name in unknown_macros:
+        marker = "{{" + name + "}}"
+        if name not in (allowed_query_variables or set()) or query_start < 0 or text.find(marker) < query_start:
+            return False
+    sanitized = text
+    for name in unknown_macros:
+        sanitized = sanitized.replace("{{" + name + "}}", "payload")
+    if not _template_macros_are_safe(sanitized, owned_oast=owned_oast):
         return False
     if any(ord(char) < 32 or ord(char) == 127 for char in text):
         return False
@@ -440,6 +455,8 @@ def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None)
         return _path_stays_within_url_scope(text, asset)
     if re.match(r"^\{\{interactsh-url\}\}(?:/|$)", text, re.IGNORECASE):
         return owned_oast
+    if re.match(r"^\{\{[^}]+\}\}\s*://", text, re.IGNORECASE):
+        return False
     return _path_stays_within_url_scope(text, asset) and not text.startswith("\\\\")
 
 
@@ -575,6 +592,10 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
         if document.get("self-contained") is True or document.get("unsafe") is True:
             return False
         variables = document.get("variables")
+        allowed_query_variables = set(variables) if isinstance(variables, dict) else set()
+        payload_variables = document.get("payloads")
+        if isinstance(payload_variables, dict):
+            allowed_query_variables.update(str(name) for name in payload_variables)
         if variables is not None:
             if not isinstance(variables, dict):
                 return False
@@ -687,7 +708,10 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             if paths is None and raw_requests is None:
                 return False
             request_text = json.dumps(request, sort_keys=True, default=str)
-            if not _template_macros_are_safe(request_text, owned_oast=owned_oast):
+            if not _template_macros_are_safe(
+                request_text, owned_oast=owned_oast,
+                allowed_variables=allowed_query_variables,
+            ):
                 return False
     return True
 

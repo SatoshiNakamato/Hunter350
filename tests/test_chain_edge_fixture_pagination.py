@@ -10,6 +10,30 @@ from hunter350.chain_fixture_adapter import (
 )
 
 
+
+def _proof_row(target, kind, scope_ref, digest=None):
+    adapters = {
+        "ssrf": ("owned_callback_ssrf.v1", "RESEARCHER_OWNED_CALLBACK"),
+        "open_redirect": ("owned_redirector_canary.v1", "RESEARCHER_OWNED_CALLBACK"),
+        "authorization": ("owned_synthetic_authorization.v1", "RESEARCHER_OWNED_SYNTHETIC_RESOURCE"),
+        "idor": ("owned_synthetic_authorization.v1", "RESEARCHER_OWNED_SYNTHETIC_RESOURCE"),
+        "api_exposure": ("owned_synthetic_authorization.v1", "RESEARCHER_OWNED_SYNTHETIC_RESOURCE"),
+    }
+    adapter_id, origin = adapters[kind]
+    package = {
+        "target": target, "vulnerability_class": kind, "scope_reference": scope_ref,
+        "proof_adapter": adapter_id, "proof_origin": origin,
+    }
+    if digest:
+        package["evidence_artifact_sha256"] = digest
+    return {
+        "target_url": target, "class": kind, "scope_reference": scope_ref,
+        "proof_status": "EVIDENCE_CAPTURED", "fixture_only": False,
+        "proof_adapter": adapter_id, "proof_origin": origin,
+        "evidence_package": package,
+    }
+
+
 class ChainEdgeFixturePaginationTests(unittest.TestCase):
 
     def setUp(self):
@@ -45,10 +69,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         ]
         plan = {"id": "chain-policy", "program": "sample-program", "components": components}
         proofs = [
-            {"target_url": row["endpoint"], "class": row["class"],
-             "scope_reference": row["scope_reference"], "proof_status": "EVIDENCE_CAPTURED",
-             "evidence_package": {"vulnerability_class": row["class"],
-                                  "scope_reference": row["scope_reference"]}}
+            _proof_row(row["endpoint"], row["class"], row["scope_reference"])
             for row in components
         ]
         scopes = [
@@ -94,12 +115,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
     def test_component_proofs_without_matching_chain_plan_do_not_report_policy_block(self):
         program = {"handle": "sample-program", "policy": "scanner only",
                    "research_eligible": True}
-        proofs = [{
-            "target_url": "https://example.com/a", "class": "ssrf",
-            "scope_reference": "scope-a", "proof_status": "EVIDENCE_CAPTURED",
-            "evidence_package": {"vulnerability_class": "ssrf",
-                                 "scope_reference": "scope-a"},
-        }]
+        proofs = [_proof_row("https://example.com/a", "ssrf", "scope-a")]
         with patch("hunter350.chain_fixture_adapter.automation_policy_status",
                    return_value="AUTOMATED_SCANNING_ALLOWED"):
             result = run_approved_chain_edge_fixtures(program, [], proofs)
@@ -116,10 +132,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         plan = {"id": "chain-global-approval", "program": "sample-program",
                 "components": components}
         proofs = [
-            {"target_url": row["endpoint"], "class": row["class"],
-             "scope_reference": row["scope_reference"], "proof_status": "EVIDENCE_CAPTURED",
-             "evidence_package": {"vulnerability_class": row["class"],
-                                  "scope_reference": row["scope_reference"]}}
+            _proof_row(row["endpoint"], row["class"], row["scope_reference"])
             for row in components
         ]
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
@@ -145,12 +158,8 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
             {"endpoint": target_url, "class": "open_redirect", "scope_reference": "scope-b"},
         ]}
         proofs = [
-            {"target_url": source_url, "class": "ssrf", "scope_reference": "scope-a",
-             "proof_status": "EVIDENCE_CAPTURED",
-             "evidence_package": {"vulnerability_class": "ssrf", "scope_reference": "scope-a"}},
-            {"target_url": target_url, "class": "open_redirect", "scope_reference": "scope-b",
-             "proof_status": "EVIDENCE_CAPTURED",
-             "evidence_package": {"vulnerability_class": "open_redirect", "scope_reference": "scope-b"}},
+            _proof_row(source_url, "ssrf", "scope-a"),
+            _proof_row(target_url, "open_redirect", "scope-b"),
         ]
         scopes = [
             {"id": "a", "attributes": {"asset_type": "URL",
@@ -183,19 +192,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
 
     def test_persisted_hash_only_component_proofs_join_to_chain_components(self):
         digest = "a" * 64
-        rows = [{
-            "target_url": "https://example.com/api/users",
-            "class": "authorization",
-            "scope_reference": "scope-a",
-            "proof_status": "EVIDENCE_CAPTURED",
-            "fixture_only": False,
-            "evidence_package": {
-                "target": "https://example.com/api/users",
-                "validator": "owned_synthetic_authorization",
-                "scope_reference": "scope-a",
-                "evidence_artifact_sha256": digest,
-            },
-        }]
+        rows = [_proof_row("https://example.com/api/users", "authorization", "scope-a", digest)]
         proofs = _component_proofs(rows)
         package = proofs[("https://example.com/api/users", "authorization", "scope-a")]
         self.assertEqual(_proof_artifact_digest(package), digest)
@@ -215,7 +212,7 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
             },
         }]
         proofs = _component_proofs(rows)
-        self.assertIn(
+        self.assertNotIn(
             ("https://example.com/api/import", "deserialization", "scope-a"),
             proofs,
         )
@@ -228,18 +225,10 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
         } for index in range(5)]
         plans = [{"id": "chain-page-1", "program": "sample-program",
                   "components": components}]
-        proofs = [{
-            "target_url": row["endpoint"],
-            "class": "authorization",
-            "scope_reference": "scope-a",
-            "proof_status": "EVIDENCE_CAPTURED",
-            "fixture_only": False,
-            "evidence_package": {
-                "validator": "authorization",
-                "scope_reference": "scope-a",
-                "evidence_artifact": "independent-component-artifact",
-            },
-        } for row in components]
+        proofs = [
+            _proof_row(row["endpoint"], "authorization", "scope-a", "c" * 64)
+            for row in components
+        ]
         patches = [
             patch("hunter350.chain_fixture_adapter.automation_policy_status",
                   return_value="AUTOMATION_ALLOWED"),
@@ -297,14 +286,8 @@ class ChainEdgeFixturePaginationTests(unittest.TestCase):
             {"endpoint": target_url, "class": "open_redirect", "scope_reference": "scope-b"},
         ]}
         proofs = [
-            {"target_url": source_url, "class": "ssrf", "scope_reference": "scope-a",
-             "proof_status": "EVIDENCE_CAPTURED", "fixture_only": False,
-             "evidence_package": {"vulnerability_class": "ssrf", "scope_reference": "scope-a",
-                                  "evidence_artifact_sha256": "a" * 64}},
-            {"target_url": target_url, "class": "open_redirect", "scope_reference": "scope-b",
-             "proof_status": "EVIDENCE_CAPTURED", "fixture_only": False,
-             "evidence_package": {"vulnerability_class": "open_redirect", "scope_reference": "scope-b",
-                                  "evidence_artifact_sha256": "b" * 64}},
+            _proof_row(source_url, "ssrf", "scope-a", "a" * 64),
+            _proof_row(target_url, "open_redirect", "scope-b", "b" * 64),
         ]
         response = MagicMock()
         response.__enter__.return_value = response

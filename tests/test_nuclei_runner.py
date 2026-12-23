@@ -759,6 +759,7 @@ http:
             }])
         self.assertEqual(rows, [{
             "url": "http://10.20.30.40/admin", "scope_reference": "private-scope",
+            "instruction": "",
         }])
 
     def test_private_ip_is_scanned_alone_without_broadening_other_targets(self):

@@ -95,15 +95,16 @@ def _public_host(host: str) -> bool:
 
 def _proof_artifact_digest(package: dict) -> str:
     artifact = str(package.get("evidence_artifact") or "")
-    if not artifact:
-        return ""
-    actual = hashlib.sha256(artifact.encode("utf-8")).hexdigest()
     supplied = str(package.get("evidence_artifact_sha256") or "").strip().lower()
     if supplied and (
         len(supplied) != 64
         or any(char not in "0123456789abcdef" for char in supplied)
-        or supplied != actual
     ):
+        return ""
+    if not artifact:
+        return supplied
+    actual = hashlib.sha256(artifact.encode("utf-8")).hexdigest()
+    if supplied and supplied != actual:
         return ""
     return actual
 
@@ -114,6 +115,14 @@ def _component_proofs(results: list[dict]) -> dict:
         if (not isinstance(row, dict)
                 or str(row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED"
                 or row.get("fixture_only") is True
+                or (
+                    isinstance(row.get("evidence_package"), dict)
+                    and (
+                        row["evidence_package"].get("fixture_only") is True
+                        or str(row["evidence_package"].get("proof_origin") or "").upper()
+                           == "APPROVED_FIXTURE_ONLY"
+                    )
+                )
                 or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
             continue
         package = row.get("evidence_package")
@@ -189,7 +198,8 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         return {"status": "NO_INDEPENDENT_COMPONENT_PROOFS",
                 "reason": "NO_COMPONENT_PROOFS_AVAILABLE",
                 "checks_run": 0, "results": [], "coverage_complete": True,
-                "cycle_complete": True, "candidate_edges": 0, "next_offset": 0}
+                "cycle_complete": True, "candidate_edges": 0, "next_offset": 0,
+                "inventory_digest": hashlib.sha256(b"[]").hexdigest()}
 
     fixture_config = _fixture_map()
     mapping = fixture_config.get("chain_edges", [])
@@ -235,12 +245,28 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                     seen.add(key)
                     candidates.append((plan, a, b, fixture))
 
+    inventory_digest = hashlib.sha256(json.dumps([
+        [str(plan.get("id") or ""), list(a), list(b),
+         str(fixture.get("fixture_id") or ""), str(fixture.get("url") or "")]
+        for plan, a, b, fixture in candidates
+    ], separators=(",", ":")).encode()).hexdigest()
+    total = len(candidates)
+    try:
+        offset = max(0, int(start_offset or 0))
+    except (TypeError, ValueError, OverflowError):
+        offset = 0
+    if cursor_digest and cursor_digest != inventory_digest:
+        offset = 0
+    if total and offset >= total:
+        offset = 0
+
     if not candidates:
         return {"status": "NO_ELIGIBLE_PROVEN_COMPONENT_PAIRS",
                 "reason": "NO_MATCHING_CHAIN_PLAN_WITH_TWO_INDEPENDENT_COMPONENT_PROOFS",
                 "checks_run": 0, "results": [], "coverage_complete": True,
                 "cycle_complete": True, "candidate_edges": 0,
-                "processed_edges": 0, "next_offset": 0}
+                "processed_edges": 0, "next_offset": 0,
+                "inventory_digest": inventory_digest}
 
     policy_text = str(program.get("policy") or "")
     program_policy_status = automation_policy_status(policy_text)
@@ -255,7 +281,8 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         return {"status": "BLOCKED_POLICY", "policy_status": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "checks_run": 0, "results": [], "coverage_complete": False,
-                "cycle_complete": True}
+                "cycle_complete": True, "inventory_digest": inventory_digest,
+                "next_offset": offset}
     # Fixture traffic is sent only to the researcher's configured fixture service.
     # Program components are never sent fixture payloads; they are checked only
     # for current program eligibility and exact structured-scope membership.
@@ -264,27 +291,16 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         return {"status": readiness["status"], "checks_run": 0, "results": [],
                 "readiness": readiness, "coverage_complete": False,
                 "cycle_complete": True, "candidate_edges": len(candidates),
-                "processed_edges": 0, "next_offset": 0}
+                "processed_edges": 0, "next_offset": offset,
+                "inventory_digest": inventory_digest}
     try:
         scopes = fetch_structured_scopes(handle)
     except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "STRUCTURED_SCOPE_REFRESH_FAILED", "checks_run": 0,
-                "results": [], "readiness": readiness, "coverage_complete": False}
+                "results": [], "readiness": readiness, "coverage_complete": False,
+                "cycle_complete": False, "inventory_digest": inventory_digest,
+                "next_offset": offset}
 
-    inventory_digest = hashlib.sha256(json.dumps([
-        [str(plan.get("id") or ""), list(a), list(b),
-         str(fixture.get("fixture_id") or ""), str(fixture.get("url") or "")]
-        for plan, a, b, fixture in candidates
-    ], separators=(",", ":")).encode()).hexdigest()
-    total = len(candidates)
-    offset = max(0, int(start_offset or 0))
-    if cursor_digest and cursor_digest != inventory_digest:
-        offset = 0
-    if total:
-        if offset >= total:
-            offset = 0
-    else:
-        offset = 0
     maximum = max(1, min(int(limit), MAX_EDGE_CHECKS))
     page = candidates[offset:offset + maximum]
     if not page:
