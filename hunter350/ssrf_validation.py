@@ -229,7 +229,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         "scope_reference": plan["scope_reference"],
         "program_policy_url": f"https://hackerone.com/{program['handle']}",
         "scope_snapshot_at": datetime.now(UTC).isoformat(),
-        "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
+        "root_cause": "server-side-request-forgery", "validator": "ssrf", "impact_type": "ssrf",
         "root_cause_explanation": (
             "A server-side URL fetch accepted a researcher-controlled destination. "
             "Two distinct callback tokens are generated and independently verified against the researcher's callback event log."
@@ -290,31 +290,19 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             "repetition_count": 2,
             "policy_checked_at": datetime.now(UTC).isoformat(),
         },
-        "class_proof": ({
-            "redirect_dependency_proven": bool(verified and redirector_template),
-            "unique_callback_observed": verified,
-            "combined_impact_reproduced": bool(verified and redirector_template),
-            "callback_event_count": int(events_seen),
-            "independent_token_matches": len(verified_tokens),
-            "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
-            "redirector_scope_reference": str(plan.get("redirector_scope_reference") or ""),
-            "redirector_dependency_verified": bool(verified and redirector_template),
-            "researcher_callback_owned": True,
-            "local_file_read": False, "internal_network_access": False,
-            "third_party_data_accessed": False,
-        } if redirector_template else {
+        "class_proof": {
             "callback_verified": verified, "researcher_callback_endpoint": True,
             "unique_correlation_token": verified, "unique_callback_observed": verified,
             "callback_token_match": verified, "scope_rechecked": True,
             "callback_event_count": int(events_seen),
-            "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "independent_token_matches": len(verified_tokens),
+            "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "callback_host": callback_origin[1],
             "target_request_count": 2,
             "researcher_callback_owned": True,
             "local_file_read": False, "internal_network_access": False,
             "third_party_data_accessed": False,
-        }),
+        },
         "artifacts": [{
             "label": "SSRF callback verification",
             "type": "sanitized_validation_summary",
@@ -351,6 +339,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             ],
             "combined_impact_reproduced": bool(verified),
             "proof_adapter": "owned_callback_ssrf_redirect_chain.v1",
+            "chain_contract": "ssrf_open_redirect_chain",
             "proof_origin": "RESEARCHER_OWNED_CALLBACK",
             "combined_impact": impact,
             "evidence_artifact": (
@@ -359,10 +348,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
                 f"redirector host={redirector_host or 'unknown'}"
             ),
         }
-    package["packages"][0]["proof_adapter"] = (
-        "owned_callback_ssrf_redirect_chain.v1"
-        if redirector_template else "owned_callback_ssrf.v1"
-    )
+    package["packages"][0]["proof_adapter"] = "owned_callback_ssrf.v1"
     package["packages"][0]["proof_origin"] = "RESEARCHER_OWNED_CALLBACK"
     if redirector_template:
         edge_artifact = str(package["packages"][0]["chain_evidence"].get("evidence_artifact") or "")
@@ -381,6 +367,8 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     if return_evidence:
         return {"proof_status": "EVIDENCE_CAPTURED" if qualification.reportable else "NOT_PROVEN",
                 "evidence_package": package["packages"][0],
+                "proof_adapter": package["packages"][0]["proof_adapter"],
+                "proof_origin": package["packages"][0]["proof_origin"],
                 "scope_reference": plan["scope_reference"],
                 "target": safe_target,
                 "qualification_status": qualification.status}
