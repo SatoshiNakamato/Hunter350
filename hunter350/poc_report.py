@@ -10,19 +10,10 @@ import re
 from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 
-from .reporting import redact
-
-_SECRET_VALUE = re.compile(
-    r"(?i)(authorization|cookie|set-cookie|x-api-key|password|token|secret)"
-    r"(\s*[:=]\s*)([^\s,;]+)"
-)
-_BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
-
+from .redaction import redact
 
 def safe_text(value, limit: int = 2400) -> str:
     text = redact(str(value or ""))
-    text = _BEARER.sub("Bearer [REDACTED]", text)
-    text = _SECRET_VALUE.sub(r"\1\2[REDACTED]", text)
     return text[:max(1, min(int(limit), 12000))]
 
 
