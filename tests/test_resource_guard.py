@@ -169,18 +169,29 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertIn("memory_available=40MB<floor=64MB", reason)
 
 
-    def test_production_headroom_reserve_defers_heavy_work_before_browser_launch(self):
-        # On a 512 MB service, keep at least half the cgroup limit free before
-        # launching Chromium or other memory-heavy subprocesses.
-        self.cgroup.set_memory(current_mb=280, limit_mb=512)
+    def test_production_guard_allows_measured_idle_headroom_but_defers_pressure(self):
+        # Production logs show a stable Python baseline around 220-232 MB.
+        # A 220 MB effective ceiling and 256 MB raw reserve therefore starve
+        # every heavy stage even at the lowest observed usage (235/488 MB).
+        # Keep a real 128 MB emergency reserve and let measured cgroup headroom,
+        # rather than an impossible fixed baseline ceiling, govern launch.
+        self.cgroup.set_memory(current_mb=235, limit_mb=488)
         with patch.dict(os.environ, self._env(
-            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
-            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=128,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertFalse(deferred, reason)
+
+        resource_guard.reset_resource_guard_state()
+        self.cgroup.set_memory(current_mb=389, limit_mb=488)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=128,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("memory=280MB>=ceiling=220MB", reason)
-        self.assertIn("memory_available=232MB<floor=256MB", reason)
+        self.assertIn("memory_available=99MB<floor=128MB", reason)
 
     def test_cpu_spike_defers_and_zero_ceilings_disable_all_checks(self):
         self.cgroup.set_memory(current_mb=100, limit_mb=512)
