@@ -179,125 +179,17 @@ def load_package(path: str) -> dict:
     return value
 
 def process_evidence_package(path: str) -> int:
-    case = load_package(path)
-    memory = ResearchMemory()
-    validated, pending, duplicates = [], [], []
-    for item in case["packages"]:
-        if not isinstance(item, dict):
-            raise EvidencePackageError("Every package entry must be an object.")
-        result = validate_evidence_package(item)
-        record = {
-            "program": item.get("program"), "target": item.get("target"),
-            "root_cause": item.get("root_cause") or item.get("validator"),
-            "vulnerability_type": item.get("validator"),
-            "impact_type": item.get("impact_type", "unknown"),
-            "status": result.status,
-        }
-        duplicate = memory.record_finding(record)
-        summary = {"package": item, "result": result, "duplicate": duplicate}
-        if result.reportable:
-            try:
-                summary["provenance"] = _record_validated_evidence(item, result, duplicate)
-            except Exception as exc:  # noqa: BLE001 - evidence must be persisted before report delivery
-                summary["provenance_error"] = type(exc).__name__
-                pending.append(summary)
-                continue
-            validated.append(summary)
-            if duplicate["disposition"] == "POSSIBLE_DUPLICATE_REVIEW":
-                duplicates.append(summary)
-        else:
-            pending.append(summary)
+    """Reject standalone JSON packages: they carry no trusted live-adapter attestation.
 
-    chain_findings = []
-    for row in validated:
-        item, result = row["package"], row["result"]
-        proof = item["evidence"]
-        chain_findings.append({
-            "id": str(item.get("id") or result.validator + "-" + row["duplicate"]["fingerprint"][:12]),
-            "program": str(item.get("program") or ""),
-            "target": str(item.get("target") or ""),
-            "root_cause": str(item.get("root_cause") or result.validator),
-            "impact_type": result.impact_type,
-            "scope_confirmed": proof.get("scope_confirmed") is True,
-            "policy_allows_test": proof.get("policy_allows_test") is True,
-            "reproducible": proof.get("reproducible") is True,
-            "actual_security_failure": proof.get("actual_security_failure") is True,
-            "demonstrated_impact": proof.get("demonstrated_impact") is True,
-            "researcher_controlled_data": proof.get("researcher_controlled_data") is True,
-            "evidence_artifact": (
-                _safe_text(proof.get("evidence_artifact"))
-                + "; normalized-record-sha256=" + row["provenance"]["sha256"]
-            ),
-            "impact_statement": _safe_text(proof.get("impact_statement")),
-            "reproduction_steps": _safe_text(proof.get("reproduction_steps")),
-        })
-    dependencies = case.get("dependencies", [])
-    if not isinstance(dependencies, list):
-        raise EvidencePackageError("dependencies must be an array.")
-    chains = discover_chains(chain_findings, dependencies) if chain_findings else []
-    memory.record_run("EVIDENCE_INGESTED", {
-        "validated": len(validated), "pending": len(pending),
-        "possible_duplicates": len(duplicates), "chains": len(chains),
-    })
-
-    # Do not email weak leads. Validated packages get one consolidated, redacted PoC email.
-    if validated:
-        lines = [
-            "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
-            "Manual review only. No HackerOne report was submitted.",
-            f"Validated packages: {len(validated)}",
-            f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
-            f"Evidence-backed chains: {len(chains)}", "",
-        ]
-        for row in validated:
-            item, result, dup = row["package"], row["result"], row["duplicate"]
-            program_url = f"https://hackerone.com/{str(item.get('program') or '').strip()}"
-            lines.extend([
-                render_poc_report(item, result, dup, program_url=program_url),
-                "Evidence record: " + row["provenance"]["relative_path"],
-                "Evidence record SHA-256: " + row["provenance"]["sha256"],
-                "Provenance event: #" + str(row["provenance"]["sequence"]),
-                "Provenance event SHA-256: " + row["provenance"]["event_hash"],
-                "Record type: normalized validator record, not raw HTTP capture.",
-                "", "---", "",
-            ])
-        if chains:
-            lines += ["## Demonstrated vulnerability chains", "",
-                      "A chain is included only when each component passed its own evidence gate and every dependency edge passed the explicit combined-impact contract.", ""]
-            for chain_index, chain in enumerate(chains, 1):
-                lines += [
-                    f"### Chain {chain_index}: {' → '.join(chain['finding_ids'])}",
-                    f"**Program:** {_safe_text(chain['program'], 120)}",
-                    f"**Combined demonstrated impact:** {_safe_text(chain['combined_impact'], 2500)}",
-                    f"**Severity:** {chain['combined_severity']} — {chain['severity_status']}",
-                    f"**Internal priority:** {chain['priority_score']}/100 (not a CVSS score or automatic severity upgrade)",
-                    "**Component targets:**",
-                ]
-                lines.extend(f"- {_safe_text(target, 500)}" for target in chain.get("targets", []))
-                lines.append("**Component evidence artifacts:**")
-                lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
-                lines.append("**Dependency-edge evidence:**")
-                lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
-                lines += [
-                    "",
-                    "Severity must be assessed against the current program rubric; chain length and component labels do not independently increase severity.",
-                    "",
-                ]
-        lines += [
-            "## Manual review",
-            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, compare possible duplicates, and submit manually if appropriate. The linked normalized record is not a raw HTTP capture.",
-            "Email content is redacted and excludes URL query values. Do not put credentials or real-user data in evidence packages.",
-        ]
-        program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
-        subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
-        delivery = send_detailed_report("\n".join(lines), subject=subject)
-        print(
-            "Evidence report email outbox: "
-            + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
-        )
-    print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
-    return 0
-
+    Live evidence is promoted only by process_live_evidence_results(), which binds
+    the captured package to the runtime adapter, current HackerOne policy, and
+    current structured scope. A caller-supplied JSON file can spoof those fields.
+    """
+    load_package(path)  # Retain strict file/shape/size diagnostics before rejecting.
+    raise EvidencePackageError(
+        "Standalone evidence-package ingestion is disabled: only packages emitted "
+        "by the live, scope-bound adapter pipeline can be reported."
+    )
 
 def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None, memory: ResearchMemory | None = None) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
