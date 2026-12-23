@@ -75,18 +75,14 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
         )
 
 
-def _heartbeat_loop(stop_event: threading.Event) -> None:
-    """Refresh heartbeat and periodically sample cgroup memory until shutdown."""
+def _write_heartbeat() -> None:
+    """Mark real main-loop progress; never refresh while a research stage is stalled."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
-    while not stop_event.is_set():
-        try:
-            heartbeat.parent.mkdir(parents=True, exist_ok=True)
-            heartbeat.touch()
-        except OSError as exc:
-            print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
-        if stop_event.wait(30):
-            break
-        _log_cgroup_memory_snapshot("periodic")
+    try:
+        heartbeat.parent.mkdir(parents=True, exist_ok=True)
+        heartbeat.touch()
+    except OSError as exc:
+        print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
 
 
 def _exception_location(exc: Exception) -> str:
@@ -400,10 +396,7 @@ def run_worker(
             break
 
     cycles = 0
-    heartbeat_stop = threading.Event()
-    heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
-        heartbeat_thread.start()
         identity = _runtime_build_identity()
         print(
             "Hotd0g (Hunter350) runtime identity: "
@@ -439,6 +432,7 @@ def run_worker(
             return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
+            _write_heartbeat()
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             try:
@@ -450,6 +444,7 @@ def run_worker(
                 suffix = f"; {detail}" if detail else ""
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
                       f"error_at={_exception_location(exc)}{suffix}.", flush=True)
+            _write_heartbeat()
             try:
                 reclaimed = release_process_memory()
                 pressure = memory_snapshot()
@@ -488,9 +483,6 @@ def run_worker(
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
     finally:
-        heartbeat_stop.set()
-        if heartbeat_thread.is_alive():
-            heartbeat_thread.join(timeout=2)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return 0
