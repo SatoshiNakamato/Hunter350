@@ -3,7 +3,7 @@ import socket
 import unittest
 from unittest.mock import Mock, patch
 from urllib.error import URLError
-from urllib.request import FTPHandler, FileHandler, HTTPRedirectHandler, Request
+from urllib.request import FileHandler, FTPHandler, HTTPRedirectHandler, Request
 
 from hunter350.safe_http import (
     _PinnedHTTPSConnection,
