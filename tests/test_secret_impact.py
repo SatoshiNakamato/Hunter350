@@ -217,5 +217,22 @@ class SecretImpactTests(unittest.TestCase):
         self.assertEqual(statuses.count("SKIPPED_BUNDLE_PROBE_BUDGET"), 3)
 
 
+    def test_secret_is_redacted_before_excerpt_truncation(self):
+        body = ("A" * 230 + KEY + " trailing").encode()
+        with patch("hunter350.secret_impact.safe_https_opener",
+                   return_value=_opener(lambda _request: _Resp(200, body))):
+            result = secret_impact._send(
+                "https://app.target.test/api",
+                "GET",
+                KEY,
+                "Authorization",
+                5,
+                authorization_check=lambda: True,
+                scope_check=lambda _url: True,
+            )
+        self.assertNotIn("sk_live_", result["excerpt"])
+        self.assertNotIn(KEY[:12], result["excerpt"])
+
+
 if __name__ == "__main__":
     unittest.main()
