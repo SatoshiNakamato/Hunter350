@@ -168,6 +168,20 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertTrue(deferred)
         self.assertIn("memory_available=40MB<floor=64MB", reason)
 
+
+    def test_production_headroom_reserve_defers_heavy_work_before_browser_launch(self):
+        # On a 512 MB service, keep at least half the cgroup limit free before
+        # launching Chromium or other memory-heavy subprocesses.
+        self.cgroup.set_memory(current_mb=280, limit_mb=512)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertTrue(deferred)
+        self.assertIn("memory=280MB>=ceiling=220MB", reason)
+        self.assertIn("memory_available=232MB<floor=256MB", reason)
+
     def test_cpu_spike_defers_and_zero_ceilings_disable_all_checks(self):
         self.cgroup.set_memory(current_mb=100, limit_mb=512)
         # Seed the sample so elapsed wall time is deterministic: 3s CPU over
