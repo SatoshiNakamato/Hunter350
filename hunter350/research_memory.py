@@ -15,6 +15,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .evidence_artifacts import evidence_artifact_from_package
+
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
 
@@ -1147,7 +1149,7 @@ class ResearchMemory:
                 parsed_port = parsed.port
             except ValueError:
                 return False
-            artifact = str(package.get("evidence_artifact_sha256") or package.get("evidence_artifact") or "")
+            artifact = evidence_artifact_from_package(package)
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
                     or parsed_port not in (None, 443) or not scope_ref or not kind or not artifact):
                 return False
