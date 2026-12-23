@@ -9,6 +9,8 @@ PROHIBITED = (
     r"\bautomated scanners? (?:are )?(?:prohibited|forbidden|not allowed|not permitted)\b",
     r"\bautomated scanning (?:is )?(?:prohibited|forbidden|not allowed|not permitted)\b",
     r"\b(?:do|does|did|must|should|will) not use automated (?:scanners?|scanning|tools)\b",
+    r"\b(?:can not|will not|do not|must not|should not) (?:allow|use|perform|conduct|run) (?:automated )?(?:scanners?|scanning|testing|automation)\b",
+    r"\bdo not allow (?:automated )?(?:scanners?|scanning|testing|automation)\b",
     r"\b(?:must|should|will) not (?:perform|conduct|run) automated (?:scanning|testing)\b",
     r"no automated (?:scanning|testing|tools)",
     r"\b(?:scanning|testing) is disallowed\b",
@@ -27,6 +29,8 @@ PRIOR_APPROVAL = (
     r"\b(?:active|intrusive) testing\b.{0,100}\b(?:requires|subject to|needs)\b.{0,40}\bprior approval\b",
     r"\bprior approval\b.{0,100}\b(?:active|intrusive) testing\b",
     r"\bscanning\b.{0,100}\b(?:requires|subject to)\b.{0,40}\bprior approval\b",
+    r"\b(?:unless|only if|except with|except after)\b.{0,120}\b(?:prior )?(?:written )?(?:approval|permission)\b.{0,80}\b(?:active|intrusive|automated|security )?(?:testing|scanning|automation)\b",
+    r"\b(?:active|intrusive|automated) (?:testing|scanning)\b.{0,100}\b(?:unless|only if)\b.{0,80}\b(?:approval|permission)\b",
 )
 # Broad permission is deliberately limited to explicit automated security
 # testing. A statement that permits scanners is a narrower authorization.
