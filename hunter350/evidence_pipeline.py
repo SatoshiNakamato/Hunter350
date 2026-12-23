@@ -14,7 +14,7 @@ from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
 from .reporting import redact
-from .research_memory import ResearchMemory
+from .research_memory import ResearchMemory, fingerprint_finding
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
 
@@ -319,22 +319,29 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if not result.reportable:
             pending += 1
             continue
-        duplicate = memory.record_finding({
+        finding = {
             "program": program_handle,
             "target": package_url,
             "root_cause": package.get("root_cause") or package.get("validator"),
             "vulnerability_type": package.get("validator"),
             "impact_type": package.get("impact_type"),
             "status": result.status,
-        })
-        try:
-            provenance = _record_validated_evidence(package, result, duplicate)
-        except Exception:  # noqa: BLE001 - do not email evidence that could not be persisted
-            pending += 1
-            continue
-        identity = (duplicate["fingerprint"], str(package.get("title") or ""))
+        }
+        fingerprint = fingerprint_finding(finding)
+        identity = (fingerprint, str(package.get("title") or ""))
         if identity in seen:
             continue
+        # Persist the provenance artifact before mutating research memory. A
+        # failed artifact/ledger write must not leave a reportable finding in
+        # memory without its corresponding durable evidence record.
+        try:
+            provenance = _record_validated_evidence(
+                package, result, {"fingerprint": fingerprint}
+            )
+        except Exception:  # noqa: BLE001 - do not record or email unpersisted evidence
+            pending += 1
+            continue
+        duplicate = memory.record_finding(finding)
         seen.add(identity)
         validated.append((package, result, duplicate, provenance))
 
