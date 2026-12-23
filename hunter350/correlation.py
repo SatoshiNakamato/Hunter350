@@ -13,7 +13,7 @@ from datetime import UTC, datetime
 from pathlib import Path
 from urllib.parse import urlsplit, urlunsplit
 
-from .reporting import redact
+from .redaction import redact
 
 DEFAULT_STATE = ".hunter350-state/observations.json"
 MAX_RECORDS = 2000
