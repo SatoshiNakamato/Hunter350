@@ -11,7 +11,7 @@ import ipaddress
 import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
-from urllib.request import HTTPHandler, HTTPSHandler, ProxyHandler, build_opener
+from urllib.request import HTTPHandler, HTTPSHandler, HTTPRedirectHandler, ProxyHandler, build_opener
 
 
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
@@ -22,27 +22,38 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
         if (scheme not in {"https", "http"} or not parsed.hostname
                 or parsed.username or parsed.password):
             raise ValueError("HTTP(S) URL without credentials required")
-        port = parsed.port or (443 if scheme == "https" else 80)
+        port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
+        if port == 0:
+            raise ValueError("Port zero is not allowed")
         if port != (443 if scheme == "https" else 80):
             raise ValueError("Only default HTTP(S) ports are supported")
         host = parsed.hostname.rstrip(".").lower()
         rows = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
-        addresses = sorted({
-            row[4][0].split("%", 1)[0]
-            for row in rows
-        })
+        addresses = list(dict.fromkeys(row[4][0].split("%", 1)[0] for row in rows))
         if not addresses:
             raise ValueError("hostname did not resolve")
         parsed_addresses = [ipaddress.ip_address(value) for value in addresses]
+        nat64 = ipaddress.ip_network("64:ff9b::/96")
+        for address in parsed_addresses:
+            if isinstance(address, ipaddress.IPv6Address) and address in nat64:
+                embedded = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
+                if not embedded.is_global:
+                    raise ValueError("NAT64 address embeds a non-public IPv4 destination")
         if not all(address.is_global for address in parsed_addresses):
             raise ValueError("hostname resolves to a non-public or mixed address set")
-        return host, addresses[0], port
+        ordered = sorted(parsed_addresses, key=lambda item: (item.version != 4, str(item)))
+        return host, str(ordered[0]), port
     except (OSError, ValueError, TypeError) as exc:
         # Preserve the safe, non-secret resolver/validation reason. Provider
         # callers use this to distinguish a local preflight block (no HTTP
         # request was sent) from an HTTP response returned by the provider.
         detail = f"{type(exc).__name__}: {exc!s}"[:180]
         raise URLError(f"Blocked unsafe or unresolved HTTP(S) destination ({detail})") from exc
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
 
 
 class _PinnedHTTPSConnection(http.client.HTTPSConnection):
@@ -132,4 +143,7 @@ def safe_https_opener(url: str, *handlers):
         if parsed.scheme.lower() == "https"
         else _PinnedHTTPHandler(host, pinned_ip, port)
     )
-    return build_opener(ProxyHandler({}), pinned_handler, *handlers)
+    supplied = tuple(handlers)
+    if not any(isinstance(handler, HTTPRedirectHandler) for handler in supplied):
+        supplied = (_NoRedirect(),) + supplied
+    return build_opener(ProxyHandler({}), pinned_handler, *supplied)
