@@ -299,14 +299,14 @@ def process_evidence_package(path: str) -> int:
     return 0
 
 
-def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
+def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None, memory: ResearchMemory | None = None) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
 
     Ordinary scanner observations, AI hypotheses, and chain components are ignored.
     Each package must be bound to the same program and endpoint as its originating
     result, then pass validate_evidence_package before any email is sent.
     """
-    memory = ResearchMemory()
+    memory = memory if memory is not None else ResearchMemory()
     validated, pending, fixture_only_withheld = [], 0, 0
     seen = set()
     handle = str(program_handle or "").strip()
