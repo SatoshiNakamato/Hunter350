@@ -1390,6 +1390,7 @@ class ResearchMemory:
                 existing["fields"] = sorted(
                     set(existing.get("fields") or []) | set(fields))[:10]
                 existing["last_seen"] = _now()
+                recorded += 1
             elif len(root) >= 12:
                 continue
             else:
@@ -1558,12 +1559,16 @@ class ResearchMemory:
             scope_ref = str(item.get("scope_reference") or "").strip()
             kind = str(item.get("class") or "").strip().lower()
             parsed = urlsplit(endpoint)
+            try:
+                parsed_port = parsed.port
+            except ValueError:
+                continue
             if (parsed.scheme != "https" or not parsed.hostname
-                    or parsed.username or parsed.password or parsed.port not in (None, 443)
+                    or parsed.username or parsed.password or parsed_port not in (None, 443)
                     or not scope_ref or not kind):
                 continue
             safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
-            material = "\\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
+            material = "\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
             fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
             previous = ledger.get(fingerprint, {})
             severity = str(item.get("severity") or "unrated").lower()
@@ -1659,13 +1664,18 @@ class ResearchMemory:
         key = hashlib.sha256(material.encode("utf-8")).hexdigest()
         now = _now()
         row = self.state["leads"].get(key)
+        try:
+            parsed_target = urlsplit(target)
+            parsed_target_port = parsed_target.port
+        except ValueError:
+            parsed_target = None
+            parsed_target_port = -1
         if row:
             row["last_seen"] = now
             row["seen_count"] = int(row.get("seen_count", 1)) + 1
-            parsed_target = urlsplit(target)
-            if (parsed_target.scheme == "https" and parsed_target.hostname
+            if (parsed_target is not None and parsed_target.scheme == "https" and parsed_target.hostname
                     and not parsed_target.username and not parsed_target.password
-                    and parsed_target.port in (None, 443)):
+                    and parsed_target_port in (None, 443)):
                 row["target_url"] = parsed_target._replace(query="", fragment="").geturl()[:1000]
             row["scope_reference"] = str(lead.get("scope_reference") or row.get("scope_reference") or "")[:160]
             row["parameter"] = str(lead.get("parameter") or row.get("parameter") or "")[:80]
@@ -1673,11 +1683,10 @@ class ResearchMemory:
             row["proof_status"] = str(lead.get("proof_status") or "NOT_PROVEN")[:40]
             disposition = "LEAD_UPDATED"
         else:
-            parsed_target = urlsplit(target)
             safe_target = ""
-            if (parsed_target.scheme == "https" and parsed_target.hostname
+            if (parsed_target is not None and parsed_target.scheme == "https" and parsed_target.hostname
                     and not parsed_target.username and not parsed_target.password
-                    and parsed_target.port in (None, 443)):
+                    and parsed_target_port in (None, 443)):
                 safe_target = parsed_target._replace(query="", fragment="").geturl()[:1000]
             row = {
                 "fingerprint": key, "program": program[:120], "target_key": target_key,
