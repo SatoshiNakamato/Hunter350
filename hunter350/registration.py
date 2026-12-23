@@ -302,8 +302,8 @@ class ExplicitRestJsonAdapter:
             )
         distinct_identity = bool(shared_identity)
         for identity in shared_identity:
-            own_key = next(k for k in field_map if str(k).lower() == identity)
-            sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
+            own_key = next(k for k in field_map if str(k).strip().lower() == identity)
+            sibling_key = next((k for k in sibling_map if str(k).strip().lower() == identity), None)
             if sibling_key is None:
                 distinct_identity = False
                 break
