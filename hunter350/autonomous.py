@@ -1006,7 +1006,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             with stage_resource_sample("surface_scan"):
                 scan_result = scan_program(
-                        selected,
+                    selected,
                     max_assets=_positive_int("HUNTER350_MAX_ASSETS", 100, 1),
                     delay=delay,
                     asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
