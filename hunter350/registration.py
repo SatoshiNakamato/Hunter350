@@ -678,7 +678,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
                 idempotency_key=idempotency_key,
                 field_map=computed_maps.get(label),
                 sibling_map=computed_maps.get("B" if label == "A" else "A"),
-                before_post=lambda: vault.put(handle, label, {
+                before_post=lambda label=label, idempotency_key=idempotency_key: vault.put(handle, label, {
                     "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
                     "idempotency_key": idempotency_key,
                 }),
