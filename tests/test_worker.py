@@ -179,7 +179,8 @@ class WorkerLifecycleTests(unittest.TestCase):
 
     def test_signal_handler_only_sets_stop_and_defers_diagnostics(self):
         handlers = {}
-        previous_handler = lambda *_args: None
+        def previous_handler(*_args):
+            return None
         def install_handler(sig, handler):
             previous = handlers.get(sig, previous_handler)
             handlers[sig] = handler
