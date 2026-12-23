@@ -5,9 +5,10 @@ import re
 
 PROHIBITED = (
     r"no automated (?:scanning|testing|tools)",
-    r"automated (?:scanning|testing|tools).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
-    r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}automated (?:scanning|testing|tools)",
+    r"automated (?:scanning|testing|tools)[^.!?;\n]{0,120}(?:prohibited|not allowed|not permitted|forbidden|disallowed)",
+    r"(?:prohibited|not allowed|not permitted|forbidden|disallowed)[^.!?;\n]{0,120}automated (?:scanning|testing|tools)",
     r"do not use automated (?:scanners|tools)",
+    r"\b(?:scanning|active testing)\b[^.!?;\n]{0,100}\b(?:disallowed|prohibited|not allowed|not permitted)\b",
     r"\bmanual(?:ly)?\s+(?:security )?testing\s+only\b",
     r"\bmanual\s+validation\s+only\b",
 )
@@ -15,7 +16,8 @@ PRIOR_APPROVAL = (
     r"prior (?:written )?approval.{0,120}(?:automated|security testing|scanning)",
     r"(?:automated|security) testing.{0,120}(?:prior approval|permission required)",
     r"must (?:request|obtain|receive).{0,80}(?:permission|approval).{0,80}(?:testing|scanning)",
-    r"contact.{0,80}(?:before|prior to).{0,80}(?:testing|scanning)",
+    r"contact[^.!?;\n]{0,80}(?:before|prior to)[^.!?;\n]{0,80}(?:testing|scanning)",
+    r"\bscanning\b[^.!?;\n]{0,100}\b(?:prior approval|permission required)\b",
 )
 # Broad permission is deliberately limited to explicit automated security
 # testing. A statement that permits scanners is a narrower authorization.
@@ -114,10 +116,14 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     if not text:
         return program_status
     asset_status = automation_policy_status(text)
+    asset_text = re.sub(r"\s+", " ", text.lower())
+    asset_scanner_only = any(re.search(pattern, asset_text) for pattern in SCANNER_ONLY_RESTRICTIONS)
 
     # Explicit prohibitions at either level always win.
     if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
         return asset_status
+    if asset_scanner_only:
+        return "AUTOMATED_SCANNING_ALLOWED"
     if program_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
         return program_status
 
