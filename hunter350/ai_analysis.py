@@ -441,14 +441,6 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
         "that execute minimal, non-destructive checks on researcher-controlled accounts and synthetic "
         "records; a cross-identity diff is stronger evidence than a guess.\n"
         + _operator_tips_section(endpoints)
-        + (
-            "\nIndependent research assignment: You are the independent secondary researcher. "
-            "Prioritize overlooked business-logic flaws, multi-step state transitions, authorization "
-            "inconsistencies, API edge cases, integration failures, and plausible vulnerability chains. "
-            "Challenge assumptions and identify distinct root causes; do not merely restate generic findings. "
-            "Return only hypotheses tied to exact inventory bindings. You do not authorize or execute checks.\n"
-            if research_track == "freeai" else ""
-        )
         + "Inventory JSON:\n"
         + json.dumps([
             {key: value for key, value in row.items() if not key.startswith("_")}
@@ -526,20 +518,6 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
 
 FREEPI_BASE_URL = "https://inference.freepi.ai/v1"
 FREEPI_MODEL = "deepseek-v4.1-flash"
-FREEAI_BASE_URL = "https://www.freeai.com/api/v1"
-FREEAI_MODEL = "auto/reasoning:free"
-
-
-def _freeai_base_url() -> str:
-    """Read the operator-configured FreeAI API base URL and require HTTPS."""
-    value = os.getenv("FREEAI_BASE_URL", FREEAI_BASE_URL).strip().rstrip("/")
-    parsed = urlsplit(value)
-    if (
-        parsed.scheme.lower() != "https" or not parsed.hostname
-        or parsed.username or parsed.password or parsed.query or parsed.fragment
-    ):
-        raise ValueError("FREEAI_BASE_URL must be an HTTPS base URL without credentials, query, or fragment.")
-    return value
 
 # Free-unlimited FreePI lane models (no daily credit cost, limited time,
 # server-controlled; verify current IDs via GET /v1/models):
@@ -564,14 +542,6 @@ def _call_freepi(prompt: str, key: str, model: str = FREEPI_MODEL, timeout: int 
     return _call_openai_compatible(
         prompt, key, model, base_url=FREEPI_BASE_URL, provider_name="FreePI",
         extra_body=extra_body, timeout=timeout,
-    )
-
-
-def _call_freeai(prompt: str, key: str, model: str = FREEAI_MODEL, timeout: int = 90) -> str:
-    """Call FreeAI.com through its documented OpenAI-compatible Chat Completions API."""
-    return _call_openai_compatible(
-        prompt, key, model, base_url=_freeai_base_url(), provider_name="FreeAI",
-        timeout=timeout,
     )
 
 
@@ -790,7 +760,7 @@ _AI_STATE_LOCK = threading.RLock()
 _PROVIDER_FAILURE_POLICY_VERSION = "configuration-errors-not-cooldowns-v1"
 _AI_STATE_CACHE = {
     "providers": {}, "daily_usage": {},
-    "provider_pool_version": "freepi-freeai-independent-v1",
+    "provider_pool_version": "freepi-only-v1",
     "provider_failure_policy_version": _PROVIDER_FAILURE_POLICY_VERSION,
 }
 
@@ -1003,12 +973,9 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str,
             attempts += 1
             total_attempts += 1
             try:
-                if name == "freepi":
-                    raw = _call_freepi(prompt, key, selected_model, timeout=timeout)
-                elif name == "freeai":
-                    raw = _call_freeai(prompt, key, selected_model, timeout=timeout)
-                else:
+                if name != "freepi":
                     raise ValueError(f"Unsupported AI provider: {name}")
+                raw = _call_freepi(prompt, key, selected_model, timeout=timeout)
                 usage: dict = {}
                 if selected_model != model_name:
                     usage = {"model": selected_model, "model_fallback_from": model_name}
@@ -1309,7 +1276,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                 "endpoint_count": len(processed_endpoints),
                 "provider": name,
                 "model": model_name,
-                "base_url": FREEAI_BASE_URL if name == "freeai" else FREEPI_BASE_URL,
+                "base_url": FREEPI_BASE_URL,
                 "providers_attempted": attempted,
                 "provider_attempts": attempts_by_provider,
                 "provider_errors": errors,
