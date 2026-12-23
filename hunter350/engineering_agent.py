@@ -585,8 +585,9 @@ def validate() -> int:
     if not changed:
         print("No proposed changes; validation is a no-op.")
         return 0
-    head = _run(["git", "rev-parse", "HEAD"])
-    branch = _run(["git", "branch", "--show-current"])
+    git_snapshot_before = _git_security_snapshot()
+    _assert_git_configuration_safe()
+    branch = git_snapshot_before["branch"]
     expected_branch = os.getenv("GITHUB_HEAD_REF") or os.getenv("GITHUB_REF_NAME", "")
     if expected_branch and branch != expected_branch:
         raise EngineeringError("Unexpected branch; refusing to validate or publish.")
@@ -595,7 +596,6 @@ def validate() -> int:
     if actual_before != sorted(changed):
         raise EngineeringError(f"Unexpected initial changed paths: {actual_before}")
     snapshots = {name: (hashlib.sha256(_allowed_path(name).read_bytes()).hexdigest(), _allowed_path(name).stat().st_mode & 0o7777) for name in changed}
-    git_config_digest = _assert_git_configuration_safe()
     # No provider keys or GitHub token are inherited by compiler/test processes.
     _run([sys.executable, "-m", "compileall", "-q", "hunter350", "fixture_service", "tests"])
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"], timeout=2400)
@@ -608,10 +608,10 @@ def validate() -> int:
         path = _allowed_path(name)
         if hashlib.sha256(path.read_bytes()).hexdigest() != digest or (path.stat().st_mode & 0o7777) != mode:
             raise EngineeringError(f"Tests modified proposed source file or mode: {name}")
-    if _assert_git_configuration_safe() != git_config_digest:
-        raise EngineeringError("Tests modified protected Git configuration.")
-    if _run(["git", "rev-parse", "HEAD"]) != head:
-        raise EngineeringError("Tests changed Git HEAD.")
+    if _git_security_snapshot() != git_snapshot_before:
+        raise EngineeringError(
+            "Tests modified Git metadata, remotes, branch, HEAD, attributes, excludes, or proposal metadata."
+        )
     metadata["validated"] = True
     METADATA.write_text(json.dumps(metadata, indent=2), encoding="utf-8")
     print("Compilation, complete existing unit suite, diff and changed-path checks passed.")
