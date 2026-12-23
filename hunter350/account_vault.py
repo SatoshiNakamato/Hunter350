@@ -246,15 +246,13 @@ class AccountVault:
         try:
             self._read()
         except AccountVaultError as exc:
+            if "permissions" not in str(exc).lower():
+                raise
             mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
-            status = (
-                "INSECURE_FILE_PERMISSIONS"
-                if "permissions" in str(exc).lower()
-                else "VAULT_READ_FAILED"
-            )
             return {
                 **base, "decryptable": False, "file_mode": mode,
-                "status": status, "error_type": type(exc).__name__,
+                "status": "INSECURE_FILE_PERMISSIONS",
+                "error_type": type(exc).__name__,
             }
         mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
         return {**base, "decryptable": True if file_exists else None, "file_mode": mode,

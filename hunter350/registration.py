@@ -554,7 +554,8 @@ def _registration_opted_in(env_handle: str) -> bool:
     authorization; an unset variable defers to the operator authorization
     document when present.
     """
-    env_handle = _program_env_handle(env_handle)
+    if not re.fullmatch(r"[A-Z0-9_]+_[A-F0-9]{10}", str(env_handle or "")):
+        env_handle = _program_env_handle(env_handle)
     enabled = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
     if enabled in {"true", "1", "yes", "on"}:
         return True

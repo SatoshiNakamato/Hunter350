@@ -126,6 +126,9 @@ class AutoFieldMapTests(unittest.TestCase):
 
         def fake_provision(**kwargs):
             captured[kwargs["account_label"]] = dict(kwargs)
+            if kwargs.get("dry_run"):
+                return RegistrationResult("PREFLIGHT_VALIDATED", "explicit_rest_json",
+                                          kwargs["account_label"])
             return RegistrationResult("CREATED_EPHEMERAL", "explicit_rest_json",
                                       kwargs["account_label"], token="tok-" + kwargs["account_label"])
 
@@ -158,6 +161,9 @@ class AutoFieldMapTests(unittest.TestCase):
 
         def fake_provision(**kwargs):
             captured.update(kwargs)
+            if kwargs.get("dry_run"):
+                return RegistrationResult("PREFLIGHT_VALIDATED", "explicit_rest_json",
+                                          kwargs["account_label"])
             return RegistrationResult("CREATED_EPHEMERAL", "explicit_rest_json",
                                       kwargs["account_label"], token="tok-" + kwargs["account_label"])
 

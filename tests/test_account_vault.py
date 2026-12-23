@@ -361,7 +361,9 @@ class AutomaticProvisioningTests(unittest.TestCase):
                  patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
                  patch("hunter350.registration.ExplicitRestJsonAdapter.provision",
                        side_effect=[
+                           RegistrationResult("PREFLIGHT_VALIDATED", "rest", "A"),
                            RegistrationResult("CREATED_EPHEMERAL", "rest", "A", token="token-a", account_id="id-a"),
+                           RegistrationResult("PREFLIGHT_VALIDATED", "rest", "B"),
                            RegistrationResult("CREATED_EPHEMERAL", "rest", "B", token="token-b", account_id="id-b"),
                        ]) as provision:
                 first = provision_configured_program_accounts(program)
@@ -369,7 +371,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             self.assertEqual(first["status"], "ACCOUNTS_READY")
             self.assertEqual(first["created"], 2)
             self.assertEqual(second["status"], "ACCOUNTS_ALREADY_CONFIGURED")
-            self.assertEqual(provision.call_count, 2)
+            self.assertEqual(provision.call_count, 4)
             vault_bytes = Path(env["HUNTER350_ACCOUNT_VAULT_PATH"]).read_bytes()
             self.assertNotIn(b"token-a", vault_bytes)
             self.assertNotIn(b"token-b", vault_bytes)
