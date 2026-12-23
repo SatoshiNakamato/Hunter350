@@ -93,6 +93,9 @@ def _cleanup_browser_temp_dir() -> None:
     except Exception:  # noqa: BLE001 - reclamation is best-effort only
         pass
 
+atexit.register(_cleanup_browser_temp_dir)
+
+
 def _browser_process_env() -> dict[str, str]:
     """Pass only non-secret runtime settings to Chromium child processes."""
     allowed = {
@@ -107,7 +110,6 @@ def _browser_process_env() -> dict[str, str]:
         # Use a unique mode-0700 directory in the configured temporary
         # filesystem; the service UID may not have a writable passwd home.
         _BROWSER_TEMP_DIR = tempfile.mkdtemp(prefix="hunter350-browser-")
-        atexit.register(shutil.rmtree, _BROWSER_TEMP_DIR, ignore_errors=True)
     cache_dir = os.path.join(_BROWSER_TEMP_DIR, "cache")
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)
     result["HOME"] = _BROWSER_TEMP_DIR
@@ -846,8 +848,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "blocked_subresource_requests": xss_requests["blocked"],
                                         })
                                     finally:
-                                        xss_page.close()
-                                        xss_context.close()
+                                        try:
+                                            xss_page.close()
+                                        finally:
+                                            xss_context.close()
                                 authorization_evidence = _active_validation_authorization_evidence(
                                     active_validation_guard,
                                 )
