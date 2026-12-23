@@ -707,6 +707,8 @@ def publish() -> int:
     safe_run_id = re.sub(r"[^A-Za-z0-9_.-]", "-", run_id)[:80].strip(".-")
     if not safe_run_id:
         raise EngineeringError("Invalid GitHub run identifier.")
+    _assert_git_configuration_safe()
+    expected_remote = f"https://github.com/{repository}.git"
     branch = f"bot/engineering-{safe_run_id}"
     _run(["git", "config", "user.name", "Hunter350 Engineering Bot"])
     _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
@@ -717,6 +719,8 @@ def publish() -> int:
     auth = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
     push_env = {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "http.https://github.com/.extraheader",
                 "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth}
+    _run(["git", "remote", "set-url", "origin", expected_remote])
+    _run(["git", "remote", "set-url", "--push", "origin", expected_remote])
     _run(["git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
           "push", "--set-upstream", "origin", branch], token=token, extra_env=push_env)
     if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
