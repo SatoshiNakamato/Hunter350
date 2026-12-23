@@ -3,8 +3,8 @@ import os
 import unittest
 from unittest.mock import patch
 
-from hunter350 import engine
-from hunter350.scope import _host, ScopeError, ScopedAsset, url_is_in_scope
+from hunter350 import engine, scope as scope_module
+from hunter350.scope import ScopeError, ScopedAsset, url_is_in_scope
 from hunter350.scope_guard import clear_scope_guard_cache
 
 
@@ -27,7 +27,7 @@ class ScopePathBoundaryTests(unittest.TestCase):
 
     def test_scope_host_port_errors_are_normalized_and_ipv6_is_bracketed(self):
         with self.assertRaises(ScopeError):
-            _host("example.com:invalid")
+            scope_module._host("example.com:invalid")
         with self.assertRaises(ScopeError):
             _host("example.com:0")
         self.assertEqual(_host("2606:4700:4700::1111"), "[2606:4700:4700::1111]")
