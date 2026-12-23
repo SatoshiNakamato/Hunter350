@@ -1190,7 +1190,11 @@ class ResearchMemory:
                 scope_ref = str(result.get("scope_reference") or "").strip()
                 raw_kind = str(result.get("class") or "").strip().lower()[:80]
                 kind = aliases.get(raw_kind, raw_kind)
-                parsed = urlsplit(target)
+                try:
+                    parsed = urlsplit(target)
+                    parsed.port
+                except ValueError:
+                    parsed = urlsplit("")
                 safe_target = parsed._replace(query="", fragment="").geturl() if parsed.scheme == "https" else ""
                 key = hashlib.sha256(
                     "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
