@@ -338,7 +338,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
                 "public callback. Hunter350 did not follow redirects itself."
             ),
             "components": [
-                {"class": "server_side_request_forgery", "target": safe_target,
+                {"class": "ssrf", "target": safe_target,
                  "scope_reference": plan["scope_reference"]},
                 {"class": "open_redirect", "target": redirector_safe_target,
                  "scope_reference": plan["redirector_scope_reference"]},
