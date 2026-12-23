@@ -242,8 +242,18 @@ def prove_key_impact(
     if not callable(authorization_check) or not callable(scope_check):
         return {"status": "SKIPPED_AUTHORIZATION", "key_sha256": key_sha256(value),
                 "key_persisted": False}
-    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout,
-                   authorization_check=authorization_check, scope_check=scope_check)
+    # Recognized issuer credentials are never replayed against the bounty
+    # target. Their issuer-specific identity probe remains separately opt-in.
+    if family:
+        tier1 = {
+            "rows": [], "accepted_endpoints": [], "requests_made": 0,
+            "status": "SKIPPED_RECOGNIZED_THIRD_PARTY_CREDENTIAL",
+        }
+    else:
+        tier1 = _tier1(
+            value, list(in_scope_endpoints or []), timeout,
+            authorization_check=authorization_check, scope_check=scope_check,
+        )
     tier2 = (
         _tier2(value, family, timeout, authorization_check=authorization_check,
                scope_check=scope_check)
