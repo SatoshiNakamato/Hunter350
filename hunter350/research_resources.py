@@ -299,11 +299,29 @@ def load_safe_live_payloads(*, custom_path: str | Path | None = None) -> list[di
             continue
         if (("{{" in marker or "}}" in marker) and payload_type != "inert_expression"):
             continue
-        if "://" in marker:
-            parsed = urlsplit(marker)
+        if payload_type == "owned_destination_canary":
+            try:
+                parsed = urlsplit(marker)
+                port = parsed.port
+            except ValueError:
+                continue
             host = (parsed.hostname or "").lower().rstrip(".")
-            if (parsed.scheme != "https" or not host.endswith(".invalid")
-                    or parsed.username or parsed.password or parsed.port not in (None, 443)):
+            if (parsed.scheme.lower() != "https" or not host.endswith(".invalid")
+                    or parsed.username is not None or parsed.password is not None
+                    or "@" in parsed.netloc or port not in (None, 443)
+                    or parsed.query or parsed.fragment):
+                continue
+        elif "://" in marker:
+            try:
+                parsed = urlsplit(marker)
+                port = parsed.port
+            except ValueError:
+                continue
+            host = (parsed.hostname or "").lower().rstrip(".")
+            if (parsed.scheme.lower() != "https" or not host.endswith(".invalid")
+                    or parsed.username is not None or parsed.password is not None
+                    or "@" in parsed.netloc or port not in (None, 443)
+                    or parsed.query or parsed.fragment):
                 continue
         safe.append(row)
     return safe
