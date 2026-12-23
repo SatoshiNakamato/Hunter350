@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from datetime import UTC
 from pathlib import Path
@@ -50,9 +51,14 @@ def _endpoint_fingerprint(value: object) -> str:
     """Hash endpoint identity; never retain host, path, query, or fragment."""
     try:
         parsed = urlsplit(str(value or ""))
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return ""
+        port = parsed.port
+        if port == 0 or parsed.username or parsed.password:
+            return ""
         identity = "|".join((
             parsed.scheme.lower(), (parsed.hostname or "").lower(),
-            str(parsed.port or ""), parsed.path or "/",
+            str(port or ""), parsed.path or "/",
         ))
     except (TypeError, ValueError):
         identity = ""
@@ -116,6 +122,8 @@ class KnowledgeStore:
 
     def __init__(self, path: str | os.PathLike[str] | None = None):
         self.path = Path(path) if path is not None else default_database_path()
+        self._initialized = False
+        self._init_lock = threading.Lock()
 
     def _connect(self):
         try:
@@ -133,8 +141,17 @@ class KnowledgeStore:
             raise KnowledgeStoreError("Research knowledge database is unavailable.") from exc
 
     def initialize(self) -> None:
+        if self._initialized:
+            return
+        with self._init_lock:
+            if self._initialized:
+                return
+            self._initialize_once()
+
+    def _initialize_once(self) -> None:
         connection = self._connect()
         try:
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.executescript("""
                 CREATE TABLE IF NOT EXISTS knowledge_documents (
                     id INTEGER PRIMARY KEY,
@@ -243,6 +260,7 @@ class KnowledgeStore:
                 # LIKE search remains available on SQLite builds without FTS5.
                 pass
             connection.commit()
+            self._initialized = True
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Research knowledge schema could not be initialized.") from exc
         finally:
