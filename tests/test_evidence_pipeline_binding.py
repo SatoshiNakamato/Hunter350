@@ -119,6 +119,47 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertEqual(result["hackerone_submissions"], 0)
         send.assert_called_once()
 
+    def test_adapter_class_uses_validator_not_claimed_vulnerability_label(self):
+        row = {
+            "url": "https://app.example/api/item",
+            "scope_reference": "scope-a",
+            "proof_status": "EVIDENCE_CAPTURED",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence_package": {
+                "program": "sample-program",
+                "target": "https://app.example/api/item",
+                "validator": "open_redirect",
+                "vulnerability_class": "ssrf",
+                "proof_adapter": "owned_callback_ssrf.v1",
+                "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+                "scope_reference": "scope-a",
+            },
+        }
+        current_scope = {
+            "id": "scope-a",
+            "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "app.example",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "instruction": "", "max_severity": "critical", "reference": "scope-a",
+            },
+        }
+        with patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
+                 "handle": "sample-program", "policy": "automated testing allowed",
+                 "research_eligible": True,
+             }), \
+             patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[current_scope]), \
+             patch("hunter350.evidence_pipeline.validate_evidence_package") as validate, \
+             patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+            result = process_live_evidence_results([row], "sample-program", program={
+                "handle": "sample-program", "policy": "automated testing allowed"
+            })
+        self.assertEqual(result["validated"], 0)
+        self.assertEqual(result["pending"], 1)
+        self.assertFalse(result["email_sent"])
+        validate.assert_not_called()
+        send.assert_not_called()
+
     def test_email_delivery_failure_is_not_reported_as_sent(self):
 
         class Memory:
