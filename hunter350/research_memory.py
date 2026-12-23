@@ -1390,6 +1390,7 @@ class ResearchMemory:
                 existing["fields"] = sorted(
                     set(existing.get("fields") or []) | set(fields))[:10]
                 existing["last_seen"] = _now()
+                recorded += 1
             elif len(root) >= 12:
                 continue
             else:
@@ -1557,13 +1558,17 @@ class ResearchMemory:
             endpoint = str(item.get("endpoint") or "").strip()
             scope_ref = str(item.get("scope_reference") or "").strip()
             kind = str(item.get("class") or "").strip().lower()
-            parsed = urlsplit(endpoint)
+            try:
+                parsed = urlsplit(endpoint)
+                parsed_port = parsed.port
+            except ValueError:
+                continue
             if (parsed.scheme != "https" or not parsed.hostname
-                    or parsed.username or parsed.password or parsed.port not in (None, 443)
+                    or parsed.username or parsed.password or parsed_port not in (None, 443)
                     or not scope_ref or not kind):
                 continue
             safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
-            material = "\\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
+            material = "\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
             fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
             previous = ledger.get(fingerprint, {})
             severity = str(item.get("severity") or "unrated").lower()
@@ -1653,6 +1658,11 @@ class ResearchMemory:
         kind = str(lead.get("class") or lead.get("check") or "unknown").strip().lower()
         if not program or not target or not kind:
             raise MemoryError("Lead program, target, and class are required.")
+        try:
+            parsed_target = urlsplit(target)
+            parsed_port = parsed_target.port
+        except ValueError as exc:
+            raise MemoryError("Lead target URL has an invalid port.") from exc
         target_key = _target_key(target)
         material = "\n".join((program.lower(), target_key, kind,
                                  str(lead.get("parameter") or "").lower()))
@@ -1662,10 +1672,9 @@ class ResearchMemory:
         if row:
             row["last_seen"] = now
             row["seen_count"] = int(row.get("seen_count", 1)) + 1
-            parsed_target = urlsplit(target)
             if (parsed_target.scheme == "https" and parsed_target.hostname
                     and not parsed_target.username and not parsed_target.password
-                    and parsed_target.port in (None, 443)):
+                    and parsed_port in (None, 443)):
                 row["target_url"] = parsed_target._replace(query="", fragment="").geturl()[:1000]
             row["scope_reference"] = str(lead.get("scope_reference") or row.get("scope_reference") or "")[:160]
             row["parameter"] = str(lead.get("parameter") or row.get("parameter") or "")[:80]
@@ -1673,7 +1682,6 @@ class ResearchMemory:
             row["proof_status"] = str(lead.get("proof_status") or "NOT_PROVEN")[:40]
             disposition = "LEAD_UPDATED"
         else:
-            parsed_target = urlsplit(target)
             safe_target = ""
             if (parsed_target.scheme == "https" and parsed_target.hostname
                     and not parsed_target.username and not parsed_target.password
@@ -1705,8 +1713,33 @@ class ResearchMemory:
         return [dict(row) for row in rows
                 if row.get("investigation_status") != "CLOSED_FALSE_POSITIVE"]
 
+    @staticmethod
+    def _compact_run_value(value, *, depth: int = 0):
+        """Keep run history diagnostic and bounded; large payloads belong in ledgers."""
+        if isinstance(value, dict):
+            if depth >= 2:
+                return {"field_count": len(value)}
+            compact = {}
+            for key, item in list(value.items())[:80]:
+                name = str(key)[:100]
+                if isinstance(item, list):
+                    compact[name + "_count"] = len(item)
+                elif isinstance(item, dict):
+                    compact[name] = ResearchMemory._compact_run_value(item, depth=depth + 1)
+                elif isinstance(item, (str, int, float, bool)) or item is None:
+                    compact[name] = item[:500] if isinstance(item, str) else item
+            return compact
+        if isinstance(value, list):
+            return {"item_count": len(value)}
+        if isinstance(value, str):
+            return value[:500]
+        if isinstance(value, (int, float, bool)) or value is None:
+            return value
+        return str(type(value).__name__)
+
     def record_run(self, status: str, details: dict | None = None):
+        compact_details = self._compact_run_value(details or {})
         self.state["runs"].append({"at": _now(), "status": str(status)[:80],
-                                   "details": details or {}})
+                                   "details": compact_details})
         self.state["runs"] = self.state["runs"][-200:]
         self.save()
