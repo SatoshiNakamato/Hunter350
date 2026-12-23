@@ -75,6 +75,8 @@ class AccountVault:
         self._ensure_storage_ready()
         lock_path = self.path.with_name(self.path.name + ".lock")
         flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = None
+        locked = False
         try:
             lock_fd = os.open(lock_path, flags, 0o600)
             info = os.fstat(lock_fd)
@@ -82,13 +84,22 @@ class AccountVault:
                 raise AccountVaultError("Account vault lock must be a regular file.")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
+            locked = True
+        except AccountVaultError:
+            if lock_fd is not None:
+                os.close(lock_fd)
+            raise
         except OSError as exc:
+            if lock_fd is not None:
+                os.close(lock_fd)
             raise AccountVaultError("Account vault lock could not be acquired safely.") from exc
         try:
             yield
         finally:
-            fcntl.flock(lock_fd, fcntl.LOCK_UN)
-            os.close(lock_fd)
+            if locked:
+                fcntl.flock(lock_fd, fcntl.LOCK_UN)
+            if lock_fd is not None:
+                os.close(lock_fd)
 
 
     def _load_recovery_info(self) -> None:
@@ -251,10 +262,20 @@ class AccountVault:
 
     def _read(self) -> dict:
         self._secure_existing_vault_file()
-        if not self.path.exists():
-            return {"version": 1, "programs": {}}
         try:
-            encrypted = self.path.read_bytes()
+            try:
+                fd = os.open(
+                    self.path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
+                )
+            except FileNotFoundError:
+                return {"version": 1, "programs": {}}
+            with os.fdopen(fd, "rb") as stream:
+                info = os.fstat(stream.fileno())
+                if not stat.S_ISREG(info.st_mode):
+                    raise AccountVaultError("Account vault path must be a regular file.")
+                encrypted = stream.read(1_048_577)
+            if len(encrypted) > 1_048_576:
+                raise AccountVaultError("Account vault exceeds the maximum encrypted size.")
             try:
                 token = base64.b64decode(encrypted, altchars=b"-_", validate=True)
             except (binascii.Error, ValueError) as exc:
@@ -273,6 +294,8 @@ class AccountVault:
             value = json.loads(plaintext.decode("utf-8"))
         except self._invalid_token as exc:
             raise AccountVaultError("Account vault key does not match the stored vault.") from exc
+        except AccountVaultError:
+            raise
         except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise AccountVaultError("Account vault is unreadable; no credentials were loaded.") from exc
         if not isinstance(value, dict) or value.get("version") != 1 or not isinstance(value.get("programs"), dict):
