@@ -83,7 +83,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks", return_value=False),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.dict("os.environ", {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
                 "HUNTER350_BROWSER_REQUIRED": "true",
@@ -126,7 +126,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
         ):
             result = worker.run_worker(
@@ -138,13 +138,20 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(len(calls), 2)
 
+    def test_worker_heartbeat_is_written_only_by_main_loop_progress(self):
+        with tempfile.TemporaryDirectory() as directory, patch.object(worker, "_run_startup_checks"):
+            heartbeat = Path(directory) / "heartbeat"
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}):
+                worker.run_worker(max_cycles=1, sleep_fn=lambda _seconds: None, hunt_fn=lambda: 0)
+            self.assertTrue(heartbeat.exists())
+
     def test_explicit_scheduler_interval_cannot_create_long_idle_gap(self):
         waits = []
 
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat")}),
         ):
             worker.run_worker(
@@ -160,7 +167,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
-            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.object(worker, "_write_heartbeat"),
             patch.object(worker, "release_process_memory", return_value=True) as reclaim,
             patch.dict("os.environ", {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
