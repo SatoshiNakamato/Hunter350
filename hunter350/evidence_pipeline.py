@@ -13,7 +13,7 @@ from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
-from .reporting import redact
+from .redaction import redact
 from .research_memory import ResearchMemory, fingerprint_finding
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
