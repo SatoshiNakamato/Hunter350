@@ -30,7 +30,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                                start_offset: int = 0,
                                cursor_digest: str = "",
                                max_components: int = 10000,
-                               rate_limit_checker=None) -> dict:
+                               rate_limit_checker=None,
+                               cursor_state: dict | None = None) -> dict:
     """Page through component revalidation without losing failed or deferred work."""
     import hashlib
     import json
@@ -84,22 +85,30 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     # newly inserted or reordered in-scope components.
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
+        cursor_state = {}
     if total:
         offset %= total
     else:
         offset = 0
+    prior_state = cursor_state if isinstance(cursor_state, dict) else {}
+    completed_before = max(0, int(prior_state.get("completed_count", 0) or 0))
+    gaps_before = max(0, int(prior_state.get("gap_count", 0) or 0))
+    visited_before = max(0, int(prior_state.get("visited_count", 0) or 0))
     limit = max(1, min(int(max_components), 10000))
     page = components[offset:offset + limit]
     results, pending = [], []
     completed = 0
+    gaps = 0
+    visited = 0
     processed = 0
+    retry_offset = None
     rate_limited = False
     retry_after_seconds = 0
     retryable_pending = False
     validator_status_counts = {}
     nested_status_counts = {}
 
-    for component in page:
+    for page_index, component in enumerate(page):
         endpoint = str(component["endpoint"])
         scope_ref = str(component["scope_reference"])
         if callable(rate_limit_checker) and rate_limit_checker(endpoint, scope_ref):
@@ -116,8 +125,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             # its revalidation is still outstanding. Keep the cycle incomplete
             # so the persisted cursor cannot report a clean pass.
             retryable_pending = True
-            processed += 1
-            continue
+            retry_offset = offset + page_index
+            break
         parameter_names = [
             str(value).strip()[:80]
             for value in component.get("parameter_names", [])
@@ -159,6 +168,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             else:
                 completed += 1
                 processed += 1
+                visited += 1
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
@@ -214,6 +224,11 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                     or outcome.get("rate_limited") is True
                 ):
                     retryable_pending = True
+                    retry_offset = offset + page_index
+                    processed -= 1
+                    visited -= 1
+                    break
+                gaps += 1
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "REVALIDATION_ERROR"})
@@ -227,34 +242,52 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
+            retryable_pending = True
+            retry_offset = offset + page_index
             break
 
-    next_offset = offset + processed
-    # Retryable-pending components stay visible as unfinished work even after
-    # the cursor rotated past them; only a fully clean pass is "cycle complete".
-    cycle_complete = next_offset >= total and not retryable_pending
-    if next_offset >= total:
+    next_offset = retry_offset if retry_offset is not None else offset + processed
+    completed_total = completed_before + completed
+    gaps_total = gaps_before + gaps
+    visited_total = visited_before + visited
+    cycle_complete = next_offset >= total and retry_offset is None
+    coverage_complete = (
+        cycle_complete and completed_total == total and gaps_total == 0
+        and not rate_limited
+    )
+    if cycle_complete:
         next_offset = 0
+        next_cursor_state = {
+            "completed_count": 0, "gap_count": 0, "visited_count": 0,
+        }
+    else:
+        next_cursor_state = {
+            "completed_count": completed_total,
+            "gap_count": gaps_total,
+            "visited_count": visited_total,
+        }
     return {
         "status": ("NO_CHAIN_COMPONENTS" if not components
                    else ("COMPONENTS_REVALIDATED" if cycle_complete and completed == total
                          else ("COMPONENTS_PROCESSED_WITH_GAPS" if cycle_complete
                                else ("COMPONENTS_PARTIALLY_REVALIDATED" if completed
                                      else "COMPONENTS_REVALIDATION_PENDING")))),
-        "components_revalidated": completed,
-        "components_processed": processed,
+        "components_revalidated": completed_total,
+        "components_processed": visited_total,
         "candidate_components": total,
         "pending_components": pending,
         "validator_status_counts": validator_status_counts,
         "nested_status_counts": nested_status_counts,
-        "coverage_complete": cycle_complete and completed == total and not rate_limited,
+        "coverage_complete": coverage_complete,
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
         "cycle_complete": cycle_complete,
         "inventory_digest": inventory_digest,
         "start_offset": offset,
         "next_offset": next_offset,
-        "processed_components": processed,
+        "processed_components": visited_total,
+        "cursor_state": next_cursor_state,
+        "retryable_pending": retryable_pending,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "
