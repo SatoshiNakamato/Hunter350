@@ -13,7 +13,7 @@ class SelfMaintenanceProviderTests(unittest.TestCase):
             result = maintenance._ask_configured_ai("repository context")
         self.assertEqual(result, payload)
         self.assertEqual(call.call_args.args[0], "freepi")
-        clear.assert_called_once_with("freepi")
+        clear.assert_called_once_with("freepi", key="provider-secret", model="test-model")
 
     def test_does_not_fall_back_after_freepi_failure(self):
         with patch("hunter350.ai_analysis._configured_ai_providers", return_value=([("freepi", "first-secret", "first-model")], "freepi")), patch("hunter350.ai_analysis._provider_available", return_value=True), patch("hunter350.ai_analysis._call_provider_with_retry", side_effect=RuntimeError("temporary")), patch("hunter350.ai_analysis._record_provider_failure") as record, patch("hunter350.ai_analysis._clear_provider_failure") as clear:

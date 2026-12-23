@@ -3,17 +3,18 @@ from __future__ import annotations
 
 import os
 import smtplib
+import ssl
 import time
 from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import parseaddr
 
-DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
-
 
 def alert_recipient() -> str:
     """Return exactly one validated researcher email destination."""
-    recipient = os.getenv("ALERT_TO", "").strip() or DEFAULT_ALERT_RECIPIENT
+    recipient = os.getenv("ALERT_TO", "").strip()
+    if not recipient:
+        raise RuntimeError("ALERT_TO must be configured; no personal-email fallback is permitted.")
     _display_name, parsed = parseaddr(recipient)
     if (parsed != recipient or recipient.count("@") != 1
             or any(char.isspace() for char in recipient)
@@ -57,7 +58,7 @@ def _send(msg: EmailMessage) -> None:
         try:
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
-                server.starttls()
+                server.starttls(context=ssl.create_default_context())
                 server.ehlo()
                 server.login(user, password)
                 # Do not retry an ambiguous send failure: the server may already
@@ -133,14 +134,54 @@ def _send_detailed_report_now(
     print("Detailed vulnerability report emailed to researcher; nothing submitted to HackerOne.")
 
 
+def _split_report_body(body: str, max_chars: int = 60000) -> list[str]:
+    """Split oversized reports on paragraph boundaries below the outbox byte cap."""
+    paragraphs = str(body or "").split("\n\n")
+    chunks, current = [], ""
+    for paragraph in paragraphs:
+        parts = [paragraph[i:i + max_chars] for i in range(0, len(paragraph), max_chars)] or [""]
+        for part in parts:
+            candidate = part if not current else current + "\n\n" + part
+            if current and len(candidate) > max_chars:
+                chunks.append(current)
+                current = part
+            else:
+                current = candidate
+    if current:
+        chunks.append(current)
+    return chunks or [""]
+
+
 def send_detailed_report(
     body: str,
     subject: str = "[Hunter-350] Validated vulnerability report — manual review",
+    *,
+    idempotency_material: str | None = None,
 ) -> dict:
-    """Persist a deduplicated report before attempting SMTP delivery."""
+    """Persist bounded report batches before attempting SMTP delivery."""
     from .email_outbox import queue_and_deliver
 
-    return queue_and_deliver(subject, body)
+    chunks = _split_report_body(body)
+    outcomes = []
+    for index, chunk in enumerate(chunks, start=1):
+        chunk_subject = subject if len(chunks) == 1 else f"{subject} [{index}/{len(chunks)}]"
+        material = (
+            f"{idempotency_material}:{index}/{len(chunks)}"
+            if idempotency_material else None
+        )
+        outcomes.append(queue_and_deliver(
+            chunk_subject, chunk, idempotency_material=material,
+        ))
+    states = [str(row.get("state") or "UNKNOWN") for row in outcomes]
+    status = "SENT" if all(value == "SENT" for value in states) else (
+        "FAILED" if any(value == "FAILED" for value in states) else "PENDING"
+    )
+    return {
+        "state": status,
+        "batches": len(outcomes),
+        "last_error_type": next((str(row.get("last_error_type") or "") for row in outcomes
+                                 if row.get("last_error_type")), ""),
+    }
 
 def send_scan_digest(body: str) -> None:
     """Suppress low-confidence posture-only digests; these are not report candidates."""

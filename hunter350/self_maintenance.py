@@ -1,3 +1,5 @@
+# LEGACY QUARANTINED: the active autonomous engineering workflow uses engineering_agent.py.
+# Retained only for compatibility tests and historical review; never schedule or invoke.
 """Constrained AI-powered repository maintenance.
 
 The model proposes source/test-file edits only. It cannot run shell commands,
@@ -181,7 +183,7 @@ Repository context follows:
     errors = []
     attempted = False
     for name, key, model in candidates:
-        if not _provider_available(name):
+        if not _provider_available(name, key=key, model=model):
             continue
         attempted = True
         try:
@@ -193,10 +195,10 @@ Repository context follows:
             parsed = json.loads(text)
             if not isinstance(parsed, dict) or not isinstance(parsed.get("changes"), list):
                 raise MaintenanceError("AI provider returned an invalid JSON proposal.")
-            _clear_provider_failure(name)
+            _clear_provider_failure(name, key=key, model=model)
             return parsed
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            _record_provider_failure(name, type(exc).__name__, exc)
+            _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model)
             diagnostic = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             diagnostic = diagnostic.replace(key, "[REDACTED_PROVIDER_KEY]")
             print(

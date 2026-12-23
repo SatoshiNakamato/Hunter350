@@ -224,7 +224,7 @@ MUST_TRUE = {
 }
 
 MUST_FALSE = {
-    "authentication": ("session_tokens_collected", "anonymous_or_expired_session_denied"),
+    "authentication": ("session_tokens_collected",),
     "authorization": ("third_party_data_accessed",),
     "idor": ("third_party_data_accessed",),
     "api_exposure": ("third_party_data_accessed",),

@@ -101,8 +101,8 @@ def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int
         "Accept": "text/html,application/javascript,text/javascript,*/*;q=0.1",
         "Range": f"bytes=0-{MAX_DOCUMENT_BYTES - 1}",
     })
-    opener = safe_https_opener(url, _NoRedirect())
     try:
+        opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
             content_type = str(response.headers.get("Content-Type", "")).lower()
             body = response.read(MAX_DOCUMENT_BYTES + 1)

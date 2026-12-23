@@ -30,9 +30,20 @@ def https_url(value, field):
 
 
 def redact(text):
+    text = str(text or "")
     text = SECRET_HEADER.sub(r"\1: [REDACTED]", text)
     text = BEARER.sub("Bearer [REDACTED]", text)
-    return TOKEN.sub(r"\1\2[REDACTED]", text)
+    text = TOKEN.sub(r"\1\2[REDACTED]", text)
+    # Strip URL userinfo and replace every query parameter value.
+    text = re.sub(r"(?i)(https?://)[^/@\s]+@", r"\1[REDACTED]@", text)
+    text = re.sub(r"([?&][A-Za-z0-9_.-]+=)[^&#\s]+", r"\1[REDACTED]", text)
+    # Also cover JSON-quoted secret fields (e.g. {"api_key":"value"}).
+    text = re.sub(
+        r'(?i)("(?:[^"\\]*(?:token|secret|password|api[_-]?key|authorization)[^"\\]*)"\s*:\s*")((?:\\.|[^"\\])*)(")',
+        r"\1[REDACTED]\3",
+        text,
+    )
+    return text
 
 
 def load_case(path):

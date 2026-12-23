@@ -176,6 +176,8 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
         r"one account per (?:person|researcher|user)",
         r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
         r"no account (?:creation|registration|sign.?up)",
+        r"do not allow creating multiple accounts",
+        r"do not allow account registration",
         r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
         r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
         r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
@@ -218,19 +220,7 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
             text,
         )
     )
-    # Some programs authorize testing with researcher-owned accounts without
-    # spelling out "registration" or "multiple accounts". When the policy
-    # explicitly limits interaction to accounts the researcher owns (or the
-    # program grants), the operator's separate standing authorization supplies
-    # the bounded creation opt-in. The provisioning path still caps this at two
-    # accounts, requires consent, current in-scope REST endpoint validation,
-    # and never bypasses verification. Explicit prohibitions above always win.
-    owned_account_use = re.search(
-        r"only interact with accounts? you own"
-        r"(?: or (?:accounts? )?(?:that are )?granted by (?:the )?program team)?",
-        text,
-    )
-    if (signup and multiple) or combined or owned_account_use:
+    if (signup and multiple) or combined:
         return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
 

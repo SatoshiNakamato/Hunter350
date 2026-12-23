@@ -242,7 +242,8 @@ class ExplicitRestJsonAdapter:
                   scope_check: Callable[[str], bool], timeout: int = 10,
                   idempotency_key: str = "",
                   field_map: dict | None = None,
-                  sibling_map: dict | None = None) -> RegistrationResult:
+                  sibling_map: dict | None = None,
+                  before_post: Callable[[], None] | None = None) -> RegistrationResult:
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
@@ -341,7 +342,10 @@ class ExplicitRestJsonAdapter:
             **({"Idempotency-Key": idempotency_key} if idempotency_key else {}),
         })
         try:
-            with safe_https_opener(str(request.full_url), _NoRedirect()).open(request, timeout=max(3, min(int(timeout), 15))) as response:
+            opener = safe_https_opener(str(request.full_url), _NoRedirect())
+            if before_post is not None:
+                before_post()
+            with opener.open(request, timeout=max(3, min(int(timeout), 15))) as response:
                 status, raw = response.status, response.read(65537)
         except HTTPError as exc:
             status, raw = exc.code, exc.read(65537)
@@ -661,10 +665,6 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
         idempotency_key = secrets.token_urlsafe(24)
-        vault.put(handle, label, {
-            "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
-            "idempotency_key": idempotency_key,
-        })
         try:
             result = adapter.provision(
                 program_handle=handle, account_label=label, endpoint=endpoint,
@@ -678,6 +678,10 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
                 idempotency_key=idempotency_key,
                 field_map=computed_maps.get(label),
                 sibling_map=computed_maps.get("B" if label == "A" else "A"),
+                before_post=lambda label=label, idempotency_key=idempotency_key: vault.put(handle, label, {
+                    "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
+                    "idempotency_key": idempotency_key,
+                }),
             )
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"

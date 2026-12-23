@@ -1,6 +1,7 @@
 """HackerOne structured-scope parsing and fail-closed URL authorization."""
 from __future__ import annotations
 
+import ipaddress
 import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlparse, urlsplit, urlunsplit
@@ -45,16 +46,29 @@ class ScopedAsset:
     program_handle: str
 
 def _host(value: str) -> str:
-    parsed = urlparse(value if "://" in value else "https://" + value)
+    raw = str(value or "")
+    if any(char.isspace() or ord(char) < 32 or ord(char) == 127 for char in raw) or "*" in raw:
+        raise ScopeError("Invalid scope hostname characters.")
+    if "://" not in raw and raw.count(":") > 1 and not raw.startswith("["):
+        raw = f"[{raw}]"
+    parsed = urlparse(raw if "://" in raw else "https://" + raw)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
-    if parsed.scheme not in {"https", "http"} or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ScopeError("Invalid scope port.") from exc
+    if port == 0 or parsed.scheme not in {"https", "http"} or port not in (None, 443 if parsed.scheme == "https" else 80):
         raise ScopeError("Scope host uses an unsupported scheme or port.")
     host = parsed.hostname.lower().rstrip(".")
     try:
-        return host.encode("idna").decode("ascii")
-    except UnicodeError as exc:
-        raise ScopeError("Invalid internationalized scope hostname.") from exc
+        address = ipaddress.ip_address(host)
+        return f"[{address.compressed}]" if address.version == 6 else address.compressed
+    except ValueError:
+        try:
+            return host.encode("idna").decode("ascii")
+        except UnicodeError as exc:
+            raise ScopeError("Invalid internationalized scope hostname.") from exc
 
 def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     """Parse one API scope row; malformed data must fail closed, never abort a scan."""
@@ -88,11 +102,11 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         parsed = urlparse(ident if "://" in ident else "https://" + ident)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
             return None
-        if parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
+        if parsed.port == 0 or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
             return None
         # Query strings may contain signed URLs, session tokens, or other secrets.
         # Scope authorization is path-based, so never persist or request them.
-        ident = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+        ident = urlunsplit((parsed.scheme, parsed.netloc, (parsed.path or "/") + ((";" + parsed.params) if parsed.params else ""), "", ""))
     scope_reference = str(attrs.get("reference") or item.get("id") or "").strip()
     if not scope_reference:
         return None
@@ -116,20 +130,23 @@ def target_url(asset: ScopedAsset) -> str:
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
 
 def _safe_scope_path(path: str) -> str | None:
-    """Decode path separators before scope comparison and reject traversal forms."""
+    """Decode path separators to a fixed point and reject traversal forms."""
     decoded = str(path or "/")
-    for _ in range(4):
+    for _ in range(64):
         next_value = unquote(decoded)
         if next_value == decoded:
             break
         decoded = next_value
+    else:
+        return None
+    segments = decoded.split("/")
     if ("\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.IGNORECASE)
-            or any(part in {".", ".."} for part in decoded.split("/"))):
+            or any(part in {".", ".."} or part.startswith("..;") for part in segments)
+            or any(";" in part and re.search(r"(?:^|[=;,])\s*\.\.(?:/|$)", part) for part in segments)):
         return None
     if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
         return None
     return decoded
-
 
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
@@ -152,11 +169,11 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
         base = urlparse(target_url(asset))
-        if candidate != (base.hostname or "").lower():
+        if candidate != _host(base.hostname or ""):
             return False
         if asset.asset_type == "DOMAIN":
             return True
-        candidate_path = _safe_scope_path(parsed.path)
+        candidate_path = _safe_scope_path(parsed.path + ((";" + parsed.params) if parsed.params else ""))
         base_path = _safe_scope_path(base.path or "/")
         if candidate_path is None or base_path is None:
             return False

@@ -5,6 +5,7 @@ import unittest
 from unittest.mock import Mock, patch
 
 from hunter350 import secret_impact, surface
+from hunter350.scope import ScopedAsset
 
 KEY = "sk_live_" + "a1b2c3d4e5f6a7b8c9d0"
 # Assembled at runtime from fragments so no scanner-flaggable token literal
@@ -33,6 +34,17 @@ def _opener(dispatch):
 
 
 class SecretImpactTests(unittest.TestCase):
+    def setUp(self):
+        self.program = {"handle": "test", "policy": "Automated security testing is permitted"}
+        self.asset = ScopedAsset(
+            identifier="https://app.target.test/", asset_type="URL",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="high", scope_reference="scope-1",
+            program_handle="test",
+        )
+        self.guard = patch("hunter350.secret_impact.ScopeAuthorizationGuard", return_value=Mock(return_value=True))
+        self.guard.start()
+        self.addCleanup(self.guard.stop)
     def test_tier1_demonstrates_access_where_anonymous_is_denied(self):
         def dispatch(request):
             if request.get_header("Authorization"):
@@ -42,7 +54,7 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
             result = secret_impact.prove_key_impact(
-                KEY, ["https://app.target.test/api/invoices"]
+                KEY, ["https://app.target.test/api/invoices"], program=self.program, asset=self.asset
             )
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
         self.assertTrue(result["impact_observed"])
@@ -57,7 +69,7 @@ class SecretImpactTests(unittest.TestCase):
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: _Resp(200, (KEY + " leaked").encode()))):
             result = secret_impact.prove_key_impact(
-                KEY, ["https://app.target.test/api/me"]
+                KEY, ["https://app.target.test/api/me"], program=self.program, asset=self.asset
             )
         serialized = json.dumps(result)
         self.assertNotIn(KEY, serialized)
@@ -72,10 +84,10 @@ class SecretImpactTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(KEY, [])
+            result = secret_impact.prove_key_impact(KEY, [], program=self.program, asset=self.asset)
         self.assertEqual(result["family"], "stripe_live")
-        self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
-        self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
+        self.assertEqual(result["tier2_identity"]["status"], "SKIPPED_UNSCOPED_IDENTITY_ENDPOINT")
+        self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
 
     def test_slack_family_uses_single_identity_call(self):
         seen = []
@@ -86,16 +98,15 @@ class SecretImpactTests(unittest.TestCase):
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
-            result = secret_impact.prove_key_impact(SLACK, [])
-        self.assertEqual(len(seen), 1)
-        self.assertEqual(seen[0][0], "https://slack.com/api/auth.test")
-        self.assertEqual(result["tier2_identity"]["status"], "VALID_WITH_SCOPE")
+            result = secret_impact.prove_key_impact(SLACK, [], program=self.program, asset=self.asset)
+        self.assertEqual(seen, [])
+        self.assertEqual(result["tier2_identity"]["status"], "SKIPPED_UNSCOPED_IDENTITY_ENDPOINT")
 
     def test_aws_key_ids_are_never_probed(self):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener",
                    return_value=_opener(lambda request: self.fail("no request expected"))):
-            result = secret_impact.prove_key_impact("AKIA" + "A" * 16, [])
+            result = secret_impact.prove_key_impact("AKIA" + "A" * 16, [], program=self.program, asset=self.asset)
         self.assertEqual(result["tier2_identity"]["status"], "GUIDANCE")
         self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
 
@@ -122,7 +133,8 @@ class SecretImpactTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
             result = secret_impact.prove_key_impact(
-                "first-party-service-token-value", ["https://app.target.test/api"]
+                "first-party-service-token-value", ["https://app.target.test/api"],
+                program=self.program, asset=self.asset
             )
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
         self.assertEqual(result["tier1_in_scope"]["accepted_endpoints"], ["https://app.target.test/api"])

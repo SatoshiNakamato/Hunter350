@@ -83,9 +83,10 @@ def enqueue_report(
     body: str,
     *,
     path: str | os.PathLike[str] | None = None,
+    idempotency_material: str | None = None,
 ) -> str:
-    """Persist one sanitized report; identical content is inserted only once."""
-    subject_text = str(subject or "").strip()[:180]
+    """Persist one sanitized report; stable finding identity prevents duplicate sends."""
+    subject_text = str(subject or "").replace("\r", " ").replace("\n", " ").strip()[:180]
     body_text = str(body or "")
     if not subject_text or not body_text:
         raise EmailOutboxError("A non-empty report subject and body are required.")
@@ -168,7 +169,7 @@ def _set_state(
                 """UPDATE report_emails
                    SET state = ?, updated_at = ?, lease_until = 0,
                        next_attempt_at = ?, last_error_type = ?
-                   WHERE idempotency_key = ?""",
+                   WHERE idempotency_key = ? AND state = 'SENDING'""",
                 (state, now, next_attempt_at, error_type[:100], key),
             )
     except sqlite3.Error as exc:
@@ -216,6 +217,7 @@ def deliver_pending(
         raise EmailOutboxError("Pending email reports could not be loaded.") from exc
 
     for row in rows:
+        delivery_now = time.time()
         key = str(row["idempotency_key"])
         # Claim under a write lock so multiple worker processes cannot send the
         # same pending report concurrently.
@@ -246,7 +248,7 @@ def deliver_pending(
             send(str(row["body"]), str(row["subject"]))
         except SMTPDeliveryUncertain:
             _set_state(
-                key, "UNCERTAIN", path=path, now=timestamp,
+                key, "UNCERTAIN", path=path, now=delivery_now,
                 error_type="SMTPDeliveryUncertain",
             )
             counts["uncertain"] += 1
@@ -262,11 +264,11 @@ def deliver_pending(
                 error_type=type(exc).__name__,
             )
             counts["failed"] += 1
-        except smtplib.SMTPDataError as exc:
+        except smtplib.SMTPResponseException as exc:
             if 400 <= int(exc.smtp_code) < 500 and attempts < MAX_ATTEMPTS:
                 state = "PENDING"
                 counts["pending"] += 1
-                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+                next_attempt = delivery_now + min(21600, 60 * (2 ** min(attempts - 1, 8)))
             else:
                 state = "FAILED"
                 counts["failed"] += 1
@@ -283,7 +285,7 @@ def deliver_pending(
             else:
                 state = "PENDING"
                 counts["pending"] += 1
-                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+                next_attempt = delivery_now + min(21600, 60 * (2 ** min(attempts - 1, 8)))
             _set_state(
                 key, state, path=path, now=timestamp,
                 error_type=type(exc).__name__, next_attempt_at=next_attempt,
@@ -296,7 +298,7 @@ def deliver_pending(
             else:
                 state = "PENDING"
                 counts["pending"] += 1
-                next_attempt = timestamp + min(21600, 60 * (2 ** min(attempts - 1, 8)))
+                next_attempt = delivery_now + min(21600, 60 * (2 ** min(attempts - 1, 8)))
             _set_state(
                 key, state, path=path, now=timestamp,
                 error_type=type(exc).__name__, next_attempt_at=next_attempt,
@@ -319,8 +321,9 @@ def queue_and_deliver(
     body: str,
     *,
     path: str | os.PathLike[str] | None = None,
+    idempotency_material: str | None = None,
 ) -> dict:
     """Persist before sending, then return the durable state for this exact report."""
-    key = enqueue_report(subject, body, path=path)
+    key = enqueue_report(subject, body, path=path, idempotency_material=idempotency_material)
     deliver_pending(path=path)
     return report_status(key, path=path)

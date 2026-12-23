@@ -4,6 +4,7 @@ from __future__ import annotations
 
 # isort: off
 import base64
+from contextlib import contextmanager
 import binascii
 import datetime
 import fcntl
@@ -53,6 +54,18 @@ class AccountVault:
             self.recovery_info = value if isinstance(value, dict) else {"status": "RECOVERY_MARKER_INVALID"}
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             self.recovery_info = {"status": "RECOVERY_MARKER_UNREADABLE"}
+
+    @contextmanager
+    def _exclusive_file_lock(self):
+        lock_path = self.path.with_name(self.path.name + ".lock")
+        fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        try:
+            os.fchmod(fd, 0o600)
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            yield
+        finally:
+            fcntl.flock(fd, fcntl.LOCK_UN)
+            os.close(fd)
 
     def _sync_parent_directory(self) -> None:
         fd = os.open(self.path.parent, os.O_RDONLY)
@@ -235,6 +248,7 @@ class AccountVault:
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
             os.chmod(self.path, 0o600)
+            self._sync_parent_directory()
         finally:
             try:
                 if os.path.exists(temporary):
@@ -252,30 +266,32 @@ class AccountVault:
     def put(self, program_handle: str, account_label: str, row: dict) -> None:
         if account_label not in ACCOUNT_LABELS or not isinstance(row, dict):
             raise AccountVaultError("Invalid account vault entry; only Account A and Account B are permitted.")
-        value = self._read()
-        program = value["programs"].setdefault(str(program_handle), {})
-        existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
-        if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
-            raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
-        program[account_label] = dict(row)
-        self._write(value)
+        with self._exclusive_file_lock():
+            value = self._read()
+            program = value["programs"].setdefault(str(program_handle), {})
+            existing_labels = {label for label in ACCOUNT_LABELS if program.get(label)}
+            if account_label not in existing_labels and len(existing_labels) >= MAX_RESEARCHER_TEST_ACCOUNTS:
+                raise AccountVaultError("Per-program researcher test-account cap reached (maximum 2: A and B).")
+            program[account_label] = dict(row)
+            self._write(value)
 
     def import_manual_pair(self, program_handle: str, token_a: str, token_b: str) -> bool:
         """Atomically import two researcher-supplied bearer tokens once; never overwrite existing state."""
         if (not isinstance(token_a, str) or not isinstance(token_b, str)
                 or not token_a.strip() or not token_b.strip() or token_a.strip() == token_b.strip()):
             raise AccountVaultError("Two non-empty, distinct account tokens are required.")
-        value = self._read()
-        program = value["programs"].setdefault(str(program_handle), {})
-        if program.get("A") or program.get("B"):
-            return False
-        imported_at = datetime.datetime.now(datetime.UTC).isoformat()
-        program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
-                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
-        program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
-                        "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
-        self._write(value)
-        return True
+        with self._exclusive_file_lock():
+            value = self._read()
+            program = value["programs"].setdefault(str(program_handle), {})
+            if program.get("A") or program.get("B"):
+                return False
+            imported_at = datetime.datetime.now(datetime.UTC).isoformat()
+            program["A"] = {"status": "CREATED", "access_token": token_a.strip(),
+                            "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+            program["B"] = {"status": "CREATED", "access_token": token_b.strip(),
+                            "source": "RESEARCHER_MANUAL_IMPORT", "imported_at": imported_at}
+            self._write(value)
+            return True
 
     def tokens(self, program_handle: str) -> tuple[str, str]:
         a, b = self.get(program_handle, "A"), self.get(program_handle, "B")

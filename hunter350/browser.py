@@ -93,6 +93,9 @@ def _cleanup_browser_temp_dir() -> None:
     except Exception:  # noqa: BLE001 - reclamation is best-effort only
         pass
 
+atexit.register(_cleanup_browser_temp_dir)
+
+
 def _browser_process_env() -> dict[str, str]:
     """Pass only non-secret runtime settings to Chromium child processes."""
     allowed = {
@@ -107,7 +110,6 @@ def _browser_process_env() -> dict[str, str]:
         # Use a unique mode-0700 directory in the configured temporary
         # filesystem; the service UID may not have a writable passwd home.
         _BROWSER_TEMP_DIR = tempfile.mkdtemp(prefix="hunter350-browser-")
-        atexit.register(shutil.rmtree, _BROWSER_TEMP_DIR, ignore_errors=True)
     cache_dir = os.path.join(_BROWSER_TEMP_DIR, "cache")
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)
     result["HOME"] = _BROWSER_TEMP_DIR
@@ -423,6 +425,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     rate_limited = False
     retry_after_seconds = None
     observations = scan_result.get("observations", [])
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "true").strip().lower() not in {"1", "true", "yes", "on"}:
+        return {
+            "status": "HEAVY_RECON_DISABLED", "pages_rendered": 0,
+            "endpoints_discovered": 0, "candidate_pages": len(observations),
+            "processed_pages": 0, "coverage_complete": False,
+            "cycle_complete": False, "reason": "HEAVY_RECON_DISABLED",
+        }
     if program.get("research_eligible") is not True:
         return {
             "status": "BLOCKED_PROGRAM_INELIGIBLE",
@@ -455,7 +464,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                       and url_is_in_scope(seed, item)), None)
         if asset:
             eligible_pages.append((observation, seed, asset))
-    inventory_digest = hashlib.sha256("\\n".join(
+    inventory_digest = hashlib.sha256("\n".join(
         str(row.get("scope_reference") or "") + "|" + str(row.get("url") or "")
         for row in observations if isinstance(row, dict)
     ).encode("utf-8")).hexdigest()
@@ -489,6 +498,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "pages_rendered": 0, "endpoints_discovered": 0,
             "candidate_pages": len(observations), "processed_pages": 0,
             "coverage_complete": False, "cycle_complete": False,
+            "inventory_digest": inventory_digest,
+            "next_offset": min(len(eligible_pages), offset + blocked_page_count),
         }
     if not pages:
         if blocked_asset_policy_count and observations:
@@ -508,7 +519,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             "pages_rendered": 0, "endpoints_discovered": 0,
             "coverage_complete": not observations,
             "cycle_complete": not observations,
-            "inventory_digest": inventory_digest, "next_offset": 0,
+            "inventory_digest": inventory_digest, "next_offset": min(len(eligible_pages), offset + len(observations)),
             "candidate_pages": len(observations), "processed_pages": 0,
         }
 
@@ -529,13 +540,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     pinned_hosts = {}
     dns_failed = False
     for _observation, seed, _asset in pages:
-        host = urlsplit(seed).hostname or ""
+        host = (urlsplit(seed).hostname or "").lower().rstrip(".")
         if host not in pinned_hosts:
             try:
                 rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
                 ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
                 if ips and all(ipaddress.ip_address(value).is_global for value in ips):
-                    pinned_hosts[host] = ips[0]
+                    pinned_hosts[host] = next((ip for ip in ips if ipaddress.ip_address(ip).version == 4), ips[0])
                 else:
                     dns_failed = True
             except (OSError, ValueError):
@@ -554,7 +565,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
-    resolver_rules += ",EXCLUDE localhost"
+    resolver_rules += ",MAP * ~NOTFOUND,EXCLUDE localhost"
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
@@ -586,13 +597,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
+                async def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
                     nonlocal blocked_requests, allowed_requests
                     request = request or route.request
                     if not guard():
                         page_state["authorization_revoked"] = True
                         blocked_requests += 1
-                        route.abort()
+                        await route.abort()
                         return
                     request = route.request
                     method = request.method.upper()
@@ -605,14 +616,19 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     for allowed in allowed_assets))
                     if not safe:
                         blocked_requests += 1
-                        route.abort()
+                        await route.abort()
                         return
                     allowed_requests += 1
                     if request.resource_type in {"xhr", "fetch"}:
                         item = _candidate(request.url, "browser_" + request.resource_type, method, allowed_assets)
                         if item:
                             page_requests.append(item)
-                    route.continue_()
+                    try:
+                        response = await route.fetch(max_redirects=0)
+                        await route.fulfill(response=response)
+                    except Exception:  # noqa: BLE001 - Playwright route boundary
+                        blocked_requests += 1
+                        await route.abort()
 
                 page.route("**/*", route_request)
                 page.on("console", lambda msg, errors=console_errors: errors.append(
@@ -774,11 +790,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
+                                    async def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
                                         request = request or route.request
                                         if not guard() or active_guard is None or not active_guard():
                                             request_counts["blocked"] += 1
-                                            route.abort()
+                                            await route.abort()
                                             return
                                         request = route.request
                                         request_url = urlsplit(request.url)
@@ -793,17 +809,22 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             and request_origin == expected_origin
                                             and request_url.username is None
                                             and request_url.password is None
-                                            and request_url.hostname in allowed_hosts
+                                            and request_url.hostname.lower().rstrip(".") in allowed_hosts
                                             and any(url_is_in_scope(request.url.split("#", 1)[0], current)
                                                     for current in scoped_assets)
                                             and request_counts["document"] == 0
                                         )
                                         if safe_document:
                                             request_counts["document"] += 1
-                                            route.continue_()
+                                            try:
+                                                response = await route.fetch(max_redirects=0)
+                                                await route.fulfill(response=response)
+                                            except Exception:  # noqa: BLE001 - Playwright route boundary
+                                                request_counts["blocked"] += 1
+                                                await route.abort()
                                         else:
                                             request_counts["blocked"] += 1
-                                            route.abort()
+                                            await route.abort()
 
                                     xss_page.route("**/*", xss_route)
                                     try:
@@ -827,8 +848,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "blocked_subresource_requests": xss_requests["blocked"],
                                         })
                                     finally:
-                                        xss_page.close()
-                                        xss_context.close()
+                                        try:
+                                            xss_page.close()
+                                        finally:
+                                            xss_context.close()
                                 authorization_evidence = _active_validation_authorization_evidence(
                                     active_validation_guard,
                                 )
@@ -860,7 +883,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         "validator": "xss",
                                         "proof_adapter": "isolated_browser_dom_canary.v1",
                                         "proof_origin": "ISOLATED_BROWSER_CANARY",
-                                        "impact_type": "unknown",
+                                        "impact_type": "reflected_xss",
                                         "root_cause": "unescaped-reflected-input-in-html-context",
                                         "root_cause_explanation": (
                                             "A query parameter was reflected into an executable HTML context. "
@@ -1002,11 +1025,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     page.close()
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
-                    if page_results[-1].get("status") not in {
+                    if page_results[-1].get("status") != "BROWSER_RATE_LIMITED":
+                        processed_pages += 1
+                    if page_results[-1].get("status") in {
                         "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED"
                     }:
-                        processed_pages += 1
-                    else:
                         break
             context.close()
             browser.close()
@@ -1034,8 +1057,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     cycle_complete = next_offset >= len(eligible_pages)
     if cycle_complete:
         next_offset = 0
+    blocking_status = next((
+        str(row.get("status")) for row in page_results
+        if isinstance(row, dict) and str(row.get("status") or "") in {
+            "BLOCKED_AUTHORIZATION", "BLOCKED_SCOPE", "BLOCKED_POLICY",
+        }
+    ), "")
     return {
-        "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
+        "status": blocking_status or ("COMPLETED" if rendered else "NO_PAGES_RENDERED"),
         "pages_rendered": rendered, "endpoints_discovered": discovered,
         "coverage_complete": cycle_complete and rendered == len(pages) and not rate_limited,
         "rate_limited": rate_limited,

@@ -9,6 +9,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
+from .evidence_artifacts import evidence_artifact_from_package
 from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
@@ -16,6 +17,7 @@ from .policy import activity_policy_allows
 from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
+from .scope_guard import ScopeAuthorizationGuard
 from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
 
@@ -24,6 +26,29 @@ class EvidencePackageError(ValueError):
     pass
 
 _URL = re.compile(r"https?://[^\s?#]+(?:\?[^\s#]*)?(?:#[^\s]*)?", re.IGNORECASE)
+
+
+def _stable_report_identity(rows: list[dict]) -> str:
+    """Hash stable finding identity, excluding volatile report rendering timestamps."""
+    identities = []
+    for row in rows or []:
+        package = row.get("package") if isinstance(row, dict) else None
+        if not isinstance(package, dict):
+            continue
+        provenance = row.get("provenance") if isinstance(row.get("provenance"), dict) else {}
+        artifact = evidence_artifact_from_package(package)
+        proof = package.get("evidence") if isinstance(package.get("evidence"), dict) else {}
+        digest = str(proof.get("evidence_artifact_sha256") or provenance.get("sha256") or "")
+        if not digest and artifact:
+            digest = hashlib.sha256(artifact.encode("utf-8")).hexdigest()
+        identities.append("|".join((
+            str(package.get("program") or "").strip().lower(),
+            str(package.get("scope_reference") or "").strip(),
+            str(package.get("vulnerability_class") or package.get("class") or package.get("validator") or "").strip().lower(),
+            str(package.get("target") or "").split("?", 1)[0].split("#", 1)[0],
+            digest,
+        )))
+    return hashlib.sha256("\n".join(sorted(identities)).encode("utf-8")).hexdigest()
 
 
 def _endpoint_identity(value: str) -> tuple[str, str, int, str] | None:
@@ -178,6 +203,56 @@ def load_package(path: str) -> dict:
         raise EvidencePackageError("Evidence package exceeds the 50-finding processing limit.")
     return value
 
+def _assert_live_package_current(item: dict) -> None:
+    """Require a registered production adapter and fresh program/scope authorization."""
+    if item.get("fixture_only") is True or str(item.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY":
+        raise EvidencePackageError("Fixture-only evidence cannot enter the live report pipeline.")
+    adapter = str(item.get("proof_adapter") or "")
+    spec = LIVE_PROOF_ADAPTERS.get(adapter)
+    origin = str(item.get("proof_origin") or "").upper()
+    if spec is None or origin != spec.evidence_origin:
+        raise EvidencePackageError("Evidence package does not use a registered live proof adapter.")
+    if not str(item.get("program") or "").strip():
+        raise EvidencePackageError("Evidence package is missing its HackerOne program handle.")
+    kind = str(item.get("vulnerability_class") or item.get("class") or item.get("validator") or "").strip().lower()
+    aliases = {
+        "server_side_request_forgery": "ssrf",
+        "cross_site_scripting": "xss",
+        "owned_callback_ssrf_redirect_chain": "ssrf_open_redirect_chain",
+    }
+    kind = aliases.get(kind, kind)
+    if not trusted_live_adapter(adapter, kind):
+        raise EvidencePackageError("Evidence package adapter/class pairing is not trusted.")
+    handle = str(item.get("program") or "")
+    target = str(item.get("target") or "")
+    scope_ref = str(item.get("scope_reference") or "").strip()
+    if not target or not scope_ref:
+        raise EvidencePackageError("Evidence package is missing its exact target or scope reference.")
+    try:
+        program = fetch_program_details(handle)
+        assets = [
+            asset for raw in fetch_structured_scopes(handle)
+            if (asset := scope_asset_from_api(raw, handle)) is not None
+        ]
+    except Exception as exc:
+        raise EvidencePackageError("Current program policy/scope could not be refreshed.") from exc
+    policy = str(program.get("policy") or "")
+    if not activity_policy_allows(policy, activity="active_validation"):
+        raise EvidencePackageError("Current program policy does not permit active validation.")
+    asset = next((
+        candidate for candidate in assets
+        if candidate.eligible_for_submission
+        and candidate.scope_reference == scope_ref
+        and activity_policy_allows(policy, candidate.instruction, activity="active_validation")
+        and url_is_in_scope(target, candidate)
+    ), None)
+    if asset is None:
+        raise EvidencePackageError("Evidence target is not in current eligible structured scope.")
+    guard = ScopeAuthorizationGuard(program, asset, target)
+    if not guard(force=True):
+        raise EvidencePackageError("Fresh scope/policy authorization check failed.")
+
+
 def process_evidence_package(path: str) -> int:
     case = load_package(path)
     memory = ResearchMemory()
@@ -185,6 +260,7 @@ def process_evidence_package(path: str) -> int:
     for item in case["packages"]:
         if not isinstance(item, dict):
             raise EvidencePackageError("Every package entry must be an object.")
+        _assert_live_package_current(item)
         result = validate_evidence_package(item)
         record = {
             "program": item.get("program"), "target": item.get("target"),
@@ -290,7 +366,7 @@ def process_evidence_package(path: str) -> int:
         ]
         program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
-        delivery = send_detailed_report("\n".join(lines), subject=subject)
+        delivery = send_detailed_report("\n".join(lines), subject=subject, idempotency_material=_stable_report_identity(validated))
         print(
             "Evidence report email outbox: "
             + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
@@ -299,14 +375,32 @@ def process_evidence_package(path: str) -> int:
     return 0
 
 
-def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
+def deliver_deferred_report(draft: dict | None) -> dict:
+    """Deliver a previously validated report only after chain assessment/handoff."""
+    if not isinstance(draft, dict) or not draft.get("body") or not draft.get("subject"):
+        return {"email_sent": False, "email_status": "NOT_QUEUED", "error_type": ""}
+    try:
+        delivery = send_detailed_report(
+            str(draft["body"]), subject=str(draft["subject"]),
+            idempotency_material=str(draft.get("idempotency_material") or ""),
+        )
+        status = str(delivery.get("state") or "UNKNOWN") if isinstance(delivery, dict) else "UNKNOWN"
+        return {
+            "email_sent": status == "SENT", "email_status": status,
+            "error_type": str(delivery.get("last_error_type") or "") if isinstance(delivery, dict) else "",
+        }
+    except Exception as exc:  # noqa: BLE001 - durable outbox owns retry state
+        return {"email_sent": False, "email_status": "OUTBOX_ERROR", "error_type": type(exc).__name__}
+
+
+def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None, memory: ResearchMemory | None = None, defer_email: bool = False) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
 
     Ordinary scanner observations, AI hypotheses, and chain components are ignored.
     Each package must be bound to the same program and endpoint as its originating
     result, then pass validate_evidence_package before any email is sent.
     """
-    memory = ResearchMemory()
+    memory = memory if memory is not None else ResearchMemory()
     validated, pending, fixture_only_withheld = [], 0, 0
     seen = set()
     handle = str(program_handle or "").strip()
@@ -421,6 +515,16 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if not result.reportable:
             pending += 1
             continue
+        identity = (
+            str(package.get("program") or program_handle).strip().lower(),
+            package_scope,
+            str(package.get("validator") or "").strip().lower(),
+            str(package_url).split("?", 1)[0].split("#", 1)[0],
+            evidence_artifact_from_package(package),
+        )
+        if identity in seen:
+            continue
+        seen.add(identity)
         duplicate = memory.record_finding({
             "program": program_handle,
             "target": package_url,
@@ -434,15 +538,12 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         except Exception:  # noqa: BLE001 - do not email evidence that could not be persisted
             pending += 1
             continue
-        identity = (duplicate["fingerprint"], str(package.get("title") or ""))
-        if identity in seen:
-            continue
-        seen.add(identity)
         validated.append((package, result, duplicate, provenance))
 
     email_sent = False
     email_status = "NOT_QUEUED"
     error_type = ""
+    email_draft = None
     if validated:
         memory.save()
         lines = [
@@ -470,25 +571,31 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             "and submit manually if appropriate. The linked normalized record is not a raw HTTP capture."
         )
         subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {_safe_text(program_handle, 100)}"
-        try:
-            delivery = send_detailed_report("\n".join(lines), subject=subject)
-            print(
-                "Evidence report email outbox: "
-                + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
-            )
-            if isinstance(delivery, dict):
-                email_status = str(delivery.get("state") or "UNKNOWN")
-                email_sent = email_status == "SENT"
-                error_type = str(delivery.get("last_error_type") or "")
-            else:
-                email_status = "UNKNOWN"
-                email_sent = False
-        except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            error_type = type(exc).__name__
-            email_status = "OUTBOX_ERROR"
+        report_body = "\n".join(lines)
+        report_identity = _stable_report_identity(validated)
+        if defer_email:
+            email_draft = {"body": report_body, "subject": subject,
+                           "idempotency_material": report_identity}
+            email_status = "DEFERRED_CHAIN_ASSESSMENT"
+        else:
+            try:
+                delivery = send_detailed_report(
+                    report_body, subject=subject, idempotency_material=report_identity,
+                )
+                print("Evidence report email outbox: " + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN"))
+                if isinstance(delivery, dict):
+                    email_status = str(delivery.get("state") or "UNKNOWN")
+                    email_sent = email_status == "SENT"
+                    error_type = str(delivery.get("last_error_type") or "")
+                else:
+                    email_status = "UNKNOWN"
+                    email_sent = False
+            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                error_type = type(exc).__name__
+                email_status = "OUTBOX_ERROR"
     else:
         print("Evidence report email: NOT_QUEUED (normal; no finding passed the live evidence gate).")
     return {"validated": len(validated), "pending": pending,
             "fixture_only_withheld": fixture_only_withheld,
             "email_sent": email_sent, "email_status": email_status,
-            "error_type": error_type, "hackerone_submissions": 0}
+            "error_type": error_type, "email_draft": email_draft, "hackerone_submissions": 0}

@@ -186,6 +186,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                     "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
                     "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
                     "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
+                    "", "NOT_OBSERVED", "OBSERVATION_ONLY",
                 }
                 nested_statuses = {
                     str(row.get("status") or "").upper()

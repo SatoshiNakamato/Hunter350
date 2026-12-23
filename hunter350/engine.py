@@ -316,7 +316,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     else:
                         try:
                             passive = run_passive_subfinder(asset)
-                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                            known_hosts = list(dict.fromkeys([*known_hosts, *passive.get("hosts", [])]))
                         except UpstreamToolError as exc:
                             unresolved_wildcards.append({
                                 "scope_reference": asset.scope_reference,
@@ -396,7 +396,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     assets = unique_assets
     # Hash declared scope only. Passive CT cursor and host growth are a separate
     # queue frontier and must not reset the target pagination cursor.
-    scope_digest = hashlib.sha256("\\n".join(
+    scope_digest = hashlib.sha256("\n".join(
         sorted(
             f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
             f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
@@ -444,8 +444,26 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "active_requests_made": 0,
             })
             continue
+        deferred, defer_reason = heavy_stage_deferred("surface_discovery")
+        if deferred:
+            results.append({
+                "url": url, "status": "RESOURCE_GUARD_DEFERRED",
+                "resource_guard_deferred": True, "resource_guard_reason": defer_reason,
+                "scope_reference": asset.scope_reference, "program": handle,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "surface_manifest": {
+                    "inventory_truncated": True, "surface_complete": False,
+                    "wordlist_complete": False, "rate_limited": False,
+                    "resource_guard_deferred": True, "endpoints": [],
+                    "external_references": [],
+                },
+                "upstream_inventory": {"status": "NOT_RUN_RESOURCE_GUARD", "signal_only": True},
+                "terminal_recon": {"status": "NOT_RUN_RESOURCE_GUARD", "commands": []},
+                "active_requests_made": 0,
+            })
+            break
         authorization_guard = ScopeAuthorizationGuard(
-            program, asset, url, required_permission="BROWSER_AUTOMATION_ALLOWED"
+            program, asset, url, required_permission="passive_recon"
         )
         if not authorization_guard():
             result = {
@@ -485,24 +503,6 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             f"{asset.scope_reference}|{url}".encode()
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
-        deferred, defer_reason = heavy_stage_deferred("surface_discovery")
-        if deferred:
-            results.append({
-                "url": url, "status": "RESOURCE_GUARD_DEFERRED",
-                "resource_guard_deferred": True, "resource_guard_reason": defer_reason,
-                "scope_reference": asset.scope_reference, "program": handle,
-                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
-                "surface_manifest": {
-                    "inventory_truncated": True, "surface_complete": False,
-                    "wordlist_complete": False, "rate_limited": False,
-                    "resource_guard_deferred": True, "endpoints": [],
-                    "external_references": [],
-                },
-                "upstream_inventory": {"status": "NOT_RUN_RESOURCE_GUARD", "signal_only": True},
-                "terminal_recon": {"status": "NOT_RUN_RESOURCE_GUARD", "commands": []},
-                "active_requests_made": 0,
-            })
-            break
         from .secret_impact import prove_key_impact
         result["surface_manifest"] = discover_surface(
             url, asset,
@@ -511,7 +511,9 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
-            secret_probe=prove_key_impact,
+            secret_probe=lambda value, endpoints, asset=asset: prove_key_impact(
+                value, endpoints, program=program, asset=asset,
+            ),
         )
         result["surface_cursor_key"] = asset_key
         result["surface_cursor_start"] = (

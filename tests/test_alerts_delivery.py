@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import smtplib
+import ssl
 import unittest
 from email.message import EmailMessage
 from unittest.mock import patch
@@ -27,7 +28,8 @@ class _SMTP:
     def ehlo(self):
         return 250, b"ok"
 
-    def starttls(self):
+    def starttls(self, context=None):
+        self.tls_context = context
         return 220, b"ready"
 
     def login(self, user, password):
@@ -106,9 +108,10 @@ class SMTPDeliveryTests(unittest.TestCase):
         self.assertEqual(connect.call_count, 5)
 
 
-    def test_missing_or_blank_recipient_falls_back_to_researcher_email(self):
+    def test_missing_or_blank_recipient_fails_closed(self):
         with patch.dict("os.environ", {"ALERT_TO": ""}):
-            self.assertEqual(alert_recipient(), "Ineed2pnaga@gmail.com")
+            with self.assertRaisesRegex(RuntimeError, "ALERT_TO must be configured"):
+                alert_recipient()
 
     def test_multiple_or_malformed_recipients_are_rejected_before_connect(self):
         for invalid in ("one@example.test, two@example.test", "not-an-email", "@example.test"):
@@ -119,14 +122,12 @@ class SMTPDeliveryTests(unittest.TestCase):
                             _send(self._message())
                         connect.assert_not_called()
 
-    def test_send_uses_researcher_default_when_alert_to_is_blank(self):
-        smtp = _SMTP()
-        message = self._message()
+    def test_send_fails_closed_when_alert_to_is_blank(self):
         with patch.dict("os.environ", {"ALERT_TO": ""}), \
-             patch("hunter350.alerts.smtplib.SMTP", return_value=smtp):
-            _send(message)
-        self.assertEqual(message["To"], "Ineed2pnaga@gmail.com")
-        self.assertEqual(smtp.sent, 1)
+             patch("hunter350.alerts.smtplib.SMTP") as connect:
+            with self.assertRaisesRegex(RuntimeError, "ALERT_TO must be configured"):
+                _send(self._message())
+        connect.assert_not_called()
 
 
 class AccountSetupEmailTests(unittest.TestCase):

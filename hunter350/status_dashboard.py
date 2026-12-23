@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 from collections import Counter
 from pathlib import Path
 
@@ -30,7 +31,20 @@ def build_status_snapshot(path: str | None = None) -> dict:
                 "report_submission_enabled": False}
     programs = state.get("programs") if isinstance(state.get("programs"), dict) else {}
     leads = state.get("leads") if isinstance(state.get("leads"), dict) else {}
-    runs = state.get("runs") if isinstance(state.get("runs"), list) else []
+    database_path = Path(os.getenv("HUNTER350_KNOWLEDGE_DB", str(state_path.parent / "research-knowledge.sqlite3")))
+    runs = []
+    try:
+        if database_path.is_file():
+            with sqlite3.connect(str(database_path), timeout=5) as connection:
+                rows = connection.execute(
+                    "SELECT occurred_at,status,details_json FROM research_runs ORDER BY id DESC LIMIT 200"
+                ).fetchall()
+            runs = [
+                {"at": at, "status": status, "details": json.loads(details)}
+                for at, status, details in reversed(rows)
+            ]
+    except (OSError, sqlite3.Error, json.JSONDecodeError):
+        runs = state.get("runs") if isinstance(state.get("runs"), list) else []
     program_statuses = Counter(str(row.get("last_status") or "UNKNOWN")
                                for row in programs.values() if isinstance(row, dict))
     lead_classes = Counter(str(row.get("class") or "unknown")

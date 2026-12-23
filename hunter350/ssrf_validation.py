@@ -111,7 +111,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     scopes = [scope_asset_from_api(raw, plan["program_handle"])
               for raw in fetch_structured_scopes(plan["program_handle"])]
     assets = [a for a in scopes if a and a.eligible_for_submission
-              and a.scope_reference == plan["scope_reference"] and _asset_allows_automation(a.instruction)]
+              and a.scope_reference == plan["scope_reference"] and _asset_allows_automation(a.instruction, str(program.get("policy") or ""))]
     candidate = plan["target_url"].replace("{{callback_url}}", "https://callback.invalid/unique")
     target_asset = next((asset for asset in assets if url_is_in_scope(candidate, asset)), None)
     if target_asset is None:
@@ -300,6 +300,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             "unique_correlation_token": verified, "unique_callback_observed": verified,
             "callback_token_match": verified, "scope_rechecked": True,
             "callback_event_count": int(events_seen),
+            "independent_token_matches": len(verified_tokens),
             "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "callback_host": callback_origin[1],
             "target_request_count": 2,
@@ -351,7 +352,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
                 f"redirector host={redirector_host or 'unknown'}"
             ),
         }
-    package["packages"][0]["proof_adapter"] = "owned_callback_ssrf.v1"
+    package["packages"][0]["proof_adapter"] = ("owned_callback_ssrf_redirect_chain.v1" if redirector_template else "owned_callback_ssrf.v1")
     package["packages"][0]["proof_origin"] = "RESEARCHER_OWNED_CALLBACK"
     if redirector_template:
         edge_artifact = str(package["packages"][0]["chain_evidence"].get("evidence_artifact") or "")

@@ -24,7 +24,7 @@ def _severity_rank(value: str) -> int:
 
 
 CHAIN_CLASS_COMPATIBILITY = {
-    "ssrf": {"information_disclosure", "privilege_escalation", "authorization", "idor", "file_handling"},
+    "ssrf": {"information_disclosure", "privilege_escalation", "authorization", "idor", "file_handling", "open_redirect"},
     "ssrf_open_redirect_chain": {"information_disclosure", "authorization", "privilege_escalation"},
     "open_redirect": {"oauth", "ssrf", "authentication", "jwt"},
     "authorization": {"idor", "privilege_escalation", "business_logic", "information_disclosure", "api_exposure"},

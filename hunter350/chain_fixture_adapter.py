@@ -22,6 +22,7 @@ from .approved_fixture_validators import (
     _fixture_map,
     _valid_service_base,
 )
+from .evidence_artifacts import evidence_artifact_from_package
 from .hackerone import fetch_structured_scopes
 from .policy import asset_automation_policy_status, automation_policy_status  # noqa: F401
 from .safe_http import safe_https_opener
@@ -88,10 +89,10 @@ def _public_host(host: str) -> bool:
 
 
 def _proof_artifact_digest(package: dict) -> str:
-    supplied = str(package.get("evidence_artifact_sha256") or "").strip().lower()
+    supplied = evidence_artifact_from_package(package).strip().lower()
     if len(supplied) == 64 and all(char in "0123456789abcdef" for char in supplied):
         return supplied
-    return hashlib.sha256(str(package.get("evidence_artifact") or "").encode()).hexdigest()
+    return hashlib.sha256(supplied.encode()).hexdigest()
 
 
 def _component_proofs(results: list[dict]) -> dict:

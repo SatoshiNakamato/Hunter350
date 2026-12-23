@@ -15,10 +15,8 @@ SECRET_PATTERNS = [
 ]
 
 def redact(value: str) -> str:
-    result = value
-    for pattern, replacement in SECRET_PATTERNS:
-        result = pattern.sub(replacement, result)
-    return result
+    from .reporting import redact as redact_report_text
+    return redact_report_text(str(value or ""))
 
 def report_candidate(*, title: str, target: str, description: str,
                      evidence: str, scope_asset: ScopedAsset,
