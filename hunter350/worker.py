@@ -75,18 +75,15 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
         )
 
 
-def _heartbeat_loop(stop_event: threading.Event) -> None:
-    """Refresh heartbeat and periodically sample cgroup memory until shutdown."""
+def _write_heartbeat() -> None:
+    """Record real main-loop progress; a blocked research cycle cannot refresh this."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
-    while not stop_event.is_set():
-        try:
-            heartbeat.parent.mkdir(parents=True, exist_ok=True)
-            heartbeat.touch()
-        except OSError as exc:
-            print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
-        if stop_event.wait(30):
-            break
-        _log_cgroup_memory_snapshot("periodic")
+    try:
+        heartbeat.parent.mkdir(parents=True, exist_ok=True)
+        heartbeat.touch()
+    except OSError as exc:
+        print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+
 
 
 def _exception_location(exc: Exception) -> str:
@@ -400,10 +397,9 @@ def run_worker(
             break
 
     cycles = 0
-    heartbeat_stop = threading.Event()
-    heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
+    consecutive_failures = 0
     try:
-        heartbeat_thread.start()
+        _write_heartbeat()
         identity = _runtime_build_identity()
         print(
             "Hotd0g (Hunter350) runtime identity: "
@@ -441,10 +437,15 @@ def run_worker(
             cycles += 1
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
+            _write_heartbeat()
             try:
                 result = hunt_fn()
+                consecutive_failures = 0
+                _write_heartbeat()
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
-            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            except Exception as exc:
+                consecutive_failures = min(consecutive_failures + 1, 8)
+                _write_heartbeat()  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
@@ -484,13 +485,16 @@ def run_worker(
                 )
             else:
                 quota_delay = 0
-                wait_for = interval
+                wait_for = min(900, interval * (2 ** max(0, consecutive_failures - 1)))
+                if consecutive_failures:
+                    print(
+                        f"{AGENT_NAME} non-quota failure backoff: failures={consecutive_failures}; "
+                        f"retry_in_seconds={wait_for}.",
+                        flush=True,
+                    )
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
     finally:
-        heartbeat_stop.set()
-        if heartbeat_thread.is_alive():
-            heartbeat_thread.join(timeout=2)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
     return 0
