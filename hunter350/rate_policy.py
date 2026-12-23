@@ -12,7 +12,7 @@ _RATE_PATTERN = re.compile(
     r"(?:per|/|every)\s*(?:(?P<interval>\d+(?:\.\d+)?)\s*)?"
     r"(?P<unit>second|seconds|sec|s|minute|minutes|min|m|hour|hours|hr|h)\b"
 )
-_SHORTHAND_PATTERN = re.compile(r"(?P<count>\d+(?:\.\d+)?)\s*(?P<unit>rps|rpm)\b")
+_SHORTHAND_PATTERN = re.compile(r"(?P<count>\d[\d,]*(?:\.\d+)?)\s*(?P<unit>rps|rpm|rph)\b")
 
 
 def _duration_text(seconds: int) -> str:
@@ -35,7 +35,8 @@ def _bounded_integer_rate(rate: Decimal) -> tuple[int, str]:
 
 def policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
     """Honor explicit RPS/RPM/hourly limits; returned pacing never exceeds them."""
-    text = re.sub(r"\s+", " ", str(policy or "").lower())
+    text = re.sub(r"[*_`#]", "", str(policy or "").lower())
+    text = re.sub(r"\s+", " ", text)
     try:
         configured = max(Decimal(1), Decimal(str(configured_rate)))
     except (InvalidOperation, TypeError, ValueError):
@@ -62,10 +63,14 @@ def policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
 
     for match in _SHORTHAND_PATTERN.finditer(text):
         try:
-            count = Decimal(match.group("count"))
+            count = Decimal(match.group("count").replace(",", ""))
         except InvalidOperation:
             continue
-        multiplier = Decimal(60) if match.group("unit") == "rpm" else Decimal(1)
+        multiplier = (
+            Decimal(3600) if match.group("unit") == "rph"
+            else Decimal(60) if match.group("unit") == "rpm"
+            else Decimal(1)
+        )
         if count > 0:
             limits.append((count / multiplier, count, multiplier))
 
