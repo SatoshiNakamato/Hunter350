@@ -17,9 +17,8 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-import yaml
-
 from .hackerone import fetch_structured_scopes
+from .rate_policy import policy_rate_limit
 from .policy import (
     activity_policy_allows,
     asset_automation_policy_status,
@@ -1415,7 +1414,7 @@ def run_nuclei_batch(
                 "template_update": update}
     configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
     asset_policy_text = "\\n".join(
-        str(row.get("instruction") or "") for row in safe
+        str(row.get("instruction") or "") for row in page
     )
     rate, rate_duration = _policy_rate_limit(
         str(program.get("policy") or "") + "\\n" + asset_policy_text,
