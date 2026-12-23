@@ -4,7 +4,7 @@ import unittest
 from unittest.mock import patch
 
 from hunter350 import engine
-from hunter350.scope import ScopeError, ScopedAsset, _host, url_is_in_scope
+from hunter350.scope import _host, ScopeError, ScopedAsset, url_is_in_scope
 from hunter350.scope_guard import clear_scope_guard_cache
 
 
