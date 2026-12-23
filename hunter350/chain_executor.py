@@ -186,10 +186,12 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 if (outcome.get("rate_limited") is True
                         or outcome.get("request_budget_exhausted") is True):
                     # A batch-wide stop resumes exactly at this component next
-                    # cycle; anything else must not deadlock the queue behind one
-                    # perpetually deferred component.
+                    # cycle; do not advance the cursor past unfinished work.
+                    retryable_pending = True
+                    retry_offset = offset + page_index
                     break
                 processed += 1
+                visited += 1
                 terminal_statuses = {
                     "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
                     "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
