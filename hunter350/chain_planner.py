@@ -7,14 +7,24 @@ from __future__ import annotations
 
 from urllib.parse import urlsplit
 
-DEFAULT_CHAIN_PAGE_SIZE = 500
+DEFAULT_CHAIN_PAGE_SIZE = 100
+MAX_CHAIN_CANDIDATES = 5000
+MAX_CHAIN_DEPTH = 5
+MAX_CONTEXT_NODES = 5000
+MAX_CONTEXTUAL_DEPENDENCIES_PER_PLAN = 100
 
 
 def _valid_endpoint(value: str) -> bool:
-    parsed = urlsplit(str(value or ""))
-    return (parsed.scheme == "https" and bool(parsed.hostname)
-            and not parsed.username and not parsed.password
-            and parsed.port in (None, 443))
+    try:
+        parsed = urlsplit(str(value or ""))
+        port = parsed.port
+    except (TypeError, ValueError):
+        return False
+    return (
+        parsed.scheme.lower() == "https" and bool(parsed.hostname)
+        and parsed.username is None and parsed.password is None
+        and "@" not in parsed.netloc and port in (None, 443)
+    )
 
 
 def _severity_rank(value: str) -> int:
@@ -62,7 +72,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
                                  start_offset: int = 0,
                                  cursor_digest: str = "", cursor_state: dict | None = None,
                                  context_nodes: list[dict] | None = None) -> dict:
-    """Page every semantically compatible simple chain path; no fixed depth ceiling.
+    """Page semantically compatible simple paths with bounded depth and page size.
 
     The per-call plan count is a throughput budget, not a total search ceiling.
     Components are returned separately and paginated by the live revalidation executor.
@@ -73,6 +83,11 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
     import json
     if not isinstance(tasks, list):
         raise TypeError("tasks must be a list")
+    if len(tasks) > MAX_CHAIN_CANDIDATES:
+        raise ValueError("chain task input exceeds the bounded candidate limit")
+    if context_nodes is not None and len(context_nodes) > MAX_CONTEXT_NODES:
+        raise ValueError("context node input exceeds the bounded limit")
+    max_plans = max(1, min(int(max_plans), DEFAULT_CHAIN_PAGE_SIZE))
     candidates, seen = [], set()
     for task in tasks:
         if not isinstance(task, dict):
@@ -143,6 +158,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
         raw_stack = state.get("stack", [])
         if (next_start < 0 or next_start > len(candidates)
                 or not isinstance(raw_stack, list) or len(raw_stack) != len(path)
+                or len(path) > MAX_CHAIN_DEPTH
                 or len(path) > len(candidates) or len(set(path)) != len(path)
                 or any(value < 0 or value >= len(candidates) for value in path)):
             raise ValueError("invalid DFS cursor")
@@ -178,6 +194,10 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
                 path_set.add(root)
                 stack.append({"node": root, "host_pos": 0, "scope_pos": 0})
             frame = stack[-1]
+            if len(path) >= MAX_CHAIN_DEPTH:
+                stack.pop()
+                path_set.remove(path.pop())
+                continue
             node = frame["node"]
             row = candidates[node]
             allowed_next = CHAIN_CLASS_COMPATIBILITY.get(str(row["class"]), set())
@@ -278,7 +298,12 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
         scope_references = sorted({item["scope_reference"] for item in group})
         dependencies = []
         for scope_ref in scope_references:
-            dependencies.extend(context_by_scope.get(group[0]["program"] + "::" + scope_ref, []))
+            remaining = MAX_CONTEXTUAL_DEPENDENCIES_PER_PLAN - len(dependencies)
+            if remaining <= 0:
+                break
+            dependencies.extend(
+                context_by_scope.get(group[0]["program"] + "::" + scope_ref, [])[:remaining]
+            )
         plans.append({
             "id": "chain-" + str(offset + len(plans) + 1),
             "program": group[0]["program"],
