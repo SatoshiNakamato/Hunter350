@@ -12,6 +12,7 @@ import json
 import os
 import re
 import sqlite3
+import threading
 import uuid
 from datetime import UTC
 from pathlib import Path
@@ -123,6 +124,8 @@ class KnowledgeStore:
 
     def __init__(self, path: str | os.PathLike[str] | None = None):
         self.path = Path(path) if path is not None else default_database_path()
+        self._initialized = False
+        self._initialize_lock = threading.Lock()
 
     def _connect(self):
         try:
@@ -131,6 +134,7 @@ class KnowledgeStore:
             connection.row_factory = sqlite3.Row
             connection.execute("PRAGMA busy_timeout=30000")
             connection.execute("PRAGMA foreign_keys=ON")
+            connection.execute("PRAGMA journal_mode=WAL")
             try:
                 os.chmod(self.path, 0o600)
             except OSError:
@@ -140,6 +144,14 @@ class KnowledgeStore:
             raise KnowledgeStoreError("Research knowledge database is unavailable.") from exc
 
     def initialize(self) -> None:
+        if self._initialized:
+            return
+        with self._initialize_lock:
+            if self._initialized:
+                return
+            self._initialize_once()
+
+    def _initialize_once(self) -> None:
         connection = self._connect()
         try:
             connection.executescript("""
@@ -249,7 +261,9 @@ class KnowledgeStore:
             except sqlite3.OperationalError:
                 # LIKE search remains available on SQLite builds without FTS5.
                 pass
+            connection.execute("DELETE FROM test_ledger WHERE occurred_at < datetime('now', '-180 days')")
             connection.commit()
+            self._initialized = True
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Research knowledge schema could not be initialized.") from exc
         finally:
