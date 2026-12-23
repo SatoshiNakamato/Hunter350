@@ -42,6 +42,27 @@ HINTS = (
 )
 
 
+class _FetchContentType(str):
+    """Header text plus trusted transport metadata, never sentinels in target data."""
+
+    def __new__(
+        cls, value: str = "", *, authorization_blocked: bool = False,
+        truncated: bool = False, rate_limited: bool = False,
+        retry_after_seconds: int = 60,
+    ):
+        safe = re.sub(r"[\x00-\x1f\x7f]", "", str(value or "")).lower()[:256]
+        safe = re.sub(
+            r"(?i)hunter350-(?:authorization-blocked|truncated|rate-limited)[^;,\s]*",
+            "", safe,
+        )
+        instance = str.__new__(cls, safe)
+        instance.authorization_blocked = bool(authorization_blocked)
+        instance.truncated = bool(truncated)
+        instance.rate_limited = bool(rate_limited)
+        instance.retry_after_seconds = max(1, min(int(retry_after_seconds), 86400))
+        return instance
+
+
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
@@ -98,7 +119,7 @@ def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
 
 def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int | None, str, str]:
     if callable(authorization_check) and not authorization_check():
-        return None, "", "hunter350-authorization-blocked"
+        return None, "", _FetchContentType(authorization_blocked=True)
     request = Request(url, method="GET", headers={
         "User-Agent": "Hunter-350/2.0 (authorized, bounded surface inventory)",
         "Accept": "text/html,application/javascript,text/javascript,*/*;q=0.1",
@@ -111,14 +132,24 @@ def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int
             body = response.read(MAX_DOCUMENT_BYTES + 1)
             status = response.status
             content_range = str(response.headers.get("Content-Range", ""))
+            retry_after = str(response.headers.get("Retry-After", "60"))
     except HTTPError as exc:
-        content_type = str((exc.headers or {}).get("Content-Type", "")).lower()
-        if exc.code in {429, 503}:
+        try:
+            content_type = str((exc.headers or {}).get("Content-Type", "")).lower()
             retry_after = str((exc.headers or {}).get("Retry-After", "60"))
-            content_type += "; hunter350-rate-limited=" + retry_after
-        return exc.code, "", content_type
+            if exc.code in {429, 503}:
+                try:
+                    retry_seconds = max(1, min(int(float(retry_after)), 86400))
+                except (TypeError, ValueError, OverflowError):
+                    retry_seconds = 60
+                return exc.code, "", _FetchContentType(
+                    content_type, rate_limited=True, retry_after_seconds=retry_seconds,
+                )
+            return exc.code, "", _FetchContentType(content_type)
+        finally:
+            exc.close()
     except (URLError, TimeoutError, OSError):
-        return None, "", ""
+        return None, "", _FetchContentType()
     truncated = len(body) > MAX_DOCUMENT_BYTES
     if content_range and "/" in content_range:
         try:
@@ -128,11 +159,14 @@ def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int
             pass
     if truncated:
         body = body[:MAX_DOCUMENT_BYTES]
-        content_type += "; hunter350-truncated"
     if not any(kind in content_type for kind in ("html", "javascript", "ecmascript", "text/plain", "json")):
-        return status, "", content_type
-    return status, body.decode("utf-8", errors="replace"), content_type
-
+        return status, "", _FetchContentType(
+            content_type, truncated=truncated,
+            rate_limited=status in {429, 503},
+        )
+    return status, body.decode("utf-8", errors="replace"), _FetchContentType(
+        content_type, truncated=truncated, rate_limited=status in {429, 503},
+    )
 
 def _hints(path: str) -> list[str]:
     return [name for name, pattern in HINTS if pattern.search(path)]
@@ -320,23 +354,16 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         return _fetch_text(target_url, timeout)
     status, html, content_type = fetch_text(seed_url)
     requests_made = 1
-    authorization_revoked = "hunter350-authorization-blocked" in content_type
+    authorization_revoked = bool(getattr(content_type, "authorization_blocked", False))
     if authorization_revoked:
         return {"status": "BLOCKED_AUTHORIZATION", "authorization_revoked": True,
                 "seed_url": seed_url, "requests": 0, "scripts": [], "endpoints": [],
                 "inventory_truncated": True, "surface_complete": False,
                 "next_surface_cursor": dict(cursor)}
-    document_truncated = "hunter350-truncated" in content_type
+    document_truncated = bool(getattr(content_type, "truncated", False))
     source_fetch_failed = not (status is not None and 200 <= status < 400)
-    rate_limited = status in {429, 503} or "hunter350-rate-limited=" in content_type
-    retry_after_seconds = 60
-    if "hunter350-rate-limited=" in content_type:
-        try:
-            retry_after_seconds = max(1, min(
-                int(content_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
-            ))
-        except (TypeError, ValueError):
-            retry_after_seconds = 60
+    rate_limited = status in {429, 503} or bool(getattr(content_type, "rate_limited", False))
+    retry_after_seconds = int(getattr(content_type, "retry_after_seconds", 60))
     source_fetch_failures = []
     if source_fetch_failed:
         source_fetch_failures.append({"source": "seed_html", "status": status})
@@ -460,19 +487,14 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             time.sleep(max(0.1, float(delay)))
         js_status, js_text, js_type = fetch_text(script_url)
         requests_made += 1
-        if "hunter350-authorization-blocked" in js_type:
+        if getattr(js_type, "authorization_blocked", False):
             authorization_revoked = True
             break
-        if "hunter350-truncated" in js_type:
+        if getattr(js_type, "truncated", False):
             document_truncated = True
-        if js_status in {429, 503} or "hunter350-rate-limited=" in js_type:
+        if js_status in {429, 503} or getattr(js_type, "rate_limited", False):
             rate_limited = True
-            try:
-                retry_after_seconds = max(1, min(
-                    int(js_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
-                ))
-            except (IndexError, TypeError, ValueError):
-                retry_after_seconds = 60
+            retry_after_seconds = int(getattr(js_type, "retry_after_seconds", 60))
         if (js_status is None or not 200 <= js_status < 400
                 or not any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))):
             source_fetch_failed = True
@@ -481,7 +503,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         script_fetch_ok = (
             js_status is not None and 200 <= js_status < 400
             and any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))
-            and "hunter350-truncated" not in js_type
+            and not getattr(js_type, "truncated", False)
         )
         if not rate_limited:
             if script_fetch_ok:
@@ -490,7 +512,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                 _mark_source_failure("javascript", script_url)
         fetched_scripts.append({"url": script_url, "status": js_status,
                                 "content_type": js_type[:100],
-                                "content_truncated": "hunter350-truncated" in js_type})
+                                "content_truncated": getattr(js_type, "truncated", False)})
         if rate_limited:
             break
         if not js_text:
@@ -540,10 +562,10 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             time.sleep(max(1.0, min(float(delay), 10.0)))
         spec_status, spec_text, spec_type = fetch_text(spec_url)
         requests_made += 1
-        if "hunter350-authorization-blocked" in spec_type:
+        if getattr(spec_type, "authorization_blocked", False):
             authorization_revoked = True
             spec_text = ""
-        if "hunter350-truncated" in spec_type:
+        if getattr(spec_type, "truncated", False):
             document_truncated = True
         try:
             spec = json.loads(spec_text) if spec_text else {}
@@ -551,14 +573,9 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             spec = {}
             source_fetch_failed = True
             source_fetch_failures.append({"source": "openapi_json", "status": spec_status})
-        if spec_status in {429, 503} or "hunter350-rate-limited=" in spec_type:
+        if spec_status in {429, 503} or getattr(spec_type, "rate_limited", False):
             rate_limited = True
-            try:
-                retry_after_seconds = max(1, min(
-                    int(spec_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
-                ))
-            except (IndexError, TypeError, ValueError):
-                retry_after_seconds = 60
+            retry_after_seconds = int(getattr(spec_type, "retry_after_seconds", 60))
         if (spec_status is None or not 200 <= spec_status < 400
                 or not isinstance(spec, dict)):
             source_fetch_failed = True
@@ -566,7 +583,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         spec_failure_key = _source_failure_key("openapi", spec_url)
         spec_fetch_ok = (
             spec_status is not None and 200 <= spec_status < 400
-            and isinstance(spec, dict) and "hunter350-truncated" not in spec_type
+            and isinstance(spec, dict) and not getattr(spec_type, "truncated", False)
         )
         if not rate_limited:
             if spec_fetch_ok:
