@@ -23,7 +23,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-from .reporting import redact
+from .redaction import redact
 from .safe_http import safe_https_opener
 
 ALLOWED_METHODS = {"GET", "HEAD"}
