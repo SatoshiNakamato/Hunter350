@@ -626,7 +626,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     try:
                         response = await route.fetch(max_redirects=0)
                         await route.fulfill(response=response)
-                    except Exception:
+                    except Exception:  # noqa: BLE001 - Playwright route boundary
                         blocked_requests += 1
                         await route.abort()
 
@@ -819,7 +819,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             try:
                                                 response = await route.fetch(max_redirects=0)
                                                 await route.fulfill(response=response)
-                                            except Exception:
+                                            except Exception:  # noqa: BLE001 - Playwright route boundary
                                                 request_counts["blocked"] += 1
                                                 await route.abort()
                                         else:
