@@ -343,6 +343,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     return {
         "status": status,
         "components_revalidated": completed_total,
+        "components_completed_this_page": completed_current,
         "components_processed": processed,
         "candidate_components": total,
         "pending_components": pending,

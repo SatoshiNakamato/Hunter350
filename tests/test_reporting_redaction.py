@@ -1,4 +1,5 @@
 """Regression coverage for central report redaction."""
+
 import unittest
 
 from hunter350.poc_report import score_report_quality

@@ -162,7 +162,11 @@ def tips_for_classes(classes: list[str] | None, limit: int | None = None) -> lis
     wanted = {str(c).strip().lower() for c in (classes or []) if str(c).strip()}
     tips = load_research_tips()
     if wanted:
-        core = [t for t in tips if "universal" in t["classes"]]
+        core = [
+            t for t in tips
+            if "universal" in t["classes"]
+            or str(t.get("id") or "").startswith("CORE-SKILL-")
+        ]
         matched = [t for t in tips if t not in core and wanted.intersection(t["classes"])]
         if matched or core:
             # Put universal and matching guidance first, but never discard other tips.

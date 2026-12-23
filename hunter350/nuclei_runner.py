@@ -668,7 +668,10 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             if paths is not None:
                 path_values = paths if isinstance(paths, list) else [paths]
                 if not all(
-                    _is_target_bound_request_url(value, owned_oast=owned_oast, asset=asset)
+                    _is_target_bound_request_url(
+                        value, owned_oast=owned_oast, asset=asset,
+                        allowed_query_variables=allowed_query_variables,
+                    )
                     for value in path_values
                 ):
                     return False
