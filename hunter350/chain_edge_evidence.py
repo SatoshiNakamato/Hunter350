@@ -134,6 +134,7 @@ def assess_chain_edges(program: dict, plans: list[dict], observations: list[dict
         origin_verified = bool(
             adapter_spec
             and str(row.get("proof_adapter") or "") == adapter_id
+            and str(package.get("proof_adapter") or "") == adapter_id
             and str(row.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
             and str(package.get("proof_origin") or "").upper() == adapter_spec.evidence_origin
         )
