@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import json
 import os
+from datetime import UTC, datetime
+
 from .reporting import redact
+from .scope import ScopedAsset, url_is_in_scope
 def report_candidate(*, title: str, target: str, description: str,
                      evidence: str, scope_asset: ScopedAsset,
                      confidence: str = "medium",
