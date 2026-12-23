@@ -22,6 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .policy import automation_policy_status
 from .safe_http import safe_https_opener
 
 
