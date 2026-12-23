@@ -88,7 +88,7 @@ def _write_worker_status(value: str) -> None:
     fd, temporary = tempfile.mkstemp(prefix="worker-status-", dir=str(path.parent))
     try:
         with os.fdopen(fd, "w", encoding="ascii") as stream:
-            stream.write(value[:80] + "\\n")
+            stream.write(value[:80] + "\n")
             stream.flush()
             os.fsync(stream.fileno())
         os.replace(temporary, path)
