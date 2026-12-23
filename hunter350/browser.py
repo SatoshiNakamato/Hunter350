@@ -597,13 +597,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
+                async def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
                     nonlocal blocked_requests, allowed_requests
                     request = request or route.request
                     if not guard():
                         page_state["authorization_revoked"] = True
                         blocked_requests += 1
-                        route.abort()
+                        await route.abort()
                         return
                     request = route.request
                     method = request.method.upper()
@@ -616,7 +616,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     for allowed in allowed_assets))
                     if not safe:
                         blocked_requests += 1
-                        route.abort()
+                        await route.abort()
                         return
                     allowed_requests += 1
                     if request.resource_type in {"xhr", "fetch"}:
@@ -628,7 +628,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         await route.fulfill(response=response)
                     except Exception:
                         blocked_requests += 1
-                        await route.abort()
+                        await await route.abort()
 
                 page.route("**/*", route_request)
                 page.on("console", lambda msg, errors=console_errors: errors.append(
@@ -790,11 +790,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         parsed_base.port or 443,
                                     )
 
-                                    def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
+                                    async def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
                                         request = request or route.request
                                         if not guard() or active_guard is None or not active_guard():
                                             request_counts["blocked"] += 1
-                                            route.abort()
+                                            await route.abort()
                                             return
                                         request = route.request
                                         request_url = urlsplit(request.url)
@@ -821,10 +821,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                                 await route.fulfill(response=response)
                                             except Exception:
                                                 request_counts["blocked"] += 1
-                                                await route.abort()
+                                                await await route.abort()
                                         else:
                                             request_counts["blocked"] += 1
-                                            await route.abort()
+                                            await await route.abort()
 
                                     xss_page.route("**/*", xss_route)
                                     try:
