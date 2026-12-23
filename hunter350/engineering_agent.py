@@ -17,6 +17,7 @@ from http.client import HTTPSConnection
 from pathlib import Path
 
 from .protected_paths import PROTECTED_MODULES
+from .reporting import redact
 
 ROOT = Path(__file__).resolve().parents[1]
 MAX_CONTEXT = 180_000
@@ -63,6 +64,7 @@ def _run(args: list[str], *, token: str | None = None, extra_env: dict | None = 
 
 def _redact_context(source: str) -> str:
     """Remove common credential assignments and token formats before provider upload."""
+    source = redact(source)
     source = SECRET_PATTERNS[0].sub(r"\1[REDACTED]", source)
     source = SECRET_PATTERNS[1].sub("[REDACTED_TOKEN]", source)
     source = SECRET_PATTERNS[2].sub("Bearer [REDACTED]", source)
@@ -115,7 +117,7 @@ def _emit_annotation(level: str, message: str) -> None:
     useful in the checks/annotations channel even when the log archive is not
     accessible.
     """
-    sanitized = " ".join(str(message).split())[:500]
+    sanitized = " ".join(redact(str(message)).split())[:500]
     for secret_name in ("FREEPI_API_KEY", "GH_TOKEN"):
         secret = os.getenv(secret_name, "")
         if secret:
@@ -164,7 +166,7 @@ def _provider_call(prompt: str) -> tuple[str, str]:
             return str(raw or ""), name
         except Exception as exc:  # noqa: BLE001 - provider failover boundary
             _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model)
-            errors.append(f"{name}: {type(exc).__name__}: {str(exc)[:180]}")
+            errors.append(redact(f"{name}: {type(exc).__name__}: {str(exc)[:180]}"))
     raise EngineeringError("All configured providers failed or were unavailable: " + "; ".join(errors))
 
 
