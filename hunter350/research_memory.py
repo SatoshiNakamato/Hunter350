@@ -1198,7 +1198,8 @@ class ResearchMemory:
                 kind = aliases.get(raw_kind, raw_kind)
                 try:
                     parsed = urlsplit(target)
-                    parsed.port
+                    if parsed.port == 0:
+                        raise ValueError("port zero is invalid")
                 except ValueError:
                     parsed = urlsplit("")
                 safe_target = parsed._replace(query="", fragment="").geturl() if parsed.scheme == "https" else ""
