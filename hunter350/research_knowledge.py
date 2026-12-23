@@ -50,12 +50,19 @@ def _endpoint_fingerprint(value: object) -> str:
     """Hash endpoint identity; never retain host, path, query, or fragment."""
     try:
         parsed = urlsplit(str(value or ""))
+        if (parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
+                or parsed.username or parsed.password):
+            return ""
+        port = parsed.port
+        default_port = 443 if parsed.scheme.lower() == "https" else 80
+        if port not in (None, default_port):
+            return ""
         identity = "|".join((
-            parsed.scheme.lower(), (parsed.hostname or "").lower(),
-            str(parsed.port or ""), parsed.path or "/",
+            parsed.scheme.lower(), parsed.hostname.lower(),
+            str(port or ""), parsed.path or "/",
         ))
     except (TypeError, ValueError):
-        identity = ""
+        return ""
     return hashlib.sha256(identity.encode("utf-8")).hexdigest() if identity else ""
 
 
