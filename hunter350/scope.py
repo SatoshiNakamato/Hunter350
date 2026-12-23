@@ -59,12 +59,12 @@ def _host(value: str) -> str:
     parsed = urlparse(raw)
     if parsed.username or parsed.password or not parsed.hostname:
         raise ScopeError("Invalid scope hostname or URL.")
-    if parsed.scheme not in {"https", "http"} or parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
-        raise ScopeError("Scope host uses an unsupported scheme or port.")
     try:
         port = parsed.port
     except ValueError as exc:
         raise ScopeError("Invalid scope port.") from exc
+    if parsed.scheme not in {"https", "http"} or port not in (None, 443 if parsed.scheme == "https" else 80):
+        raise ScopeError("Scope host uses an unsupported scheme or port.")
     if port == 0:
         raise ScopeError("Port zero is not a valid scope target.")
     host = parsed.hostname.lower().rstrip(".")
