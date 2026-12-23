@@ -104,7 +104,7 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
             return None
         # Query strings may contain signed URLs, session tokens, or other secrets.
         # Scope authorization is path-based, so never persist or request them.
-        ident = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+        ident = urlunsplit((parsed.scheme, parsed.netloc, (parsed.path or "/") + ((";" + parsed.params) if parsed.params else ""), "", ""))
     scope_reference = str(attrs.get("reference") or item.get("id") or "").strip()
     if not scope_reference:
         return None
@@ -128,20 +128,23 @@ def target_url(asset: ScopedAsset) -> str:
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
 
 def _safe_scope_path(path: str) -> str | None:
-    """Decode path separators before scope comparison and reject traversal forms."""
+    """Decode path separators to a fixed point and reject traversal forms."""
     decoded = str(path or "/")
-    for _ in range(4):
+    for _ in range(64):
         next_value = unquote(decoded)
         if next_value == decoded:
             break
         decoded = next_value
+    else:
+        return None
+    segments = decoded.split("/")
     if ("\\" in decoded or re.search(r"%(?:2e|2f|5c)", decoded, re.IGNORECASE)
-            or any(part in {".", ".."} for part in decoded.split("/"))):
+            or any(part in {".", ".."} or part.startswith("..;") for part in segments)
+            or any(";" in part and re.search(r"(?:^|[=;,])\s*\.\.(?:/|$)", part) for part in segments)):
         return None
     if any(ord(char) < 32 or ord(char) == 127 for char in decoded):
         return None
     return decoded
-
 
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
@@ -168,7 +171,7 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
             return False
         if asset.asset_type == "DOMAIN":
             return True
-        candidate_path = _safe_scope_path(parsed.path)
+        candidate_path = _safe_scope_path(parsed.path + ((";" + parsed.params) if parsed.params else ""))
         base_path = _safe_scope_path(base.path or "/")
         if candidate_path is None or base_path is None:
             return False
