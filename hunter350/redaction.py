@@ -6,11 +6,7 @@ from collections.abc import Iterable
 
 _REDACTED = "[REDACTED]"
 _SECRET_KEY = re.compile(
-    r"""(?i)(["']?(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|"
-    r"password|passwd|secret|token|authorization|proxy[_-]?authorization|cookie|"
-    r"set[_-]?cookie|session(?:[_-]?id)?|signature|private[_-]?key|credential)["']?"
-    r"\s*[:=]\s*)(?:"""
-    r"""("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)"""
+    r"""(?i)(["']?(?:access[_-]?token|refresh[_-]?token|api[_-]?key|client[_-]?secret|password|passwd|secret|token|authorization|proxy[_-]?authorization|cookie|set[_-]?cookie|session(?:[_-]?id)?|signature|private[_-]?key|credential)["']?\s*[:=]\s*)("(?:\\.|[^"\\])*"|'(?:\\.|[^'\\])*'|[^\s,;}\]]+)"""
 )
 _AUTH_HEADER = re.compile(
     r"(?i)(\b(?:proxy-)?authorization\s*:\s*)(?:bearer|basic|token)\s+[^\r\n,;]+"
