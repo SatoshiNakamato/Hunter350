@@ -126,7 +126,7 @@ class WorkerLifecycleTests(unittest.TestCase):
                 before = heartbeat.stat().st_mtime_ns
                 worker._mark_worker_idle(120)
                 self.assertEqual(heartbeat.stat().st_mtime_ns, before)
-                self.assertRegex(status.read_text(encoding="ascii"), r"^IDLE_UNTIL=\\d+\\n$")
+                self.assertRegex(status.read_text(encoding="ascii"), r"^IDLE_UNTIL=\d+\n$")
 
     def test_worker_continues_after_non_quota_cycle_exception(self):
         calls = []
