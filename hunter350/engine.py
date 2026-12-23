@@ -396,7 +396,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
     assets = unique_assets
     # Hash declared scope only. Passive CT cursor and host growth are a separate
     # queue frontier and must not reset the target pagination cursor.
-    scope_digest = hashlib.sha256("\\n".join(
+    scope_digest = hashlib.sha256("\n".join(
         sorted(
             f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
             f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
