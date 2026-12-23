@@ -180,13 +180,17 @@ class WorkerLifecycleTests(unittest.TestCase):
     def test_signal_handler_only_sets_stop_and_defers_diagnostics(self):
         handlers = {}
         previous_handler = lambda *_args: None
+        def install_handler(sig, handler):
+            previous = handlers.get(sig, previous_handler)
+            handlers[sig] = handler
+            return previous
         snapshot = patch.object(worker, "_log_cgroup_memory_snapshot")
         with (
             tempfile.TemporaryDirectory() as directory,
             patch.object(worker, "_run_startup_checks"),
             patch.object(worker, "_write_heartbeat"),
             patch.object(worker.signal, "signal",
-                         side_effect=lambda sig, handler: handlers.setdefault(sig, previous_handler)),
+                         side_effect=install_handler),
             snapshot as memory_log,
             patch.dict("os.environ", {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
