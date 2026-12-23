@@ -1,8 +1,8 @@
 """Regression coverage for central report redaction."""
 import unittest
 
-from hunter350.reporting import ReportError, https_url, redact, render_report
 from hunter350.poc_report import score_report_quality
+from hunter350.reporting import ReportError, https_url, redact, render_report
 
 
 class ReportingRedactionTests(unittest.TestCase):
