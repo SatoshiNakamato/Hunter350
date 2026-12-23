@@ -4,9 +4,9 @@ import unittest
 from pathlib import Path
 from unittest.mock import patch
 
+from hunter350.engineering_agent import PROTECTED_NAMES
 from hunter350.protected_paths import PROTECTED_MODULES
 from hunter350.self_maintenance import MaintenanceError, allowed_change
-from hunter350.engineering_agent import PROTECTED_NAMES
 
 
 class SelfMaintenanceProtectedRuntimeTests(unittest.TestCase):
