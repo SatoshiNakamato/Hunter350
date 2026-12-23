@@ -406,7 +406,8 @@ _SAFE_TEMPLATE_MACROS = {
 def _template_macros_are_safe(value: object, *, owned_oast: bool) -> bool:
     text = str(value or "")
     macros = re.findall(r"\{\{\s*([A-Za-z0-9_-]+)\s*\}\}", text)
-    if re.search(r"\{\{[^{}]*\}\}", text) and not macros:
+    remainder = re.sub(r"\{\{\s*[A-Za-z0-9_-]+\s*\}\}", "", text)
+    if "{{" in remainder or "}}" in remainder:
         return False
     return all(
         macro.lower() in _SAFE_TEMPLATE_MACROS
