@@ -12,6 +12,17 @@ class ScopeError(ValueError):
     pass
 
 
+_PUBLIC_SUFFIXES = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "net.uk",
+    "com.au", "net.au", "org.au", "edu.au", "gov.au",
+    "co.nz", "org.nz", "net.nz", "ac.nz", "govt.nz",
+    "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+    "com.br", "com.cn", "com.hk", "com.sg", "com.mx",
+    "co.in", "firm.in", "net.in", "org.in", "gen.in",
+    "co.za", "org.za", "net.za", "com.tr", "com.tw",
+}
+
+
 def safe_scope_identifier(value: object, limit: int = 200) -> str:
     """Return a display-safe scope identifier without credentials or URL secrets."""
     raw = str(value or "").strip()
@@ -48,7 +59,7 @@ def safe_scope_identifier(value: object, limit: int = 200) -> str:
             return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", "", ""))[:limit]
     except (TypeError, ValueError):
         pass
-    return raw.split("?", 1)[0].split("#", 1)[0].split("@")[-1][:limit] or "unknown
+    return raw.split("?", 1)[0].split("#", 1)[0].split("@")[-1][:limit] or "unknown"
 
 @dataclass(frozen=True)
 class ScopedAsset:
@@ -130,7 +141,7 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
                 or any(char in ident for char in "?#:@") or "\\" in ident):
             return None
         root = _host(ident[2:])
-        if len(root.split(".")) < 2:
+        if len(root.split(".")) < 2 or root in _PUBLIC_SUFFIXES:
             return None
     elif kind == "DOMAIN":
         ipv6_literal = False
@@ -203,7 +214,9 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         if any(ord(char) < 32 or ord(char) == 127 or char in {" ", "\\"} for char in raw_url):
             return False
         parsed = urlsplit(raw_url)
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
+        if (parsed.scheme not in {"https", "http"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc):
             return False
         if parsed.port == 0:
             return False
