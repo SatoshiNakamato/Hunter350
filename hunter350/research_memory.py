@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import shutil
+import sqlite3
 import tempfile
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -48,6 +49,7 @@ class ResearchMemory:
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
         self.state = self._load()
+        self._restore_run_ledger()
         # Move legacy in-memory backlog to an independently durable, bounded-read
         # spool before any further research can append to the state snapshot.
         legacy_pending = self.state.get("knowledge_sync_pending", [])
@@ -270,7 +272,9 @@ class ResearchMemory:
         backup_tmp = None
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(self.state, stream, sort_keys=True, separators=(",", ":"))
+                persisted_state = dict(self.state)
+                persisted_state["runs"] = []
+                json.dump(persisted_state, stream, sort_keys=True, separators=(",", ":"))
                 stream.flush()
                 os.fsync(stream.fileno())
 
@@ -1741,9 +1745,86 @@ class ResearchMemory:
             return value
         return str(type(value).__name__)
 
+    def _run_database_path(self) -> Path:
+        configured = os.getenv("HUNTER350_KNOWLEDGE_DB", "").strip()
+        return Path(configured) if configured else self.path.parent / "research-knowledge.sqlite3"
+
+    def _restore_run_ledger(self) -> None:
+        """Migrate legacy run history once and retain only compact SQLite summaries."""
+        database = self._run_database_path()
+        database.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        connection = sqlite3.connect(str(database), timeout=30)
+        try:
+            connection.execute("PRAGMA journal_mode=WAL")
+            connection.execute("PRAGMA busy_timeout=30000")
+            connection.executescript("""
+                CREATE TABLE IF NOT EXISTS research_runs (
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    occurred_at TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    details_json TEXT NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS research_state_migrations (
+                    version INTEGER PRIMARY KEY,
+                    applied_at TEXT NOT NULL
+                );
+            """)
+            migrated = connection.execute(
+                "SELECT 1 FROM research_state_migrations WHERE version=1"
+            ).fetchone()
+            if migrated is None:
+                with connection:
+                    for row in self.state.get("runs", []):
+                        if not isinstance(row, dict):
+                            continue
+                        details = self._compact_run_value(row.get("details") or {})
+                        connection.execute(
+                            "INSERT INTO research_runs(occurred_at,status,details_json) VALUES(?,?,?)",
+                            (str(row.get("at") or _now())[:50], str(row.get("status") or "UNKNOWN")[:80],
+                             json.dumps(details, separators=(",", ":"), sort_keys=True)),
+                        )
+                    connection.execute(
+                        "INSERT INTO research_state_migrations(version,applied_at) VALUES(1,?)",
+                        (_now(),),
+                    )
+            connection.execute("DELETE FROM research_runs WHERE occurred_at < datetime('now','-180 days')")
+            connection.execute(
+                "DELETE FROM research_runs WHERE id NOT IN (SELECT id FROM research_runs ORDER BY id DESC LIMIT 200)"
+            )
+            rows = connection.execute(
+                "SELECT occurred_at,status,details_json FROM research_runs ORDER BY id DESC LIMIT 200"
+            ).fetchall()
+            self.state["runs"] = [
+                {"at": at, "status": status, "details": json.loads(details)}
+                for at, status, details in reversed(rows)
+            ]
+        except (OSError, sqlite3.Error, json.JSONDecodeError) as exc:
+            raise MemoryError("SQLite research run ledger could not be initialized.") from exc
+        finally:
+            connection.close()
+        try:
+            os.chmod(database, 0o600)
+        except OSError:
+            pass
+
     def record_run(self, status: str, details: dict | None = None):
         compact_details = self._compact_run_value(details or {})
-        self.state["runs"].append({"at": _now(), "status": str(status)[:80],
-                                   "details": compact_details})
-        self.state["runs"] = self.state["runs"][-200:]
-        self.save()
+        row = {"at": _now(), "status": str(status)[:80], "details": compact_details}
+        database = self._run_database_path()
+        connection = sqlite3.connect(str(database), timeout=30)
+        try:
+            with connection:
+                connection.execute(
+                    "INSERT INTO research_runs(occurred_at,status,details_json) VALUES(?,?,?)",
+                    (row["at"], row["status"], json.dumps(compact_details, separators=(",", ":"), sort_keys=True)),
+                )
+                connection.execute("DELETE FROM research_runs WHERE occurred_at < datetime('now','-180 days')")
+                connection.execute(
+                    "DELETE FROM research_runs WHERE id NOT IN (SELECT id FROM research_runs ORDER BY id DESC LIMIT 200)"
+                )
+            self.state["runs"].append(row)
+            self.state["runs"] = self.state["runs"][-200:]
+        except sqlite3.Error as exc:
+            raise MemoryError("SQLite research run could not be persisted.") from exc
+        finally:
+            connection.close()
