@@ -103,7 +103,7 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         return None
     kind = str(attrs.get("asset_type") or "").upper()
     raw_ident = str(attrs.get("asset_identifier") or "")
-    if any(ord(ch) < 32 or ord(ch) == 127 or ch in " \\\\t" for ch in raw_ident):
+    if any(ord(ch) < 32 or ord(ch) == 127 or ch in {" ", "\\"} for ch in raw_ident):
         return None
     ident = raw_ident.strip()
     if not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}:
@@ -116,7 +116,7 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         if len(root.split(".")) < 2:
             return None
     elif kind == "DOMAIN":
-        if "*" in ident or "/" in ident or "://" in ident or any(char in ident for char in "?#:@\\\\"):
+        if "*" in ident or "/" in ident or "://" in ident or any(char in ident for char in "?#:@") or "\\" in ident:
             return None
         _host(ident)
     else:
@@ -173,7 +173,7 @@ def _safe_scope_path(path: str) -> str | None:
 def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
     try:
         raw_url = str(url or "")
-        if any(ord(char) < 32 or ord(char) == 127 or char in " \\\\" for char in raw_url):
+        if any(ord(char) < 32 or ord(char) == 127 or char in {" ", "\\"} for char in raw_url):
             return False
         parsed = urlsplit(raw_url)
         if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
