@@ -316,7 +316,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     else:
                         try:
                             passive = run_passive_subfinder(asset)
-                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                            known_hosts = list(dict.fromkeys([*known_hosts, *passive.get("hosts", [])]))
                         except UpstreamToolError as exc:
                             unresolved_wildcards.append({
                                 "scope_reference": asset.scope_reference,
