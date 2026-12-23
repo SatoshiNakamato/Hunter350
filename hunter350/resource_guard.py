@@ -16,8 +16,8 @@ import ctypes
 import gc
 import os
 import re
-import time
 import threading
+import time
 from contextlib import contextmanager
 
 
