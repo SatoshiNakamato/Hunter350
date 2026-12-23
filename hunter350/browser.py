@@ -454,13 +454,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                       and url_is_in_scope(seed, item)), None)
         if asset:
             eligible_pages.append((observation, seed, asset))
-    observation_material = "\\n".join(
+    observation_material = "\n".join(
         str(row.get("scope_reference") or "") + "|" + str(row.get("url") or "")
         for row in observations if isinstance(row, dict)
     )
     scope_digest = compute_scope_digest(program, raw_assets)
     inventory_digest = hashlib.sha256(
-        (scope_digest + "\\n" + observation_material).encode("utf-8")
+        (scope_digest + "\n" + observation_material).encode("utf-8")
     ).hexdigest()
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
