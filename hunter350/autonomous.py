@@ -2220,6 +2220,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             delivery = deliver_deferred_report(report.get("email_draft"))
             report.update(delivery)
             report["email_draft"] = None
+    memory.record_checkpoint(
+        "EVIDENCE_GATE_COMPLETED", program=handle,
+        validated=int(evidence_report.get("validated", 0) or 0),
+        pending=int(evidence_report.get("pending", 0) or 0),
+        email_sent=bool(evidence_report.get("email_sent")),
+        email_status=str(evidence_report.get("email_status") or "NOT_QUEUED"),
+        hackerone_submissions=0,
+    )
     evidence_summary = summarize_evidence_states(combined_live_results)
     validated_report_count = (
         int(evidence_report.get("validated", 0) or 0)
