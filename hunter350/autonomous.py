@@ -27,12 +27,6 @@ from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .hackerone import discover_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
-from .nuclei_runner import (
-    nuclei_scope_fingerprint,
-    nuclei_template_fingerprint,
-    owned_interactsh_url,
-    run_nuclei_batch,
-)
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
@@ -1836,7 +1830,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
         try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
+            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected, memory=memory)
         except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
@@ -2430,17 +2424,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
         "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
-        "chain_validation_plans": chain_plans, "chain_validation_plan_count": len(chain_plans),
+        "chain_validation_plan_count": len(chain_plans),
         "chain_execution_status": chain_execution.get("status"),
-        "chain_edge_assessment": chain_edge_assessment,
-        "chain_edge_fixture_validation": chain_edge_fixture_validation,
+        "chain_edge_assessment_status": chain_edge_assessment.get("status"),
+        "chain_edge_fixture_validation_status": chain_edge_fixture_validation.get("status"),
         "contextual_learning": {
             **(contextual_learning if "contextual_learning" in locals() else {"recorded": 0}),
             "fixture_recorded": fixture_contextual_learning.get("recorded", 0),
             "adaptive_recorded": adaptive_contextual_learning.get("recorded", 0),
         },
         "chain_components_revalidated": chain_execution.get("components_revalidated", 0),
-        "chain_component_results": chain_execution.get("results", [])[:30],
+        "chain_component_result_count": len(chain_execution.get("results", [])),
         "chain_execution_note": chain_execution.get("note"),
         "browser_status": browser_result.get("status"),
         "browser_pages_rendered": browser_result.get("pages_rendered", 0),
@@ -2455,15 +2449,16 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "live_validation_checks_run": live_requests,
         "followup_validation_status": followup_validation.get("status"),
         "followup_validation_checks_run": followup_validation.get("checks_run", 0),
-        "followup_validation_results": followup_validation.get("results", [])[:30],
-        "live_validation_results": live_validation.get("results", [])[:50],
+        "followup_validation_result_count": len(followup_validation.get("results", [])),
+        "live_validation_result_count": len(live_validation.get("results", [])),
         "adaptive_browser_status": adaptive_browser_result.get("status"),
         "adaptive_browser_pages_rendered": adaptive_browser_result.get("pages_rendered", 0),
         "adaptive_browser_xss_proof_packages": adaptive_browser_result.get("xss_proof_packages", 0),
         "adaptive_validation_status": adaptive_validation.get("status"),
         "adaptive_validation_checks_run": adaptive_validation.get("checks_run", 0),
-        "adaptive_validation_results": adaptive_validation.get("results", [])[:30],
-        "approved_fixture_validation": approved_fixture_validation,
+        "adaptive_validation_result_count": len(adaptive_validation.get("results", [])),
+        "approved_fixture_validation_status": approved_fixture_validation.get("status"),
+        "approved_fixture_evidence_count": approved_fixture_validation.get("proven_count", 0),
         "evidence_state_summary": evidence_summary,
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
