@@ -554,9 +554,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "pages_rendered": 0, "endpoints_discovered": 0,
                 "coverage_complete": False, "inventory_digest": inventory_digest,
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
-    resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
-                              for host, ip in sorted(pinned_hosts.items()))
-    resolver_rules += ",EXCLUDE localhost"
+    resolver_rules = ",".join(
+        "MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
+        for host, ip in sorted(pinned_hosts.items())
+    )
+    resolver_rules += ",MAP * ~NOTFOUND"
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
@@ -603,12 +605,38 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         port = parsed.port
                     except ValueError:
                         port = -1
-                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
-                            and parsed.hostname and port in (None, 443 if parsed.scheme == "https" else 80)
-                            and not parsed.username and not parsed.password
-                            and parsed.hostname.lower().rstrip(".") in pinned_hosts
-                            and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
-                                    for allowed in allowed_assets))
+                    previous = request.redirected_from
+                    if previous is not None:
+                        previous_host = (urlsplit(previous.url).hostname or "").lower().rstrip(".")
+                        current_host = (parsed.hostname or "").lower().rstrip(".")
+                        # Cross-origin redirects are never followed, even when
+                        # both hosts appeared in an older discovery snapshot.
+                        if previous_host != current_host:
+                            blocked_requests += 1
+                            route.abort()
+                            return
+                    matched_asset = next((
+                        allowed for allowed in allowed_assets
+                        if url_is_in_scope(request.url.split("#", 1)[0], allowed)
+                    ), None)
+                    safe = (
+                        method in {"GET", "HEAD", "OPTIONS"}
+                        and parsed.scheme.lower() in {"https", "http"}
+                        and parsed.hostname
+                        and port in (None, 443 if parsed.scheme.lower() == "https" else 80)
+                        and parsed.username is None and parsed.password is None
+                        and "@" not in parsed.netloc
+                        and parsed.hostname.lower().rstrip(".") in pinned_hosts
+                        and matched_asset is not None
+                    )
+                    if safe:
+                        request_guard = ScopeAuthorizationGuard(
+                            program, matched_asset, request.url.split("#", 1)[0],
+                            required_permission="BROWSER_AUTOMATION_ALLOWED",
+                        )
+                        safe = request_guard()
+                        if not safe and request_guard.reason.startswith("CURRENT_PROGRAM_POLICY"):
+                            page_state["authorization_revoked"] = True
                     if not safe:
                         blocked_requests += 1
                         route.abort()
