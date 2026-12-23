@@ -33,6 +33,10 @@ class RatePolicyTests(unittest.TestCase):
         self.assertEqual(policy_rate_limit("0.5 rps", 10), (1, "2s"))
         self.assertEqual(policy_rate_limit("30 rpm", 10), (30, "1m"))
 
+    def test_rph_shorthand_and_markdown_policy_are_supported(self):
+        self.assertEqual(policy_rate_limit("**5,000 rph**", 10), (5000, "60m"))
+        self.assertEqual(policy_rate_limit("`0.5 rps`", 10), (1, "2s"))
+
     def test_operator_rate_is_fallback_when_policy_has_no_limit(self):
         self.assertEqual(policy_rate_limit("Automated testing is allowed", 7), (7, "1s"))
 
