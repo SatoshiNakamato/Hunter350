@@ -33,6 +33,11 @@ def _opener(dispatch):
 
 
 class SecretImpactTests(unittest.TestCase):
+    def _prove(self, *args, **kwargs):
+        kwargs.setdefault("authorization_check", lambda: True)
+        kwargs.setdefault("scope_check", lambda _url: True)
+        return self._prove(*args, **kwargs)
+
     def test_tier1_demonstrates_access_where_anonymous_is_denied(self):
         def dispatch(request):
             if request.get_header("Authorization"):
@@ -99,6 +104,20 @@ class SecretImpactTests(unittest.TestCase):
         self.assertEqual(result["tier2_identity"]["status"], "GUIDANCE")
         self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
 
+    def test_network_proof_requires_explicit_authorization_and_scope_callbacks(self):
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+             patch("hunter350.secret_impact.safe_https_opener",
+                   return_value=_opener(lambda request: self.fail("no request expected"))):
+            result = secret_impact.prove_key_impact(KEY, ["https://app.target.test/api"])
+        self.assertEqual(result["status"], "SKIPPED_AUTHORIZATION")
+
+    def test_tier2_is_disabled_by_default_even_when_tier1_is_enabled(self):
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}, clear=False), \
+             patch("hunter350.secret_impact.safe_https_opener",
+                   return_value=_opener(lambda request: self.fail("no third-party request expected"))):
+            result = self._prove(KEY, [])
+        self.assertEqual(result["tier2_identity"]["status"], "SKIPPED_DISABLED")
+
     def test_kill_switch_disables_all_probing(self):
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "off"}), \
              patch("hunter350.secret_impact.safe_https_opener",
@@ -145,12 +164,13 @@ class SecretImpactTests(unittest.TestCase):
     def test_probe_wrapper_delivers_seed_and_discovered_urls(self):
         captured = []
 
-        def probe(value, urls):
+        def probe(value, urls, **_kwargs):
             captured.append((value, urls))
             return {"status": "OK"}
 
         wrapped = surface._probe_with_urls(
-            probe, "https://app.target.test/", {"https://app.target.test/api": {}}
+            probe, "https://app.target.test/", {"https://app.target.test/api": {}},
+            authorization_check=lambda: True, scope_check=lambda _url: True,
         )
         wrapped("the-value")
         self.assertEqual(captured[0][0], "the-value")
