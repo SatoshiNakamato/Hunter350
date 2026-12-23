@@ -209,9 +209,9 @@ jobs:
           cache-to: type=gha,scope=hunter350-production,mode=max
       # Exercise the real entrypoint, UID drop, writable /data, module imports,
       # startup diagnostics, and one worker cycle without contacting any targets.
-      - name: Start production container and complete an isolated worker cycle
+      - name: Run isolated worker cycle under a hard 512 MB cgroup limit
         run: |
-          docker run --rm --init \
+          docker run --rm --init --memory=512m --memory-swap=512m \
             --security-opt seccomp=.github/seccomp/chromium-userns.json \
             --tmpfs /data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001 \
             -e HUNTER350_SMTP_PROBE=false \
