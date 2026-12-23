@@ -292,9 +292,14 @@ class ExplicitRestJsonAdapter:
         if not isinstance(sibling_map, dict) or not sibling_map:
             raise RegistrationBlocked("The sibling account field map is invalid.")
         identity_fields = {"email", "username", "user_name", "phone"}
-        shared_identity = identity_fields.intersection(str(k).lower() for k in field_map)
-        if not shared_identity:
-            raise RegistrationBlocked("A unique email, username, or phone identity field is required.")
+        shared_identity = identity_fields.intersection(str(k).strip().lower() for k in field_map)
+        sibling_identity = identity_fields.intersection(
+            str(k).strip().lower() for k in sibling_map
+        )
+        if not shared_identity or shared_identity != sibling_identity:
+            raise RegistrationBlocked(
+                "Account A and B must use the same identity fields before distinct values are checked."
+            )
         distinct_identity = bool(shared_identity)
         for identity in shared_identity:
             own_key = next(k for k in field_map if str(k).lower() == identity)
