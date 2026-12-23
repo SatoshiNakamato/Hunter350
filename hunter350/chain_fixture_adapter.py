@@ -157,6 +157,7 @@ def _component_proofs(results: list[dict]) -> dict:
         origin_verified = bool(
             adapter
             and str(row.get("proof_adapter") or "") == adapter_id
+            and str(package.get("proof_adapter") or "") == adapter_id
             and str(row.get("proof_origin") or "").upper() == adapter.evidence_origin
             and str(package.get("proof_origin") or "").upper() == adapter.evidence_origin
             and trusted_live_adapter(adapter_id, kind)
