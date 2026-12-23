@@ -170,7 +170,9 @@ def _tier1(value: str, endpoints: list[str], timeout: int, *, program: dict, ass
 
 def _tier2(value: str, family: str, timeout: int, *, program: dict, asset) -> dict:
     if family == "aws_access_key_id":
-        return {"status": "GUIDANCE", "guidance": _AWS_GUIDANCE}
+        return {"status": "GUIDANCE", "guidance": _AWS_GUIDANCE, "requests_made": 0}
+    if family == "openai":
+        return {"status": "SKIPPED_NO_SAFE_IDENTITY_PROBE", "requests_made": 0}
     probe = _FAMILY_PROBES.get(family)
     if not probe:
         return {"status": "NO_FAMILY_PROBE"}
