@@ -23,13 +23,52 @@ from urllib.request import (
 )
 
 
+def _is_public_ip(value: str | ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:
+    """Reject non-public addresses, including public-looking transition/NAT64 forms."""
+    try:
+        address = value if isinstance(value, (ipaddress.IPv4Address, ipaddress.IPv6Address)) else ipaddress.ip_address(str(value).split("%", 1)[0])
+    except (TypeError, ValueError):
+        return False
+
+    embedded: list[ipaddress.IPv4Address] = []
+    if isinstance(address, ipaddress.IPv6Address):
+        if address.ipv4_mapped is not None:
+            embedded.append(address.ipv4_mapped)
+        if address.sixtofour is not None:
+            embedded.append(address.sixtofour)
+        if address.teredo is not None:
+            embedded.extend(address.teredo)
+        if address in ipaddress.ip_network("64:ff9b::/96"):
+            embedded.append(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+        if address in ipaddress.ip_network("64:ff9b:1::/48"):
+            embedded.append(ipaddress.IPv4Address(int(address) & 0xFFFFFFFF))
+
+    if any(
+        not item.is_global or item.is_private or item.is_reserved
+        or item.is_loopback or item.is_link_local or item.is_multicast
+        or item.is_unspecified
+        for item in embedded
+    ):
+        return False
+    return (
+        address.is_global
+        and not address.is_private
+        and not address.is_reserved
+        and not address.is_loopback
+        and not address.is_link_local
+        and not address.is_multicast
+        and not address.is_unspecified
+    )
+
+
 def resolve_public_https_target(url: str) -> tuple[str, str, int]:
     """Return (hostname, pinned_ip, port), rejecting private or mixed DNS."""
     try:
         parsed = urlsplit(str(url or ""))
         scheme = parsed.scheme.lower()
         if (scheme not in {"https", "http"} or not parsed.hostname
-                or parsed.username or parsed.password):
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc):
             raise ValueError("HTTP(S) URL without credentials required")
         port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
         if port == 0:
@@ -42,14 +81,8 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
         if not addresses:
             raise ValueError("hostname did not resolve")
         parsed_addresses = [ipaddress.ip_address(value) for value in addresses]
-        nat64 = ipaddress.ip_network("64:ff9b::/96")
-        for address in parsed_addresses:
-            if isinstance(address, ipaddress.IPv6Address) and address in nat64:
-                embedded = ipaddress.IPv4Address(int(address) & 0xFFFFFFFF)
-                if not embedded.is_global:
-                    raise ValueError("NAT64 address embeds a non-public IPv4 destination")
-        if not all(address.is_global for address in parsed_addresses):
-            raise ValueError("hostname resolves to a non-public or mixed address set")
+        if not all(_is_public_ip(address) for address in parsed_addresses):
+            raise ValueError("hostname resolves to a non-public, reserved, or mixed address set")
         ordered = sorted(parsed_addresses, key=lambda item: (item.version != 4, str(item)))
         return host, str(ordered[0]), port
     except (OSError, ValueError, TypeError) as exc:
@@ -88,10 +121,19 @@ class _PinnedHTTPSConnection(http.client.HTTPSConnection):
         sock = socket.create_connection(
             (self._pinned_ip, self.port), self.timeout, self.source_address
         )
-        if self._tunnel_host:
-            self.sock = sock
-            self._tunnel()
-        self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        try:
+            if self._tunnel_host:
+                self.sock = sock
+                self._tunnel()
+                sock = self.sock
+            self.sock = self._context.wrap_socket(sock, server_hostname=self.host)
+        except BaseException:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            self.sock = None
+            raise
 
 
 class _PinnedHTTPConnection(http.client.HTTPConnection):
@@ -103,10 +145,19 @@ class _PinnedHTTPConnection(http.client.HTTPConnection):
         sock = socket.create_connection(
             (self._pinned_ip, self.port), self.timeout, self.source_address
         )
-        if self._tunnel_host:
+        try:
+            if self._tunnel_host:
+                self.sock = sock
+                self._tunnel()
+                sock = self.sock
             self.sock = sock
-            self._tunnel()
-        self.sock = sock
+        except BaseException:
+            try:
+                sock.close()
+            except OSError:
+                pass
+            self.sock = None
+            raise
 
 
 class _PinnedHTTPHandler(HTTPHandler):
@@ -120,7 +171,7 @@ class _PinnedHTTPHandler(HTTPHandler):
         parsed = urlsplit(request.full_url)
         if ((parsed.hostname or "").rstrip(".").lower() != self._pinned_host
                 or parsed.scheme.lower() != "http"
-                or (parsed.port or 80) != self._pinned_port):
+                or (parsed.port if parsed.port is not None else 80) != self._pinned_port):
             raise URLError("Pinned HTTP handler cannot be reused for another host or port")
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPConnection(
@@ -146,7 +197,7 @@ class _PinnedHTTPSHandler(HTTPSHandler):
         parsed = urlsplit(request.full_url)
         if ((parsed.hostname or "").rstrip(".").lower() != self._pinned_host
                 or parsed.scheme.lower() != "https"
-                or (parsed.port or 443) != 443):
+                or (parsed.port if parsed.port is not None else 443) != 443):
             raise URLError("Pinned HTTPS handler cannot be reused for another host or port")
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPSConnection(
