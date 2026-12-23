@@ -20,8 +20,8 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .account_access import canonical_auth_class
 from .class_validators import CLASS_SPECS
-from .safe_http import safe_https_opener
 from .reporting import redact
+from .safe_http import safe_https_opener
 
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
 ALLOWED_PRIORITIES = {"P1", "P2", "IGNORE"}
@@ -38,10 +38,12 @@ def _redact_prompt_value(value, *, depth: int = 0):
     if isinstance(value, str):
         return redact(value)
     if isinstance(value, dict):
-        return {
-            str(key)[:100]: _redact_prompt_value(item, depth=depth + 1)
-            for key, item in list(value.items())[:500]
-        }
+        result = {}
+        for index, (key, item) in enumerate(value.items()):
+            if index >= 500:
+                break
+            result[str(key)[:100]] = _redact_prompt_value(item, depth=depth + 1)
+        return result
     if isinstance(value, (list, tuple)):
         return [_redact_prompt_value(item, depth=depth + 1) for item in value[:500]]
     return value
@@ -954,8 +956,6 @@ def _record_provider_failure(
                 detail = f"URLError: {exc.reason!s}"
             else:
                 detail = f"{type(exc).__name__}: {exc!s}"
-        if key:
-            detail = detail.replace(key, "[REDACTED]")
         detail = redact(detail.replace(key, "[REDACTED]") if key else detail)[:240]
         providers[name] = {
             "failures": failures, "retry_at": time.time() + delay,
