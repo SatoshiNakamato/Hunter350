@@ -120,6 +120,24 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         return self.adapter.provision(**args)
 
 
+    def test_false_like_opt_in_values_override_operator_authorization(self):
+        with patch("hunter350.registration.operator_authorization", return_value={
+            "grants": ["signup", "multiple_accounts"],
+        }):
+            for value in ("false", "0", "no", "off", "disabled"):
+                with self.subTest(value=value), patch.dict(os.environ, {
+                    f"H350_REG_{SAMPLE_PREFIX}_ENABLED": value,
+                }, clear=False):
+                    self.assertFalse(_registration_opted_in("sample-program"))
+
+    def test_local_preflight_validates_without_sending_a_request(self):
+        env = {f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true"}
+        with patch("hunter350.registration.safe_https_opener") as opener:
+            with patch.dict(os.environ, env, clear=False):
+                result = self._call(dry_run=True)
+        self.assertEqual(result.status, "PREFLIGHT_VALIDATED")
+        opener.assert_not_called()
+
     def test_blocks_without_program_policy(self):
         with self.assertRaises(RegistrationBlocked):
             self._call(policy_status="POLICY_PERMISSION_UNCLEAR")
