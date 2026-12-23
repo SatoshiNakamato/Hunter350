@@ -102,19 +102,24 @@ def _load_directory(directory: Path) -> list[dict]:
     if not directory.is_dir():
         return tips
     now = time.time()
-    for path in sorted(directory.glob("*.json")):
+    for index, path in enumerate(directory.glob("*.json")):
+        if index >= 128:
+            break
         try:
             signature = (path.stat().st_mtime, path.stat().st_size)
-            document = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, ValueError):
+        except OSError:
             continue
         cached = _CACHE.get(str(path))
         rows = cached[1] if cached and cached[0] == signature else None
         if rows is None:
+            try:
+                document = json.loads(path.read_text(encoding="utf-8"))
+            except (OSError, ValueError, UnicodeError):
+                continue
             if not isinstance(document, dict) or not isinstance(document.get("tips"), list):
                 continue
             rows = []
-            for raw in document["tips"]:
+            for raw in document["tips"][:120]:
                 tip = _valid_tip(raw)
                 if tip and tip["id"] not in seen:
                     seen.add(tip["id"])
@@ -134,7 +139,6 @@ def _load_directory(directory: Path) -> list[dict]:
             seen_ids.add(tip["id"])
             unique.append(tip)
     return unique
-
 
 def load_research_tips() -> list[dict]:
     """Load and validate every tip file; missing or corrupt files are skipped.
@@ -167,7 +171,7 @@ def tips_for_classes(classes: list[str] | None, limit: int | None = None) -> lis
     return tips
 
 
-def tips_prompt_block(classes: list[str] | None = None, limit: int | None = None) -> str:
+def tips_prompt_block(classes: list[str] | None = None, limit: int | None = 30) -> str:
     """Compact prompt material: technique, test steps, and guardrails per tip."""
     tips = tips_for_classes(classes, limit)
     if not tips:
@@ -176,6 +180,7 @@ def tips_prompt_block(classes: list[str] | None = None, limit: int | None = None
     for tip in tips:
         rows.append({
             "id": tip["id"], "title": tip["title"], "classes": tip["classes"],
+            "trust_tier": tip["trust_tier"],
             "technique": tip["technique"], "how_to_test": tip["how_to_test"],
             "impact_signals": tip["impact_signals"], "guardrails": tip["guardrails"],
         })
@@ -308,7 +313,8 @@ def refresh_public_research_tips(*, force: bool = False,
                 try:
                     prior = json.loads(target.read_text(encoding="utf-8"))
                     existing = prior.get("tips") if isinstance(prior, dict) else []
-                except (OSError, ValueError):
+                    existing = existing if isinstance(existing, list) else []
+                except (OSError, ValueError, UnicodeError):
                     existing = []
                 known_ids = {t.get("id") for t in existing if isinstance(t, dict)}
                 available = max(0, 120 - len(existing))
