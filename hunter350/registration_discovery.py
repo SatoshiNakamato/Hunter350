@@ -509,8 +509,11 @@ def probe_verification_enforcement(
     )
     status = int(response.get("status") or 0)
     document = _parse_json(response["body"]) if status else None
-    body_text = str(response.get("body") or b"").decode("utf-8", errors="replace")[:4096] \
-        if isinstance(response.get("body"), bytes) else str(response.get("body") or "")[:4096]
+    raw_body = response.get("body") or b""
+    body_text = (
+        raw_body.decode("utf-8", errors="replace")[:4096]
+        if isinstance(raw_body, bytes) else str(raw_body)[:4096]
+    )
     response_text = (json.dumps(document, sort_keys=True, default=str)
                      if isinstance(document, dict) else body_text).lower()
     verification_signal = bool(re.search(

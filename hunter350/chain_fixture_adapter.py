@@ -23,6 +23,7 @@ from .approved_fixture_validators import (
 )
 from .hackerone import fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
+from .policy import automation_policy_status, asset_automation_policy_status
 from .safe_http import _is_public_ip, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -241,6 +242,15 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 "cycle_complete": True, "candidate_edges": 0,
                 "processed_edges": 0, "next_offset": 0}
 
+    policy_text = str(program.get("policy") or "")
+    program_policy_status = automation_policy_status(policy_text)
+    if program_policy_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
+        return {
+            "status": "BLOCKED_POLICY", "policy_status": program_policy_status,
+            "reason": "PROGRAM_POLICY_PROHIBITS_AUTOMATED_ACTIVITY",
+            "checks_run": 0, "results": [], "coverage_complete": False,
+            "cycle_complete": True,
+        }
     if program.get("research_eligible") is not True:
         return {"status": "BLOCKED_POLICY", "policy_status": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
                 "reason": "PROGRAM_NOT_RESEARCH_ELIGIBLE",
@@ -308,6 +318,12 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                     asset = candidate_asset
                     break
             if not asset:
+                component_assets = {}
+                break
+            asset_policy_status = asset_automation_policy_status(
+                str(asset.instruction or ""), policy_text
+            )
+            if asset_policy_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
                 component_assets = {}
                 break
             component_assets[(endpoint, kind, scope_ref)] = asset

@@ -242,8 +242,20 @@ class AccountVault:
             return {**base, "decryptable": None, "file_mode": None, "status": "PERSISTENT_VOLUME_NOT_MOUNTED"}
         if not parent_exists or not writable:
             return {**base, "decryptable": None, "file_mode": None, "status": "VAULT_PATH_NOT_WRITABLE"}
-        # _read decrypts and validates existing ciphertext; a missing file is not created.
-        self._read()
+        # Health diagnostics report insecure/corrupt files without mutating them.
+        try:
+            self._read()
+        except AccountVaultError as exc:
+            mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
+            status = (
+                "INSECURE_FILE_PERMISSIONS"
+                if "permissions" in str(exc).lower()
+                else "VAULT_READ_FAILED"
+            )
+            return {
+                **base, "decryptable": False, "file_mode": mode,
+                "status": status, "error_type": type(exc).__name__,
+            }
         mode = stat.S_IMODE(self.path.stat().st_mode) if file_exists else None
         return {**base, "decryptable": True if file_exists else None, "file_mode": mode,
                 "status": ("INSECURE_FILE_PERMISSIONS" if file_exists and mode != 0o600

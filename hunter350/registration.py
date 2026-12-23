@@ -554,6 +554,7 @@ def _registration_opted_in(env_handle: str) -> bool:
     authorization; an unset variable defers to the operator authorization
     document when present.
     """
+    env_handle = _program_env_handle(env_handle)
     enabled = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
     if enabled in {"true", "1", "yes", "on"}:
         return True
@@ -713,10 +714,16 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             "account_label": label,
             "endpoint": endpoint,
             "policy_status": asset_automation_policy_status(
-                registration_asset.instruction, policy
+                str(registration_asset.get("instruction") or "")
+                if isinstance(registration_asset, dict)
+                else str(getattr(registration_asset, "instruction", "") or ""),
+                policy,
             ),
             "signup_permission": signup_permission_resolved(
-                policy, registration_asset.instruction
+                policy,
+                str(registration_asset.get("instruction") or "")
+                if isinstance(registration_asset, dict)
+                else str(getattr(registration_asset, "instruction", "") or ""),
             ),
             "multiple_accounts_allowed": multiple_accounts_allowed,
             "consent": consent,

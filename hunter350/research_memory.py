@@ -41,7 +41,7 @@ def _compact_state_collections(state: dict) -> None:
         if isinstance(value, dict):
             excess = len(value) - max(1, limit)
             if excess > 0:
-                for key in islice(value, excess):
+                for key in list(value)[:excess]:
                     del value[key]
             for key, child in value.items():
                 trim(child, STATE_COLLECTION_LIMITS.get(str(key), MAX_NESTED_COLLECTION_ITEMS), depth + 1)

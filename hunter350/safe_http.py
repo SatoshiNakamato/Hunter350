@@ -101,6 +101,21 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
+class _ExplicitNoProxyHandler(ProxyHandler):
+    """Register an explicit empty proxy policy without consulting environment vars."""
+
+    handler_order = 100
+
+    def __init__(self):
+        super().__init__({})
+
+    def http_open(self, request):
+        return None
+
+    def https_open(self, request):
+        return None
+
+
 class _BlockedHTTPHandler(BaseHandler):
     handler_order = 100
 
@@ -220,7 +235,7 @@ def safe_https_opener(url: str, *handlers):
     host, pinned_ip, port = resolve_public_https_target(url)
     parsed = urlsplit(url)
     opener = OpenerDirector()
-    opener.add_handler(ProxyHandler({}))
+    opener.add_handler(_ExplicitNoProxyHandler())
     opener.add_handler(HTTPDefaultErrorHandler())
     opener.add_handler(HTTPErrorProcessor())
     if parsed.scheme.lower() == "https":
