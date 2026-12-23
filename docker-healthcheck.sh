@@ -32,7 +32,7 @@ fi
 # A stale progress heartbeat is healthy only during an explicitly recorded
 # scheduler wait and while the worker process is still alive. A hung research
 # stage leaves RUNNING in the status file and fails this probe.
-status_file=${HUNTER350_WORKER_STATUS:-${data_root}/worker.status}
+status_file=${HUNTER350_WORKER_STATUS:-$(dirname "$heartbeat")/worker.status}
 if [ -f "$status_file" ] && kill -0 1 2>/dev/null; then
     idle_until=$(sed -n 's/^IDLE_UNTIL=//p' "$status_file" | head -n 1)
     case "$idle_until" in
