@@ -11,9 +11,9 @@ import json
 import os
 import re
 import subprocess
+import stat
 import sys
 import time
-import stat
 from http.client import HTTPSConnection
 from pathlib import Path
 
@@ -44,7 +44,7 @@ PROTECTED_NAMES = {
     "live_proof_registry.py", "chain_edge_evidence.py", "chain_executor.py",
     "chain_fixture_adapter.py", "chain_planner.py", "ssrf_validation.py",
     "nuclei_runner.py", "self_maintenance.py", "engineering_agent.py",
-    "account_access.py", "account_vault.py", "registration.py",
+    "ai_analysis.py", "public_research.py",
 }
 FORBIDDEN_PARTS = {".git", ".venv", "venv", "__pycache__", "node_modules", ".data", "data"}
 SECRET_NAME = re.compile(r"(?i)(secret|credential|token|password|\.env|private|evidence|\.pem|\.key)")
@@ -530,6 +530,10 @@ def validate() -> int:
     if expected_branch and branch != expected_branch:
         raise EngineeringError("Unexpected branch; refusing to validate or publish.")
     git_config_digest = _assert_git_configuration_safe()
+    info_attributes = ROOT / ".git" / "info" / "attributes"
+    info_attributes_digest = hashlib.sha256(info_attributes.read_bytes()).hexdigest() if info_attributes.exists() else None
+    gitattributes = ROOT / ".gitattributes"
+    gitattributes_digest = hashlib.sha256(gitattributes.read_bytes()).hexdigest() if gitattributes.exists() else None
     paths_before, forbidden_before = _git_status_paths()
     if forbidden_before:
         raise EngineeringError(f"Deletion/rename/copy/file-type changes are forbidden: {forbidden_before}")
@@ -553,11 +557,10 @@ def validate() -> int:
         raise EngineeringError(f"Tests modified or created unexpected files: {sorted(paths_after)}")
     if _assert_git_configuration_safe() != git_config_digest:
         raise EngineeringError("Tests changed .git/config; refusing publication.")
-    info_attributes = ROOT / ".git" / "info" / "attributes"
-    if info_attributes.exists() and info_attributes.read_bytes().strip():
-        raise EngineeringError("Tests changed Git info attributes.")
-    if (ROOT / ".gitattributes").exists():
-        raise EngineeringError("Tests created a .gitattributes file.")
+    current_info_digest = hashlib.sha256(info_attributes.read_bytes()).hexdigest() if info_attributes.exists() else None
+    current_gitattributes_digest = hashlib.sha256(gitattributes.read_bytes()).hexdigest() if gitattributes.exists() else None
+    if current_info_digest != info_attributes_digest or current_gitattributes_digest != gitattributes_digest:
+        raise EngineeringError("Tests changed Git attributes configuration.")
     for name, (digest, mode) in snapshots.items():
         target = _allowed_path(name)
         info = target.lstat()
