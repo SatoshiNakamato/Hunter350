@@ -17,7 +17,7 @@ PROTECTED_MODULES = frozenset({
     "chain_edge_evidence.py", "chain_fixture_adapter.py", "hackerone.py",
     "nuclei_runner.py", "terminal.py", "upstream_tools.py", "wildcard_discovery.py",
     "research_memory.py", "research_knowledge.py", "research_resources.py",
-    "research_tips.py", "research_intelligence.py", "research_evolution.py",
+    "research_tips.py", "research_intelligence.py",
     "self_evolution.py", "adaptive_research.py", "contextual_learning.py",
     "resource_guard.py", "worker.py", "runtime_health.py", "status_dashboard.py",
     "capability_audit.py", "operations.py", "alerts.py", "email_outbox.py",
