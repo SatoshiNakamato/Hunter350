@@ -24,7 +24,7 @@ def safe_url(value: str) -> str:
         return "[URL withheld: invalid or credential-bearing URL]"
     if (parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname
             or parsed.username is not None or parsed.password is not None
-            or "@" in parsed.netloc):
+            or "@" in parsed.netloc or port == 0):
         return "[URL withheld: invalid or credential-bearing URL]"
     query_names = []
     for pair in parsed.query.split("&") if parsed.query else []:
