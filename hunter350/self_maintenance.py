@@ -462,6 +462,10 @@ def publish() -> int:
     run_id = os.getenv("GITHUB_RUN_ID", "").strip()
     if not token or not repository or not run_id:
         raise MaintenanceError("Missing GitHub publication credentials/context.")
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise MaintenanceError("Invalid GitHub repository identifier.")
+    if not re.fullmatch(r"[0-9]{1,32}", run_id):
+        raise MaintenanceError("Invalid GitHub workflow run identifier.")
 
     expected_remote = "https://github.com/" + repository + ".git"
     _run(["git", "remote", "set-url", "origin", expected_remote])
