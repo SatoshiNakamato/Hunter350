@@ -36,8 +36,6 @@ _REPO_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
 
-from hunter350.safe_http import safe_https_opener
-
 
 def _note_mvp_limit(body: str) -> None:
     if "model_not_supported" in body:
@@ -74,6 +72,8 @@ def call_chat(key: str, model: str, messages: list,
         headers={"Content-Type": "application/json", "Authorization": "Bearer " + key},
         method="POST",
     )
+    from hunter350.safe_http import safe_https_opener
+
     with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=120) as response:
         return json.loads(response.read().decode())
 
