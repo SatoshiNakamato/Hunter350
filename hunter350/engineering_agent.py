@@ -509,11 +509,9 @@ def _assert_git_configuration_safe() -> str:
     if not config_path.is_file() or config_path.is_symlink():
         raise EngineeringError("Missing or unsafe local Git configuration.")
     repository = os.getenv("GITHUB_REPOSITORY", "").strip()
-    expected_origin = (
-        f"https://github.com/{repository}.git" if re.fullmatch(
-            r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository
-        ) else ""
-    )
+    if not re.fullmatch(r"[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+", repository):
+        raise EngineeringError("Invalid GitHub repository identifier.")
+    expected_origin = f"https://github.com/{repository}.git"
     entries = _run(["git", "config", "--local", "--null", "--list"])
     origin_urls = []
     for entry in entries.split("\0"):
