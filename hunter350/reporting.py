@@ -4,7 +4,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlsplit, urlunsplit
 
 SECRET_HEADER = re.compile(r"(?im)^([ \t]*(?:authorization|proxy-authorization|cookie|set-cookie|x-api-key)[ \t]*:)[^\r\n]*$")
 AUTH_INLINE = re.compile(r"(?i)\b(?:proxy-)?authorization\s*:\s*(?:bearer|basic)\s+[^\s,;]+")
@@ -35,11 +35,31 @@ def required(obj, key):
 
 
 def https_url(value, field):
-    parsed = urlparse(value)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
-        raise ReportError(f"{field} must be an HTTPS URL without embedded credentials.")
-    return value
+    try:
+        parsed = urlsplit(str(value or ""))
+        port = parsed.port
+    except (TypeError, ValueError) as exc:
+        raise ReportError(f"{field} must be a valid HTTPS URL.") from exc
+    if (parsed.scheme.lower() != "https" or not parsed.hostname
+            or parsed.username is not None or parsed.password is not None
+            or "@" in parsed.netloc or port not in (None, 443)):
+        raise ReportError(f"{field} must be an HTTPS URL without credentials or a nonstandard port.")
+    host = parsed.hostname
+    if ":" in host and not host.startswith("["):
+        host = f"[{host}]"
+    netloc = host + (f":{port}" if port is not None else "")
+    # Query and fragment values can contain credentials, session tokens, or PII.
+    return urlunsplit(("https", netloc, parsed.path or "/", "", ""))
 
+
+def _code_fence(value: str) -> str:
+    """Choose a fence longer than any tilde run in untrusted evidence."""
+    runs = [len(match.group(0)) for match in re.finditer(r"~+", value)]
+    return "~" * max(4, max(runs, default=0) + 1)
+
+
+def _clean(value: object) -> str:
+    return redact(str(value or ""))
 
 def redact(text):
     """Redact credentials and URL parameter values before any truncation."""
