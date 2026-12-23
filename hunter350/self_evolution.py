@@ -34,9 +34,14 @@ _TIP_GUARDRAILS = (
 def _endpoint_fingerprint(url: str) -> str:
     try:
         parsed = urlsplit(str(url or ""))
+        if parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
+            return ""
+        port = parsed.port
+        if port == 0 or parsed.username or parsed.password:
+            return ""
         identity = "|".join((
             parsed.scheme.lower(), (parsed.hostname or "").lower(),
-            str(parsed.port or ""), parsed.path or "/",
+            str(port or ""), parsed.path or "/",
         ))
     except (TypeError, ValueError):
         identity = ""
