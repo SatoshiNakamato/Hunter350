@@ -52,7 +52,7 @@ def _resolve_public(host: str, port: int = 443) -> tuple[list[str], bool]:
 
 def run_terminal_recon(url: str, asset: ScopedAsset, authorization_check=None) -> dict:
     """Use fixed CLI commands for bounded DNS and HTTPS metadata only."""
-    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "true").strip().lower() not in {"1", "true", "yes", "on"}:
         return {"status": "HEAVY_RECON_DISABLED", "commands": [], "signal_only": True}
     if not url_is_in_scope(url, asset):
         return {"status": "BLOCKED_SCOPE", "commands": []}
