@@ -5,7 +5,7 @@ lifecycle code must never be modified by an autonomous proposal.
 """
 PROTECTED_MODULES = frozenset({
     "__init__.py", "__main__.py", "scope.py", "scope_guard.py", "safe_http.py",
-    "policy.py", "rate_policy.py", "engine.py", "autonomous.py",
+    "policy.py", "rate_policy.py", "engine.py", "autonomous.py", "ai_analysis.py",
     "autonomous_validation.py", "registration.py", "registration_discovery.py",
     "account_access.py", "account_vault.py", "browser.py", "surface.py",
     "secret_impact.py", "authz_matrix.py", "validation.py", "validation_engine.py",
