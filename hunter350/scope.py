@@ -47,6 +47,13 @@ class ScopedAsset:
 
 def _host(value: str) -> str:
     raw = value if "://" in value else "https://" + value
+    if "://" not in value and ":" in value and not value.startswith("["):
+        try:
+            ipv6 = ipaddress.ip_address(value)
+            if ipv6.version == 6:
+                raw = "https://[" + ipv6.compressed + "]"
+        except ValueError:
+            pass
     if any(ch.isspace() or ord(ch) < 32 or ord(ch) == 127 for ch in raw) or "*" in raw:
         raise ScopeError("Invalid scope hostname or URL.")
     parsed = urlparse(raw)
