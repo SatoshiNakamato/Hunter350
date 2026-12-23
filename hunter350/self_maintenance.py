@@ -15,9 +15,9 @@ import subprocess
 import sys
 import traceback
 from pathlib import Path
+from urllib.request import HTTPRedirectHandler
 
 from .protected_paths import PROTECTED_MODULES
-from urllib.request import HTTPRedirectHandler
 
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = PROTECTED_MODULES
