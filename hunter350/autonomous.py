@@ -32,7 +32,7 @@ from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .research_memory import ResearchMemory
-from .resource_guard import heavy_stage_deferred, memory_snapshot
+from .resource_guard import heavy_stage_deferred, memory_snapshot, stage_resource_sample
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
@@ -946,11 +946,12 @@ def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
     """Resume browser page coverage without silently skipping failed pages."""
     handle = str(program.get("handle") or "")
     cursor = memory.work_cursor_for(handle, phase)
-    outcome = run_browser_recon(
-        program, scan_result, max_pages=max_pages,
-        start_offset=int(cursor.get("next_offset", 0) or 0),
-        cursor_digest=str(cursor.get("inventory_digest") or ""),
-    )
+    with stage_resource_sample("browser_recon"):
+        outcome = run_browser_recon(
+            program, scan_result, max_pages=max_pages,
+            start_offset=int(cursor.get("next_offset", 0) or 0),
+            cursor_digest=str(cursor.get("inventory_digest") or ""),
+        )
     if outcome.get("rate_limited") is True:
         memory.set_work_rate_limit(
             handle, phase, int(outcome.get("retry_after_seconds", 60) or 60),
@@ -1003,18 +1004,19 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "rate_limited": True,
             }
         else:
-            scan_result = scan_program(
-                selected,
-                max_assets=_positive_int("HUNTER350_MAX_ASSETS", 100, 1),
-                delay=delay,
-                asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
-                asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
-                surface_cursors=memory.surface_cursors_for(handle),
-                wildcard_cursors=memory.wildcard_cursors_for(handle),
-                wildcard_inventory=memory.wildcard_inventory_for(handle),
-                rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
-                    handle, "surface_discovery", asset=url, scope_reference=scope_ref
-                ),
+            with stage_resource_sample("surface_scan"):
+                scan_result = scan_program(
+                        selected,
+                    max_assets=_positive_int("HUNTER350_MAX_ASSETS", 100, 1),
+                    delay=delay,
+                    asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
+                    asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
+                    surface_cursors=memory.surface_cursors_for(handle),
+                    wildcard_cursors=memory.wildcard_cursors_for(handle),
+                    wildcard_inventory=memory.wildcard_inventory_for(handle),
+                    rate_limit_checker=lambda url, scope_ref: memory.work_rate_limited(
+                        handle, "surface_discovery", asset=url, scope_reference=scope_ref
+                    ),
             )
         for surface_row in scan_result.get("observations", []):
             if isinstance(surface_row, dict) and surface_row.get("rate_limited") is True:
@@ -1396,10 +1398,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 )
             else:
                 try:
-                    nuclei_validation = _run_resumable_nuclei(
-                        memory, selected, scan_result,
-                        max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
-                    )
+                    with stage_resource_sample("nuclei_validation"):
+                        nuclei_validation = _run_resumable_nuclei(
+                            memory, selected, scan_result,
+                            max_targets=_positive_int("HUNTER350_NUCLEI_MAX_TARGETS_PER_CYCLE", 250, 1),
+                        )
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     nuclei_validation = {
                         "status": "NUCLEI_RUNTIME_ERROR",
