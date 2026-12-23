@@ -2021,6 +2021,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 delay=delay,
                 component_inventory=component_inventory,
                 start_offset=component_start_offset,
+                cursor_state=(
+                    component_cursor.get("cursor_state")
+                    if str(component_cursor.get("inventory_digest") or "") == component_digest
+                    else None
+                ),
                 max_components=min(
                     _positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 5, 1), 8
                 ),
@@ -2057,6 +2062,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         cursor_state={
             "coverage_complete": chain_execution.get("coverage_complete") is True,
             "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+            **(chain_execution.get("cursor_state") or {}),
             "status": str(chain_execution.get("status") or "")[:80],
         },
     )
