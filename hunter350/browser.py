@@ -844,6 +844,20 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     xss_page = xss_context.new_page()
                                     xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                                     xss_requests = {"document": 0, "blocked": 0}
+                                    xss_redirect_state = {"blocked_redirects": 0}
+                                    xss_redirect_session = None
+                                    try:
+                                        xss_redirect_session = _install_browser_redirect_guard(
+                                            xss_context, xss_page, xss_redirect_state
+                                        )
+                                    except Exception:  # noqa: BLE001 - no XSS proof without redirect blocking
+                                        page_xss_result = {
+                                            "status": "BLOCKED_REDIRECT_GUARD_UNAVAILABLE",
+                                            "proof_status": "NOT_PROVEN",
+                                        }
+                                        xss_page.close()
+                                        xss_context.close()
+                                        break
                                     expected_origin_tuple = (
                                         parsed_base.scheme, (parsed_base.hostname or "").lower().rstrip("."),
                                         parsed_base.port or 443,
@@ -856,6 +870,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             route.abort()
                                             return
                                         request = route.request
+                                        previous = request.redirected_from
+                                        if previous is not None:
+                                            request_counts["blocked"] += 1
+                                            route.abort()
+                                            return
                                         request_url = urlsplit(request.url)
                                         request_origin = (
                                             request_url.scheme, (request_url.hostname or "").lower().rstrip("."),
@@ -902,6 +921,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "blocked_subresource_requests": xss_requests["blocked"],
                                         })
                                     finally:
+                                        try:
+                                            if xss_redirect_session is not None:
+                                                xss_redirect_session.detach()
+                                        except Exception:  # noqa: BLE001
+                                            pass
                                         xss_page.close()
                                         xss_context.close()
                                 authorization_evidence = _active_validation_authorization_evidence(
