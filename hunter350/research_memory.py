@@ -1369,6 +1369,8 @@ class ResearchMemory:
             root = {}
             self.state["registration_candidates"][handle] = root
         recorded = 0
+        updated = 0
+        changed = False
         for row in rows or []:
             if not isinstance(row, dict):
                 continue
@@ -1390,7 +1392,8 @@ class ResearchMemory:
                 existing["fields"] = sorted(
                     set(existing.get("fields") or []) | set(fields))[:10]
                 existing["last_seen"] = _now()
-                recorded += 1
+                updated += 1
+                changed = True
             elif len(root) >= 12:
                 continue
             else:
@@ -1398,9 +1401,10 @@ class ResearchMemory:
                              "source": str(row.get("source") or "browser_form")[:40],
                              "first_seen": _now(), "last_seen": _now()}
                 recorded += 1
-        if recorded:
+                changed = True
+        if changed:
             self.save()
-        return {"recorded": recorded, "candidates": len(root)}
+        return {"recorded": recorded, "updated": updated, "candidates": len(root)}
 
     def registration_candidates(self, program: str) -> list[dict]:
         """Return persisted browser-observed registration candidates for discovery seeding.
