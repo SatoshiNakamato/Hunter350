@@ -242,15 +242,23 @@ class ExplicitRestJsonAdapter:
                   scope_check: Callable[[str], bool], timeout: int = 10,
                   idempotency_key: str = "",
                   field_map: dict | None = None,
-                  sibling_map: dict | None = None) -> RegistrationResult:
+                  sibling_map: dict | None = None,
+                  dry_run: bool = False) -> RegistrationResult:
         if policy_status != "AUTOMATION_ALLOWED":
             raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
             raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
         if multiple_accounts_allowed is not True or consent is not True:
             raise RegistrationBlocked("Explicit multiple-account authorization and researcher consent are required.")
-        parsed = urlsplit(endpoint)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        try:
+            parsed = urlsplit(endpoint)
+            port = parsed.port
+        except (TypeError, ValueError) as exc:
+            raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.") from exc
+        if (parsed.scheme.lower() != "https" or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc or port not in (None, 443)
+                or parsed.query or parsed.fragment):
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
         if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
@@ -287,27 +295,33 @@ class ExplicitRestJsonAdapter:
         shared_identity = identity_fields.intersection(str(k).lower() for k in field_map)
         if not shared_identity:
             raise RegistrationBlocked("A unique email, username, or phone identity field is required.")
-        distinct_identity = False
+        distinct_identity = bool(shared_identity)
         for identity in shared_identity:
             own_key = next(k for k in field_map if str(k).lower() == identity)
             sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
-            own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
+            if sibling_key is None:
+                distinct_identity = False
+                break
+            own_source = field_map[own_key]
+            sibling_source = sibling_map[sibling_key]
             own_prefix = f"H350_REG_{handle}_{account_label}_"
             sibling_prefix = f"H350_REG_{handle}_{sibling_label}_"
             if (identity in {"username", "user_name"}
                     and own_source == "$GENERATE:USERNAME"
                     and sibling_source == "$GENERATE:USERNAME"):
-                distinct_identity = True
+                continue
             if (isinstance(own_source, str) and own_source.startswith("$ENV:")
                     and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")
                     and own_source[5:].startswith(own_prefix)
                     and sibling_source[5:].startswith(sibling_prefix)):
-                own_value = os.getenv(own_source[5:], "")
-                sibling_value = os.getenv(sibling_source[5:], "")
+                own_value = os.getenv(own_source[5:], "").strip().casefold()
+                sibling_value = os.getenv(sibling_source[5:], "").strip().casefold()
                 if own_value and sibling_value and own_value != sibling_value:
-                    distinct_identity = True
+                    continue
+            distinct_identity = False
+            break
         if not distinct_identity:
-            raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
+            raise RegistrationBlocked("Every shared account identity field must have distinct A/B values.")
         payload = {}
         generated_password = secrets.token_urlsafe(32)
         generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
@@ -333,6 +347,13 @@ class ExplicitRestJsonAdapter:
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
         body = json.dumps(payload).encode("utf-8")
+        if dry_run:
+            payload.clear()
+            body = b""
+            return RegistrationResult(
+                "PREFLIGHT_VALIDATED", self.name, account_label,
+                detail="Local configuration and account identity checks passed; no network request was sent.",
+            )
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
             "Accept": "application/json",
@@ -525,9 +546,9 @@ def _registration_opted_in(env_handle: str) -> bool:
     document when present.
     """
     enabled = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
-    if enabled == "true":
+    if enabled in {"true", "1", "yes", "on"}:
         return True
-    if enabled == "false":
+    if enabled in {"false", "0", "no", "off", "disabled"}:
         return False
     return operator_authorization() is not None
 
