@@ -179,6 +179,8 @@ def _tool_endpoint(row: dict) -> str:
 
 def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180) -> dict:
     """Passive-only subdomain discovery for a wildcard scope asset."""
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        return {"status": "HEAVY_RECON_DISABLED", "hosts": [], "signal_only": True}
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
     root = asset.identifier[2:].lower().rstrip(".")
@@ -194,6 +196,8 @@ def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180) -> dict:
 
 def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
     """Optional passive-only Amass enumeration; no active brute force or probing."""
+    if os.getenv("HUNTER350_HEAVY_RECON_ENABLED", "false").strip().lower() not in {"1", "true", "yes", "on"}:
+        return {"status": "HEAVY_RECON_DISABLED", "hosts": [], "signal_only": True}
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
     root = asset.identifier[2:].lower().rstrip(".")
