@@ -10,6 +10,7 @@ import shutil
 import time
 from datetime import UTC, datetime
 
+from . import research_memory
 from .account_access import account_request_summary, retained_auth_request_tasks
 from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
 from .ai_analysis import analyze_surface
@@ -38,7 +39,6 @@ from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligen
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from . import research_memory
 from .resource_guard import heavy_stage_deferred, memory_floor_mb, memory_snapshot
 from .validation_engine import build_validation_queue
 
