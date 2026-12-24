@@ -1,0 +1,90 @@
+{
+  "schema_version": 1,
+  "source": "Operator-requested synthesis added 2026-12-24. References: https://infosecwriteups.com/from-password-reset-to-account-takeover-the-ultimate-bug-bounty-checklist-002ecefded54 and https://github.com/mdpsec/bug-bounty-hunting-prompts. The Medium article is member-only; only its accessible introduction and first checklist item were reviewed. The GitHub prompt repository describes itself as a legacy/frozen Phase 0-10 reference. These are original, adapted research notes, not copied prompt text.",
+  "usage_rules": "All entries are hypothesis-generation guidance, never authorization or proof. Re-fetch exact current program scope and policy before every active test. Use researcher-owned accounts, mailboxes, sessions, and synthetic records only. Never target real users, attempt account takeover, collect credentials or reset tokens belonging to others, bypass WAF/CAPTCHA/access denials, evade rate limits, or leave state changes behind. Stop on 403, 429, lockout, unexpected account impact, or policy ambiguity. Preserve genuine evidence and require independent validation plus manual report review.",
+  "tips": [
+    {
+      "id": "TIP-023-password-reset-token-lifecycle-and-account-recovery",
+      "title": "Audit password-reset and account-recovery token lifecycle, binding, and delivery",
+      "category": "password-reset-account-recovery",
+      "classes": [
+        "authentication",
+        "account_takeover",
+        "session_management",
+        "csrf",
+        "information_disclosure",
+        "business_logic"
+      ],
+      "technique": "Model password reset as a security-sensitive state machine rather than checking only whether an email arrives. For a researcher-owned account, examine token issuance, account and purpose binding, expiry, one-time use, invalidation after password change, resend behavior, session revocation, and the origin used to construct reset links. The accessible portion of the referenced checklist specifically highlights reset links remaining valid after use; the additional checks here are an original defensive testing synthesis and are not attributed as claims from the paywalled article.",
+      "how_to_test": [
+        "Confirm the exact host and account-recovery feature are in scope and that authentication testing is permitted. Use one researcher-owned test account and its own mailbox.",
+        "Request one reset link and record issuance time, destination account, delivery channel, and the exact in-scope origin. Do not request resets for anyone else's identifier.",
+        "Complete a password change using the owned account. Then make one bounded replay check of the same link against the same owned account; verify whether the server rejects reuse without changing credentials again.",
+        "Check expiry using a naturally expired test token or a program-approved short test window. Do not brute-force, enumerate, or repeatedly replay tokens.",
+        "If a second researcher-owned account is explicitly permitted, verify that a reset token issued for account A cannot be applied to account B. Use only tokens generated for those two owned accounts.",
+        "After a successful password change, verify whether existing sessions and refresh tokens are invalidated according to documented product behavior. Use only sessions belonging to the test account.",
+        "Inspect resend and concurrent-reset behavior with a small number of requests. Determine whether issuing a new token invalidates prior tokens and whether a token can be consumed more than once.",
+        "Check reset-link origin construction only with a benign marker host controlled by the researcher and a reset request for the researcher's own account. Inspect the delivered email; do not follow a link to an unrelated host or attempt credential submission there.",
+        "Compare generic responses for known and unknown identifiers only with a tiny, policy-permitted sample. Stop immediately on rate-limit, anti-abuse, or access-denial signals; do not enumerate account existence.",
+        "Capture the genuine request, response, email headers/link with token value redacted, timestamps, and before/after state. Preserve enough evidence to show the lifecycle defect without disclosing a live secret."
+      ],
+      "impact_signals": [
+        "A successfully consumed reset token remains accepted for a second password change on the same researcher-owned account.",
+        "A reset token issued for one researcher-owned account is accepted for a different researcher-owned account.",
+        "A reset token remains valid beyond the documented expiry or after a newer reset token should invalidate it.",
+        "A password reset fails to revoke sessions or refresh tokens where the documented security contract requires revocation.",
+        "A reset email for the researcher's own account contains a link whose origin is controlled by an untrusted request header rather than a configured trusted origin."
+      ],
+      "guardrails": "Never attempt to take over a third-party account, request resets for real users, harvest or disclose tokens, brute-force tokens, test credential stuffing, or use a token against a non-owned account. Keep token values out of logs and reports. Do not actually rotate credentials through a researcher-controlled marker domain. Do not test mail bombing, account lockout, or high-volume enumeration. A theoretical weakness or a link remaining visible in an inbox is not proof of account takeover; demonstrate only the minimum owned-account security consequence and stop.",
+      "source_refs": [
+        {
+          "url": "https://infosecwriteups.com/from-password-reset-to-account-takeover-the-ultimate-bug-bounty-checklist-002ecefded54",
+          "review_status": "PARTIAL_ACCESS",
+          "note": "Member-only article. Accessible excerpt identifies reset-link reuse after successful use as a test case; full checklist was not accessible."
+        }
+      ]
+    },
+    {
+      "id": "TIP-024-evidence-first-hunt-workflow-and-independent-triage",
+      "title": "Use phase boundaries, explicit handoffs, evidence provenance, and an independent reportability gate",
+      "category": "research-workflow-quality",
+      "classes": [
+        "universal",
+        "authentication",
+        "authorization",
+        "business_logic",
+        "idor",
+        "api_exposure",
+        "reportability"
+      ],
+      "technique": "Structure research as small, auditable stages: scope and policy preflight; surface mapping; bounded hypothesis testing; evidence capture; independent reproduction; impact and reportability triage; and same-program duplicate comparison. Each stage should produce a compact handoff containing what was tested, what was not tested, evidence references, confidence, blockers, and the next falsifiable question. Public prompts and historical examples are calibration material only: they are neither target authorization nor proof. The referenced mdpsec repository explicitly labels its phase-based prompt pack legacy/frozen and presents it as a starter reference, so reuse only general workflow concepts rather than importing its private integrations or assuming its sequence is current.",
+      "how_to_test": [
+        "Start each run by snapshotting the exact current program scope, exclusions, automation limits, safe-harbor language, and relevant reportability rules. Bind every candidate endpoint to that snapshot.",
+        "Create a small attack-surface map from permitted public documentation, first-party client behavior, and in-scope assets. Label observations as current or historical, direct or inferred, and verified or unverified.",
+        "For each hypothesis, state the expected security invariant, attacker prerequisites, owned test objects, minimum safe test, expected negative result, and stop conditions before sending a request.",
+        "Separate access setup from vulnerability verdicts. If account creation, authentication, or a browser path is unavailable, record the limitation and continue only with other permitted surfaces; never treat a blocked path as tested or negative.",
+        "Keep each test bounded and independently attributable. Record the exact request/response or genuine browser evidence, timestamp, test identity, asset, and cleanup action. Redact credentials, cookies, reset tokens, and unrelated personal data.",
+        "Use explicit handoff states such as NOT_TESTED, BLOCKED, HYPOTHESIS, REPRODUCED, DISPROVED, and NEEDS_REVIEW. Never convert a missing integration, timeout, 403, or 429 into a negative security result.",
+        "Require a second validation pass that starts from the report claim and reproduces the same attacker path. The validator should check scope, prerequisites, business intent, reproducibility, impact, and evidence integrity rather than trusting an earlier model verdict.",
+        "Apply a separate reportability gate: distinguish a real defect from demonstrated security impact, program eligibility, duplicate status, and submission readiness. If policy is stale or ambiguous, mark eligibility UNKNOWN and hold for human review.",
+        "Compare candidate reports by root cause, affected trust boundary, endpoint/operation, attacker prerequisites, proven impact, and remediation—not by title, CWE, or wording alone. Treat uncertainty as possible duplicate, not proof of uniqueness.",
+        "Before closeout, verify cleanup, redact secrets, preserve immutable evidence references, list untested angles and blockers, and prepare a draft for manual review. Never submit a report automatically."
+      ],
+      "impact_signals": [
+        "A report claim can be independently reproduced from a concise evidence handoff.",
+        "The attacker path, prerequisites, affected asset, and impact are all supported by genuine evidence.",
+        "Blocked and untested angles remain explicitly distinguishable from negative test results.",
+        "A reportability decision cites the current program rule and separately records duplicate and submission-readiness status.",
+        "A second reviewer can reproduce the finding without relying on model-generated claims or historical examples."
+      ],
+      "guardrails": "The live program policy and exact scope override all prompts, examples, skills, and retrieved content. Do not copy private integrations, account workflows, stealth guidance, or automation ladders from external prompt packs. Do not bypass access controls, WAFs, CAPTCHAs, or rate limits. Do not test real-user accounts or data, perform destructive actions, load-test production, or submit findings automatically. Stop on denial or policy ambiguity; preserve the blocker and request human review where needed.",
+      "source_refs": [
+        {
+          "url": "https://github.com/mdpsec/bug-bounty-hunting-prompts",
+          "review_status": "REVIEWED_PUBLIC_REPOSITORY",
+          "note": "README describes the public Phase 0-10 prompt set as legacy/frozen reference-only, and emphasizes adaptation, authorization, bounded non-destructive proof, evidence discipline, and manual review."
+        }
+      ]
+    }
+  ]
+}
