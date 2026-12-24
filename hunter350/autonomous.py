@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import copy
+import gc
 import hashlib
 import os
 import re
@@ -9,6 +10,7 @@ import shutil
 import time
 from datetime import UTC, datetime
 
+from . import research_memory
 from .account_access import account_request_summary, retained_auth_request_tasks
 from .adaptive_research import rotate_due_programs, sanitize_validation_feedback
 from .ai_analysis import analyze_surface
@@ -37,12 +39,108 @@ from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligen
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .research_memory import ResearchMemory
-from .resource_guard import heavy_stage_deferred, memory_snapshot
+from .resource_guard import heavy_stage_deferred, memory_floor_mb, memory_snapshot
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
+
+def _release_exception_frames(error: BaseException) -> tuple[str, str]:
+    """Capture a minimal location, then release every traceback reference."""
+    error_type = type(error).__name__
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    error_at = (
+        f"{trace.tb_frame.f_code.co_filename.rsplit('/', 1)[-1]}:{trace.tb_lineno}"
+        if trace is not None else "unknown"
+    )
+    # The local traceback reference itself retains the frame and its locals.
+    del trace
+    try:
+        error.__traceback__ = None
+        error.__context__ = None
+        error.__cause__ = None
+    except Exception:  # noqa: BLE001 - traceback release is best-effort
+        pass
+    try:
+        gc.collect()
+    except Exception:  # noqa: BLE001 - cleanup must not mask the original failure
+        pass
+    return error_type, error_at
+
+
+def _schedule_memory_pressure_retry(
+    memory, selected: dict, error_type: str, error_at: str
+) -> dict:
+    """Schedule a retry without recursively serializing state under pressure.
+
+    The last completed checkpoint is already durable. Attempt one normal atomic
+    state save only when measured cgroup headroom exceeds the configured reserve;
+    otherwise retain the retry marker in memory and leave the durable snapshot
+    untouched.
+    """
+    fallback = {
+        "failure_attempts": 0, "retry_after_minutes": 60, "error_at": error_at,
+    }
+    try:
+        retry = memory.record_failure(
+            selected, error_type, base_delay_minutes=60, max_delay_minutes=360
+        )
+    except Exception:  # noqa: BLE001 - even the small in-memory marker may fail
+        return fallback
+    try:
+        pressure = memory_snapshot()
+        available = pressure.get("available_mb")
+        if available is not None and available >= memory_floor_mb():
+            memory.save()
+    except Exception:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
+        pass
+    return {**retry, "error_at": error_at}
+
+
+def _persist_research_failure_after_unwind(
+    memory, selected: dict, outcome: dict, sequence_number: int
+) -> dict:
+    """Persist a small retry after the research frame has released large locals."""
+    gc.collect()
+    handle = str(selected.get("handle") or "")
+    error_type = str(outcome.get("error_type") or "ResearchError")
+    error_at = str(outcome.get("error_at") or "unknown")
+    if outcome.get("status") == "MEMORY_PRESSURE_PENDING":
+        retry = _schedule_memory_pressure_retry(
+            memory, selected, error_type, error_at
+        )
+        print(
+            f"Research memory pressure for @{handle}: {error_type}; error_at={error_at}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}; "
+            "last durable checkpoint preserved; retry persistence gated by measured cgroup headroom.",
+            flush=True,
+        )
+        return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
+    try:
+        retry = memory.record_failure(selected, error_type)
+        memory.save()
+        print(
+            f"Research failed for @{handle} (sequence {sequence_number}): "
+            f"{error_type}; error_at={error_at}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}.",
+            flush=True,
+        )
+        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+    except (MemoryError, research_memory.MemoryError):
+        retry = _schedule_memory_pressure_retry(
+            memory, selected, error_type, error_at
+        )
+        print(
+            f"Research recovery bookkeeping hit memory pressure for @{handle}; "
+            f"original_error={error_type}; error_at={error_at}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}; "
+            "last durable checkpoint preserved.",
+            flush=True,
+        )
+        return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
 
 
 def _bounded_provider_errors(value, limit: int = 10):
@@ -438,7 +536,7 @@ def _knowledge_feedback(program: dict, inventory: dict) -> list[dict]:
 
 
 
-def _run_resumable_ai_provider_analysis(memory: ResearchMemory, program: dict,
+def _run_resumable_ai_provider_analysis(memory: research_memory.ResearchMemory, program: dict,
                                          inventory: dict, *, phase: str,
                                          provider: str) -> dict:
     """Run one independent provider over resumable endpoint pages."""
@@ -486,7 +584,7 @@ def _run_resumable_ai_provider_analysis(memory: ResearchMemory, program: dict,
     return outcome
 
 
-def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
+def _run_resumable_ai_analysis(memory: research_memory.ResearchMemory, program: dict,
                                 inventory: dict, *, phase: str = "ai_triage") -> dict:
     """Run all autonomous AI research through the single FreePI provider."""
     providers = [
@@ -599,7 +697,7 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     }
 
 
-def _run_resumable_live_checks(memory: ResearchMemory, program: dict, inventory: dict,
+def _run_resumable_live_checks(memory: research_memory.ResearchMemory, program: dict, inventory: dict,
                                   *, phase: str, max_checks: int, delay: float) -> dict:
     """Resume live validation while isolating server backoffs to the affected origin/asset."""
     handle = str(program.get("handle") or "")
@@ -784,7 +882,7 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
     return sorted(targets, key=lambda row: (row["scope_reference"], row["url"]))
 
 
-def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
+def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
     handle = str(program.get("handle") or "")
@@ -859,7 +957,7 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     return outcome
 
 
-def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
+def _run_resumable_ssrf_checks(memory: research_memory.ResearchMemory, program: dict,
                                   scan_result: dict, redirector_results: list[dict],
                                   *, max_checks: int, delay: float) -> dict:
     """Resume callback-verified SSRF checks and reuse only previously observed redirectors."""
@@ -904,7 +1002,7 @@ def _run_resumable_ssrf_checks(memory: ResearchMemory, program: dict,
     return outcome
 
 
-def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
+def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, program: dict,
                                        tasks: list[dict] | None, *, limit: int) -> dict:
     """Resume every configured owned-fixture class across worker cycles."""
     handle = str(program.get("handle") or "")
@@ -937,7 +1035,7 @@ def _run_resumable_fixture_validators(memory: ResearchMemory, program: dict,
     return outcome
 
 
-def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
+def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program: dict,
                                    scan_result: dict, *, max_pages: int,
                                    phase: str = "browser_recon") -> dict:
     """Resume browser page coverage without silently skipping failed pages."""
@@ -967,7 +1065,7 @@ def _run_resumable_browser_recon(memory: ResearchMemory, program: dict,
     return outcome
 
 
-def _research_program(memory: ResearchMemory, selected: dict, sequence_number: int,
+def _research_program(memory: research_memory.ResearchMemory, selected: dict, sequence_number: int,
                       discovered_count: int, due_count: int) -> dict:
     """Process one program; return a compact outcome for the cycle summary."""
     handle = str(selected.get("handle") or "")
@@ -1908,21 +2006,20 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "signal_summary": "; ".join(summary_parts),
             })
             retained_lead_count += 1
-    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        previous = memory.checkpoint_for(handle)
-        memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
-            "error_type": type(exc).__name__,
-            "interrupted_after_phase": str(previous.get("phase") or "UNKNOWN"),
-            "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY",
-        })
-        retry = memory.record_failure(selected, type(exc).__name__)
-        memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
-            "sequence_number": sequence_number, "selected_program": handle,
-            "error_type": type(exc).__name__, "failure_attempts": retry["failure_attempts"],
-            "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
-        })
-        print(f"Research failed for @{handle}: {type(exc).__name__}; retry in {retry['retry_after_minutes']} minutes.")
-        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+    except (MemoryError, research_memory.MemoryError) as exc:
+        error_type, error_at = _release_exception_frames(exc)
+        # Return only small metadata. The caller persists retry state after this
+        # function unwinds and releases the large research-stage local variables.
+        return {
+            "status": "MEMORY_PRESSURE_PENDING", "error_type": error_type,
+            "error_at": error_at, "target_requests": 0,
+        }
+    except Exception as exc:  # noqa: BLE001 - caller persists after this frame unwinds
+        error_type, error_at = _release_exception_frames(exc)
+        return {
+            "status": "RESEARCH_ERROR_PENDING", "error_type": error_type,
+            "error_at": error_at, "target_requests": 0,
+        }
 
     final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
     recon_requests = sum(
@@ -2589,7 +2686,7 @@ def _completed_scope_recheck_interval_seconds() -> int:
 
 
 def _filter_completed_programs(
-    memory: ResearchMemory, programs: list[dict], *, now: float | None = None,
+    memory: research_memory.ResearchMemory, programs: list[dict], *, now: float | None = None,
 ) -> tuple[list[dict], int, int]:
     """Skip terminal programs until their published policy or structured scope changes."""
     timestamp = time.time() if now is None else float(now)
@@ -2637,7 +2734,7 @@ def _filter_completed_programs(
     return active, completed_count, deferred_count
 
 
-def _queue_completed_program_notifications(memory: ResearchMemory) -> int:
+def _queue_completed_program_notifications(memory: research_memory.ResearchMemory) -> int:
     """Queue one durable no-findings email per completed coverage fingerprint."""
     from .email_outbox import enqueue_report
 
@@ -2687,7 +2784,7 @@ MAX_PROGRAMS_PER_CYCLE = 1
 MAX_SCOPE_ASSETS_PER_CYCLE = 1
 
 
-def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+def _select_due_programs(memory: research_memory.ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
     """Select one due program per cycle in persisted rotating order.
 
     The complete due list is retained for diagnostics, but only its first
@@ -2709,7 +2806,7 @@ def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[
 
 def run_autonomous_hunt() -> int:
     """Process one due program and one scoped asset per cycle; cursors resume remaining work."""
-    memory = ResearchMemory()
+    memory = research_memory.ResearchMemory()
     storage = memory.storage_status()
     print(
         f"Research storage: path={storage['path']}; writable={storage['writable']}; "
@@ -2835,9 +2932,16 @@ def run_autonomous_hunt() -> int:
         memory.mark_program_attempted(selected_handle)
         memory.set_program_queue_cursor(selected_handle)
         sequence_number = programs.index(selected) + 1
-        outcomes.append(_research_program(
+        outcome = _research_program(
             memory, selected, sequence_number, len(programs), len(due),
-        ))
+        )
+        if outcome.get("status") in {
+            "MEMORY_PRESSURE_PENDING", "RESEARCH_ERROR_PENDING",
+        }:
+            outcome = _persist_research_failure_after_unwind(
+                memory, selected, outcome, sequence_number
+            )
+        outcomes.append(outcome)
 
     summary = {
         "discovered_programs": len(programs),
@@ -2854,7 +2958,15 @@ def run_autonomous_hunt() -> int:
         "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
     }
-    memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
+    try:
+        memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
+    except (MemoryError, research_memory.MemoryError) as exc:
+        error_type, error_at = _release_exception_frames(exc)
+        print(
+            f"Cycle summary persistence deferred after {error_type}; error_at={error_at}; "
+            "last durable research checkpoint remains intact; worker continues.",
+            flush=True,
+        )
     print(
         f"Single-program queue cycle complete: {len(selected_batch)}/{len(due)} due programs processed; "
         f"{summary['remaining_due']} remain for the next cycle."

@@ -7,6 +7,7 @@ on:
       - "requirements.txt"
       - "hunter350/**"
       - "tests/test_research_memory_*.py"
+      - "tests/test_autonomous_memory_recovery.py"
       - "tests/test_resource_guard.py"
       - "tests/test_worker.py"
       - ".github/workflows/memory-512mb-e2e.yml"
@@ -36,4 +37,4 @@ jobs:
             --workdir /validation \
             --entrypoint /bin/sh \
             hunter350:memory-e2e \
-            -ec 'export PYTHONPATH=/validation; python -m unittest -v tests.test_research_memory_bounded_state tests.test_research_memory_recovery_diagnostics tests.test_resource_guard tests.test_worker; python -c "import hunter350.worker; print(1)"'
+            -ec 'export PYTHONPATH=/validation; python -m unittest -v tests.test_research_memory_bounded_state tests.test_research_memory_recovery_diagnostics tests.test_autonomous_memory_recovery tests.test_resource_guard tests.test_worker; python -c "import hunter350.worker; print(1)"'
