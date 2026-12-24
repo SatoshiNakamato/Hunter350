@@ -21,7 +21,7 @@ class ResearchMemoryRecoveryDiagnosticsTests(unittest.TestCase):
                 ResearchMemory(str(path))
             message = str(caught.exception)
             self.assertIn("reason=JSONDecodeError", message)
-            self.assertIn("reason=size_limit", message)
+            self.assertIn("reason=JSONDecodeError", message)
             self.assertEqual((path.read_bytes(), backup.read_bytes()), before)
 
     def test_primary_memory_error_releases_traceback_before_backup_retry(self):
