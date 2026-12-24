@@ -1,7 +1,9 @@
 """Sequential, multi-program autonomous HackerOne research."""
 from __future__ import annotations
 
+import builtins
 import copy
+import gc
 import hashlib
 import os
 import re
@@ -37,12 +39,46 @@ from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligen
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .research_memory import ResearchMemory
+from .research_memory import MemoryError as ResearchMemoryError, ResearchMemory
 from .resource_guard import heavy_stage_deferred, memory_snapshot
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
+
+
+def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException) -> dict:
+    """Release failed-stage frames before attempting small retry bookkeeping.
+
+    Do not write a full interruption checkpoint or run-history row here: both
+    serialize the entire research snapshot and can reproduce the allocation
+    failure that brought us into this handler. The last completed checkpoint is
+    already durable. Persist the compact retry marker only if the worker has
+    recovered enough headroom; otherwise retain it in memory for this process.
+    """
+    error_type = type(error).__name__
+    try:
+        error.__traceback__ = None
+    except Exception:  # noqa: BLE001 - traceback release is best-effort
+        pass
+    del error
+    try:
+        gc.collect()
+    except Exception:  # noqa: BLE001 - cleanup must not mask the original failure
+        pass
+
+    fallback = {"failure_attempts": 0, "retry_after_minutes": 60}
+    try:
+        retry = memory.record_failure(
+            selected, error_type, base_delay_minutes=60, max_delay_minutes=360
+        )
+    except Exception:  # noqa: BLE001 - even the small in-memory marker may fail
+        return fallback
+    try:
+        memory.save()
+    except Exception:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
+        pass
+    return retry
 
 
 def _bounded_provider_errors(value, limit: int = 10):
@@ -1908,6 +1944,16 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "signal_summary": "; ".join(summary_parts),
             })
             retained_lead_count += 1
+    except (builtins.MemoryError, ResearchMemoryError) as exc:
+        error_type = type(exc).__name__
+        retry = _schedule_memory_pressure_retry(memory, selected, exc)
+        print(
+            f"Research memory pressure for @{handle}: {error_type}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}; "
+            "last durable checkpoint preserved; full-state rewrite skipped during recovery.",
+            flush=True,
+        )
+        return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         previous = memory.checkpoint_for(handle)
         memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
