@@ -10,7 +10,6 @@ from hunter350.chain_fixture_adapter import (
 )
 
 
-
 def _proof_row(target, kind, scope_ref, digest=None):
     adapters = {
         "ssrf": ("owned_callback_ssrf.v1", "RESEARCHER_OWNED_CALLBACK"),
