@@ -6,6 +6,7 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 from __future__ import annotations
 
 import builtins
+import gc
 import hashlib
 import json
 import os
@@ -274,20 +275,25 @@ class ResearchMemory:
         backup = self.path.with_suffix(self.path.suffix + ".bak")
         if not self.path.exists() and not backup.exists():
             return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "completed_programs": {}, "program_queue_cursor": "", "runs": []}
-        primary_error = None
         try:
             state = _read_bounded_state(self.path)
         except (OSError, UnicodeError, json.JSONDecodeError, MemoryError, builtins.MemoryError) as exc:
-            primary_error = exc
+            # Do not keep the failed parser's traceback alive while loading the
+            # backup: its frames can retain the bounded byte buffer and partially
+            # decoded objects, starving the recovery read under a tight cgroup.
+            primary_detail = _state_file_diagnostic(self.path, exc)
+            exc.__traceback__ = None
+            del exc
+            gc.collect()
             try:
                 state = _read_bounded_state(backup)
             except (OSError, UnicodeError, json.JSONDecodeError, MemoryError, builtins.MemoryError) as backup_error:
-                primary_detail = _state_file_diagnostic(self.path, primary_error)
                 backup_detail = _state_file_diagnostic(backup, backup_error)
+                backup_error.__traceback__ = None
                 raise MemoryError(
                     "Research memory recovery failed; both snapshots were preserved. "
                     f"primary={primary_detail}; backup={backup_detail}"
-                ) from backup_error
+                ) from None
             self._recovered_from_backup = True
 
         def validate(candidate):
