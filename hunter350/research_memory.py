@@ -357,7 +357,7 @@ class ResearchMemory:
         backup_tmp = None
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(self.state, stream, sort_keys=True, separators=(",", ":"))
+                json.dump(self.state, stream, sort_keys=False, separators=(",", ":"))
                 stream.flush()
                 os.fsync(stream.fileno())
             if os.path.getsize(tmp) > MAX_RESEARCH_STATE_BYTES:
