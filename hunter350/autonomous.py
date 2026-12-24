@@ -46,16 +46,8 @@ _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
-def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException) -> dict:
-    """Release failed-stage frames before attempting small retry bookkeeping.
-
-    Do not write a full interruption checkpoint or run-history row here: both
-    serialize the entire research snapshot and can reproduce the allocation
-    failure that brought us into this handler. The last completed checkpoint is
-    already durable. After cleanup, attempt one normal atomic state save only
-    when measured cgroup headroom exceeds the configured reserve; otherwise
-    retain the retry marker in memory and leave the durable snapshot untouched.
-    """
+def _release_exception_frames(error: BaseException) -> tuple[str, str]:
+    """Capture a minimal location, then release every traceback reference."""
     error_type = type(error).__name__
     trace = error.__traceback__
     while trace is not None and trace.tb_next is not None:
@@ -68,15 +60,30 @@ def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException
     del trace
     try:
         error.__traceback__ = None
+        error.__context__ = None
+        error.__cause__ = None
     except Exception:  # noqa: BLE001 - traceback release is best-effort
         pass
-    del error
     try:
         gc.collect()
     except Exception:  # noqa: BLE001 - cleanup must not mask the original failure
         pass
+    return error_type, error_at
 
-    fallback = {"failure_attempts": 0, "retry_after_minutes": 60, "error_at": error_at}
+
+def _schedule_memory_pressure_retry(
+    memory, selected: dict, error_type: str, error_at: str
+) -> dict:
+    """Schedule a retry without recursively serializing state under pressure.
+
+    The last completed checkpoint is already durable. Attempt one normal atomic
+    state save only when measured cgroup headroom exceeds the configured reserve;
+    otherwise retain the retry marker in memory and leave the durable snapshot
+    untouched.
+    """
+    fallback = {
+        "failure_attempts": 0, "retry_after_minutes": 60, "error_at": error_at,
+    }
     try:
         retry = memory.record_failure(
             selected, error_type, base_delay_minutes=60, max_delay_minutes=360
@@ -1957,31 +1964,48 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             })
             retained_lead_count += 1
     except (MemoryError, ResearchMemoryError) as exc:
-        error_type = type(exc).__name__
-        retry = _schedule_memory_pressure_retry(memory, selected, exc)
+        error_type, error_at = _release_exception_frames(exc)
+        retry = _schedule_memory_pressure_retry(memory, selected, error_type, error_at)
         print(
             f"Research memory pressure for @{handle}: {error_type}; "
-            f"error_at={retry.get('error_at', 'unknown')}; "
-            f"retry_in_minutes={retry['retry_after_minutes']}; "
+            f"error_at={error_at}; retry_in_minutes={retry['retry_after_minutes']}; "
             "last durable checkpoint preserved; retry persistence gated by measured cgroup headroom.",
             flush=True,
         )
         return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-        previous = memory.checkpoint_for(handle)
-        memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
-            "error_type": type(exc).__name__,
-            "interrupted_after_phase": str(previous.get("phase") or "UNKNOWN"),
-            "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY",
-        })
-        retry = memory.record_failure(selected, type(exc).__name__)
-        memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
-            "sequence_number": sequence_number, "selected_program": handle,
-            "error_type": type(exc).__name__, "failure_attempts": retry["failure_attempts"],
-            "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
-        })
-        print(f"Research failed for @{handle}: {type(exc).__name__}; retry in {retry['retry_after_minutes']} minutes.")
-        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+        error_type, error_at = _release_exception_frames(exc)
+        try:
+            previous = memory.checkpoint_for(handle)
+            memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
+                "error_type": error_type,
+                "error_at": error_at,
+                "interrupted_after_phase": str(previous.get("phase") or "UNKNOWN"),
+                "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY",
+            })
+            retry = memory.record_failure(selected, error_type)
+            memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
+                "sequence_number": sequence_number, "selected_program": handle,
+                "error_type": error_type, "error_at": error_at,
+                "failure_attempts": retry["failure_attempts"],
+                "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
+            })
+            print(
+                f"Research failed for @{handle}: {error_type}; error_at={error_at}; "
+                f"retry_in_minutes={retry['retry_after_minutes']}.",
+                flush=True,
+            )
+            return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+        except (MemoryError, ResearchMemoryError):
+            retry = _schedule_memory_pressure_retry(memory, selected, error_type, error_at)
+            print(
+                f"Research recovery bookkeeping hit memory pressure for @{handle}; "
+                f"original_error={error_type}; error_at={error_at}; "
+                f"retry_in_minutes={retry['retry_after_minutes']}; "
+                "last durable checkpoint preserved.",
+                flush=True,
+            )
+            return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
 
     final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
     recon_requests = sum(
