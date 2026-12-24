@@ -25,7 +25,7 @@ class _MemoryStub:
     def save(self):
         self.save_calls += 1
         assert self.error.__traceback__ is None
-        assert collect.called
+        assert self.collect.called
 
 
 class AutonomousMemoryRecoveryTests(unittest.TestCase):
