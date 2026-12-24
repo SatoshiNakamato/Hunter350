@@ -29,7 +29,7 @@ STATE_COLLECTION_LIMITS = {
     "contextual_dependencies": 1000, "contextual_research_stats": 1000,
     "coverage_endpoint_fingerprints": 5000, "self_evolution": 5000,
     "knowledge_sync_pending": 1000, "registration_candidates": 200,
-    "ai_pending": 500, "work_rate_limits": 2000,
+    "ai_pending": 500,
 }
 MAX_RUNS = 50
 _RUN_DETAIL_DROP_KEYS = {
@@ -59,6 +59,10 @@ def _compact_state_collections(state: dict) -> None:
 
     for key, value in state.items():
         trim(value, STATE_COLLECTION_LIMITS.get(str(key), MAX_NESTED_COLLECTION_ITEMS))
+    for row in state.get("runs", []):
+        if isinstance(row, dict):
+            details = _compact_run_value(row.get("details") or {})
+            row["details"] = details if isinstance(details, dict) else {}
 
 
 def _compact_run_value(value, *, key: str = "", depth: int = 0):
