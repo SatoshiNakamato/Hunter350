@@ -58,7 +58,11 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                     raise builtins.MemoryError("still low on memory")
 
             memory = SaveFails(error)
-            with patch.object(autonomous.gc, "collect") as collect:
+            with (
+                patch.object(autonomous.gc, "collect") as collect,
+                patch.object(autonomous, "memory_snapshot", return_value={"available_mb": 300}),
+                patch.object(autonomous, "memory_floor_mb", return_value=256),
+            ):
                 memory.collect = collect
                 result = autonomous._schedule_memory_pressure_retry(
                     memory, {"handle": "wickr"}, error
