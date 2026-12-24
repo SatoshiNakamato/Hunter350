@@ -81,8 +81,9 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 patch.object(autonomous, "memory_floor_mb", return_value=256),
             ):
                 memory.collect = collect
+                error_type, error_at = autonomous._release_exception_frames(error)
                 result = autonomous._schedule_memory_pressure_retry(
-                    memory, {"handle": "wickr"}, error
+                    memory, {"handle": "wickr"}, error_type, error_at
                 )
 
         self.assertEqual(memory.retry_calls, 1)
