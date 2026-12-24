@@ -16,6 +16,91 @@ from urllib.parse import urlsplit
 
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
+MAX_RESEARCH_STATE_BYTES = 32 * 1024 * 1024
+MAX_NESTED_COLLECTION_ITEMS = 500
+STATE_COLLECTION_LIMITS = {
+    "programs": 100, "findings": 2000, "leads": 2000, "checkpoints": 1000,
+    "checkpoint_events": MAX_CHECKPOINT_EVENTS, "scope_cursors": 1000,
+    "work_rate_limits": 2000, "work_cursors": 1000, "surface_cursors": 1000,
+    "wildcard_cursors": 1000, "wildcard_inventory": 2000, "ai_hypotheses": 1000,
+    "class_research_stats": 1000, "application_context": 500,
+    "account_requests": 200, "completed_programs": 500, "runs": 50,
+    "chain_candidates": 1000, "component_proofs": 1000,
+    "contextual_dependencies": 1000, "contextual_research_stats": 1000,
+    "coverage_endpoint_fingerprints": 5000, "self_evolution": 5000,
+    "knowledge_sync_pending": 1000, "registration_candidates": 200,
+    "ai_pending": 500, "work_rate_limits": 2000,
+}
+MAX_RUNS = 50
+_RUN_DETAIL_DROP_KEYS = {
+    "chain_validation_plans", "approved_fixture_validation", "tasks", "task_hypotheses",
+    "hypotheses", "ai_hypotheses", "recommendations", "chain_candidates",
+    "component_proofs", "findings", "leads", "endpoints", "evidence",
+    "evidence_artifact", "response_body", "raw_response", "payload",
+    "request_body", "body", "steps", "validation_steps",
+}
+
+
+def _compact_state_collections(state: dict) -> None:
+    """Bound persisted collections in place, retaining newest insertion-ordered entries."""
+    def trim(value, limit: int, depth: int = 0) -> None:
+        if depth > 6:
+            return
+        if isinstance(value, dict):
+            while len(value) > max(1, limit):
+                value.pop(next(iter(value)))
+            for key, child in value.items():
+                trim(child, STATE_COLLECTION_LIMITS.get(str(key), MAX_NESTED_COLLECTION_ITEMS), depth + 1)
+        elif isinstance(value, list):
+            if len(value) > max(1, limit):
+                del value[:-max(1, limit)]
+            for child in value:
+                trim(child, MAX_NESTED_COLLECTION_ITEMS, depth + 1)
+
+    for key, value in state.items():
+        trim(value, STATE_COLLECTION_LIMITS.get(str(key), MAX_NESTED_COLLECTION_ITEMS))
+
+
+def _compact_run_value(value, *, key: str = "", depth: int = 0):
+    """Keep run history diagnostic-only; bulky evidence remains in its dedicated ledger."""
+    if key.lower() in _RUN_DETAIL_DROP_KEYS or depth > 5:
+        return None
+    if isinstance(value, dict):
+        result = {}
+        for index, (child_key, child_value) in enumerate(value.items()):
+            if index >= 40:
+                break
+            compact = _compact_run_value(child_value, key=str(child_key), depth=depth + 1)
+            if compact is not None:
+                result[str(child_key)[:80]] = compact
+        return result
+    if isinstance(value, (list, tuple)):
+        items = []
+        for item in value[:12]:
+            compact = _compact_run_value(item, depth=depth + 1)
+            if compact is not None:
+                items.append(compact)
+        return items
+    if isinstance(value, str):
+        return value[:240]
+    if value is None or isinstance(value, (bool, int, float)):
+        return value
+    return str(value)[:240]
+
+
+def _read_bounded_state(path: Path):
+    """Reject unexpectedly large state files before allocating their decoded contents."""
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise
+    if size > MAX_RESEARCH_STATE_BYTES:
+        raise MemoryError(
+            f"Research state file exceeds the {MAX_RESEARCH_STATE_BYTES // (1024 * 1024)} MiB safety ceiling."
+        )
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
 
 class MemoryError(RuntimeError):
     pass
@@ -175,12 +260,12 @@ class ResearchMemory:
         if not self.path.exists() and not backup.exists():
             return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "completed_programs": {}, "program_queue_cursor": "", "runs": []}
         try:
-            state = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+            state = _read_bounded_state(self.path)
+        except (OSError, UnicodeError, json.JSONDecodeError, MemoryError):
             try:
-                state = json.loads(backup.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as backup_error:
-                raise MemoryError("Research memory and its recovery backup are unreadable; refusing to overwrite either.") from backup_error
+                state = _read_bounded_state(backup)
+            except (OSError, UnicodeError, json.JSONDecodeError, MemoryError) as backup_error:
+                raise MemoryError("Research memory and its recovery backup are unreadable or exceed the safety ceiling; refusing to overwrite either.") from backup_error
             self._recovered_from_backup = True
         if (not isinstance(state, dict) or state.get("schema_version") != 1
                 or not isinstance(state.get("programs"), dict)
@@ -235,6 +320,7 @@ class ResearchMemory:
         state.setdefault("knowledge_sync_pending", [])
         if not isinstance(state["knowledge_sync_pending"], list):
             raise MemoryError("Research knowledge sync queue is invalid; refusing to overwrite it.")
+        _compact_state_collections(state)
         return state
 
     def storage_status(self) -> dict:
@@ -263,7 +349,8 @@ class ResearchMemory:
         }
 
     def save(self):
-        """Durably replace state while retaining the previous valid snapshot."""
+        """Durably replace bounded state while retaining the previous valid snapshot."""
+        _compact_state_collections(self.state)
         self.path.parent.mkdir(parents=True, exist_ok=True)
         backup = self.path.with_suffix(self.path.suffix + ".bak")
         fd, tmp = tempfile.mkstemp(prefix="research-", suffix=".tmp", dir=str(self.path.parent))
@@ -273,6 +360,8 @@ class ResearchMemory:
                 json.dump(self.state, stream, sort_keys=True, separators=(",", ":"))
                 stream.flush()
                 os.fsync(stream.fileno())
+            if os.path.getsize(tmp) > MAX_RESEARCH_STATE_BYTES:
+                raise MemoryError("Compacted research state exceeds the 32 MiB safety ceiling; refusing to replace the last valid snapshot.")
 
             # Never rotate a corrupt primary over the known-good backup during recovery.
             if self.path.exists() and not self._recovered_from_backup:
@@ -1706,7 +1795,10 @@ class ResearchMemory:
                 if row.get("investigation_status") != "CLOSED_FALSE_POSITIVE"]
 
     def record_run(self, status: str, details: dict | None = None):
-        self.state["runs"].append({"at": _now(), "status": str(status)[:80],
-                                   "details": details or {}})
-        self.state["runs"] = self.state["runs"][-200:]
+        compact = _compact_run_value(details or {})
+        self.state["runs"].append({
+            "at": _now(), "status": str(status)[:80],
+            "details": compact if isinstance(compact, dict) else {},
+        })
+        self.state["runs"] = self.state["runs"][-MAX_RUNS:]
         self.save()
