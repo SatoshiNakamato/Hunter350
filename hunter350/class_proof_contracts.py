@@ -186,7 +186,7 @@ CONTRACTS: dict[str, dict[str, tuple[type, ...]]] = {
 
 
 MUST_TRUE = {
-    "authentication": ("researcher_owned_accounts", "authenticated_control_passed", "session_boundary_failure_reproduced"),
+    "authentication": ("researcher_owned_accounts", "authenticated_control_passed", "anonymous_or_expired_session_denied", "session_boundary_failure_reproduced"),
     "authorization": ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
     "idor": ("distinct_researcher_owned_accounts", "synthetic_resource", "account_a_marker_observed", "account_b_owner_marker_observed"),
     "api_exposure": ("anonymous_marker_observed", "owner_marker_observed", "synthetic_resource", "no_auth_header_sent"),
@@ -224,7 +224,7 @@ MUST_TRUE = {
 }
 
 MUST_FALSE = {
-    "authentication": ("session_tokens_collected", "anonymous_or_expired_session_denied"),
+    "authentication": ("session_tokens_collected",),
     "authorization": ("third_party_data_accessed",),
     "idor": ("third_party_data_accessed",),
     "api_exposure": ("third_party_data_accessed",),
@@ -288,7 +288,9 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
     for field in ("baseline_sha256", "true_case_sha256", "false_case_sha256",
                   "canary_sha256", "callback_token_sha256", "fixed_marker_sha256",
                   "synthetic_file_marker_sha256", "owned_file_sha256",
-                  "synthetic_secret_sha256"):
+                  "synthetic_secret_sha256", "expression_sha256",
+                  "precondition_state_sha256", "postcondition_state_sha256",
+                  "synthetic_resource_sha256"):
         if field in proof and (not isinstance(proof[field], str)
                                or len(proof[field]) != 64
                                or any(ch not in "0123456789abcdef" for ch in proof[field].lower())):
@@ -303,6 +305,12 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
     if kind_name in {"ssrf", "ssrf_open_redirect_chain"}:
         if proof.get("independent_token_matches") != 2:
             invalid.append("independent_token_matches:must_equal_two")
+        if type(proof.get("callback_event_count")) is int and proof["callback_event_count"] < 2:
+            invalid.append("callback_event_count:must_be_at_least_two")
+    if kind_name == "race_condition":
+        for field in ("concurrency_level", "repetitions"):
+            if type(proof.get(field)) is int and proof[field] < 2:
+                invalid.append(field + ":must_be_at_least_two")
     if kind_name in {"authorization", "idor"}:
         for field in ("account_a_statuses", "account_b_owner_statuses"):
             statuses = proof.get(field)
@@ -325,10 +333,21 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
         left, right = proof.get("precondition_state_sha256"), proof.get("postcondition_state_sha256")
         if left and right and left == right:
             invalid.append("state_hashes_must_show_invariant_change")
-    if kind_name == "xss":
+    if kind_name in {"xss", "dom_xss"}:
         try:
             origin = urlsplit(str(proof.get("execution_origin") or ""))
-            if origin.scheme != "https" or not origin.hostname or origin.path not in {"", "/"}:
+            port = origin.port
+            if (
+                origin.scheme != "https"
+                or not origin.hostname
+                or "@" in origin.netloc
+                or origin.username
+                or origin.password
+                or port not in (None, 443)
+                or origin.path not in {"", "/"}
+                or origin.query
+                or origin.fragment
+            ):
                 invalid.append("execution_origin_must_be_https_origin")
         except ValueError:
             invalid.append("execution_origin_must_be_https_origin")
@@ -342,7 +361,8 @@ def validate_class_proof(kind: str, proof: Any) -> dict:
         "real_account_state_changed", "third_party_message_sent",
         "live_runtime_mutated", "gadget_execution", "real_privilege_changed",
         "real_secret_collected", "sensitive_context_accessed",
-        "real_user_data_accessed",
+        "real_user_data_accessed", "private_network_probe", "metadata_probe",
+        "shell_expansion_on_live_target", "command_output_exfiltration",
     ):
         if proof.get(field) is True:
             safety_false.append(field)

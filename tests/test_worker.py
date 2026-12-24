@@ -235,7 +235,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertNotIn("NUCLEI_VALIDATION_DIR", source)
         self.assertNotIn("/data/nuclei-templates", source)
         self.assertLess(
-            source.index('chown -R 10001:10001 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"'),
+            source.index('chown -hR 10001:10001 "$runtime_dir"'),
             source.index('exec gosu 10001:10001 "$@"'),
         )
 

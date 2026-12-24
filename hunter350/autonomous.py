@@ -27,12 +27,12 @@ from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .hackerone import discover_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
-from .nuclei_runner import (
-    nuclei_scope_fingerprint,
-    nuclei_template_fingerprint,
-    owned_interactsh_url,
-    run_nuclei_batch,
-)
+
+# Loaded lazily when Nuclei is enabled so missing PyYAML never blocks worker startup.
+nuclei_scope_fingerprint = None
+nuclei_template_fingerprint = None
+owned_interactsh_url = None
+run_nuclei_batch = None
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
@@ -114,7 +114,7 @@ def _ai_work_cycle_complete(*outcomes: dict) -> bool:
     """
     terminal_without_provider_work = {
         "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
-        "SKIPPED_NO_ENDPOINTS",
+        "SKIPPED_NO_ENDPOINTS", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
     }
     return all(
         isinstance(outcome, dict) and (
@@ -552,6 +552,11 @@ def _run_resumable_ai_analysis(memory: ResearchMemory, program: dict,
     return {
         "status": status,
         "provider": "+".join(providers),
+        "model": "+".join(
+            str(outcome.get("model") or "").strip()
+            for outcome in outcomes.values()
+            if str(outcome.get("model") or "").strip()
+        ) or None,
         "recommendations": recommendations,
         "providers_attempted": [
             name for name, outcome in outcomes.items()
@@ -784,18 +789,44 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
     return sorted(targets, key=lambda row: (row["scope_reference"], row["url"]))
 
 
+def _resolve_nuclei_helpers():
+    tmpl_fp = nuclei_template_fingerprint
+    scope_fp = nuclei_scope_fingerprint
+    oast_url = owned_interactsh_url
+    batch_fn = run_nuclei_batch
+    if None in (tmpl_fp, scope_fp, oast_url, batch_fn):
+        from .nuclei_runner import (
+            nuclei_scope_fingerprint as _scope_fp,
+        )
+        from .nuclei_runner import (
+            nuclei_template_fingerprint as _tmpl_fp,
+        )
+        from .nuclei_runner import (
+            owned_interactsh_url as _oast_url,
+        )
+        from .nuclei_runner import (
+            run_nuclei_batch as _batch_fn,
+        )
+        tmpl_fp = tmpl_fp or _tmpl_fp
+        scope_fp = scope_fp or _scope_fp
+        oast_url = oast_url or _oast_url
+        batch_fn = batch_fn or _batch_fn
+    return tmpl_fp, scope_fp, oast_url, batch_fn
+
+
 def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
+    tmpl_fp, scope_fp, oast_url, batch_fn = _resolve_nuclei_helpers()
     handle = str(program.get("handle") or "")
     targets = _nuclei_stage("target_inventory", lambda: _nuclei_target_inventory(scan_result))
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
     target_digest = hashlib.sha256("\n".join(
         item["scope_reference"] + "|" + item["url"] for item in targets
     ).encode("utf-8")).hexdigest()
-    template_state = _nuclei_stage("template_fingerprint", nuclei_template_fingerprint)
-    scope_state = _nuclei_stage("scope_fingerprint", lambda: nuclei_scope_fingerprint(program))
-    interactsh = _nuclei_stage("interactsh_configuration", owned_interactsh_url)
+    template_state = _nuclei_stage("template_fingerprint", tmpl_fp)
+    scope_state = _nuclei_stage("scope_fingerprint", lambda: scope_fp(program))
+    interactsh = _nuclei_stage("interactsh_configuration", oast_url)
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
     scan_digest = hashlib.sha256(
@@ -833,15 +864,17 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
     start_offset = (
         int(cursor.get("next_offset", 0) or 0) if cursor_matches and not cursor_complete else 0
     )
-    outcome = _nuclei_stage("batch_execution", lambda: run_nuclei_batch(
+    outcome = _nuclei_stage("batch_execution", lambda: batch_fn(
         program, targets, start_offset=start_offset,
-        cursor_digest=target_digest, max_targets=max_targets,
+        cursor_digest=str(cursor.get("cursor_state", {}).get("effective_inventory_digest") or target_digest),
+        max_targets=max_targets,
         template_fingerprint=template_state,
     ))
     if outcome.get("status") not in {
         "NUCLEI_BINARY_UNAVAILABLE", "NUCLEI_TEMPLATE_DIRECTORY_MISSING",
-        "DISABLED_BY_CONFIGURATION", "BLOCKED_POLICY",
+        "DISABLED_BY_CONFIGURATION", "BLOCKED_POLICY", "TEMPLATE_DIR_MISSING",
     }:
+        effective_digest = str(outcome.get("inventory_digest") or target_digest)
         memory.set_work_cursor(
             handle, "nuclei_validation", scan_digest,
             int(outcome.get("next_offset", 0) or 0),
@@ -849,6 +882,7 @@ def _run_resumable_nuclei(memory: ResearchMemory, program: dict,
             cycle_complete=outcome.get("coverage_complete") is True,
             cursor_state={
                 "target_inventory_digest": target_digest,
+                "effective_inventory_digest": effective_digest,
                 "template_digest": str(template_state.get("digest") or ""),
                 "scope_digest": str(scope_state.get("digest") or ""),
                 "template_fingerprint_status": str(template_state.get("status") or ""),
@@ -1013,15 +1047,34 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     handle, "surface_discovery", asset=url, scope_reference=scope_ref
                 ),
             )
+        surface_rate_limited = False
         for surface_row in scan_result.get("observations", []):
-            if isinstance(surface_row, dict) and surface_row.get("rate_limited") is True:
-                memory.set_work_rate_limit(
-                    handle, "surface_discovery",
-                    int(surface_row.get("retry_after_seconds", 60) or 60),
-                    "HTTP_SURFACE_RATE_LIMIT",
-                    asset=str(surface_row.get("url") or ""),
-                    scope_reference=str(surface_row.get("scope_reference") or ""),
+            if not isinstance(surface_row, dict):
+                continue
+            manifest = surface_row.get("surface_manifest") if isinstance(surface_row.get("surface_manifest"), dict) else {}
+            if surface_row.get("rate_limited") is True or manifest.get("rate_limited") is True:
+                surface_rate_limited = True
+                retry_after = int(
+                    surface_row.get("retry_after_seconds")
+                    or manifest.get("retry_after_seconds")
+                    or 60
                 )
+                asset_url = str(surface_row.get("url") or "")
+                scope_ref = str(surface_row.get("scope_reference") or "")
+                memory.set_work_rate_limit(
+                    handle, "surface_discovery", retry_after,
+                    "HTTP_SURFACE_RATE_LIMIT", asset=asset_url, scope_reference=scope_ref,
+                )
+                memory.set_work_rate_limit(
+                    handle, "browser_recon", retry_after,
+                    "HTTP_SURFACE_RATE_LIMIT", asset=asset_url, scope_reference=scope_ref,
+                )
+                memory.set_work_rate_limit(
+                    handle, "live_validation", retry_after,
+                    "HTTP_SURFACE_RATE_LIMIT", asset=asset_url, scope_reference=scope_ref,
+                )
+        if surface_rate_limited:
+            scan_result["rate_limited"] = True
         coverage = scan_result.get("scope_coverage") or {}
         for scope_ref, cursor_row in (coverage.get("wildcard_cursor_updates") or {}).items():
             if isinstance(cursor_row, dict):
@@ -1044,7 +1097,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "observations": len(scan_result.get("observations", [])),
         })
         browser_result = {"status": "DISABLED", "pages_rendered": 0, "endpoints_discovered": 0}
-        if memory.work_rate_limited(handle, "browser_recon"):
+        if memory.work_rate_limited(handle, "browser_recon") or surface_rate_limited:
             browser_result = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                               "pages_rendered": 0, "endpoints_discovered": 0,
                               "coverage_complete": False, "cycle_complete": False}
@@ -1075,7 +1128,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 try:
                     browser_result = _run_resumable_browser_recon(
                         memory, selected, scan_result,
-                        max_pages=_positive_int("HUNTER350_BROWSER_MAX_PAGES", 10, 1),
+                        max_pages=min(_positive_int("HUNTER350_BROWSER_MAX_PAGES", 1, 1), 3),
                     )
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     browser_result = {"status": "BROWSER_ERROR", "error_type": type(exc).__name__,
@@ -1084,7 +1137,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if browser_result.get("rate_limited") is True:
             memory.set_work_rate_limit(
                 handle, "browser_recon", int(browser_result.get("retry_after_seconds", 60) or 60),
-                "HTTP_BROWSER_RATE_LIMIT", 
+                "HTTP_BROWSER_RATE_LIMIT",
             )
         root_validation_candidates = _ensure_scope_root_validation_endpoints(scan_result)
         if root_validation_candidates:
@@ -1105,9 +1158,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             ),
             "registration_submissions": 0,
         })
-        # Persist sanitized browser-observed signup candidates (URL + field NAMES
-        # only) so signup-endpoint discovery can verify them directly next cycle
-        # instead of burning the probe budget on blind path sweeps.
         memory.record_registration_candidates(handle, [
             {"endpoint": str(candidate.get("action_url") or ""),
              "fields": [str(f) for f in (candidate.get("field_names") or [])[:10]]}
@@ -1116,8 +1166,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             for candidate in (row.get("registration_candidates") or [])
             if isinstance(candidate, dict)
         ])
-        # Feed retained leads back into reasoning so previous discoveries influence
-        # new hypotheses, rather than being stored and forgotten.
         prior_leads = memory.open_leads(handle)
         followup_inventory = followup_scan_result(prior_leads)
         research_inventory = {
@@ -1146,7 +1194,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if ai_result.get("coverage_complete") is True:
             memory.complete_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING")
         elif str((ai_result or {}).get("status", "")).upper() in {
-            "ANALYZED", "PARTIAL_ANALYSIS_PENDING", "ALL_PROVIDERS_COOLDOWN", "ALL_PROVIDERS_CONFIGURATION_BLOCKED",
+            "ANALYZED", "PARTIAL_ANALYSIS_PENDING", "ALL_PROVIDERS_COOLDOWN",
             "ALL_PROVIDERS_FAILED", "SKIPPED_NO_API_KEY", "SKIPPED_UNSUPPORTED_PROVIDER",
         }:
             memory.record_ai_pending(handle, "PRIMARY_ANALYSIS_PENDING", {
@@ -1179,8 +1227,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
-        # AI/retained class hypotheses are hints only; merge them into the exact
-        # discovered route so the appropriate owned-fixture validator can run.
         task_hints = {}
         for task in tasks:
             if isinstance(task, dict):
@@ -1200,12 +1246,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 hints = {str(value).lower() for value in endpoint.get("class_hints", [])}
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
-        # Ask for program-scoped credentials when authorization research needs them.
-        # Secrets are never persisted in research memory or included in the email.
-        # When the per-cycle task list is empty (for example the selective-AI
-        # policy deferred triage), retained chain components, leads (which carry
-        # check labels, not canonical classes), and the merged surface hints
-        # still represent the program's authorization-relevant surface.
         request_tasks = tasks
         if not request_tasks:
             hint_pairs = [
@@ -1224,10 +1264,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         account_request = account_request_summary(selected, request_tasks)
         registration_result = {"status": "NOT_ATTEMPTED"}
         if _account_setup_skip_enabled(handle):
-            # Operator opt-out (H350_ACCT_SETUP_SKIP[_HANDLE]): no provisioning
-            # attempts and no setup-request emails for this program. Account-
-            # dependent live checks stay deferred fail-closed; every other
-            # validation path and the fair queue keep moving.
             account_request = {**account_request, "needed": False,
                                "skipped_by_operator": True,
                                "registration_status": "SKIPPED_BY_OPERATOR"}
@@ -1238,6 +1274,8 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "other research continues.",
                 flush=True,
             )
+        elif str(account_request.get("signup_permission") or "") == "ACCOUNT_CREATION_PROHIBITED":
+            registration_result = {"status": "ACCOUNT_CREATION_PROHIBITED"}
         elif memory.program_rate_limited(handle):
             registration_result = {"status": "DEFERRED_SERVER_RATE_LIMIT"}
         elif _provisioning_needed(account_request):
@@ -1245,28 +1283,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 print(_provisioning_readiness_line(handle, memory), flush=True)
             except Exception as readiness_exc:  # noqa: BLE001 - readiness reporting never blocks
                 print(f"Provisioning readiness line unavailable: {type(readiness_exc).__name__}.", flush=True)
-            # Any authorization-dependent program attempts provisioning, not
-            # just two-account classes: csrf-only programs (for example wickr)
-            # previously never reached this branch because requires_two_accounts
-            # was False, so registration and autonomous discovery never ran for
-            # them. The vault pair satisfies both one-account and two-account
-            # readiness; the two-account cap stays enforced by the vault labels.
             try:
                 from .registration import (
                     _program_env_handle,
                     provision_configured_program_accounts,
                 )
-                # Autonomous discovery first (operator standing authorization):
-                # if no endpoint is configured, discover one in live scope with
-                # non-creating probes and cache the configuration on /data.
                 discovered = memory.registration_discovery_cache(handle)
                 env_handle = _program_env_handle(handle)
                 configured_endpoint = os.getenv(
                     f"H350_REG_{env_handle}_ENDPOINT", ""
                 ).strip()
                 if not configured_endpoint and not discovered.get("endpoint"):
-                    # Endpoint research is non-creating and remains useful even
-                    # when the published program policy has not granted signup.
                     discovery_backoff = memory.work_rate_limit_info(handle, "signup_discovery")
                     if discovery_backoff.get("reason") in {
                         "ABORTED_BLOCKED", "BUDGET_EXHAUSTED"
@@ -1581,8 +1608,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 continue
             key = (str(task.get("endpoint") or ""),
                    str(task.get("scope_reference") or ""))
-            if key not in task_hints or task.get("class"):
-                task_hints.setdefault(key, set()).add(str(task.get("class") or "").lower())
+            task_class = str(task.get("class") or "").strip().lower()
+            if task_class:
+                task_hints.setdefault(key, set()).add(task_class)
         for observation in scan_result.get("observations", []):
             if not isinstance(observation, dict):
                 continue
@@ -1596,8 +1624,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 hints.update(task_hints.get(key, set()))
                 endpoint["class_hints"] = sorted(hints)
         initial_browser_evidence_count = len(browser_evidence_rows)
-        # If adaptive reasoning identifies an XSS hypothesis on a route not yet
-        # browser-tested, schedule one additional isolated browser proof pass.
         browser_tested_urls = {
             str((row.get("xss_canary") or {}).get("endpoint") or "")
             for row in (browser_result or {}).get("pages", [])
@@ -1606,6 +1632,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         adaptive_xss_urls = {
             str(task.get("endpoint") or "") for task in adaptive_tasks
             if str(task.get("class") or "").lower() == "xss"
+            and str(task.get("endpoint") or "") not in browser_tested_urls
         }
         adaptive_browser_result = {
             "status": "NO_ADAPTIVE_XSS_TASKS", "pages_rendered": 0,
@@ -1613,12 +1640,31 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "allowed_requests": 0, "blocked_requests": 0,
             "coverage_complete": True, "cycle_complete": True,
         }
-        adaptive_browser_deferred, _ = (
+        adaptive_browser_deferred, adaptive_defer_reason = (
             heavy_stage_deferred("browser_recon") if adaptive_xss_urls else (False, "")
         )
-        if (adaptive_xss_urls and not adaptive_browser_deferred
-                and not memory.work_rate_limited(handle, "adaptive_browser_recon")
-                and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true"):
+        if adaptive_xss_urls and adaptive_browser_deferred:
+            adaptive_browser_result = {
+                "status": "RESOURCE_GUARD_DEFERRED", "reason": adaptive_defer_reason,
+                "pages_rendered": 0, "endpoints_discovered": 0, "pages": [],
+                "xss_proof_packages": 0, "allowed_requests": 0, "blocked_requests": 0,
+                "coverage_complete": False, "cycle_complete": False,
+            }
+        elif adaptive_xss_urls and memory.work_rate_limited(handle, "adaptive_browser_recon"):
+            adaptive_browser_result = {
+                "status": "DEFERRED_SERVER_RATE_LIMIT",
+                "pages_rendered": 0, "endpoints_discovered": 0, "pages": [],
+                "xss_proof_packages": 0, "allowed_requests": 0, "blocked_requests": 0,
+                "coverage_complete": False, "cycle_complete": False,
+            }
+        elif adaptive_xss_urls and os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
+            adaptive_browser_result = {
+                "status": "DISABLED",
+                "pages_rendered": 0, "endpoints_discovered": 0, "pages": [],
+                "xss_proof_packages": 0, "allowed_requests": 0, "blocked_requests": 0,
+                "coverage_complete": False, "cycle_complete": True,
+            }
+        elif adaptive_xss_urls:
             adaptive_browser_observations = []
             for observation in research_inventory.get("observations", []):
                 manifest = observation.get("surface_manifest") or {}
@@ -1669,10 +1715,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         tasks = prioritize_tasks(list(tasks) + adaptive_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
-        # Spend remaining validation budget on adaptive hypotheses whose endpoints
-        # did not receive an active check in the first pass. This avoids blindly
-        # repeating probes while allowing the reasoning pass to advance untouched
-        # in-scope routes.
         actively_checked = set()
         for result_row in combined_live_results:
             if not isinstance(result_row, dict):
@@ -1695,7 +1737,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "status": "NO_UNCHECKED_ADAPTIVE_ENDPOINTS", "checks_run": 0, "results": [],
             "coverage_complete": True,
         }
-        if adaptive_urls and memory.work_rate_limited(handle, "adaptive_validation"): 
+        if adaptive_urls and memory.work_rate_limited(handle, "adaptive_validation"):
             adaptive_validation = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
                 "results": [], "coverage_complete": False, "cycle_complete": False,
@@ -1726,14 +1768,12 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                     delay=delay,
                 )
                 combined_live_results.extend(adaptive_validation.get("results", []))
-        # Advance a surface source cursor only after every validation pass for
-        # its current endpoint page has completed. This keeps route pages resumable.
+        # Advance surface cursors even when a single target body was truncated (>64 KiB).
         all_live_phase_pages_traversed = all(
             (
                 (
                     result.get("cycle_complete") is True
                     and result.get("rate_limited") is not True
-                    and result.get("response_incomplete") is not True
                     and result.get("request_budget_exhausted") is not True
                 )
                 or (
@@ -1752,35 +1792,20 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             if not asset_key or not digest:
                 continue
             next_cursor = observation.get("surface_cursor_next") or {}
-            start_cursor = observation.get("surface_cursor_start") or {}
-            # A surface page is acknowledged only after its complete candidate
-            # inventory has traversed the active validation queue. This prevents
-            # advancing past untested wordlist candidates when the validator's
-            # per-cycle request budget requires several worker cycles.
             if all_live_phase_pages_traversed:
-                # Preserve the terminal wordlist offset as a completed
-                # checkpoint; resetting it here would restart the 119k scan
-                # from entry zero on every later worker cycle.
                 memory.set_surface_cursor(
                     handle, asset_key, digest, next_cursor, complete=False,
                 )
-        # Retain every candidate discovered on every scope page for fixture and chain planning.
         retained_tasks = (
             lead_chain_tasks(handle, memory.open_leads(handle))
             + memory.ai_hypothesis_tasks(handle)
         )
-        # Advanced vulnerability classes run only against explicitly configured,
-        # current-scope approved fixture URLs. Never dispatch these payload profiles
-        # to the discovered production endpoint in the task.
         if memory.work_rate_limited(handle, "approved_class_fixtures"):
             approved_fixture_validation = {
                 "status": "DEFERRED_SERVER_RATE_LIMIT", "checks_run": 0,
                 "results": [], "coverage_complete": False, "cycle_complete": False,
             }
         else:
-            # The configured fixture service is researcher-controlled and synthetic.
-            # Run every ready adapter profile against that service; do not require
-            # a production-endpoint hypothesis to happen to match its class catalogue.
             approved_fixture_validation = _run_resumable_fixture_validators(
                 memory, selected, None,
                 limit=min(_positive_int("HUNTER350_MAX_APPROVED_FIXTURE_CHECKS", 6, 1), 8),
@@ -1820,8 +1845,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             adaptive_contextual_learning = {"recorded": 0, "contexts": 0}
         fixture_results = list(approved_fixture_validation.get("results", []))
         combined_live_results.extend(fixture_results)
-        # Persist context learned from every validation phase, including adaptive
-        # follow-up endpoints that ran after the first AI feedback pass.
         memory.record_application_context(handle, combined_live_results)
         if fixture_results:
             memory.record_validation_outcomes(handle, fixture_results)
@@ -1835,8 +1858,11 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             "adaptive_hypotheses": len(adaptive_tasks),
             "approved_fixture_checks": int(approved_fixture_validation.get("checks_run", 0) or 0),
         })
+        # C5 fix: share the single ResearchMemory instance so findings are never wiped.
         try:
-            evidence_report = process_live_evidence_results(combined_live_results, handle, program=selected)
+            evidence_report = process_live_evidence_results(
+                combined_live_results, handle, program=selected, memory=memory,
+            )
         except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
@@ -1855,17 +1881,17 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"hackerone_submissions=0.",
             flush=True,
         )
+        from .research_resources import safe_payload_marker
+        cors_canary_origins = {
+            "https://hunter350.invalid",
+            safe_payload_marker("cors-origin-check", "https://hunter350.invalid"),
+        }
         for observation in combined_live_results:
             if not isinstance(observation, dict):
                 continue
             if isinstance(observation.get("evidence_package"), dict):
-                # Report-grade packages are stored in the finding ledger, not
-                # duplicated as unproven retained leads.
                 continue
             check = str(observation.get("check") or "").strip().upper()
-            # Generic response-header posture (missing CSP/HSTS/frame headers,
-            # banners, cookie flags) is not a vulnerability lead and must not
-            # pollute the retained-lead ledger or chain planner.
             if check in {"PASSIVE_HTTP_SECURITY_POSTURE", "PASSIVE_HTTP_POSTURE"}:
                 continue
             signals = observation.get("signals")
@@ -1880,11 +1906,9 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 or bool(observation.get("observation"))
                 or observation.get("proof_status") == "EVIDENCE_CAPTURED"
             )
-            # CORS headers alone are not a lead: retain only an actual reflected
-            # reserved origin with credentials enabled, or a stronger observation.
             if check == "CORS_PREFLIGHT":
                 has_signal = bool(
-                    observation.get("allow_origin") == "https://hunter350.invalid"
+                    observation.get("allow_origin") in cors_canary_origins
                     and observation.get("allow_credentials") is True
                     and observation.get("observation")
                 )
@@ -1924,6 +1948,58 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         print(f"Research failed for @{handle}: {type(exc).__name__}; retry in {retry['retry_after_minutes']} minutes.")
         return {"status": "RETRY_SCHEDULED", "target_requests": 0}
 
+    try:
+        return _finalize_program_research(
+            memory=memory, selected=selected, handle=handle, status=status, delay=delay,
+            sequence_number=sequence_number, discovered_count=discovered_count,
+            due_count=due_count, scan_result=scan_result, coverage=coverage,
+            browser_result=browser_result, adaptive_browser_result=adaptive_browser_result,
+            adaptive_xss_urls=adaptive_xss_urls, ai_result=ai_result,
+            feedback_ai_result=feedback_ai_result, validation_queue=validation_queue,
+            tasks=tasks, adaptive_tasks=adaptive_tasks, feedback_tasks=feedback_tasks,
+            retained_tasks=retained_tasks, research_inventory=research_inventory,
+            followup_validation=followup_validation, live_validation=live_validation,
+            adaptive_validation=adaptive_validation, ssrf_chain_validation=ssrf_chain_validation,
+            approved_fixture_validation=approved_fixture_validation,
+            evidence_report=evidence_report, combined_live_results=combined_live_results,
+            retained_lead_count=retained_lead_count,
+            contextual_learning=(contextual_learning if "contextual_learning" in locals() else {"recorded": 0}),
+            fixture_contextual_learning=fixture_contextual_learning,
+            adaptive_contextual_learning=adaptive_contextual_learning,
+            all_live_phase_pages_traversed=all_live_phase_pages_traversed,
+        )
+    except Exception as exc:  # noqa: BLE001 - isolate per-program post-validation errors from batch
+        previous = memory.checkpoint_for(handle)
+        memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
+            "error_type": type(exc).__name__,
+            "interrupted_after_phase": str(previous.get("phase") or "UNKNOWN"),
+            "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY",
+        })
+        retry = memory.record_failure(selected, type(exc).__name__)
+        memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
+            "sequence_number": sequence_number, "selected_program": handle,
+            "error_type": type(exc).__name__, "failure_attempts": retry["failure_attempts"],
+            "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
+        })
+        print(f"Research post-processing failed for @{handle}: {type(exc).__name__}; retry in {retry['retry_after_minutes']} minutes.")
+        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+
+
+def _finalize_program_research(
+    *, memory: ResearchMemory, selected: dict, handle: str, status: str, delay: float,
+    sequence_number: int, discovered_count: int, due_count: int,
+    scan_result: dict, coverage: dict, browser_result: dict,
+    adaptive_browser_result: dict, adaptive_xss_urls: set[str],
+    ai_result: dict, feedback_ai_result: dict, validation_queue: dict,
+    tasks: list[dict], adaptive_tasks: list[dict], feedback_tasks: list[dict],
+    retained_tasks: list[dict], research_inventory: dict,
+    followup_validation: dict, live_validation: dict, adaptive_validation: dict,
+    ssrf_chain_validation: dict, approved_fixture_validation: dict,
+    evidence_report: dict, combined_live_results: list[dict],
+    retained_lead_count: int, contextual_learning: dict,
+    fixture_contextual_learning: dict, adaptive_contextual_learning: dict,
+    all_live_phase_pages_traversed: bool,
+) -> dict:
     final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
     recon_requests = sum(
         2 + int((item.get("surface_manifest") or {}).get("requests", 0))
@@ -1940,7 +2016,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     contextual_dependencies = list(research_inventory.get("contextual_dependencies", []))
     memory.record_contextual_dependencies(handle, contextual_dependencies)
 
-    # Reuse retained_tasks prepared before approved-fixture validation.
     current_chain_candidates = (
         list(tasks) + list(adaptive_tasks) + list(feedback_tasks) + retained_tasks
     )
@@ -1948,8 +2023,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     program_chain_candidates = memory.chain_candidates(handle)
     program_contextual_dependencies = memory.contextual_dependencies_for(handle)
 
-    # Page the complete program-wide chain-combination frontier and component
-    # inventory independently. Per-cycle budgets are continuation budgets only.
     hypothesis_cursor = memory.work_cursor_for(handle, "chain_hypotheses")
     chain_queue = build_chain_validation_queue(
         program_chain_candidates,
@@ -2025,8 +2098,15 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
     if chain_execution.get("rate_limited") is True:
         limited_component = next((
             row for row in chain_execution.get("results", [])
-            if isinstance(row, dict) and row.get("status") == "COMPONENT_REVALIDATION_INCOMPLETE"
-            and row.get("validator_status") == "RATE_LIMITED_STOP"
+            if isinstance(row, dict)
+            and row.get("status") == "COMPONENT_REVALIDATION_INCOMPLETE"
+            and (
+                row.get("validator_status") == "RATE_LIMITED_STOP"
+                or any(
+                    isinstance(nested, dict) and str(nested.get("status") or "") == "RATE_LIMITED_STOP"
+                    for nested in (row.get("results") or [])
+                )
+            )
         ), {})
         limited_endpoint = str(limited_component.get("endpoint") or "")
         if limited_endpoint:
@@ -2064,8 +2144,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         memory.record_validation_outcomes(handle, chain_component_results)
         memory.record_contextual_outcomes(handle, chain_component_results)
         memory.record_application_context(handle, chain_component_results)
-    # Preserve independent component proof hashes so a chain whose
-    # components were validated on different scope pages can still be correlated.
     memory.record_component_proofs(handle, chain_execution.get("results", []))
     persisted_component_proofs = memory.component_proofs_for(handle)
     edge_cursor = memory.work_cursor_for(handle, "chain_edge_fixtures")
@@ -2111,7 +2189,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             int(chain_edge_fixture_validation.get("candidate_edges", 0) or 0),
             cycle_complete=chain_edge_fixture_validation.get("cycle_complete") is True,
         )
-    has_independent_component_proofs = any(
+    has_independent_component_proofs = bool(persisted_component_proofs) or any(
         isinstance(row, dict)
         and row.get("proof_status") == "EVIDENCE_CAPTURED"
         and row.get("fixture_only") is not True
@@ -2122,9 +2200,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         chain_edge_fixture_validation.get("coverage_complete") is True
         or not has_independent_component_proofs
     )
-    # Hypothesis traversal is independent of whether an optional owned edge
-    # fixture is configured. Missing proof infrastructure keeps coverage
-    # incomplete, but must not pin the hypothesis cursor or starve other programs.
     edge_queue_complete = chain_edge_fixture_validation.get("cycle_complete") is True
     hypothesis_cycle_complete = (
         chain_queue.get("hypothesis_cycle_complete") is True
@@ -2135,18 +2210,21 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         if hypothesis_cycle_complete
         else chain_queue.get("hypothesis_offset", 0)
     )
+    # C12 fix: hold the pre-page cursor_state when edge fixtures for this page are incomplete.
+    hypothesis_cursor_state = (
+        chain_queue.get("next_cursor_state")
+        if edge_queue_complete
+        else hypothesis_cursor.get("cursor_state")
+    )
     memory.set_work_cursor(
         handle, "chain_hypotheses", str(chain_queue.get("candidate_digest") or ""),
         hypothesis_next_offset,
         int(chain_queue.get("total_hypotheses", 0) or 0),
         cycle_complete=hypothesis_cycle_complete,
         total_items_known=chain_queue.get("total_hypotheses_known") is True,
-        cursor_state=chain_queue.get("next_cursor_state"),
+        cursor_state=hypothesis_cursor_state,
     )
     if hypothesis_cycle_complete:
-        # All hypotheses represented by the current component inventory have
-        # completed their edge-fixture pass. Start a fresh component proof cycle
-        # before the next complete hypothesis traversal.
         memory.set_work_cursor(
             handle, "chain_components", component_digest, 0,
             len(component_inventory), cycle_complete=False,
@@ -2322,9 +2400,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else ("NO_REPORTABLE_FINDING" if coverage_status == "IN_SCOPE_COVERAGE_COMPLETE"
               else "RESEARCH_INCOMPLETE_NO_CONCLUSION")
     )
-    # Advance only after all resumable work queues for this scope page have
-    # traversed. Capability gaps remain an incomplete disposition, but do not
-    # permanently starve other programs; this program remains due and is revisited.
     if coverage.get("scope_digest"):
         page_done = research_work_cycle_complete
         memory.set_scope_cursor(
@@ -2343,6 +2418,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "approved_chain_edge_fixture_checks": int(chain_edge_fixture_validation.get("checks_run", 0) or 0),
         "approved_chain_edges_proven": len(chain_edge_assessment.get("proven_edges", [])),
         "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
+        "chain_report_packages_validated": int(chain_evidence_report.get("validated", 0) or 0),
     })
     memory.record_checkpoint(handle, "PROGRAM_COMPLETED", {
         "scan_status": final_status,
@@ -2418,6 +2494,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                                    "feedback_ai_status": (feedback_ai_result or {}).get("status", "NOT_RUN"),
                                    "evidence_summary": evidence_summary},
         "evidence_report_gate": evidence_report,
+        "chain_evidence_report": chain_evidence_report,
         "research_disposition": research_disposition,
         "coverage_status": coverage_status,
         "ai_status": (ai_result or {}).get("status", "NOT_RUN"),
@@ -2430,9 +2507,6 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "ai_recommendation_count": len((ai_result or {}).get("recommendations", [])),
         "hypotheses": (ai_result or {}).get("recommendations", [])[:20],
         "validation_tasks": tasks[:20], "validation_task_count": len(tasks),
-        # Full chain plans are persisted in the resumable queue already. Keep
-        # run-history telemetry bounded; duplicating the plans here made each
-        # state rewrite retain large copies for hundreds of cycles.
         "chain_validation_plans": [
             {
                 "plan_id": str(plan.get("plan_id") or plan.get("id") or "")[:100],
@@ -2444,9 +2518,14 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         ], "chain_validation_plan_count": len(chain_plans),
         "chain_execution_status": chain_execution.get("status"),
         "chain_edge_assessment": chain_edge_assessment,
-        "chain_edge_fixture_validation": chain_edge_fixture_validation,
+        "chain_edge_fixture_validation": {
+            "status": chain_edge_fixture_validation.get("status"),
+            "checks_run": int(chain_edge_fixture_validation.get("checks_run", 0) or 0),
+            "coverage_complete": chain_edge_fixture_validation.get("coverage_complete") is True,
+            "cycle_complete": chain_edge_fixture_validation.get("cycle_complete") is True,
+        },
         "contextual_learning": {
-            **(contextual_learning if "contextual_learning" in locals() else {"recorded": 0}),
+            **contextual_learning,
             "fixture_recorded": fixture_contextual_learning.get("recorded", 0),
             "adaptive_recorded": adaptive_contextual_learning.get("recorded", 0),
         },
@@ -2474,7 +2553,13 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         "adaptive_validation_status": adaptive_validation.get("status"),
         "adaptive_validation_checks_run": adaptive_validation.get("checks_run", 0),
         "adaptive_validation_results": adaptive_validation.get("results", [])[:30],
-        "approved_fixture_validation": approved_fixture_validation,
+        "approved_fixture_validation": {
+            "status": approved_fixture_validation.get("status"),
+            "checks_run": int(approved_fixture_validation.get("checks_run", 0) or 0),
+            "proven_count": int(approved_fixture_validation.get("proven_count", 0) or 0),
+            "coverage_complete": approved_fixture_validation.get("coverage_complete") is True,
+            "cycle_complete": approved_fixture_validation.get("cycle_complete") is True,
+        },
         "evidence_state_summary": evidence_summary,
         "live_validation_adapters": live_validation.get("adapters", []),
         "live_validation_limitations": live_validation.get("limitations", {}),
@@ -2534,50 +2619,12 @@ def _program_policy_digest(program: dict) -> str:
 
 
 def _current_program_scope_digest(program: dict) -> str:
-    """Fetch and fingerprint structured scope using engine.scan_program's digest contract."""
+    """Fetch and fingerprint structured scope using the single canonical digest contract."""
     from .hackerone import fetch_structured_scopes
-    from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api
+    from .scope import compute_scope_digest
 
     handle = str(program.get("handle") or "")
-    context_assets = []
-    scope_inventory_gaps = []
-    for raw in fetch_structured_scopes(handle):
-        asset = scope_asset_from_api(raw, handle)
-        if asset is None:
-            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
-            attrs = attrs if isinstance(attrs, dict) else {}
-            scope_inventory_gaps.append({
-                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
-                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
-                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
-            })
-            continue
-        if not asset.eligible_for_submission:
-            continue
-        context_assets.append(asset)
-        if asset.asset_type != "WILDCARD":
-            try:
-                observation_targets(asset)
-            except ValueError:
-                scope_inventory_gaps.append({
-                    "scope_reference": asset.scope_reference,
-                    "asset_type": asset.asset_type,
-                    "asset_identifier": asset.identifier,
-                    "reason": "UNSCANNABLE_SCOPE_ASSET",
-                    "active_requests_made": 0,
-                })
-    material = "\n".join(
-        sorted(
-            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
-            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
-            for asset in context_assets
-        )
-        + sorted(
-            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
-            for row in scope_inventory_gaps
-        )
-    )
-    return hashlib.sha256(material.encode("utf-8")).hexdigest()
+    return compute_scope_digest(program, fetch_structured_scopes(handle))
 
 
 def _completed_scope_recheck_interval_seconds() -> int:

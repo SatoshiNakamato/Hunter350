@@ -44,7 +44,7 @@ LIVE_PROOF_ADAPTERS: dict[str, LiveProofAdapter] = {
     ),
     "owned_callback_ssrf.v1": LiveProofAdapter(
         adapter_id="owned_callback_ssrf.v1",
-        vulnerability_classes=frozenset({"ssrf"}),
+        vulnerability_classes=frozenset({"ssrf", "ssrf_open_redirect_chain"}),
         evidence_origin="RESEARCHER_OWNED_CALLBACK",
     ),
     "isolated_browser_dom_canary.v1": LiveProofAdapter(

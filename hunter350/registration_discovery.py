@@ -64,12 +64,13 @@ def _fetch(url: str, *, method: str = "GET", body: bytes | None = None,
             return {"status": response.status, "body": response.read(_MAX_DOCUMENT_BYTES + 1),
                     "headers": {str(k).lower(): str(v) for k, v in response.headers.items()}}
     except HTTPError as exc:
-        try:
-            raw = exc.read(_MAX_DOCUMENT_BYTES + 1)
-        except Exception:  # noqa: BLE001 - error body is best-effort only
-            raw = b""
-        return {"status": exc.code, "body": raw,
-                "headers": {str(k).lower(): str(v) for k, v in (exc.headers or {}).items()}}
+        with exc:
+            try:
+                raw = exc.read(_MAX_DOCUMENT_BYTES + 1)
+            except Exception:  # noqa: BLE001 - error body is best-effort only
+                raw = b""
+            return {"status": exc.code, "body": raw,
+                    "headers": {str(k).lower(): str(v) for k, v in (exc.headers or {}).items()}}
     except (URLError, TimeoutError, OSError) as exc:
         return {"status": 0, "body": b"", "error": type(exc).__name__, "headers": {}}
 
@@ -82,8 +83,21 @@ def _parse_json(raw: bytes) -> object:
 
 
 def _origin_allowed(url: str, allowed_origins: set[str]) -> bool:
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.query or parsed.username or parsed.password:
+    try:
+        parsed = urlsplit(str(url or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or parsed.query
+        or parsed.fragment
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+        or port not in (None, 443)
+    ):
         return False
     return parsed.netloc.lower() in allowed_origins
 
@@ -99,6 +113,8 @@ def _openapi_registration_endpoints(document: object, origin: str) -> list[dict]
     for path, operations in list(paths.items())[:200]:
         if not isinstance(path, str) or not isinstance(operations, dict):
             continue
+        if "{" in path or re.search(r"/(?:delete|remove|destroy|deactivate|logout|signout)\b", path, re.I):
+            continue
         post = operations.get("post")
         if not isinstance(post, dict):
             continue
@@ -108,19 +124,22 @@ def _openapi_registration_endpoints(document: object, origin: str) -> list[dict]
         body = post.get("requestBody")
         if isinstance(body, dict):
             content = body.get("content")
-            schema = content.get("application/json", {}).get("schema") if isinstance(content, dict) else None
+            app_json = content.get("application/json") if isinstance(content, dict) else None
+            schema = app_json.get("schema") if isinstance(app_json, dict) else None
             if isinstance(schema, dict):
+                resolved_schema = schema
                 props = schema.get("properties")
                 if isinstance(props, dict):
                     fields = [str(k) for k in props.keys()][:20]
                 elif str(schema.get("$ref") or ""):
-                    refs = document.get("components", {}).get("schemas", {}) \
-                        if isinstance(document.get("components"), dict) else {}
+                    components = document.get("components")
+                    refs = components.get("schemas", {}) if isinstance(components, dict) else {}
                     ref_name = str(schema["$ref"]).rstrip("/").split("/")[-1]
-                    ref_schema = refs.get(ref_name)
+                    ref_schema = refs.get(ref_name) if isinstance(refs, dict) else None
                     if isinstance(ref_schema, dict) and isinstance(ref_schema.get("properties"), dict):
+                        resolved_schema = ref_schema
                         fields = [str(k) for k in ref_schema["properties"].keys()][:20]
-                required = schema.get("required")
+                required = resolved_schema.get("required")
                 if isinstance(required, list):
                     required_names = {str(x) for x in required[:20]}
                     ordered = [f for f in fields if f in required_names] + \
@@ -234,7 +253,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 except (TypeError, ValueError, OverflowError):
                     pass
             result["retry_after_seconds"] = retry
-            return abort("RATE_LIMITED")
+            return finalize("RATE_LIMITED")
         if status == 403:
             # Stop this exact origin for this pass; other independently in-scope
             # origins remain eligible. No bypass or retry is attempted.
@@ -337,6 +356,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
                 break
             document = _parse_json(response["body"]) if response["status"] == 200 else None
             for entry in _openapi_registration_endpoints(document, "https://" + origin):
+                if not _origin_allowed(entry["endpoint"], origins):
+                    continue
                 candidates.append(entry)
                 result["evidence"].append("openapi: " + entry["endpoint"])
 
@@ -359,8 +380,11 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             if response["status"] != 200:
                 continue
             for workflow in discover_html_registration_forms(url, response["body"].decode("utf-8", "replace")):
-                if workflow.kind == "html_form" and workflow.action_url and \
-                        workflow.action_url.startswith("https://"):
+                if (
+                    workflow.kind == "html_form"
+                    and workflow.action_url
+                    and _origin_allowed(workflow.action_url, origins)
+                ):
                     fields = [f for f in workflow.fields
                               if f.lower() in _IDENTITY_FIELD_HINTS][:10]
                     if fields:
@@ -407,7 +431,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     # sources found nothing. Model output is only a relative-path shortlist;
     # every candidate is independently verified with a non-creating OPTIONS
     # request and exact-origin checks before it can be cached.
-    if not candidates:
+    if not candidates and budget["left"] > 0:
         try:
             from .ai_analysis import research_signup_paths
             tried_paths = (
@@ -423,8 +447,10 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
             for suggestion in suggestions:
                 path = str(suggestion.get("path") or "")
                 url = "https://" + origin + path
-                if not _origin_allowed(url, origins) or not spend():
+                if not _origin_allowed(url, origins):
                     continue
+                if not spend():
+                    return finalize("BUDGET_EXHAUSTED")
                 response = _fetch(url, method="OPTIONS")
                 blocked = abort_for_response(response, origin)
                 if blocked:
@@ -480,8 +506,14 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     return finalize("NO_CANDIDATE")
 
 
-def probe_verification_enforcement(login_endpoint: str, username: str, password: str, *,
-                                   allowed_origins: set[str] | list[str]) -> dict:
+def probe_verification_enforcement(
+    login_endpoint: str,
+    username: str,
+    password: str,
+    *,
+    allowed_origins: set[str] | list[str],
+    scope_check=None,
+) -> dict:
     """One login attempt with the account's own credentials; evidence only.
 
     This is the "missing server-side verification" test: if a registration
@@ -493,14 +525,25 @@ def probe_verification_enforcement(login_endpoint: str, username: str, password:
     origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
     if not _origin_allowed(login_endpoint, origins):
         return {"enforced": None, "status": 0, "reason": "LOGIN_ENDPOINT_OUT_OF_ALLOWED_ORIGINS"}
-    response = _fetch(login_endpoint, method="POST", timeout=10,
-                      body=json.dumps({"username": username, "email": username,
-                                       "password": password}).encode("utf-8"),
-                      content_type="application/json")
+    if scope_check is not None and (not callable(scope_check) or not scope_check(login_endpoint)):
+        return {"enforced": None, "status": 0, "reason": "LOGIN_ENDPOINT_BLOCKED_BY_LIVE_POLICY_OR_SCOPE"}
+    if "@" in str(username or ""):
+        creds = {"email": username, "password": password}
+    else:
+        creds = {"username": username, "password": password}
+    response = _fetch(
+        login_endpoint,
+        method="POST",
+        timeout=10,
+        body=json.dumps(creds).encode("utf-8"),
+        content_type="application/json",
+    )
     status = int(response.get("status") or 0)
     document = _parse_json(response["body"]) if status else None
-    token_present = isinstance(document, dict) and bool(
-        document.get("access_token") or document.get("token"))
+    token_present = isinstance(document, dict) and any(
+        isinstance(document.get(key), str) and bool(document[key].strip())
+        for key in ("access_token", "token")
+    )
     if status in {200, 201} and (token_present or _looks_authenticated(document)):
         return {"enforced": False, "status": status,
                 "reason": "unverified own-account credentials issued a working session"}
@@ -513,5 +556,15 @@ def probe_verification_enforcement(login_endpoint: str, username: str, password:
 def _looks_authenticated(document: object) -> bool:
     if not isinstance(document, dict):
         return False
-    keys = {str(k).lower() for k in document.keys()}
-    return bool(keys & {"session", "session_token", "authenticated", "user", "user_id", "account_id"})
+    lowered = {str(k).lower(): v for k, v in document.items()}
+    if lowered.get("authenticated") is True:
+        return True
+    for key in ("session_token", "user_id", "account_id"):
+        value = lowered.get(key)
+        if (isinstance(value, str) and value.strip()) or (isinstance(value, int) and not isinstance(value, bool)):
+            return True
+    for key in ("session", "user"):
+        value = lowered.get(key)
+        if isinstance(value, dict) and bool(value):
+            return True
+    return False

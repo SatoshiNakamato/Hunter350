@@ -194,9 +194,10 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertNotIn("url", node)
 
     def test_truncated_source_document_never_claims_surface_complete(self):
+        from hunter350.surface import _FetchResult
         html = '<a href="/api/users">users</a>'
         with patch("hunter350.surface._fetch_text",
-                   return_value=(200, html, "text/html; hunter350-truncated")):
+                   return_value=_FetchResult(200, html, "text/html", truncated=True)):
             result = discover_surface("https://example.com/", self.asset, delay=0)
         self.assertTrue(result["document_content_truncated"])
         self.assertFalse(result["surface_complete"])
@@ -211,8 +212,9 @@ class SurfaceCoverageTests(unittest.TestCase):
         self.assertTrue(result["source_fetch_failures"])
 
     def test_surface_stops_and_reports_retry_after_on_rate_limit(self):
+        from hunter350.surface import _FetchResult
         with patch("hunter350.surface._fetch_text",
-                   return_value=(429, "", "text/html; hunter350-rate-limited=120")):
+                   return_value=_FetchResult(429, "", "text/html", rate_limited=True, retry_after_seconds=120)):
             result = discover_surface("https://example.com/", self.asset, delay=0)
         self.assertTrue(result["rate_limited"])
         self.assertEqual(result["retry_after_seconds"], 120)
@@ -232,6 +234,7 @@ class SurfaceCoverageTests(unittest.TestCase):
 
 
     def test_javascript_rate_limit_stops_later_source_requests(self):
+        from hunter350.surface import _FetchResult
         html = "".join(
             f'<script src="/static/app-{index}.js"></script>'
             for index in range(4)
@@ -242,7 +245,7 @@ class SurfaceCoverageTests(unittest.TestCase):
             if url == "https://example.com/":
                 return 200, html, "text/html"
             if url.endswith("app-0.js"):
-                return 429, "", "application/javascript; hunter350-rate-limited=90"
+                return _FetchResult(429, "", "application/javascript", rate_limited=True, retry_after_seconds=90)
             return 200, "const route = '/api/users';", "application/javascript"
         with patch("hunter350.surface._fetch_text", side_effect=fetch):
             result = discover_surface("https://example.com/", self.asset, delay=0)

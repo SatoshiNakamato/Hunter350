@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import atexit
 import hashlib
-import ipaddress
 import json
 import os
 import re
@@ -16,10 +15,13 @@ import sys
 import tempfile
 import time
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .hackerone import fetch_structured_scopes
+from .policy import activity_policy_allows
 from .registration import discover_browser_form_metadata
+from .safe_http import _is_public_ip
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
@@ -27,7 +29,27 @@ from .surface import _hints
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
 _HOST_CACHE: dict[str, bool] = {}
+_HOST_CACHE_LIMIT = 2048
 _BROWSER_TEMP_DIR: str | None = None
+_ATEXIT_REGISTERED = False
+
+
+def _parse_retry_after_seconds(value: str | None, default: int = 60) -> int:
+    raw = str(value or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, min(int(raw), 86400))
+    except ValueError:
+        pass
+    try:
+        parsed = parsedate_to_datetime(raw)
+        if parsed.tzinfo is None:
+            parsed = parsed.replace(tzinfo=UTC)
+        return max(1, min(int((parsed.astimezone(UTC) - datetime.now(UTC)).total_seconds()), 86400))
+    except (TypeError, ValueError, OverflowError):
+        return default
+
 
 _XSS_SAFE_PARAMETER_NAMES = {
     "q", "query", "search", "term", "keyword", "message",
@@ -60,7 +82,7 @@ def _xss_candidates(endpoints: list[dict]) -> list[dict]:
 def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
     """Remove only old, current-UID Hunter350 browser temp directories."""
     root = tempfile.gettempdir()
-    cutoff = __import__("time").time() - max(3600, int(older_than_seconds))
+    cutoff = time.time() - max(3600, int(older_than_seconds))
     removed = 0
     try:
         entries = os.scandir(root)
@@ -93,6 +115,7 @@ def _cleanup_browser_temp_dir() -> None:
     except Exception:  # noqa: BLE001 - reclamation is best-effort only
         pass
 
+
 def _browser_process_env() -> dict[str, str]:
     """Pass only non-secret runtime settings to Chromium child processes."""
     allowed = {
@@ -100,14 +123,13 @@ def _browser_process_env() -> dict[str, str]:
         "FONTCONFIG_PATH", "PLAYWRIGHT_BROWSERS_PATH",
     }
     result = {key: os.environ[key] for key in allowed if os.environ.get(key)}
-    # Give Chromium a private, mode-0700 temporary home instead of shared /tmp.
-    global _BROWSER_TEMP_DIR
+    global _BROWSER_TEMP_DIR, _ATEXIT_REGISTERED
     if _BROWSER_TEMP_DIR is None:
         _prune_stale_browser_temp_dirs()
-        # Use a unique mode-0700 directory in the configured temporary
-        # filesystem; the service UID may not have a writable passwd home.
         _BROWSER_TEMP_DIR = tempfile.mkdtemp(prefix="hunter350-browser-")
-        atexit.register(shutil.rmtree, _BROWSER_TEMP_DIR, ignore_errors=True)
+    if not _ATEXIT_REGISTERED:
+        atexit.register(_cleanup_browser_temp_dir)
+        _ATEXIT_REGISTERED = True
     cache_dir = os.path.join(_BROWSER_TEMP_DIR, "cache")
     os.makedirs(cache_dir, mode=0o700, exist_ok=True)
     result["HOME"] = _BROWSER_TEMP_DIR
@@ -194,12 +216,10 @@ def _browser_runtime_healthcheck_local() -> dict:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as playwright:
             browser = _launch_chromium(
-                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
+                playwright, resolver_rules="MAP * ~NOTFOUND"
             )
             version = str(browser.version)
             try:
-                # Exercise real Chromium navigation locally; this data URL
-                # makes no request to any program or third-party service.
                 page = browser.new_page()
                 page.goto(
                     "data:text/html,<title>Hunter350%20local%20probe</title>"
@@ -250,23 +270,32 @@ def _browser_runtime_healthcheck_local() -> dict:
         _cleanup_browser_temp_dir()
 
 
+def _process_exited(process) -> bool:
+    poll = getattr(process, "poll", None)
+    if not callable(poll):
+        return False
+    return isinstance(poll(), int)
+
+
 def _stop_healthcheck_process_group(process) -> None:
     """Terminate only the disposable healthcheck's process group, including Chromium descendants."""
+    if _process_exited(process):
+        return
     try:
         os.killpg(process.pid, signal.SIGTERM)
-    except ProcessLookupError:
-        return
-    except OSError:
+    except (ProcessLookupError, OSError):
         return
     deadline = time.monotonic() + 2.0
     while time.monotonic() < deadline:
+        if _process_exited(process):
+            return
         try:
             os.killpg(process.pid, 0)
-        except ProcessLookupError:
-            return
-        except OSError:
+        except (ProcessLookupError, OSError):
             return
         time.sleep(0.05)
+    if _process_exited(process):
+        return
     try:
         os.killpg(process.pid, signal.SIGKILL)
     except OSError:
@@ -306,16 +335,18 @@ def browser_runtime_healthcheck() -> dict:
             stdout, stderr = process.communicate(timeout=45)
         except subprocess.TimeoutExpired:
             _stop_healthcheck_process_group(process)
-            stdout, stderr = process.communicate(timeout=5)
+            process.communicate(timeout=5)
             return {"status": "BROWSER_HEALTHCHECK_TIMEOUT", "error_type": "TimeoutExpired",
                     "sandbox_requested": True}
+        stdout = (stdout or "")[:65536]
+        stderr = (stderr or "")[:16384]
         if process.returncode != 0:
             return {"status": "BROWSER_HEALTHCHECK_FAILED", "error_type": "HealthcheckProcessError",
-                    "error_detail": " ".join((stderr or "").split())[:1000]
+                    "error_detail": " ".join(stderr.split())[:1000]
                         or f"child exited with code {process.returncode}",
                     "sandbox_requested": True}
         try:
-            result = json.loads((stdout or "").strip().splitlines()[-1])
+            result = json.loads(stdout.strip().splitlines()[-1])
         except (ValueError, IndexError):
             return {"status": "BROWSER_HEALTHCHECK_FAILED", "error_type": "InvalidHealthcheckResponse",
                     "error_detail": "The isolated Chromium healthcheck returned no valid JSON.",
@@ -334,7 +365,11 @@ def browser_runtime_healthcheck() -> dict:
                 process.wait(timeout=2)
             except subprocess.TimeoutExpired:
                 process.kill()
-                process.wait()
+                try:
+                    process.wait(timeout=2)
+                except subprocess.TimeoutExpired:
+                    pass
+
 
 def _public_host(host: str) -> bool:
     host = (host or "").lower().rstrip(".")
@@ -345,9 +380,11 @@ def _public_host(host: str) -> bool:
     try:
         rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
         addresses = {row[4][0].split("%", 1)[0] for row in rows}
-        result = bool(addresses) and all(ipaddress.ip_address(value).is_global for value in addresses)
+        result = bool(addresses) and all(_is_public_ip(value) for value in addresses)
     except (OSError, ValueError):
         result = False
+    if len(_HOST_CACHE) >= _HOST_CACHE_LIMIT:
+        _HOST_CACHE.clear()
     _HOST_CACHE[host] = result
     return result
 
@@ -455,7 +492,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                       and url_is_in_scope(seed, item)), None)
         if asset:
             eligible_pages.append((observation, seed, asset))
-    inventory_digest = hashlib.sha256("\\n".join(
+    inventory_digest = hashlib.sha256("\n".join(
         str(row.get("scope_reference") or "") + "|" + str(row.get("url") or "")
         for row in observations if isinstance(row, dict)
     ).encode("utf-8")).hexdigest()
@@ -534,7 +571,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             try:
                 rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
                 ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
-                if ips and all(ipaddress.ip_address(value).is_global for value in ips):
+                if ips and all(_is_public_ip(value) for value in ips):
                     pinned_hosts[host] = ips[0]
                 else:
                     dns_failed = True
@@ -554,112 +591,178 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "next_offset": offset, "candidate_pages": len(eligible_pages), "processed_pages": 0}
     resolver_rules = ",".join("MAP " + host + " " + (f"[{ip}]" if ":" in ip else ip)
                               for host, ip in sorted(pinned_hosts.items()))
-    resolver_rules += ",EXCLUDE localhost"
+    resolver_rules += ",MAP * ~NOTFOUND"
+
+    def _allowed_browser_assets(guard, fallback_assets):
+        current = getattr(guard, "current_assets", None)
+        pool = list(current) if current else list(fallback_assets)
+        prog_policy = str((getattr(guard, "current_program", None) or program).get("policy") or "")
+        return [
+            item for item in pool
+            if item and getattr(item, "eligible_for_submission", False)
+            and activity_policy_allows(
+                prog_policy, str(getattr(item, "instruction", "") or ""),
+                activity="browser_automation",
+            )
+        ]
+
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
-            context = browser.new_context(
-                accept_downloads=False, service_workers="block",
-                ignore_https_errors=False, java_script_enabled=True,
-            )
-            context.add_init_script("""
-                (() => {
-                  const deny = () => { throw new Error('Hunter350 browser network API disabled'); };
-                  window.open = () => null;
-                  window.WebSocket = class { constructor() { deny(); } };
-                  window.EventSource = class { constructor() { deny(); } };
-                  if (navigator.sendBeacon) navigator.sendBeacon = () => false;
-                })();
-            """)
-            for observation, seed, asset in pages:
-                authorization_guard = ScopeAuthorizationGuard(program, asset, seed, required_permission="BROWSER_AUTOMATION_ALLOWED")
-                if not authorization_guard():
-                    page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
-                                         "authorization_revoked": True})
-                    break
-                page_state = {"authorization_revoked": False}
-                page = context.new_page()
-                page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
-                page_assets = assets
-                requests = []
-                endpoints = []
-                console_errors = []
-                page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
-
-                def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
-                    nonlocal blocked_requests, allowed_requests
-                    request = request or route.request
-                    if not guard():
-                        page_state["authorization_revoked"] = True
-                        blocked_requests += 1
-                        route.abort()
-                        return
-                    request = route.request
-                    method = request.method.upper()
-                    parsed = urlsplit(request.url)
-                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
-                            and parsed.hostname and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
-                            and not parsed.username and not parsed.password
-                            and parsed.hostname.lower().rstrip(".") in pinned_hosts
-                            and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
-                                    for allowed in allowed_assets))
-                    if not safe:
-                        blocked_requests += 1
-                        route.abort()
-                        return
-                    allowed_requests += 1
-                    if request.resource_type in {"xhr", "fetch"}:
-                        item = _candidate(request.url, "browser_" + request.resource_type, method, allowed_assets)
-                        if item:
-                            page_requests.append(item)
-                    route.continue_()
-
-                page.route("**/*", route_request)
-                page.on("console", lambda msg, errors=console_errors: errors.append(
-                    hashlib.sha256(msg.text.encode("utf-8", "replace")).hexdigest()
-                ) if msg.type == "error" and len(errors) < 20 else None)
-                page.on("pageerror", lambda exc, errors=console_errors: errors.append(
-                    hashlib.sha256(str(exc).encode("utf-8", "replace")).hexdigest()
-                ) if len(errors) < 20 else None)
-                try:
-                    response = page.goto(seed, wait_until="domcontentloaded",
-                                         timeout=NAVIGATION_TIMEOUT_MS)
-                    if page_state["authorization_revoked"]:
+            try:
+                for observation, seed, asset in pages:
+                    authorization_guard = ScopeAuthorizationGuard(
+                        program, asset, seed, required_permission="BROWSER_AUTOMATION_ALLOWED",
+                    )
+                    if not authorization_guard():
                         page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                              "authorization_revoked": True})
                         break
-                    status_code = response.status if response else None
-                    if status_code in {429, 503}:
-                        rate_limited = True
+                    page_state = {"authorization_revoked": False}
+                    requests = []
+                    endpoints = []
+                    console_errors = []
+                    page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
+                    dom = {}
+                    status_code = None
+                    registration_candidates = []
+                    recon_failed = False
+
+                    context = browser.new_context(
+                        accept_downloads=False, service_workers="block",
+                        ignore_https_errors=False, java_script_enabled=True,
+                    )
+                    page = None
+                    try:
+                        context.add_init_script("""
+                            (() => {
+                              const deny = () => { throw new Error('Hunter350 browser network API disabled'); };
+                              window.open = () => null;
+                              window.WebSocket = class { constructor() { deny(); } };
+                              window.EventSource = class { constructor() { deny(); } };
+                              if (navigator.sendBeacon) navigator.sendBeacon = () => false;
+                            })();
+                        """)
+                        page = context.new_page()
+                        page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
+
+                        def _url_allowed(target_url: str, guard_obj, fallback_assets) -> bool:
+                            try:
+                                parsed_u = urlsplit(target_url)
+                                port_u = parsed_u.port
+                            except ValueError:
+                                return False
+                            if (parsed_u.scheme not in {"https", "http"} or not parsed_u.hostname
+                                    or port_u not in (None, 443 if parsed_u.scheme == "https" else 80)
+                                    or parsed_u.username is not None or parsed_u.password is not None
+                                    or "@" in parsed_u.netloc):
+                                return False
+                            host_u = parsed_u.hostname.lower().rstrip(".")
+                            if host_u not in pinned_hosts:
+                                return False
+                            allowed_pool = _allowed_browser_assets(guard_obj, fallback_assets)
+                            return any(
+                                url_is_in_scope(target_url.split("#", 1)[0], allowed)
+                                for allowed in allowed_pool
+                            )
+
+                        def route_request(route, request=None, *, guard=authorization_guard, fallback_assets=assets, page_requests=requests, page_state=page_state):
+                            nonlocal blocked_requests, allowed_requests
+                            request = request or route.request
+                            if not guard():
+                                page_state["authorization_revoked"] = True
+                                blocked_requests += 1
+                                route.abort()
+                                return
+                            method = request.method.upper()
+                            if method not in {"GET", "HEAD", "OPTIONS"} or not _url_allowed(request.url, guard, fallback_assets):
+                                blocked_requests += 1
+                                route.abort()
+                                return
+                            allowed_requests += 1
+                            if request.resource_type in {"xhr", "fetch"}:
+                                allowed_pool = _allowed_browser_assets(guard, fallback_assets)
+                                item = _candidate(request.url, "browser_" + request.resource_type, method, allowed_pool)
+                                if item:
+                                    page_requests.append(item)
+                            try:
+                                fetched = route.fetch(max_redirects=0)
+                            except Exception:  # noqa: BLE001 - fail closed on fetch error
+                                blocked_requests += 1
+                                route.abort()
+                                return
+                            if 300 <= fetched.status < 400:
+                                loc = (fetched.headers or {}).get("location") or ""
+                                if loc:
+                                    target = urljoin(request.url, loc)
+                                    if not _url_allowed(target, guard, fallback_assets):
+                                        blocked_requests += 1
+                                        route.abort()
+                                        return
+                            route.fulfill(response=fetched)
+
+                        page.route("**/*", route_request)
+                        page.on("console", lambda msg, errors=console_errors: errors.append(
+                            hashlib.sha256(msg.text.encode("utf-8", "replace")).hexdigest()
+                        ) if msg.type == "error" and len(errors) < 20 else None)
+                        page.on("pageerror", lambda exc, errors=console_errors: errors.append(
+                            hashlib.sha256(str(exc).encode("utf-8", "replace")).hexdigest()
+                        ) if len(errors) < 20 else None)
+                        response = page.goto(seed, wait_until="domcontentloaded",
+                                             timeout=NAVIGATION_TIMEOUT_MS)
+                        if page_state["authorization_revoked"]:
+                            page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
+                                                 "authorization_revoked": True})
+                            break
+                        status_code = response.status if response else None
+                        if status_code in {429, 503}:
+                            rate_limited = True
+                            retry_after_seconds = _parse_retry_after_seconds(
+                                (response.headers or {}).get("retry-after", "60")
+                            )
+                            page_results.append({
+                                "url": seed, "status": "BROWSER_RATE_LIMITED",
+                                "http_status": status_code,
+                                "retry_after_seconds": retry_after_seconds,
+                            })
+                            break
+                        dom = page.evaluate("""() => ({
+                          links: Array.from(document.querySelectorAll('a[href]')).slice(0, 150).map(x => x.href),
+                          forms: Array.from(document.forms).slice(0, 50).map(f => ({
+                            action: f.action, method: (f.method || 'GET').toUpperCase(),
+                            fields: Array.from(f.querySelectorAll('input[name],textarea[name],select[name]'))
+                              .slice(0, 30).map(x => ({name:x.name, type:(x.type || x.tagName).toLowerCase()}))
+                          })),
+                          scripts: Array.from(document.scripts).filter(x => x.src).slice(0, 50).map(x => x.src),
+                          title_length: (document.title || '').length
+                        })""")
+                    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                        recon_failed = True
+                        page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
+                                             "error_type": type(exc).__name__,
+                                             "error": str(exc)[:180]})
+                    finally:
+                        if page is not None:
+                            try:
+                                page.close()
+                            except Exception:  # noqa: BLE001
+                                pass
                         try:
-                            retry_after_seconds = max(1, min(
-                                int((response.headers or {}).get("retry-after", "60")), 86400
-                            ))
-                        except (TypeError, ValueError):
-                            retry_after_seconds = 60
-                        page_results.append({
-                            "url": seed, "status": "BROWSER_RATE_LIMITED",
-                            "http_status": status_code,
-                            "retry_after_seconds": retry_after_seconds,
-                        })
+                            context.close()
+                        except Exception:  # noqa: BLE001
+                            pass
+
+                    if recon_failed:
+                        observation["browser_manifest"] = page_results[-1]
                         break
-                    dom = page.evaluate("""() => ({
-                      links: Array.from(document.querySelectorAll('a[href]')).slice(0, 150).map(x => x.href),
-                      forms: Array.from(document.forms).slice(0, 50).map(f => ({
-                        action: f.action, method: (f.method || 'GET').toUpperCase(),
-                        fields: Array.from(f.querySelectorAll('input[name],textarea[name],select[name]'))
-                          .slice(0, 30).map(x => ({name:x.name, type:(x.type || x.tagName).toLowerCase()}))
-                      })),
-                      scripts: Array.from(document.scripts).filter(x => x.src).slice(0, 50).map(x => x.src),
-                      title_length: (document.title || '').length
-                    })""")
+
+                    allowed_now = _allowed_browser_assets(authorization_guard, assets)
                     for link in dom.get("links", []):
-                        item = _candidate(link, "browser_link", "GET", assets)
+                        item = _candidate(link, "browser_link", "GET", allowed_now)
                         if item:
                             endpoints.append(item)
-                    # Safe reflected-XSS execution proof: one observed GET parameter,
-                    # anonymous isolated browser context, unique DOM-only marker, no cookies,
-                    # storage, dialogs, forms, or external script/network payloads.
+
+                    # Run XSS canary sequentially AFTER closing the recon context to fit 512 MB.
                     xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
                     candidate_rows = _xss_candidates(
                         (observation.get("surface_manifest") or {}).get("endpoints", [])
@@ -668,37 +771,23 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                       if url_is_in_scope(str(row.get("url") or ""), asset)), None)
                     if candidate:
                         try:
-                            current_raw = fetch_structured_scopes(str(program.get("handle") or ""))
-                            current_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
-                                              for raw in current_raw]
-                            current_assets = [
-                                current for current in current_assets
-                                if current and current.eligible_for_submission
-                                and current.scope_reference == observation.get("scope_reference")
-                            ]
-                            assets = current_assets
                             base = str(candidate.get("url") or "")
                             param = next(
                                 str(name)[:80] for name in candidate["query_parameter_names"]
                                 if str(name).lower() in _XSS_SAFE_PARAMETER_NAMES
                             )
                             parsed_base = urlsplit(base)
-                            if (current_assets and url_is_in_scope(base, current_assets[0])
-                                    and parsed_base.scheme in {"https", "http"}
+                            if (parsed_base.scheme in {"https", "http"}
                                     and parsed_base.hostname in pinned_hosts):
                                 passes = []
                                 active_validation_guard = None
                                 for _attempt in range(2):
-                                    # Recheck current program eligibility and exact scope before each canary.
                                     if not authorization_guard(force=True):
                                         page_xss_result = {"status": "BLOCKED_AUTHORIZATION",
                                                            "proof_status": "NOT_PROVEN"}
                                         break
-                                    latest_raw = fetch_structured_scopes(str(program.get("handle") or ""))
-                                    latest_assets = [scope_asset_from_api(raw, str(program.get("handle") or ""))
-                                                     for raw in latest_raw]
                                     latest_assets = [
-                                        current for current in latest_assets
+                                        current for current in (getattr(authorization_guard, "current_assets", None) or assets)
                                         if current and current.eligible_for_submission
                                         and current.scope_reference == observation.get("scope_reference")
                                     ]
@@ -725,7 +814,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "reason": active_validation_guard.reason,
                                         }
                                         break
-                                    assets = latest_assets
                                     token = "h350" + secrets.token_hex(12)
                                     payload = (
                                         '<svg xmlns="http://www.w3.org/2000/svg" '
@@ -738,75 +826,84 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     ))
                                     if not any(url_is_in_scope(test_url, current) for current in latest_assets):
                                         break
-                                    # A separate fresh context for each proof run prevents
-                                    # reuse of cookies, storage, cache, or page state from recon.
                                     xss_context = browser.new_context(
                                         accept_downloads=False, service_workers="block",
                                         ignore_https_errors=False, java_script_enabled=True,
                                     )
-                                    xss_context.add_init_script("""
-                                        (() => {
-                                          try { Object.defineProperty(Document.prototype, 'cookie', {
-                                            configurable: false, get: () => '', set: () => {}
-                                          }); } catch (_) {}
-                                          for (const name of ['localStorage', 'sessionStorage']) {
-                                            try { Object.defineProperty(window, name, {
-                                              configurable: false, get: () => { throw new Error('storage disabled'); }
-                                            }); } catch (_) {}
-                                          }
-                                          window.fetch = () => Promise.reject(new Error('network disabled'));
-                                          window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
-                                          window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
-                                          window.EventSource = class { constructor() { throw new Error('network disabled'); } };
-                                          if (navigator.sendBeacon) navigator.sendBeacon = () => false;
-                                          window.open = () => null;
-                                          window.alert = () => {};
-                                          window.confirm = () => false;
-                                          window.prompt = () => null;
-                                          document.addEventListener('submit', event => event.preventDefault(), true);
-                                        })();
-                                    """)
-                                    xss_page = xss_context.new_page()
-                                    xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
-                                    xss_requests = {"document": 0, "blocked": 0}
-                                    expected_origin_tuple = (
-                                        parsed_base.scheme, (parsed_base.hostname or "").lower().rstrip("."),
-                                        parsed_base.port or 443,
-                                    )
-
-                                    def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
-                                        request = request or route.request
-                                        if not guard() or active_guard is None or not active_guard():
-                                            request_counts["blocked"] += 1
-                                            route.abort()
-                                            return
-                                        request = route.request
-                                        request_url = urlsplit(request.url)
-                                        request_origin = (
-                                            request_url.scheme, (request_url.hostname or "").lower().rstrip("."),
-                                            request_url.port or (443 if request_url.scheme == "https" else 80),
-                                        )
-                                        safe_document = (
-                                            request.is_navigation_request()
-                                            and request.frame == proof_page.main_frame
-                                            and request.method.upper() == "GET"
-                                            and request_origin == expected_origin
-                                            and request_url.username is None
-                                            and request_url.password is None
-                                            and request_url.hostname in allowed_hosts
-                                            and any(url_is_in_scope(request.url.split("#", 1)[0], current)
-                                                    for current in scoped_assets)
-                                            and request_counts["document"] == 0
-                                        )
-                                        if safe_document:
-                                            request_counts["document"] += 1
-                                            route.continue_()
-                                        else:
-                                            request_counts["blocked"] += 1
-                                            route.abort()
-
-                                    xss_page.route("**/*", xss_route)
+                                    xss_page = None
                                     try:
+                                        xss_context.add_init_script("""
+                                            (() => {
+                                              try { Object.defineProperty(Document.prototype, 'cookie', {
+                                                configurable: false, get: () => '', set: () => {}
+                                              }); } catch (_) {}
+                                              for (const name of ['localStorage', 'sessionStorage']) {
+                                                try { Object.defineProperty(window, name, {
+                                                  configurable: false, get: () => { throw new Error('storage disabled'); }
+                                                }); } catch (_) {}
+                                              }
+                                              window.fetch = () => Promise.reject(new Error('network disabled'));
+                                              window.XMLHttpRequest = class { open() { throw new Error('network disabled'); } send() { throw new Error('network disabled'); } };
+                                              window.WebSocket = class { constructor() { throw new Error('network disabled'); } };
+                                              window.EventSource = class { constructor() { throw new Error('network disabled'); } };
+                                              if (navigator.sendBeacon) navigator.sendBeacon = () => false;
+                                              window.open = () => null;
+                                              window.alert = () => {};
+                                              window.confirm = () => false;
+                                              window.prompt = () => null;
+                                              document.addEventListener('submit', event => event.preventDefault(), true);
+                                            })();
+                                        """)
+                                        xss_page = xss_context.new_page()
+                                        xss_page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
+                                        xss_requests = {"document": 0, "blocked": 0}
+                                        expected_origin_tuple = (
+                                            parsed_base.scheme, (parsed_base.hostname or "").lower().rstrip("."),
+                                            parsed_base.port or (443 if parsed_base.scheme == "https" else 80),
+                                        )
+
+                                        def xss_route(route, request=None, *, guard=authorization_guard, active_guard=active_validation_guard, request_counts=xss_requests, proof_page=xss_page, expected_origin=expected_origin_tuple, scoped_assets=latest_assets, allowed_hosts=pinned_hosts):
+                                            request = request or route.request
+                                            if not guard() or active_guard is None or not active_guard():
+                                                request_counts["blocked"] += 1
+                                                route.abort()
+                                                return
+                                            request_url = urlsplit(request.url)
+                                            request_origin = (
+                                                request_url.scheme, (request_url.hostname or "").lower().rstrip("."),
+                                                request_url.port or (443 if request_url.scheme == "https" else 80),
+                                            )
+                                            safe_document = (
+                                                request.is_navigation_request()
+                                                and request.frame == proof_page.main_frame
+                                                and request.method.upper() == "GET"
+                                                and request_origin == expected_origin
+                                                and request_url.username is None
+                                                and request_url.password is None
+                                                and "@" not in request_url.netloc
+                                                and request_url.hostname in allowed_hosts
+                                                and any(url_is_in_scope(request.url.split("#", 1)[0], current)
+                                                        for current in scoped_assets)
+                                                and request_counts["document"] == 0
+                                            )
+                                            if safe_document:
+                                                request_counts["document"] += 1
+                                                try:
+                                                    fetched = route.fetch(max_redirects=0)
+                                                except Exception:  # noqa: BLE001
+                                                    request_counts["blocked"] += 1
+                                                    route.abort()
+                                                    return
+                                                if 300 <= fetched.status < 400:
+                                                    request_counts["blocked"] += 1
+                                                    route.abort()
+                                                    return
+                                                route.fulfill(response=fetched)
+                                            else:
+                                                request_counts["blocked"] += 1
+                                                route.abort()
+
+                                        xss_page.route("**/*", xss_route)
                                         response = xss_page.goto(
                                             test_url, wait_until="domcontentloaded",
                                             timeout=NAVIGATION_TIMEOUT_MS,
@@ -827,8 +924,15 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                             "blocked_subresource_requests": xss_requests["blocked"],
                                         })
                                     finally:
-                                        xss_page.close()
-                                        xss_context.close()
+                                        if xss_page is not None:
+                                            try:
+                                                xss_page.close()
+                                            except Exception:  # noqa: BLE001
+                                                pass
+                                        try:
+                                            xss_context.close()
+                                        except Exception:  # noqa: BLE001
+                                            pass
                                 authorization_evidence = _active_validation_authorization_evidence(
                                     active_validation_guard,
                                 )
@@ -839,8 +943,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     and policy_authorized
                                 )
                                 origin_parts = urlsplit(base)
-                                expected_origin = f"{origin_parts.scheme.lower()}://{origin_parts.hostname.lower().rstrip('.')}"
-                                if origin_parts.port and origin_parts.port != 443:
+                                origin_host = (origin_parts.hostname or "").lower().rstrip(".")
+                                if ":" in origin_host and not origin_host.startswith("["):
+                                    origin_host = f"[{origin_host}]"
+                                expected_origin = f"{origin_parts.scheme.lower()}://{origin_host}"
+                                default_port = 443 if origin_parts.scheme.lower() == "https" else 80
+                                if origin_parts.port and origin_parts.port != default_port:
                                     expected_origin += f":{origin_parts.port}"
                                 confirmed = confirmed and all(row["origin"] == expected_origin for row in passes)
                                 xss_result = {
@@ -962,12 +1070,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                             xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
                                           "proof_status": "NOT_PROVEN"}
-                    page_xss_result = xss_result
-                    assets = page_assets
+                    if page_xss_result.get("status") == "NOT_RUN" or xss_result.get("status") != "NOT_RUN":
+                        page_xss_result = xss_result
                     registration_candidates = discover_browser_form_metadata(seed, dom.get("forms", []))
                     for form in dom.get("forms", []):
                         item = _candidate(form.get("action", ""), "browser_form",
-                                          form.get("method", "GET"), assets)
+                                          form.get("method", "GET"), allowed_now)
                         if item:
                             item["form_fields"] = [
                                 {"name": str(field.get("name", ""))[:80],
@@ -994,22 +1102,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         "form_submissions": 0,
                         "write_requests_allowed": 0,
                     })
-                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                    page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
-                                         "error_type": type(exc).__name__,
-                                         "error": str(exc)[:180]})
-                finally:
-                    page.close()
-                if page_results:
                     observation["browser_manifest"] = page_results[-1]
-                    if page_results[-1].get("status") not in {
-                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED"
-                    }:
-                        processed_pages += 1
-                    else:
-                        break
-            context.close()
-            browser.close()
+                    processed_pages += 1
+            finally:
+                try:
+                    browser.close()
+                except Exception:  # noqa: BLE001
+                    pass
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": str(exc)[:180],
@@ -1019,16 +1118,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
-        try:
-            if "context" in locals():
-                context.close()
-        except Exception:  # noqa: BLE001
-            pass
-        try:
-            if "browser" in locals():
-                browser.close()
-        except Exception:  # noqa: BLE001
-            pass
         _cleanup_browser_temp_dir()
     next_offset = offset + processed_pages
     cycle_complete = next_offset >= len(eligible_pages)

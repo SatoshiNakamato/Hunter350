@@ -41,9 +41,11 @@ class ValidationAuthorizationTests(unittest.TestCase):
     def test_two_account_plan_ignores_obsolete_global_toggle_but_checks_live_scope(self):
         plan = {
             "program_handle": "sample-program", "scope_reference": "scope-a",
+            "scope_url": "https://example.com/",
             "target_url": "https://example.com/resource/{{resource_id_b}}",
             "resource_id_b": "owned-resource", "account_a_token_env": "H350_A",
             "account_b_token_env": "H350_B", "expected_synthetic_marker": "owned-marker",
+            "accounts_are_distinct_researcher_owned": True,
             "vulnerability_class": "idor",
         }
         program = {
@@ -67,9 +69,9 @@ class ValidationAuthorizationTests(unittest.TestCase):
             "headers": {}, "body_sha256": "a" * 64, "marker_present": False,
             "body_bytes": 0, "redirects_followed": False, "_body": "",
         }
-        with patch("hunter350.validation._request_once", side_effect=[dict(response) for _ in range(4)]) as request:
+        with patch("hunter350.validation._request_once", side_effect=[dict(response) for _ in range(6)]) as request:
             differential_check("https://example.com/resource", "token-a", "token-b", "marker-123", guard)
-        self.assertEqual(request.call_count, 4)
+        self.assertEqual(request.call_count, 6)
         self.assertTrue(all(call.args[2] is guard for call in request.call_args_list))
 
     def test_anonymous_requests_receive_live_authorization_callback(self):

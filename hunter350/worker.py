@@ -75,15 +75,44 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
         )
 
 
+_MAIN_PROGRESS = {"ts": time.monotonic()}
+
+
+def _mark_worker_progress() -> None:
+    _MAIN_PROGRESS["ts"] = time.monotonic()
+
+
+def _heartbeat_max_stall_seconds() -> int:
+    try:
+        return max(300, min(int(os.getenv("HUNTER350_WORKER_MAX_STALL_SECONDS", "1800")), 7200))
+    except (TypeError, ValueError):
+        return 1800
+
+
 def _heartbeat_loop(stop_event: threading.Event) -> None:
-    """Refresh heartbeat and periodically sample cgroup memory until shutdown."""
+    """Refresh heartbeat while main loop makes progress and sample cgroup memory."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    max_stall = _heartbeat_max_stall_seconds()
     while not stop_event.is_set():
-        try:
-            heartbeat.parent.mkdir(parents=True, exist_ok=True)
-            heartbeat.touch()
-        except OSError as exc:
-            print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+        stalled = (time.monotonic() - _MAIN_PROGRESS["ts"]) > max_stall
+        if not stalled:
+            try:
+                if heartbeat.is_symlink():
+                    raise OSError("Heartbeat path must not be a symlink.")
+                heartbeat.parent.mkdir(parents=True, exist_ok=True)
+                fd = os.open(
+                    str(heartbeat),
+                    os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0),
+                    0o600,
+                )
+                try:
+                    os.utime(fd, None)
+                finally:
+                    os.close(fd)
+            except OSError as exc:
+                print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+        else:
+            print("Worker heartbeat suppressed: main loop exceeded stall threshold.", flush=True)
         if stop_event.wait(30):
             break
         _log_cgroup_memory_snapshot("periodic")
@@ -209,11 +238,9 @@ def _startup_ai_healthcheck() -> None:
             f"last_error:{row.get('last_error') or 'none'}"
             for name, row in sorted(provider_rows.items()) if row.get("configured")
         )
-        budget = status.get("lebrel_text_budget", {})
         print("AI provider configuration: mode=" + str(status.get("mode")) +
               " configured=" + ",".join(configured) + "; " + health +
-              f"; lebrel_daily_budget={budget.get('used', 0)}/{budget.get('limit', 0)};"
-              " no startup inference request sent.", flush=True)
+              "; no startup inference request sent.", flush=True)
     else:
         print("AI provider configuration: NO_KEYS_CONFIGURED; no startup inference request sent.", flush=True)
 
@@ -235,23 +262,19 @@ def _startup_vault_healthcheck() -> None:
             flush=True,
         )
     except AccountVaultError as exc:
-        # Diagnose without secrets: which input failed (key missing/invalid)
-        # versus storage (mount/writable), so misconfiguration is visible.
-        # AccountVault reads the environment on every construction; a mismatch
-        # here means the active process has not received the right key or the
-        # persisted ciphertext was created under a different key.
-        key_present = bool(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip())
+        stripped_key = os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
+        key_present = bool(stripped_key)
         fernet_valid = False
         if key_present:
             try:
                 from cryptography.fernet import Fernet
-                Fernet(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").encode("ascii"))
+                Fernet(stripped_key.encode("ascii"))
                 fernet_valid = True
-            except ValueError:  # malformed key material / non-ascii
+            except (ValueError, UnicodeEncodeError):
                 fernet_valid = False
         mount_active = pathlib.Path("/data").is_mount()
         vault_parent_writable = os.access("/data", os.W_OK) if mount_active else None
-        key_len = len(os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()) if key_present else 0
+        key_len = len(stripped_key) if key_present else 0
         print(
             "Account vault: UNAVAILABLE; key or stored vault could not be validated. "
             f"diagnostic={str(exc)[:120]}; key_present={key_present}; key_length={key_len} "
@@ -386,9 +409,11 @@ def run_worker(
     stop = threading.Event()
     quota_delay = 0
 
+    stop_signal: list[int] = []
+
     def request_stop(signum, frame):
-        print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
-        _log_cgroup_memory_snapshot(f"termination_signal_{signum}")
+        if not stop_signal:
+            stop_signal.append(int(signum))
         stop.set()
 
     previous = {}
@@ -400,6 +425,7 @@ def run_worker(
             break
 
     cycles = 0
+    _mark_worker_progress()
     heartbeat_stop = threading.Event()
     heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
     try:
@@ -429,6 +455,7 @@ def run_worker(
             print("Worker cgroup memory diagnostic unavailable: error_type="
                   + type(exc).__name__ + ".", flush=True)
         browser_ready = _run_startup_checks()
+        _mark_worker_progress()
         if (os.getenv("HUNTER350_BROWSER_REQUIRED", "false").strip().lower() == "true"
                 and not browser_ready):
             print(
@@ -439,6 +466,7 @@ def run_worker(
             return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
+            _mark_worker_progress()
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             try:
@@ -450,6 +478,7 @@ def run_worker(
                 suffix = f"; {detail}" if detail else ""
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
                       f"error_at={_exception_location(exc)}{suffix}.", flush=True)
+            _mark_worker_progress()
             try:
                 reclaimed = release_process_memory()
                 pressure = memory_snapshot()
@@ -487,6 +516,9 @@ def run_worker(
                 wait_for = interval
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
+        if stop_signal:
+            print(f"Worker received signal {stop_signal[0]}; stopped cleanly after cycle {cycles}.", flush=True)
+            _log_cgroup_memory_snapshot(f"termination_signal_{stop_signal[0]}")
     finally:
         heartbeat_stop.set()
         if heartbeat_thread.is_alive():

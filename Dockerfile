@@ -33,9 +33,9 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HUNTER350_NUCLEI_ENABLED=false \
     HUNTER350_UPSTREAM_TOOLS_ENABLED=true \
     HUNTER350_AMASS_ENABLED=false \
-    HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220 \
-    HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256 \
-    HUNTER350_RESOURCE_GUARD_CPU_CEILING=0.20 \
+    HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0 \
+    HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64 \
+    HUNTER350_RESOURCE_GUARD_CPU_CEILING=0 \
     PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 
 WORKDIR /app
@@ -51,7 +51,7 @@ COPY --from=upstream-tools /licenses/ /usr/share/licenses/hunter350-upstream/
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu curl unzip
+    && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu
 
 # Dependency changes invalidate only this layer; BuildKit reuses pip downloads.
 COPY requirements.txt ./
@@ -68,7 +68,6 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && groupadd --system --gid 10001 hunter350 \
     && useradd --system --uid 10001 --gid hunter350 --no-create-home hunter350 \
     && mkdir -p /data \
-    && chown -R 10001:10001 /ms-playwright \
     && chmod -R a+rX /ms-playwright
 COPY hunter350/ ./hunter350/
 COPY resources/ ./resources/

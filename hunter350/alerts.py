@@ -9,6 +9,8 @@ from datetime import UTC, datetime
 from email.message import EmailMessage
 from email.utils import parseaddr
 
+from .redaction import sanitize_header_value
+
 DEFAULT_ALERT_RECIPIENT = "Ineed2pnaga@gmail.com"
 
 
@@ -37,15 +39,14 @@ class SMTPDeliveryUncertain(RuntimeError):
 
 
 def _send(msg: EmailMessage) -> None:
-    """Deliver mail with bounded retries for transient connection failures only.
-
-    Authentication, recipient, and message errors are permanent and are surfaced
-    immediately. A retry is never treated as proof of delivery; the durable report
-    outbox owns retry state and quarantines ambiguous send outcomes.
-    """
+    """Deliver mail with bounded retries for transient connection failures only."""
     host, port, user, password = _smtp_settings()
     if not 1 <= port <= 65535:
         raise RuntimeError("SMTP_PORT must be between 1 and 65535.")
+    if "Subject" in msg:
+        raw_subject = msg["Subject"]
+        del msg["Subject"]
+        msg["Subject"] = sanitize_header_value(raw_subject, 180)
     msg["From"] = user
     msg["To"] = alert_recipient()
     try:
@@ -55,33 +56,32 @@ def _send(msg: EmailMessage) -> None:
     last_error = None
     for attempt in range(attempts):
         send_started = False
+        send_completed = False
         try:
             with smtplib.SMTP(host, port, timeout=15) as server:
                 server.ehlo()
                 server.starttls(context=ssl.create_default_context())
                 server.ehlo()
                 server.login(user, password)
-                # Do not retry an ambiguous send failure: the server may already
-                # have accepted the message, and a retry could create duplicate reports.
                 send_started = True
                 server.send_message(msg)
+                send_completed = True
             return
         except (smtplib.SMTPAuthenticationError, smtplib.SMTPRecipientsRefused,
                 smtplib.SMTPSenderRefused, smtplib.SMTPDataError,
                 smtplib.SMTPHeloError, smtplib.SMTPNotSupportedError,
-                smtplib.SMTPConnectError):
+                smtplib.SMTPConnectError, smtplib.SMTPResponseException):
             raise
         except (OSError, TimeoutError, smtplib.SMTPServerDisconnected) as exc:
-            # SMTP authentication/recipient exceptions also inherit OSError;
-            # the permanent cases above must never enter the retry branch.
+            if send_completed:
+                # Message was already accepted (250 OK); failure occurred during QUIT/close.
+                return
             if send_started:
                 raise SMTPDeliveryUncertain(
                     "SMTP disconnected after message transmission began; delivery outcome is unknown."
                 ) from exc
-            if isinstance(exc, smtplib.SMTPConnectError) and int(exc.smtp_code) >= 500:
-                raise
             last_error = exc
-            if send_started or attempt + 1 >= attempts:
+            if attempt + 1 >= attempts:
                 raise
             time.sleep(min(2 ** attempt, 8))
     if last_error is not None:
@@ -116,7 +116,7 @@ def send_program_digest(body: str) -> None:
 def send_alert(finding: dict) -> None:
     """Legacy helper retained for manually supplied, sanitized potential findings."""
     msg = EmailMessage()
-    msg["Subject"] = f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}"
+    msg["Subject"] = sanitize_header_value(f"[Hunter-350] Potential finding: {finding.get('title', 'Review required')}", 180)
     msg.set_content("HUNTER-350 POTENTIAL FINDING — MANUAL VERIFICATION REQUIRED\n\n" + f"Title: {finding.get('title')}\nTarget: {finding.get('target')}\n" + f"Observed: {finding.get('observed_at')}\nConfidence: {finding.get('confidence', 'low')}\n" + f"Status: {finding.get('status', 'UNVERIFIED')}\n\n" + f"Observation:\n{finding.get('description', '')}\n\n" + f"Evidence (sanitized):\n{finding.get('evidence', '')}\n\n" + f"PoC / reproduction notes:\n{finding.get('poc_steps', 'Not yet available')}\n\n" + "This is a potential finding, not a confirmed vulnerability. Verify only within current, explicitly authorized program scope.\n")
     _send(msg)
     print("Finding alert email sent.")
@@ -127,7 +127,7 @@ def _send_detailed_report_now(
 ) -> None:
     """Send one already-queued, sanitized report email through SMTP."""
     msg = EmailMessage()
-    msg["Subject"] = subject[:180]
+    msg["Subject"] = sanitize_header_value(subject, 180)
     msg.set_content(
         body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n"
     )
@@ -191,7 +191,7 @@ def send_account_setup_request(request: dict) -> None:
         f"  Unique harmless marker stored in that resource: {names.get('marker', '')}",
         f"  Exact in-scope API path template: {names.get('target_template', '')}",
         "",
-        "Create a private synthetic object under Account B (or the owner account), store a unique harmless marker in it, and configure its resource ID and exact API path template. For two-account checks the template must contain {{resource_id_b}}; for owner-only anonymous checks it must contain {{resource_id}}.",
+        "Create a private synthetic object under Account B (or the owner account), store a unique harmless marker in it, and configure its resource ID and exact API path template. For two-account checks the template must contain {{resource_id_b}} (or {{resource_id}} for owner-only anonymous checks).",
         "The registration adapter supports only explicitly configured REST JSON signup endpoints that return an access token. Browser forms, OAuth discovery, and OpenAPI discovery do not submit registrations.",
         "CAPTCHA, MFA, email/phone verification, rate limits and program restrictions are never bypassed. Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
         "",
@@ -200,7 +200,7 @@ def send_account_setup_request(request: dict) -> None:
     ])
 
     msg = EmailMessage()
-    msg["Subject"] = f"[Hunter-350] Target test-account setup required — @{program}"[:180]
+    msg["Subject"] = sanitize_header_value(f"[Hunter-350] Target test-account setup required — @{program}", 180)
     msg.set_content("\n".join(lines))
     _send(msg)
     print("Researcher test-account setup request emailed; no credentials included.")

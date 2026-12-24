@@ -102,8 +102,12 @@ def discover_wildcard_hosts(
                 }
         except (TypeError, ValueError, OverflowError):
             pass
-    if len(after) > 128 or any(ord(char) < 33 or ord(char) > 126 for char in after):
-        after = ""
+    if after and (len(after) > 128 or any(ord(char) < 33 or ord(char) > 126 for char in after)):
+        return {
+            "status": "INVALID_CURSOR", "hosts": [], "after": "",
+            "page_complete": False, "rate_limited": False,
+            "source": "SSLMATE_CERTSPOTTER_CT",
+        }
     params = [
         ("domain", root),
         ("include_subdomains", "true"),
@@ -125,12 +129,14 @@ def discover_wildcard_hosts(
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             retry_after = _retry_after(response.headers)
     except HTTPError as exc:
-        status = int(exc.code)
+        with exc:
+            status = int(exc.code)
+            err_headers = exc.headers
         if status == 429 or status == 503:
             return {
                 "status": "RATE_LIMITED", "hosts": [], "after": after,
                 "page_complete": False, "rate_limited": True,
-                "retry_after_seconds": _retry_after(exc.headers),
+                "retry_after_seconds": _retry_after(err_headers),
                 "source": "SSLMATE_CERTSPOTTER_CT",
             }
         return {

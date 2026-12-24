@@ -15,11 +15,18 @@ def _valid_component(row: dict, program_handle: str) -> bool:
     if str(row.get("program") or program_handle) != program_handle:
         return False
     url = str(row.get("endpoint") or "")
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except ValueError:
+        return False
     return bool(
-        parsed.scheme == "https" and parsed.hostname
-        and not parsed.username and not parsed.password
-        and parsed.port in (None, 443)
+        parsed.scheme == "https"
+        and parsed.hostname
+        and "@" not in parsed.netloc
+        and not parsed.username
+        and not parsed.password
+        and port in (None, 443)
         and str(row.get("scope_reference") or "").strip()
     )
 
@@ -42,6 +49,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             "status": "NO_CHAIN_COMPONENTS", "components_revalidated": 0,
             "candidate_components": 0, "coverage_complete": True,
             "cycle_complete": True, "next_offset": 0,
+            "validator_status_counts": {}, "nested_status_counts": {},
             "results": [], "note": "No valid program or chain plan inventory.",
         }
 
@@ -91,9 +99,13 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             or prior_state.get("inventory_digest") != inventory_digest):
         prior_pages_clean = True
         prior_completed = 0
+        prior_retryable_pending = False
+        prior_retries = 0
     else:
         prior_pages_clean = prior_state.get("pages_clean") is True
         prior_completed = max(0, int(prior_state.get("completed_count", 0) or 0))
+        prior_retryable_pending = prior_state.get("retryable_pending") is True
+        prior_retries = max(0, int(prior_state.get("consecutive_stop_retries", 0) or 0))
     if total:
         offset %= total
     else:
@@ -101,11 +113,14 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     limit = max(1, min(int(max_components), 10000))
     page = components[offset:offset + limit]
     results, pending = [], []
+    validator_status_counts: dict[str, int] = {}
+    nested_status_counts: dict[str, int] = {}
     completed = 0
     processed = 0
     rate_limited = False
     retry_after_seconds = 0
     retryable_pending = False
+    consecutive_stop_retries = prior_retries
 
     for component in page:
         endpoint = str(component["endpoint"])
@@ -113,6 +128,9 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         if callable(rate_limit_checker) and rate_limit_checker(endpoint, scope_ref):
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "DEFERRED_ASSET_RATE_LIMIT"})
+            validator_status_counts["DEFERRED_ASSET_RATE_LIMIT"] = (
+                validator_status_counts.get("DEFERRED_ASSET_RATE_LIMIT", 0) + 1
+            )
             results.append({
                 "endpoint": endpoint, "scope_reference": scope_ref,
                 "class": str(component.get("class") or ""),
@@ -149,11 +167,32 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             outcome = validator(program, inventory, max_checks=1, delay=delay)
             checks_run = int(outcome.get("checks_run", 0) or 0)
             validator_status = str(outcome.get("status") or "UNKNOWN").upper()
-            if outcome.get("rate_limited") is True:
+            validator_status_counts[validator_status] = (
+                validator_status_counts.get(validator_status, 0) + 1
+            )
+            nested_rows = [row for row in (outcome.get("results") or []) if isinstance(row, dict)]
+            nested_rate_limited = False
+            nested_retry_after = 0
+            for nested in nested_rows:
+                nested_status = str(nested.get("status") or "UNKNOWN").upper()
+                nested_status_counts[nested_status] = nested_status_counts.get(nested_status, 0) + 1
+                if nested_status == "RATE_LIMITED_STOP" or nested.get("rate_limited") is True:
+                    nested_rate_limited = True
+                    nested_retry_after = max(
+                        nested_retry_after,
+                        int(nested.get("retry_after_seconds", 60) or 60),
+                    )
+            if outcome.get("rate_limited") is True or nested_rate_limited:
                 rate_limited = True
-                retry_after_seconds = int(outcome.get("retry_after_seconds", 60) or 60)
+                retry_after_seconds = max(
+                    retry_after_seconds,
+                    int(outcome.get("retry_after_seconds", 0) or 0),
+                    nested_retry_after,
+                    60,
+                )
             is_complete = (
                 outcome.get("coverage_complete") is True
+                and not nested_rate_limited
                 and (checks_run > 0 or validator_status == "NO_ELIGIBLE_ENDPOINTS")
             )
             if not is_complete:
@@ -162,6 +201,11 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             else:
                 completed += 1
                 processed += 1
+                consecutive_stop_retries = 0
+            prioritized_nested = sorted(
+                nested_rows,
+                key=lambda item: (0 if str(item.get("proof_status") or "").upper() == "EVIDENCE_CAPTURED" else 1),
+            )[:12]
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
@@ -171,29 +215,42 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "validator_status": validator_status,
                 "checks_run": checks_run,
                 "coverage_complete": is_complete,
-                "results": outcome.get("results", [])[:12],
+                "results": prioritized_nested,
                 "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
             if not is_complete:
-                if (outcome.get("rate_limited") is True
-                        or outcome.get("request_budget_exhausted") is True):
-                    # A batch-wide stop resumes exactly at this component next
-                    # cycle; anything else must not deadlock the queue behind one
-                    # perpetually deferred component.
+                is_batch_stop = (
+                    outcome.get("rate_limited") is True
+                    or nested_rate_limited
+                    or outcome.get("request_budget_exhausted") is True
+                )
+                if is_batch_stop:
+                    if not (outcome.get("rate_limited") is True or nested_rate_limited):
+                        consecutive_stop_retries += 1
+                        if consecutive_stop_retries >= 3:
+                            processed += 1
+                            retryable_pending = True
+                            consecutive_stop_retries = 0
+                            continue
                     break
                 processed += 1
+                consecutive_stop_retries = 0
                 terminal_skip = validator_status in {
                     "NO_SAFE_METHOD_ENDPOINTS", "NO_ELIGIBLE_ENDPOINTS",
                     "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                     "BLOCKED_FIXTURE_TEMPLATE", "BLOCKED_SCOPE_RECHECK",
                     "BLOCKED_POLICY", "BLOCKED_POLICY_AUTOMATION_PROHIBITED",
+                    "BLOCKED_SCANNER_POLICY_OR_SCOPE", "BLOCKED_ASSET_POLICY_OR_SCOPE",
                 }
                 if not terminal_skip or outcome.get("response_incomplete") is True:
                     retryable_pending = True
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "REVALIDATION_ERROR"})
+            validator_status_counts["REVALIDATION_ERROR"] = (
+                validator_status_counts.get("REVALIDATION_ERROR", 0) + 1
+            )
             results.append({
                 "endpoint": endpoint,
                 "scope_reference": scope_ref,
@@ -204,9 +261,16 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 "proof_status": "NOT_PROVEN",
                 "edge_status": "NOT_EVALUATED",
             })
+            consecutive_stop_retries += 1
+            if consecutive_stop_retries >= 3:
+                processed += 1
+                retryable_pending = True
+                consecutive_stop_retries = 0
+                continue
             break
 
     next_offset = offset + processed
+    all_retryable_pending = prior_retryable_pending or retryable_pending
     page_clean = (processed == len(page) and not pending and not retryable_pending
                   and not rate_limited)
     pages_clean = prior_pages_clean and page_clean
@@ -214,7 +278,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     cycle_complete = next_offset >= total and not retryable_pending
     if next_offset >= total:
         next_offset = 0
-    coverage_complete = cycle_complete and pages_clean
+    coverage_complete = cycle_complete and pages_clean and not all_retryable_pending
     return {
         "status": ("NO_CHAIN_COMPONENTS" if not components
                    else ("COMPONENTS_REVALIDATED" if coverage_complete
@@ -225,6 +289,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         "components_processed": processed,
         "candidate_components": total,
         "pending_components": pending,
+        "validator_status_counts": validator_status_counts,
+        "nested_status_counts": nested_status_counts,
         "coverage_complete": coverage_complete,
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
@@ -237,6 +303,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             "pages_clean": pages_clean,
             "completed_count": completed_total,
             "cycle_complete": cycle_complete,
+            "retryable_pending": False if cycle_complete else all_retryable_pending,
+            "consecutive_stop_retries": consecutive_stop_retries,
         },
         "processed_components": processed,
         "results": results,

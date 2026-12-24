@@ -89,7 +89,15 @@ def validate_evidence_package(package: dict[str, Any]) -> ValidationResult:
         "business_logic": ("unauthorized_transition_reproduced", "test_environment", "synthetic_value_only"),
         "file_handling": ("file_access_boundary_failure", "researcher_created_file", "approved_test_workflow"),
     }.get(kind)
-    if required is not None:
+    spec = CLASS_SPECS.get(kind)
+    forbidden_triggered = [
+        flag for flag in (spec.forbidden if spec else ())
+        if class_proof.get(flag) is True or evidence.get(flag) is True
+    ]
+    if forbidden_triggered:
+        class_gate = {"qualified": False, "status": "PROHIBITED_METHOD_REJECTED", "missing": forbidden_triggered}
+        missing = forbidden_triggered
+    elif required is not None:
         missing = [key for key in required if class_proof.get(key) is not True]
         class_gate = {"qualified": not missing, "status": "LEGACY_CLASS_PROOF", "missing": missing}
     else:

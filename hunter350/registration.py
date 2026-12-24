@@ -148,8 +148,9 @@ class OpenApiRegistrationDiscoveryAdapter:
             for method, operation in operations.items():
                 if method.lower() not in {"post"} or not isinstance(operation, dict):
                     continue
-                text = " ".join([str(path)] + [str(x) for x in operation.get("tags", [])]
-                                + [str(operation.get("summary", "")), str(operation.get("operationId", ""))]).lower()
+                raw_tags = operation.get("tags")
+                tags = [str(x) for x in raw_tags] if isinstance(raw_tags, list) else []
+                text = " ".join([str(path), *tags, str(operation.get("summary", "")), str(operation.get("operationId", ""))]).lower()
                 if not any(word in text for word in ("register", "signup", "sign-up", "createaccount", "create-account")):
                     continue
                 url = urljoin(base_url.rstrip("/") + "/", str(path).lstrip("/")) if base_url else str(path)
@@ -249,8 +250,21 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
         if multiple_accounts_allowed is not True or consent is not True:
             raise RegistrationBlocked("Explicit multiple-account authorization and researcher consent are required.")
-        parsed = urlsplit(endpoint)
-        if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.query or parsed.fragment:
+        try:
+            parsed = urlsplit(endpoint)
+            port = parsed.port
+        except ValueError as exc:
+            raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.") from exc
+        if (
+            parsed.scheme != "https"
+            or not parsed.hostname
+            or "@" in parsed.netloc
+            or parsed.username
+            or parsed.password
+            or port not in (None, 443)
+            or parsed.query
+            or parsed.fragment
+        ):
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
         if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
@@ -288,22 +302,27 @@ class ExplicitRestJsonAdapter:
         if not shared_identity:
             raise RegistrationBlocked("A unique email, username, or phone identity field is required.")
         distinct_identity = False
+        own_prefix = f"H350_REG_{handle}_{account_label}_"
+        sibling_prefix = f"H350_REG_{handle}_{sibling_label}_"
         for identity in shared_identity:
             own_key = next(k for k in field_map if str(k).lower() == identity)
             sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
             own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
-            own_prefix = f"H350_REG_{handle}_{account_label}_"
-            sibling_prefix = f"H350_REG_{handle}_{sibling_label}_"
             if (identity in {"username", "user_name"}
                     and own_source == "$GENERATE:USERNAME"
                     and sibling_source == "$GENERATE:USERNAME"):
+                distinct_identity = True
+            if (identity in {"username", "user_name"}
+                    and (own_source == "$GENERATE:USERNAME") != (sibling_source == "$GENERATE:USERNAME")
+                    and (isinstance(own_source, str) and own_source.startswith(("$ENV:", "$GENERATE:")))
+                    and (isinstance(sibling_source, str) and sibling_source.startswith(("$ENV:", "$GENERATE:")))):
                 distinct_identity = True
             if (isinstance(own_source, str) and own_source.startswith("$ENV:")
                     and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")
                     and own_source[5:].startswith(own_prefix)
                     and sibling_source[5:].startswith(sibling_prefix)):
-                own_value = os.getenv(own_source[5:], "")
-                sibling_value = os.getenv(sibling_source[5:], "")
+                own_value = os.getenv(own_source[5:], "").strip().lower()
+                sibling_value = os.getenv(sibling_source[5:], "").strip().lower()
                 if own_value and sibling_value and own_value != sibling_value:
                     distinct_identity = True
         if not distinct_identity:
@@ -311,14 +330,19 @@ class ExplicitRestJsonAdapter:
         payload = {}
         generated_password = secrets.token_urlsafe(32)
         generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
+        probe_username = ""
+        probe_password = ""
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
             if source == "$GENERATE:PASSWORD" and field_name.lower() in {"password", "password_confirmation"}:
                 payload[field_name] = generated_password
+                if field_name.lower() == "password":
+                    probe_password = generated_password
                 continue
             if source == "$GENERATE:USERNAME" and field_name.lower() in {"username", "user_name"}:
                 payload[field_name] = generated_username
+                probe_username = probe_username or generated_username
                 continue
             if isinstance(source, str) and source.startswith("$ENV:"):
                 env_name = source[5:]
@@ -326,10 +350,14 @@ class ExplicitRestJsonAdapter:
                 if (not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name)
                         or not env_name.startswith(expected_prefix)):
                     raise RegistrationBlocked("Registration values must reference secrets for this exact program and account.")
-                value = os.getenv(env_name, "")
+                value = os.getenv(env_name, "").strip()
                 if not value:
                     raise RegistrationBlocked(f"Required registration input is missing: {env_name}")
                 payload[field_name] = value
+                if field_name.lower() in {"email", "username", "user_name"} and not probe_username:
+                    probe_username = value
+                elif field_name.lower() == "password" and not probe_password:
+                    probe_password = value
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
         body = json.dumps(payload).encode("utf-8")
@@ -344,7 +372,8 @@ class ExplicitRestJsonAdapter:
             with safe_https_opener(str(request.full_url), _NoRedirect()).open(request, timeout=max(3, min(int(timeout), 15))) as response:
                 status, raw = response.status, response.read(65537)
         except HTTPError as exc:
-            status, raw = exc.code, exc.read(65537)
+            with exc:
+                status, raw = exc.code, exc.read(65537)
         except (URLError, TimeoutError, OSError) as exc:
             raise RegistrationBlocked(f"Registration request failed: {type(exc).__name__}") from exc
         finally:
@@ -355,6 +384,8 @@ class ExplicitRestJsonAdapter:
         if status in {202, 204}:
             return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
                                       verification_required=True,
+                                      probe_username=probe_username,
+                                      probe_password=probe_password,
                                       detail="The application accepted registration asynchronously; human or application-specific verification is required.")
         if status < 200 or status >= 300:
             return RegistrationResult("REGISTRATION_REJECTED", self.name, account_label,
@@ -368,11 +399,16 @@ class ExplicitRestJsonAdapter:
         if verification:
             return RegistrationResult("VERIFICATION_REQUIRED", self.name, account_label,
                                       verification_required=True,
+                                      probe_username=probe_username,
+                                      probe_password=probe_password,
                                       detail="Human verification or an application-specific verification adapter is required.")
         token = result.get("access_token") or result.get("token") or ""
+        token = token.strip() if isinstance(token, str) else ""
         account_id = result.get("account_id") or result.get("user_id") or ""
-        if not isinstance(token, str) or not token:
+        if not token:
             return RegistrationResult("CREATED_NO_TOKEN", self.name, account_label,
+                                      probe_username=probe_username,
+                                      probe_password=probe_password,
                                       detail="Registration response did not contain a recognized access token.")
         return RegistrationResult("CREATED_EPHEMERAL", self.name, account_label,
                                   token=token, account_id=str(account_id)[:128],
@@ -443,7 +479,7 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
     return assets
 
 
-def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
+def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str = "") -> bool:
     try:
         from .account_access import signup_permission_status
         from .hackerone import fetch_program_details
@@ -498,9 +534,9 @@ def operator_authorization() -> dict | None:
         return None
     if len(invariants) < 4:
         return None
-    if not any("PROHIBITED" in x for x in invariants):
+    if not any("PROHIBITED" in x and re.search(r"always\s+wins", x, re.I) for x in invariants):
         return None
-    if not any("CAPTCHA" in x for x in invariants):
+    if not any("CAPTCHA" in x and re.search(r"never\s+bypassed", x, re.I) for x in invariants):
         return None
     if len(str(document.get("attestation_text") or "").strip()) < 12:
         return None
@@ -520,16 +556,87 @@ def signup_permission_with_attestation(policy_text: str, attestation: str = "") 
 def _registration_opted_in(env_handle: str) -> bool:
     """Registration opt-in: explicit env true, or the operator's standing grant.
 
-    An explicit per-target ``false`` always disables, even under operator
-    authorization; an unset variable defers to the operator authorization
-    document when present.
+    An explicit per-target ``false``/``0``/``no``/``off``/``disabled`` always
+    disables, even under operator authorization; an unset variable defers to the
+    operator authorization document when present.
     """
     enabled = os.getenv(f"H350_REG_{env_handle}_ENABLED", "").strip().lower()
     if enabled == "true":
         return True
-    if enabled == "false":
+    if enabled in {"false", "0", "no", "off", "disabled"}:
         return False
     return operator_authorization() is not None
+
+
+def _prevalidate_field_maps(env_handle: str, label: str, field_map: dict | None, sibling_map: dict | None) -> str | None:
+    """Validate field maps and required env values before writing PENDING to the vault."""
+    default_fields = {"username": "$GENERATE:USERNAME", "password": "$GENERATE:PASSWORD"}
+    sibling_label = "B" if label == "A" else "A"
+    if field_map is None:
+        try:
+            raw_field_map = os.getenv(f"H350_REG_{env_handle}_{label}_FIELDS_JSON", "").strip()
+            field_map = json.loads(raw_field_map) if raw_field_map else default_fields.copy()
+        except json.JSONDecodeError:
+            return "BLOCKED_INVALID_FIELD_MAP_JSON"
+    if not isinstance(field_map, dict) or not field_map or len(field_map) > 20:
+        return "BLOCKED_INVALID_FIELD_MAP"
+    if sibling_map is None:
+        try:
+            raw_sibling = os.getenv(f"H350_REG_{env_handle}_{sibling_label}_FIELDS_JSON", "").strip()
+            sibling_map = json.loads(raw_sibling) if raw_sibling else default_fields.copy()
+        except json.JSONDecodeError:
+            return "BLOCKED_INVALID_SIBLING_FIELD_MAP_JSON"
+    if not isinstance(sibling_map, dict) or not sibling_map:
+        return "BLOCKED_INVALID_SIBLING_FIELD_MAP"
+    own_prefix = f"H350_REG_{env_handle}_{label}_"
+    sibling_prefix = f"H350_REG_{env_handle}_{sibling_label}_"
+    identity_fields = {"email", "username", "user_name", "phone"}
+    shared_identity = identity_fields.intersection(str(k).lower() for k in field_map)
+    if not shared_identity:
+        return "BLOCKED_MISSING_IDENTITY_FIELD"
+    distinct_identity = False
+    for identity in shared_identity:
+        own_key = next(k for k in field_map if str(k).lower() == identity)
+        sibling_key = next((k for k in sibling_map if str(k).lower() == identity), None)
+        own_source, sibling_source = field_map[own_key], sibling_map.get(sibling_key) if sibling_key else None
+        if (identity in {"username", "user_name"}
+                and own_source == "$GENERATE:USERNAME"
+                and sibling_source == "$GENERATE:USERNAME"):
+            distinct_identity = True
+        if (identity in {"username", "user_name"}
+                and (own_source == "$GENERATE:USERNAME") != (sibling_source == "$GENERATE:USERNAME")
+                and isinstance(own_source, str) and own_source.startswith(("$ENV:", "$GENERATE:"))
+                and isinstance(sibling_source, str) and sibling_source.startswith(("$ENV:", "$GENERATE:"))):
+            distinct_identity = True
+        if (isinstance(own_source, str) and own_source.startswith("$ENV:")
+                and isinstance(sibling_source, str) and sibling_source.startswith("$ENV:")
+                and own_source[5:].startswith(own_prefix)
+                and sibling_source[5:].startswith(sibling_prefix)):
+            if (
+                os.getenv(own_source[5:], "").strip().lower()
+                and os.getenv(sibling_source[5:], "").strip().lower()
+                and os.getenv(own_source[5:], "").strip().lower()
+                != os.getenv(sibling_source[5:], "").strip().lower()
+            ):
+                distinct_identity = True
+    if not distinct_identity:
+        return "BLOCKED_IDENTITIES_NOT_DISTINCT"
+    for field_name, source in field_map.items():
+        if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
+            return "BLOCKED_UNSAFE_FIELD_NAME"
+        if source == "$GENERATE:PASSWORD" and field_name.lower() in {"password", "password_confirmation"}:
+            continue
+        if source == "$GENERATE:USERNAME" and field_name.lower() in {"username", "user_name"}:
+            continue
+        if isinstance(source, str) and source.startswith("$ENV:"):
+            env_name = source[5:]
+            if (not re.fullmatch(r"H350_REG_[A-Z0-9_]{3,100}", env_name)
+                    or not env_name.startswith(own_prefix)
+                    or not os.getenv(env_name, "").strip()):
+                return "BLOCKED_MISSING_REGISTRATION_INPUT"
+            continue
+        return "BLOCKED_INVALID_FIELD_SOURCE"
+    return None
 
 
 def provision_configured_program_accounts(program: dict, *, discovered: dict | None = None) -> dict:
@@ -541,8 +648,10 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
     handle = str(program.get("handle") or "").strip()
     if not handle:
         return {"status": "BLOCKED_PROGRAM_HANDLE_MISSING", "created": 0}
+    vault_handle = handle.lower()
     env_handle = _program_env_handle(handle)
     from .account_access import credential_env_names, load_program_bearer_tokens
+    from .policy import activity_policy_allows, asset_automation_policy_status
     token_names = credential_env_names(handle)
     env_a = os.getenv(token_names["account_a"], "").strip()
     env_b = os.getenv(token_names["account_b"], "").strip()
@@ -615,6 +724,8 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             "hint": "Configure the signup endpoint only after explicit permission is published.",
             "created": 0,
         }
+    if not activity_policy_allows(policy, activity="account_creation"):
+        return {"status": "BLOCKED_ACCOUNT_CREATION_POLICY", "created": 0}
     try:
         vault = AccountVault()
     except AccountVaultError:
@@ -625,6 +736,13 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
+    resolved_policy_status = "AUTOMATION_ALLOWED" if any(
+        asset_automation_policy_status(asset.instruction, policy) == "AUTOMATION_ALLOWED"
+        and activity_policy_allows(policy, asset.instruction, activity="account_creation")
+        for asset in eligible_assets
+    ) else "BLOCKED"
+    if resolved_policy_status != "AUTOMATION_ALLOWED":
+        return {"status": "BLOCKED_ASSET_AUTOMATION_POLICY", "created": 0}
 
     from .account_vault import ACCOUNT_LABELS, MAX_RESEARCHER_TEST_ACCOUNTS
     if len(ACCOUNT_LABELS) != MAX_RESEARCHER_TEST_ACCOUNTS or set(ACCOUNT_LABELS) != {"A", "B"}:
@@ -653,27 +771,36 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
     outcomes = {}
     probe_credentials: dict | None = None
     for label in ACCOUNT_LABELS:
-        previous = vault.get(handle, label)
+        previous = vault.get(vault_handle, label)
         if previous.get("status") == "CREATED" and previous.get("access_token"):
             outcomes[label] = "ALREADY_CREATED"
             continue
         if previous:
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created, "accounts": outcomes}
+        precheck_error = _prevalidate_field_maps(
+            env_handle,
+            label,
+            computed_maps.get(label),
+            computed_maps.get("B" if label == "A" else "A"),
+        )
+        if precheck_error:
+            outcomes[label] = precheck_error
+            return {"status": precheck_error, "created": created, "accounts": outcomes}
         idempotency_key = secrets.token_urlsafe(24)
-        vault.put(handle, label, {
+        vault.put(vault_handle, label, {
             "status": "PENDING", "created_at": datetime.now(UTC).isoformat(),
             "idempotency_key": idempotency_key,
         })
         try:
             result = adapter.provision(
                 program_handle=handle, account_label=label, endpoint=endpoint,
-                policy_status="AUTOMATION_ALLOWED",
+                policy_status=resolved_policy_status,
                 signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
                 multiple_accounts_allowed=True, consent=True,
                 scope_check=lambda candidate: (
                     candidate == endpoint
-                    and _registration_endpoint_is_currently_allowed(candidate, handle, policy)
+                    and _registration_endpoint_is_currently_allowed(candidate, handle)
                 ),
                 idempotency_key=idempotency_key,
                 field_map=computed_maps.get(label),
@@ -688,7 +815,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
                                  "password": result.probe_password,
                                  "label": label, "result_status": result.status}
         if result.status == "CREATED_EPHEMERAL" and result.token:
-            vault.put(handle, label, {
+            vault.put(vault_handle, label, {
                 "status": "CREATED", "access_token": result.token,
                 "account_id": result.account_id,
                 "created_at": datetime.now(UTC).isoformat(),
@@ -697,7 +824,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             outcomes[label] = "CREATED"
             created += 1
             continue
-        vault.put(handle, label, {
+        vault.put(vault_handle, label, {
             "status": result.status, "created_at": datetime.now(UTC).isoformat(),
             "detail": result.detail[:300], "idempotency_key": idempotency_key,
         })

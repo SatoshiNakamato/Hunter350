@@ -10,7 +10,9 @@ import hashlib
 import json
 import re
 import time
+from dataclasses import dataclass
 from datetime import UTC, datetime
+from email.utils import parsedate_to_datetime
 from html.parser import HTMLParser
 from urllib.error import HTTPError, URLError
 from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
@@ -21,6 +23,9 @@ from .safe_http import safe_https_opener
 from .scope import ScopedAsset, url_is_in_scope
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
+MAX_SOURCE_FAILURES = 200
+MAX_JS_LINE_SCAN_CHARS = 8192
+MAX_SECRET_PROBES_PER_BUNDLE = 3
 API_PATH = re.compile(
     r"/(?:api|rest|graphql|gql|v[0-9]+|auth|oauth|sso|session|token|"
     r"account|accounts|user|users|admin|internal|webhook|upload|download|"
@@ -37,6 +42,33 @@ HINTS = (
     ("business_workflow", re.compile(r"/(?:orders?|invoices?|payments?|checkout|refunds?)(?:/|$)", re.IGNORECASE)),
     ("push_token_registration", re.compile(r"/(?:push|notifications?|devices?|device-token|register-device|fcm|apns|gcm)(?:/|$)", re.IGNORECASE)),
 )
+
+
+@dataclass
+class _FetchResult:
+    status: int | None
+    text: str
+    content_type: str
+    authorization_revoked: bool = False
+    truncated: bool = False
+    rate_limited: bool = False
+    retry_after_seconds: int = 0
+
+
+def _parse_retry_after_seconds(raw_value: object, default: int = 60) -> int:
+    raw = str(raw_value or "").strip()
+    if not raw:
+        return default
+    try:
+        return max(1, min(int(raw), 86400))
+    except ValueError:
+        try:
+            dt = parsedate_to_datetime(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return max(1, min(int((dt - datetime.now(UTC)).total_seconds()), 86400))
+        except (TypeError, ValueError, OverflowError):
+            return default
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -82,20 +114,24 @@ class _HTMLReferences(HTMLParser):
 
 
 def _safe_candidate(raw: str, base: str, asset: ScopedAsset) -> str | None:
-    candidate = urljoin(base, raw.strip())
-    parsed = urlsplit(candidate)
-    seed_host = (urlsplit(base).hostname or "").lower().rstrip(".")
-    if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
+    try:
+        candidate = urljoin(base, raw.strip())
+        parsed = urlsplit(candidate)
+        seed_host = (urlsplit(base).hostname or "").lower().rstrip(".")
+    except ValueError:
+        return None
+    if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname
+            or "@" in parsed.netloc):
         return None
     if parsed.hostname.lower().rstrip(".") != seed_host:
         return None
-    clean = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+    clean = urlunsplit((parsed.scheme.lower(), parsed.netloc, parsed.path or "/", "", ""))
     return clean if url_is_in_scope(clean, asset) else None
 
 
-def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int | None, str, str]:
+def _fetch_structured(url: str, timeout: float, authorization_check=None) -> _FetchResult:
     if callable(authorization_check) and not authorization_check():
-        return None, "", "hunter350-authorization-blocked"
+        return _FetchResult(None, "", "", authorization_revoked=True)
     request = Request(url, method="GET", headers={
         "User-Agent": "Hunter-350/2.0 (authorized, bounded surface inventory)",
         "Accept": "text/html,application/javascript,text/javascript,*/*;q=0.1",
@@ -108,14 +144,24 @@ def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int
             body = response.read(MAX_DOCUMENT_BYTES + 1)
             status = response.status
             content_range = str(response.headers.get("Content-Range", ""))
+            retry_header = response.headers.get("Retry-After", "")
     except HTTPError as exc:
-        content_type = str((exc.headers or {}).get("Content-Type", "")).lower()
-        if exc.code in {429, 503}:
-            retry_after = str((exc.headers or {}).get("Retry-After", "60"))
-            content_type += "; hunter350-rate-limited=" + retry_after
-        return exc.code, "", content_type
+        with exc:
+            headers = exc.headers or {}
+            content_type = str(headers.get("Content-Type", "")).lower()
+            rate_limited = exc.code in {429, 503}
+            retry_after = _parse_retry_after_seconds(headers.get("Retry-After", "60")) if rate_limited else 0
+            return _FetchResult(
+                exc.code, "", content_type,
+                rate_limited=rate_limited, retry_after_seconds=retry_after,
+            )
     except (URLError, TimeoutError, OSError):
-        return None, "", ""
+        return _FetchResult(None, "", "")
+    if status in {429, 503}:
+        return _FetchResult(
+            status, "", content_type,
+            rate_limited=True, retry_after_seconds=_parse_retry_after_seconds(retry_header),
+        )
     truncated = len(body) > MAX_DOCUMENT_BYTES
     if content_range and "/" in content_range:
         try:
@@ -125,10 +171,27 @@ def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int
             pass
     if truncated:
         body = body[:MAX_DOCUMENT_BYTES]
-        content_type += "; hunter350-truncated"
     if not any(kind in content_type for kind in ("html", "javascript", "ecmascript", "text/plain", "json")):
-        return status, "", content_type
-    return status, body.decode("utf-8", errors="replace"), content_type
+        return _FetchResult(status, "", content_type, truncated=truncated)
+    return _FetchResult(status, body.decode("utf-8", errors="replace"), content_type, truncated=truncated)
+
+
+def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int | None, str, str]:
+    """Compatibility wrapper returning (status, text, raw_content_type) without sentinels."""
+    result = _fetch_structured(url, timeout, authorization_check)
+    return result.status, result.text, result.content_type
+
+
+def _unwrap_fetch_response(value) -> _FetchResult:
+    if isinstance(value, _FetchResult):
+        return value
+    status, text, content_type = value
+    # Internal real transport never injects sentinel tokens into Content-Type.
+    return _FetchResult(
+        status, text, str(content_type or ""),
+        rate_limited=status in {429, 503},
+        retry_after_seconds=60 if status in {429, 503} else 0,
+    )
 
 
 def _hints(path: str) -> list[str]:
@@ -224,17 +287,19 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
         ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.IGNORECASE)),
     )
     results = []
+    probes_run = 0
     for line_number, line in enumerate(source.splitlines(), 1):
+        bounded_line = line[:MAX_JS_LINE_SCAN_CHARS]
         for kind, pattern in patterns:
-            if pattern.search(line):
+            if pattern.search(bounded_line):
                 results.append({
                     "type": kind, "script_url": script_url[:500],
                     "line": line_number, "status": "STATIC_SIGNAL_ONLY",
-                    "line_sha256": hashlib.sha256(line.encode("utf-8", errors="replace")).hexdigest(),
+                    "line_sha256": hashlib.sha256(bounded_line.encode("utf-8", errors="replace")).hexdigest(),
                 })
         for match in re.finditer(
-            r"(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['\"]([^'\"]{12,})['\"]",
-            line,
+            r"(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['\"]([^'\"]{12,256})['\"]",
+            bounded_line,
         ):
             value = match.group(2)
             row = {
@@ -243,7 +308,8 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
                 "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
                 "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
             }
-            if secret_probe is not None:
+            if secret_probe is not None and probes_run < MAX_SECRET_PROBES_PER_BUNDLE:
+                probes_run += 1
                 try:
                     row["impact_probe"] = secret_probe(value)
                 except Exception as exc:  # noqa: BLE001 - probing must never break discovery
@@ -252,16 +318,15 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
     return results
 
 
+_DEFAULT_FETCH_TEXT = _fetch_text
+
+
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                      max_endpoints: int = 250, delay: float = 1.0,
                      timeout: float = 8.0, *, surface_cursor: dict | None = None,
                      program_assets: list[ScopedAsset] | None = None,
                      authorization_check=None, secret_probe=None) -> dict:
-    """Paginated same-origin surface discovery with passive-only external context.
-
-    Each call advances one endpoint/OpenAPI/script page. Cursor values contain
-    offsets only; target URLs and response bodies are not persisted by this module.
-    """
+    """Paginated same-origin surface discovery with passive-only external context."""
     if not url_is_in_scope(seed_url, asset):
         return {"status": "BLOCKED_SCOPE", "seed_url": seed_url, "requests": 0,
                 "scripts": [], "endpoints": [], "inventory_truncated": False,
@@ -276,7 +341,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     except (TypeError, ValueError):
         script_offset = openapi_offset = endpoint_offset = wordlist_offset = 0
     source_failures = (
-        dict(cursor.get("source_failures", {}))
+        dict(list(cursor.get("source_failures", {}).items())[-MAX_SOURCE_FAILURES:])
         if isinstance(cursor.get("source_failures"), dict) else {}
     )
 
@@ -288,35 +353,35 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         previous = source_failures.get(key, {})
         attempts = int(previous.get("attempts", 0) or 0) + 1 if isinstance(previous, dict) else 1
         source_failures[key] = {"kind": kind, "attempts": attempts}
+        while len(source_failures) > MAX_SOURCE_FAILURES:
+            source_failures.pop(next(iter(source_failures)), None)
 
     if callable(authorization_check) and not authorization_check():
         return {"status": "BLOCKED_AUTHORIZATION", "authorization_revoked": True,
                 "seed_url": seed_url, "requests": 0, "scripts": [], "endpoints": [],
                 "inventory_truncated": True, "surface_complete": False,
                 "next_surface_cursor": dict(cursor)}
-    def fetch_text(target_url: str):
-        if callable(authorization_check):
-            return _fetch_text(target_url, timeout, authorization_check)
-        return _fetch_text(target_url, timeout)
-    status, html, content_type = fetch_text(seed_url)
+
+    def fetch_result(target_url: str) -> _FetchResult:
+        if _fetch_text is not _DEFAULT_FETCH_TEXT:
+            if callable(authorization_check):
+                return _unwrap_fetch_response(_fetch_text(target_url, timeout, authorization_check))
+            return _unwrap_fetch_response(_fetch_text(target_url, timeout))
+        return _fetch_structured(target_url, timeout, authorization_check)
+
+    seed_res = fetch_result(seed_url)
+    status, html, content_type = seed_res.status, seed_res.text, seed_res.content_type
     requests_made = 1
-    authorization_revoked = "hunter350-authorization-blocked" in content_type
+    authorization_revoked = seed_res.authorization_revoked
     if authorization_revoked:
         return {"status": "BLOCKED_AUTHORIZATION", "authorization_revoked": True,
                 "seed_url": seed_url, "requests": 0, "scripts": [], "endpoints": [],
                 "inventory_truncated": True, "surface_complete": False,
                 "next_surface_cursor": dict(cursor)}
-    document_truncated = "hunter350-truncated" in content_type
+    document_truncated = seed_res.truncated
     source_fetch_failed = not (status is not None and 200 <= status < 400)
-    rate_limited = status in {429, 503} or "hunter350-rate-limited=" in content_type
-    retry_after_seconds = 60
-    if "hunter350-rate-limited=" in content_type:
-        try:
-            retry_after_seconds = max(1, min(
-                int(content_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
-            ))
-        except (TypeError, ValueError):
-            retry_after_seconds = 60
+    rate_limited = seed_res.rate_limited or status in {429, 503}
+    retry_after_seconds = seed_res.retry_after_seconds or (60 if rate_limited else 0)
     source_fetch_failures = []
     if source_fetch_failed:
         source_fetch_failures.append({"source": "seed_html", "status": status})
@@ -351,8 +416,6 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         json.dumps(inventory_material, sort_keys=True, separators=(",", ":")).encode("utf-8")
     ).hexdigest()
     if cursor_row.get("inventory_digest") and str(cursor_row.get("inventory_digest")) != inventory_digest:
-        # Target surface changes reset endpoint/script paging, but must not rewind
-        # the independent 119k-entry wordlist cursor.
         script_offset = openapi_offset = endpoint_offset = 0
         source_failures = {}
     script_cap = max(1, int(max_scripts))
@@ -371,22 +434,27 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     code_signals = []
 
     def add_external(raw: str, base: str, source: str):
-        candidate = urljoin(base, str(raw or "").strip())
-        parsed = urlsplit(candidate)
-        if (parsed.scheme not in {"https", "http"} or not parsed.hostname
-                or parsed.username or parsed.password):
+        try:
+            candidate = urljoin(base, str(raw or "").strip())
+            parsed = urlsplit(candidate)
+            seed_host = (urlsplit(seed_url).hostname or "").lower().rstrip(".")
+        except ValueError:
+            return
+        if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname
+                or "@" in parsed.netloc):
             return
         host = parsed.hostname.lower().rstrip(".")
-        seed_host = (urlsplit(seed_url).hostname or "").lower().rstrip(".")
         if not host or host == seed_host:
             return
-        matched = next((item for item in (program_assets or [])
-                       if url_is_in_scope(candidate, item)), None)
+        matched = next((
+            item for item in (program_assets or [])
+            if item.eligible_for_submission and url_is_in_scope(candidate, item)
+        ), None)
         scope_status = "IN_SCOPE_OTHER_ASSET" if matched else "OUT_OF_SCOPE"
         key = (host, source)
         external_references[key] = {
             "host": host,
-            "scheme": parsed.scheme,
+            "scheme": parsed.scheme.lower(),
             "source": source[:40],
             "source_scope_reference": str(asset.scope_reference)[:120],
             "scope_status": scope_status,
@@ -395,15 +463,11 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             "relationship": "PASSIVE_REFERENCE_ONLY",
         }
 
-    # External links and script references are metadata only. No request is made
-    # to any external host by surface discovery.
     for raw, source in parser.references:
         add_external(raw, seed_url, source)
     for raw in parser.scripts:
         add_external(raw, seed_url, "script_reference")
 
-    # HTML-derived endpoints are emitted only in the first source page, avoiding
-    # duplicate checks while subsequent JavaScript/OpenAPI pages are resumed.
     if script_offset == 0:
         for raw, source in parser.references:
             safe = _safe_candidate(raw, seed_url, asset)
@@ -438,21 +502,17 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
     for script_url in script_page:
         if requests_made:
             time.sleep(max(0.1, float(delay)))
-        js_status, js_text, js_type = fetch_text(script_url)
+        js_res = fetch_result(script_url)
+        js_status, js_text, js_type = js_res.status, js_res.text, js_res.content_type
         requests_made += 1
-        if "hunter350-authorization-blocked" in js_type:
+        if js_res.authorization_revoked:
             authorization_revoked = True
             break
-        if "hunter350-truncated" in js_type:
+        if js_res.truncated:
             document_truncated = True
-        if js_status in {429, 503} or "hunter350-rate-limited=" in js_type:
+        if js_res.rate_limited or js_status in {429, 503}:
             rate_limited = True
-            try:
-                retry_after_seconds = max(1, min(
-                    int(js_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
-                ))
-            except (IndexError, TypeError, ValueError):
-                retry_after_seconds = 60
+            retry_after_seconds = max(retry_after_seconds, js_res.retry_after_seconds or 60)
         if (js_status is None or not 200 <= js_status < 400
                 or not any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))):
             source_fetch_failed = True
@@ -461,7 +521,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         script_fetch_ok = (
             js_status is not None and 200 <= js_status < 400
             and any(kind in js_type for kind in ("javascript", "ecmascript", "text/plain", "json"))
-            and "hunter350-truncated" not in js_type
+            and not js_res.truncated
         )
         if not rate_limited:
             if script_fetch_ok:
@@ -470,7 +530,7 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                 _mark_source_failure("javascript", script_url)
         fetched_scripts.append({"url": script_url, "status": js_status,
                                 "content_type": js_type[:100],
-                                "content_truncated": "hunter350-truncated" in js_type})
+                                "content_truncated": js_res.truncated})
         if rate_limited:
             break
         if not js_text:
@@ -500,35 +560,31 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         spec_url = openapi_urls[openapi_offset]
         if requests_made:
             time.sleep(max(1.0, min(float(delay), 10.0)))
-        spec_status, spec_text, spec_type = fetch_text(spec_url)
+        spec_res = fetch_result(spec_url)
+        spec_status, spec_text, spec_type = spec_res.status, spec_res.text, spec_res.content_type
         requests_made += 1
-        if "hunter350-authorization-blocked" in spec_type:
+        if spec_res.authorization_revoked:
             authorization_revoked = True
             spec_text = ""
-        if "hunter350-truncated" in spec_type:
+        if spec_res.truncated:
             document_truncated = True
         try:
-            spec = json.loads(spec_text) if spec_text else {}
+            spec = json.loads(spec_text) if spec_text else None
         except json.JSONDecodeError:
-            spec = {}
+            spec = None
             source_fetch_failed = True
             source_fetch_failures.append({"source": "openapi_json", "status": spec_status})
-        if spec_status in {429, 503} or "hunter350-rate-limited=" in spec_type:
+        if spec_res.rate_limited or spec_status in {429, 503}:
             rate_limited = True
-            try:
-                retry_after_seconds = max(1, min(
-                    int(spec_type.split("hunter350-rate-limited=", 1)[1].split(";", 1)[0]), 86400
-                ))
-            except (IndexError, TypeError, ValueError):
-                retry_after_seconds = 60
+            retry_after_seconds = max(retry_after_seconds, spec_res.retry_after_seconds or 60)
         if (spec_status is None or not 200 <= spec_status < 400
-                or not isinstance(spec, dict)):
+                or not isinstance(spec, dict) or not spec):
             source_fetch_failed = True
             source_fetch_failures.append({"source": "openapi", "status": spec_status})
         spec_failure_key = _source_failure_key("openapi", spec_url)
         spec_fetch_ok = (
             spec_status is not None and 200 <= spec_status < 400
-            and isinstance(spec, dict) and "hunter350-truncated" not in spec_type
+            and isinstance(spec, dict) and bool(spec) and not spec_res.truncated
         )
         if not rate_limited:
             if spec_fetch_ok:
@@ -631,8 +687,51 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
             "wordlist_digest": str(cursor.get("wordlist_digest") or ""),
             "source_failures": source_failures,
         }
-    # Wordlist progress is independent of endpoint/script paging and is
-    # persisted by the existing surface-cursor store across worker restarts.
+        return {
+            "schema_version": "1.2",
+            "generated_at": datetime.now(UTC).isoformat(),
+            "status": "BLOCKED_AUTHORIZATION",
+            "authorization_revoked": True,
+            "seed_url": seed_url,
+            "http_status": status,
+            "requests": requests_made,
+            "scripts": fetched_scripts,
+            "script_total": len(scripts),
+            "script_offset": script_offset,
+            "openapi_documents": openapi_documents,
+            "openapi_total": len(openapi_urls),
+            "openapi_offset": openapi_offset,
+            "endpoints": [],
+            "wordlist_candidates": [],
+            "wordlist_candidate_count": 0,
+            "wordlist_total_words": 0,
+            "wordlist_next_offset": wordlist_offset,
+            "wordlist_complete": False,
+            "wordlist_inventory_truncated": True,
+            "wordlist_digest": str(cursor.get("wordlist_digest") or ""),
+            "endpoint_total_in_page": len(rows),
+            "endpoint_offset": endpoint_offset,
+            "endpoint_inventory_truncated": True,
+            "script_inventory_truncated": True,
+            "openapi_inventory_truncated": True,
+            "inventory_truncated": True,
+            "surface_complete": False,
+            "full_inventory_complete": False,
+            "surface_cycle_complete": False,
+            "unresolved_source_failures": len(source_failures),
+            "document_content_truncated": document_truncated,
+            "source_fetch_failures": source_fetch_failures,
+            "rate_limited": False,
+            "retry_after_seconds": 0,
+            "inventory_digest": inventory_digest,
+            "next_surface_cursor": next_cursor,
+            "external_references": list(external_references.values()),
+            "code_signals": code_signals,
+            "code_signal_count": len(code_signals),
+            "endpoint_requests_made": 0,
+            "response_bodies_retained": False,
+            "redirects_followed": False,
+        }
     wordlist_page = wordlist_candidate_page(
         seed_url, asset, offset=wordlist_offset, limit=100
     )
@@ -654,11 +753,17 @@ def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
         and not document_truncated and not source_fetch_failed
         and not rate_limited and not source_failures
     )
+    if rate_limited:
+        final_status = "RATE_LIMITED"
+    elif status and 200 <= status < 400 and not source_fetch_failed:
+        final_status = "COMPLETED"
+    else:
+        final_status = "PARTIAL"
     return {
         "schema_version": "1.2",
         "generated_at": datetime.now(UTC).isoformat(),
-        "status": "BLOCKED_AUTHORIZATION" if authorization_revoked else ("COMPLETED" if status and 200 <= status < 400 else "PARTIAL"),
-        "authorization_revoked": authorization_revoked,
+        "status": final_status,
+        "authorization_revoked": False,
         "seed_url": seed_url,
         "http_status": status,
         "requests": requests_made,

@@ -92,9 +92,13 @@ def main() -> None:
     elif args.ops_alert:
         from .operations import send_run_failure
 
-        send_run_failure(os.getenv("HUNTER350_RUN_STATUS", "failure"),
-                         os.getenv("HUNTER350_RUN_URL", ""),
-                         os.getenv("GITHUB_SHA", ""))
+        delivered = send_run_failure(
+            os.getenv("HUNTER350_RUN_STATUS", "failure"),
+            os.getenv("HUNTER350_RUN_URL", ""),
+            os.getenv("GITHUB_SHA", ""),
+        )
+        if not delivered:
+            raise SystemExit(1)
     elif args.report:
         from .alerts import send_detailed_report
         from .reporting import build_report

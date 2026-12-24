@@ -5,7 +5,6 @@ import hashlib
 import json
 import os
 import re
-from functools import lru_cache
 from pathlib import Path
 from urllib.parse import quote, urlsplit, urlunsplit
 
@@ -13,12 +12,20 @@ from .scope import ScopedAsset, url_is_in_scope
 
 _REPO_ROOT = Path(__file__).resolve().parent.parent
 _RESOURCE_ROOT = _REPO_ROOT / "resources"
+_WORDLIST_META_CACHE: dict[tuple[str, tuple[tuple[str, int, int], ...]], tuple[int, str]] = {}
+_CATALOG_CACHE: dict[tuple[str, int, int], dict] = {}
+
+
+def clear_wordlist_cache() -> None:
+    """Release cached wordlist metadata and JSON catalogs during memory trim."""
+    _WORDLIST_META_CACHE.clear()
+    _CATALOG_CACHE.clear()
 
 
 def _read_lines(path: Path) -> list[str]:
     try:
         return [
-            line.strip() for line in path.read_text(encoding="utf-8").splitlines()
+            line.strip() for line in path.read_text(encoding="utf-8", errors="replace").splitlines()
             if line.strip() and not line.lstrip().startswith("#")
         ]
     except OSError:
@@ -44,7 +51,7 @@ def count_wordlist_entries() -> dict[str, int]:
     counts = {}
     for name, path in paths.items():
         try:
-            with path.open(encoding="utf-8") as stream:
+            with path.open(encoding="utf-8", errors="replace") as stream:
                 counts[name] = sum(
                     1 for line in stream
                     if line.strip() and not line.lstrip().startswith("#")
@@ -54,62 +61,92 @@ def count_wordlist_entries() -> dict[str, int]:
     return counts
 
 
-@lru_cache(maxsize=4)
-def _wordlist_inventory(resource_root: str) -> tuple[tuple[str, ...], str]:
-    """Build one immutable, deduplicated inventory per packaged resource root.
+def _wordlist_files(resource_root: Path) -> list[Path]:
+    root = resource_root / "wordlists"
+    return [root / "raft-large-words.txt", root / "common_paths.txt"]
 
-    Wordlists are immutable application assets during a worker lifetime. Caching
-    avoids re-reading, re-deduplicating, and re-hashing 120k+ entries on every
-    pagination request. Source lists and the temporary set are released before
-    the cached tuple is returned.
-    """
-    root = Path(resource_root) / "wordlists"
-    seen: set[str] = set()
-    words: list[str] = []
-    for filename in ("raft-large-words.txt", "common_paths.txt"):
+
+def _wordlist_signature(resource_root: Path) -> tuple[tuple[str, int, int], ...]:
+    sig = []
+    for path in _wordlist_files(resource_root):
         try:
-            with (root / filename).open(encoding="utf-8") as stream:
+            st = path.stat()
+            sig.append((path.name, st.st_mtime_ns, st.st_size))
+        except OSError:
+            sig.append((path.name, 0, 0))
+    return tuple(sig)
+
+
+def _iter_unique_words(resource_root: Path):
+    seen_hashes: set[bytes] = set()
+    for path in _wordlist_files(resource_root):
+        try:
+            with path.open(encoding="utf-8", errors="replace") as stream:
                 for line in stream:
                     word = line.strip()
-                    if word and not word.startswith("#") and word not in seen:
-                        seen.add(word)
-                        words.append(word)
+                    if not word or word.startswith("#"):
+                        continue
+                    key = hashlib.blake2b(word.encode("utf-8"), digest_size=12).digest()
+                    if key in seen_hashes:
+                        continue
+                    seen_hashes.add(key)
+                    yield word
         except OSError:
             continue
-    del seen
+
+
+def _wordlist_meta(resource_root: Path) -> tuple[int, str]:
+    sig = _wordlist_signature(resource_root)
+    cache_key = (str(resource_root), sig)
+    cached = _WORDLIST_META_CACHE.get(cache_key)
+    if cached is not None:
+        return cached
+    total = 0
     digest_builder = hashlib.sha256()
-    for index, word in enumerate(words):
-        if index:
+    for word in _iter_unique_words(resource_root):
+        if total:
             digest_builder.update(b"\n")
         digest_builder.update(word.encode("utf-8"))
-    return tuple(words), digest_builder.hexdigest()
+        total += 1
+    meta = (total, digest_builder.hexdigest())
+    if len(_WORDLIST_META_CACHE) >= 4:
+        _WORDLIST_META_CACHE.clear()
+    _WORDLIST_META_CACHE[cache_key] = meta
+    return meta
 
 
 def wordlist_candidate_page(
     seed_url: str, asset: ScopedAsset, *, offset: int = 0, limit: int = 100
 ) -> dict:
-    """Return a deterministic, resumable page from a cached wordlist inventory."""
+    """Return a deterministic, resumable page by streaming without pinning 120k strings in RAM."""
     if not url_is_in_scope(seed_url, asset):
         return {"candidates": [], "next_offset": 0, "total_words": 0,
                 "complete": True, "wordlist_digest": ""}
-    words, digest = _wordlist_inventory(str(_RESOURCE_ROOT))
-    start = max(0, min(int(offset), len(words)))
+    try:
+        parsed = urlsplit(seed_url)
+        asset_base = urlsplit(
+            asset.identifier if "://" in asset.identifier
+            else parsed.scheme + "://" + asset.identifier
+        )
+        _ = parsed.port
+        _ = asset_base.port
+    except ValueError:
+        return {"candidates": [], "next_offset": 0, "total_words": 0,
+                "complete": True, "wordlist_digest": ""}
+    total_words, digest = _wordlist_meta(_RESOURCE_ROOT)
+    start = max(0, min(int(offset), total_words))
     page_size = max(1, min(int(limit), 500))
-    parsed = urlsplit(seed_url)
-    asset_base = urlsplit(
-        asset.identifier if "://" in asset.identifier
-        else parsed.scheme + "://" + asset.identifier
-    )
     base_path = (asset_base.path or "/").rstrip("/") or "/"
     rows = []
     seen_urls = set()
     index = start
-    while index < len(words) and len(rows) < page_size:
-        word = words[index]
-        index += 1
+    for word_index, word in enumerate(_iter_unique_words(_RESOURCE_ROOT)):
+        if word_index < start:
+            continue
+        index = word_index + 1
         clean_word = word.strip("/")
         if (not clean_word or any(part in {".", ".."} for part in clean_word.split("/"))
-                or any(ord(char) < 32 for char in clean_word)):
+                or any(ord(char) < 32 or ord(char) == 127 for char in clean_word)):
             continue
         relative_path = quote(clean_word, safe="/-._~")
         path = (
@@ -122,13 +159,18 @@ def wordlist_candidate_page(
         seen_urls.add(url)
         rows.append({
             "url": url, "source": "hunter350_wordlist", "word": word,
-            "wordlist_index": index - 1, "status": "CANDIDATE_NOT_REQUESTED",
+            "wordlist_index": word_index, "status": "CANDIDATE_NOT_REQUESTED",
             "scope_reference": asset.scope_reference,
         })
+        if len(rows) >= page_size:
+            break
+    else:
+        index = total_words
     return {
-        "candidates": rows, "next_offset": index, "total_words": len(words),
-        "complete": index >= len(words), "wordlist_digest": digest,
+        "candidates": rows, "next_offset": index, "total_words": total_words,
+        "complete": index >= total_words, "wordlist_digest": digest,
     }
+
 
 def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) -> list[dict]:
     """Backward-compatible first-page helper; use wordlist_candidate_page to resume."""
@@ -136,15 +178,24 @@ def wordlist_candidate_urls(seed_url: str, asset: ScopedAsset, limit: int = 50) 
 
 
 def load_payload_catalog(*, custom_path: str | Path | None = None) -> dict:
-    """Load built-in and user-custom metadata, keeping custom entries separate."""
+    """Load built-in and user-custom metadata with stat-keyed caching."""
     def load(path: Path) -> dict:
         try:
+            st = path.stat()
+            cache_key = (str(path), st.st_mtime_ns, st.st_size)
+            cached = _CATALOG_CACHE.get(cache_key)
+            if cached is not None:
+                return cached
             value = json.loads(path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             return {"schema_version": 1, "entries": []}
-        return value if isinstance(value, dict) and isinstance(value.get("entries"), list) else {
+        result = value if isinstance(value, dict) and isinstance(value.get("entries"), list) else {
             "schema_version": 1, "entries": []
         }
+        if len(_CATALOG_CACHE) >= 16:
+            _CATALOG_CACHE.clear()
+        _CATALOG_CACHE[cache_key] = result
+        return result
 
     built_in = load(_RESOURCE_ROOT / "payloads" / "payload_catalog.json")
     configured_custom_path = str(custom_path or os.getenv("HUNTER350_CUSTOM_PAYLOADS_PATH", "")).strip()
@@ -191,12 +242,25 @@ UNSAFE_PAYLOAD_MARKER = re.compile(
 )
 
 
-def load_safe_live_payloads(*, custom_path: str | Path | None = None) -> list[dict]:
-    """Return only inert, explicitly reviewed markers safe for live signal checks.
+def _is_safe_invalid_https_url(marker: str) -> bool:
+    if marker.startswith("//") or "\\" in marker:
+        return False
+    try:
+        parsed = urlsplit(marker)
+        port = parsed.port
+    except ValueError:
+        return False
+    host = (parsed.hostname or "").lower().rstrip(".")
+    return (
+        parsed.scheme.lower() == "https"
+        and bool(SAFE_INVALID_HOST_MARKER.fullmatch(host))
+        and "@" not in parsed.netloc
+        and port in (None, 443)
+    )
 
-    Third-party repositories are reference sources, not executable trust roots.
-    Custom entries must pass the same narrow type/status/marker checks as built-ins.
-    """
+
+def load_safe_live_payloads(*, custom_path: str | Path | None = None) -> list[dict]:
+    """Return only inert, explicitly reviewed markers safe for live signal checks."""
     catalog = load_payload_catalog(custom_path=custom_path)
     safe = []
     for row in catalog["entries"]:
@@ -218,14 +282,15 @@ def load_safe_live_payloads(*, custom_path: str | Path | None = None) -> list[di
             continue
         if payload_type == "controlled_cache_behavior_check" and not SAFE_CACHE_PATH_MARKER.fullmatch(marker):
             continue
+        if payload_type in {"owned_destination_canary", "origin_header_comparison"}:
+            if not _is_safe_invalid_https_url(marker):
+                continue
         if (("{{" in marker or "}}" in marker) and payload_type != "inert_expression"):
             continue
-        if "://" in marker:
-            parsed = urlsplit(marker)
-            host = (parsed.hostname or "").lower().rstrip(".")
-            if (parsed.scheme != "https" or not host.endswith(".invalid")
-                    or parsed.username or parsed.password or parsed.port not in (None, 443)):
-                continue
+        if marker.startswith("//"):
+            continue
+        if "://" in marker and not _is_safe_invalid_https_url(marker):
+            continue
         safe.append(row)
     return safe
 

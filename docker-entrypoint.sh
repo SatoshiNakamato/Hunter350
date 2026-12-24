@@ -4,36 +4,41 @@ set -eu
 # Northflank may mount /data with root ownership. Seed the researcher-editable
 # payload file before handing the volume to the unprivileged worker.
 mkdir -p /data
-if [ ! -f /data/custom_payloads.json ]; then
+if [ ! -e /data/custom_payloads.json ] && [ ! -L /data/custom_payloads.json ]; then
     cp /app/resources/payloads/custom_payloads.json /data/custom_payloads.json
 fi
+if [ -f /data/custom_payloads.json ] && [ ! -L /data/custom_payloads.json ]; then
+    chown 10001:10001 /data/custom_payloads.json
+    chmod 0640 /data/custom_payloads.json
+fi
 
-# Fix ownership once per persistent volume. The marker is written only after
-# the initial ownership repair succeeds.
+# Fix ownership once per persistent volume without dereferencing symlinks.
 OWNERSHIP_MARKER=/data/.hunter350-ownership-v1
-if [ ! -f "$OWNERSHIP_MARKER" ]; then
-    chown -R 10001:10001 /data
+if [ ! -f "$OWNERSHIP_MARKER" ] && [ ! -L "$OWNERSHIP_MARKER" ]; then
+    chown -hR 10001:10001 /data
     : > "$OWNERSHIP_MARKER"
     chown 10001:10001 "$OWNERSHIP_MARKER"
     chmod 0600 "$OWNERSHIP_MARKER"
 fi
 
 # Keep shared runtime locations writable for the browser and upstream tools.
-# Nuclei-specific state/template directories are no longer initialized.
 RUNTIME_CONFIG_DIR=/data/.config
 RUNTIME_CACHE_DIR=/data/.cache
 export HOME=/data
 export XDG_CONFIG_HOME="$RUNTIME_CONFIG_DIR"
 export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"
 mkdir -p /data/.hunter350 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"
-chown 10001:10001 /data/.hunter350
-chown -R 10001:10001 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"
-chmod 0700 /data/.hunter350 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"
+for runtime_dir in /data/.hunter350 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"; do
+    if [ -d "$runtime_dir" ] && [ ! -L "$runtime_dir" ]; then
+        chown -hR 10001:10001 "$runtime_dir"
+        chmod 0700 "$runtime_dir"
+    fi
+done
 
-# The mount root itself must remain traversable by the worker even when an
-# older volume already contains the ownership marker but was remounted root-owned.
-chown 10001:10001 /data
-chmod 0700 /data
+if [ -d /data ] && [ ! -L /data ]; then
+    chown 10001:10001 /data
+    chmod 0700 /data
+fi
 
 # Keep vault ciphertext, recovery markers, locks and archived ciphertext private
 # after persistent-volume ownership repair/remounts, before dropping privileges.
@@ -42,7 +47,7 @@ if [ -f "$VAULT_PATH" ] && [ ! -L "$VAULT_PATH" ]; then
     chown 10001:10001 "$VAULT_PATH"
     chmod 0600 "$VAULT_PATH"
 fi
-for private_file in "${VAULT_PATH}.recovery-"*; do
+for private_file in "${VAULT_PATH}.recovery-"* "${VAULT_PATH}.recovery.lock"; do
     if [ -f "$private_file" ] && [ ! -L "$private_file" ]; then
         chown 10001:10001 "$private_file"
         chmod 0600 "$private_file"

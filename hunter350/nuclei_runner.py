@@ -17,8 +17,6 @@ import time
 from pathlib import Path
 from urllib.parse import unquote, urlsplit, urlunsplit
 
-import yaml
-
 from .hackerone import fetch_structured_scopes
 from .policy import (
     activity_policy_allows,
@@ -105,7 +103,7 @@ def _nuclei_template_root() -> Path:
 
 
 def _nuclei_process_env(home: str | Path) -> dict[str, str]:
-    """Pin Go's XDG config/cache roots to writable persistent runtime storage."""
+    """Pin Go's XDG config/cache roots without leaking secrets into Nuclei."""
     home_path = Path(home).expanduser()
     config_home = Path(
         os.getenv("XDG_CONFIG_HOME", str(home_path / ".config"))
@@ -113,12 +111,18 @@ def _nuclei_process_env(home: str | Path) -> dict[str, str]:
     cache_home = Path(
         os.getenv("XDG_CACHE_HOME", str(home_path / ".cache"))
     ).expanduser()
-    return {
-        **os.environ,
+    allowed = (
+        "PATH", "LANG", "LC_ALL", "TZ", "TMPDIR",
+        "SSL_CERT_FILE", "SSL_CERT_DIR",
+    )
+    env = {key: os.environ[key] for key in allowed if os.environ.get(key)}
+    env.update({
         "HOME": str(home_path),
         "XDG_CONFIG_HOME": str(config_home),
         "XDG_CACHE_HOME": str(cache_home),
-    }
+        "NO_COLOR": "1",
+    })
+    return env
 
 
 def _sanitize_template_update_diagnostic(*parts: object) -> str:
@@ -277,6 +281,7 @@ def _template_update(binary: str, timeout: int = 300) -> dict:
 
 
 def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
+    from .safe_http import _is_public_ip
     assets = _current_assets(program)
     safe, seen = [], set()
     for row in rows:
@@ -284,19 +289,22 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
             continue
         url = str(row.get("url") or "").strip()
         scope_ref = str(row.get("scope_reference") or "").strip()
+        # C10: reject newlines, tabs, control chars, backslashes, whitespace, and leading flags.
+        if (not url or url.startswith("-") or "\\" in url
+                or any(ord(ch) <= 32 or ord(ch) == 127 for ch in url)):
+            continue
         try:
             parsed = urlsplit(url)
-            if (parsed.scheme not in {"http", "https"} or not parsed.hostname
-                    or parsed.username or parsed.password or parsed.fragment):
-                continue
+            _ = parsed.port
+        except ValueError:
+            continue
+        if (parsed.scheme not in {"http", "https"} or not parsed.hostname
+                or parsed.username is not None or parsed.password is not None
+                or "@" in parsed.netloc or parsed.fragment):
+            continue
+        try:
             host_ip = ipaddress.ip_address(parsed.hostname)
         except ValueError:
-            try:
-                parsed = urlsplit(url)
-                if parsed.scheme not in {"http", "https"} or not parsed.hostname:
-                    continue
-            except ValueError:
-                continue
             host_ip = None
         asset = next((
             item for item in assets
@@ -304,10 +312,7 @@ def _safe_targets(program: dict, rows: list[dict]) -> tuple[list[dict], list]:
         ), None)
         if not asset:
             continue
-        # Permit a literal private address only when the exact URL itself is
-        # an eligible structured-scope asset. Never resolve arbitrary hostnames
-        # into private space, and exclude loopback/link-local/reserved ranges.
-        if host_ip is not None and not host_ip.is_global:
+        if host_ip is not None and not _is_public_ip(str(host_ip)):
             if (asset.asset_type != "URL" or not host_ip.is_private
                     or host_ip.is_loopback or host_ip.is_link_local
                     or host_ip.is_multicast or host_ip.is_unspecified
@@ -397,6 +402,11 @@ def _is_target_bound_request_url(value: object, *, owned_oast: bool, asset=None)
     if not text or text.startswith("//") or "\\" in text:
         return False
     if any(ord(char) < 32 or ord(char) == 127 for char in text):
+        return False
+    # C11: reject arbitrary {{var}} at authority/URL-prefix position (only known macros permitted).
+    if text.startswith("{{") and not re.match(
+        r"^\{\{(?:BaseURL|RootURL|Scheme|interactsh-url)\}\}", text, re.IGNORECASE,
+    ):
         return False
     if re.match(r"(?i)^https?://", text):
         return bool(
@@ -514,12 +524,17 @@ def _validate_template_fuzzing(document: dict, request: dict, method: str,
     return True
 
 
+def _load_yaml_documents(path: Path) -> list:
+    import yaml  # Lazy import so missing PyYAML never blocks startup when Nuclei is disabled.
+    source = path.read_text(encoding="utf-8", errors="replace")
+    return [item for item in yaml.safe_load_all(source) if item is not None]
+
+
 def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool:
     """Accept scope-bound HTTP templates and non-destructive query DAST payloads."""
     try:
-        source = path.read_text(encoding="utf-8", errors="replace")
-        documents = [item for item in yaml.safe_load_all(source) if item is not None]
-    except (OSError, yaml.YAMLError, TypeError, ValueError):
+        documents = _load_yaml_documents(path)
+    except Exception:  # noqa: BLE001 - treat missing PyYAML or malformed YAML as unsafe
         return False
     if not documents:
         return False
@@ -545,6 +560,24 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
             return False
         if document.get("self-contained") is True or document.get("unsafe") is True:
             return False
+        # C11: inspect top-level variables for OAST, foreign URLs, or reserved target-var overrides.
+        variables = document.get("variables")
+        if variables is not None:
+            if not isinstance(variables, dict):
+                return False
+            reserved_vars = {"baseurl", "rooturl", "hostname", "host", "scheme", "port", "interactsh-url"}
+            for vkey, vval in variables.items():
+                if str(vkey or "").strip().lower() in reserved_vars:
+                    return False
+                vtext = str(vval or "")
+                if re.search(r"\{\{\s*interactsh-url\s*\}\}", vtext, re.IGNORECASE) and not owned_oast:
+                    return False
+                if re.search(r"(?i)(?:https?|ftp|gopher|file|dict|ldap)://", vtext):
+                    return False
+        if not owned_oast:
+            doc_text = json.dumps(document, sort_keys=True, default=str)
+            if re.search(r"\{\{\s*interactsh-url\s*\}\}", doc_text, re.IGNORECASE):
+                return False
         info = document.get("info")
         if not isinstance(info, dict):
             return False
@@ -641,19 +674,14 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                             return False
             if paths is None and raw_requests is None:
                 return False
-            if not owned_oast:
-                request_text = json.dumps(request, sort_keys=True, default=str)
-                if re.search(r"\{\{\s*interactsh-url\s*\}\}", request_text, re.IGNORECASE):
-                    return False
     return True
+
 
 def _template_filter_bucket(path: Path, *, owned_oast: bool, asset=None) -> str:
     """Return a safe, coarse reason for excluding a Nuclei template."""
     try:
-        documents = [item for item in yaml.safe_load_all(
-            path.read_text(encoding="utf-8", errors="replace")
-        ) if item is not None]
-    except (OSError, yaml.YAMLError, TypeError, ValueError):
+        documents = _load_yaml_documents(path)
+    except Exception:  # noqa: BLE001
         return "yaml_parse_error"
     if not documents:
         return "empty_template"
@@ -811,30 +839,9 @@ def nuclei_template_fingerprint(*, cache_ttl_seconds: int = TEMPLATE_FINGERPRINT
 
 
 def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
-    """Honor explicit RPS/RPM or per-N-second limits without imposing a hidden ceiling."""
-    text = re.sub(r"\s+", " ", str(policy or "").lower())
-    pattern = re.compile(
-        r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
-        r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
-        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*"
-        r"(?:per|/|every)\s*(?:(\d+)\s*)?"
-        r"(second|seconds|sec|s|minute|minutes|min|m)\b"
-    )
-    limits = []
-    for match in pattern.finditer(text):
-        count = max(1, int(match.group(1)))
-        interval = max(1, int(match.group(2) or 1))
-        unit = match.group(3)
-        multiplier = 60 if unit in {"minute", "minutes", "min", "m"} else 1
-        duration = interval * multiplier
-        limits.append((count / duration, count, duration))
-    if not limits:
-        return max(1, int(configured_rate)), "1s"
-    _, count, duration = min(limits, key=lambda item: item[0])
-    if count / duration < max(1, int(configured_rate)):
-        duration_text = f"{duration // 60}m" if duration >= 60 and duration % 60 == 0 else f"{duration}s"
-        return count, duration_text
-    return max(1, int(configured_rate)), "1s"
+    """Honor explicit RPS/RPM/RPH/decimal limits via the single shared rate_policy module."""
+    from .rate_policy import policy_rate_limit
+    return policy_rate_limit(policy, configured_rate)
 
 
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
@@ -1242,6 +1249,8 @@ def _validate_scope_safe_templates(
         stats["validation_error"] = "VALIDATION_IN_PROGRESS"
         stats["validation_remaining"] = remaining
         return False
+    if len(_TEMPLATE_VALIDATION_CACHE) > 2048:
+        _TEMPLATE_VALIDATION_CACHE.clear()
     _TEMPLATE_VALIDATION_CACHE.add(cache_key)
     try:
         state_file.unlink(missing_ok=True)
@@ -1251,55 +1260,61 @@ def _validate_scope_safe_templates(
 
 
 def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
-    """Persist only match metadata; never retain extracted values or raw HTTP material."""
+    """Stream match metadata; never buffer huge JSONL or retain raw HTTP material."""
     sanitized = []
+    max_lines = 5000
     try:
-        raw_lines = raw_path.read_text(encoding="utf-8", errors="replace").splitlines()
+        with raw_path.open("r", encoding="utf-8", errors="replace") as stream:
+            for line in stream:
+                if len(sanitized) >= max_lines:
+                    break
+                try:
+                    match = json.loads(line)
+                except (json.JSONDecodeError, TypeError):
+                    continue
+                if not isinstance(match, dict):
+                    continue
+                info = match.get("info") if isinstance(match.get("info"), dict) else {}
+                tags = info.get("tags") or []
+                if isinstance(tags, str):
+                    tags = [item.strip() for item in tags.split(",") if item.strip()]
+                if not isinstance(tags, list):
+                    tags = []
+                safe = {
+                    "template-id": str(match.get("template-id") or "")[:160],
+                    "matched-at": str(match.get("matched-at") or "")[:1000],
+                    "host": str(match.get("host") or "")[:300],
+                    "matcher-name": str(match.get("matcher-name") or "")[:120],
+                    "type": str(match.get("type") or "")[:40],
+                    "info": {
+                        "name": str(info.get("name") or "")[:240],
+                        "severity": str(info.get("severity") or "unknown")[:40],
+                        "tags": [str(tag)[:60] for tag in tags[:30]],
+                    },
+                }
+                if safe["template-id"] and (safe["matched-at"] or safe["host"]):
+                    sanitized.append(safe)
     except OSError:
-        raw_lines = []
-    for line in raw_lines:
-        try:
-            match = json.loads(line)
-        except (json.JSONDecodeError, TypeError):
-            continue
-        if not isinstance(match, dict):
-            continue
-        info = match.get("info") if isinstance(match.get("info"), dict) else {}
-        tags = info.get("tags") or []
-        if isinstance(tags, str):
-            tags = [item.strip() for item in tags.split(",") if item.strip()]
-        if not isinstance(tags, list):
-            tags = []
-        safe = {
-            "template-id": str(match.get("template-id") or "")[:160],
-            "matched-at": str(match.get("matched-at") or "")[:1000],
-            "host": str(match.get("host") or "")[:300],
-            "matcher-name": str(match.get("matcher-name") or "")[:120],
-            "type": str(match.get("type") or "")[:40],
-            "info": {
-                "name": str(info.get("name") or "")[:240],
-                "severity": str(info.get("severity") or "unknown")[:40],
-                "tags": [str(tag)[:60] for tag in tags[:30]],
-            },
-        }
-        if safe["template-id"] and (safe["matched-at"] or safe["host"]):
-            sanitized.append(safe)
+        sanitized = []
     if sanitized:
         existing = []
         try:
-            for line in safe_path.read_text(encoding="utf-8", errors="replace").splitlines():
-                try:
-                    row = json.loads(line)
-                    if isinstance(row, dict):
-                        existing.append(row)
-                except json.JSONDecodeError:
-                    continue
+            with safe_path.open("r", encoding="utf-8", errors="replace") as stream:
+                for line in stream:
+                    if len(existing) >= max_lines:
+                        break
+                    try:
+                        row = json.loads(line)
+                        if isinstance(row, dict):
+                            existing.append(row)
+                    except json.JSONDecodeError:
+                        continue
         except OSError:
             pass
         seen = {json.dumps(row, sort_keys=True) for row in existing}
         for row in sanitized:
             key = json.dumps(row, sort_keys=True)
-            if key not in seen:
+            if key not in seen and len(existing) < max_lines:
                 existing.append(row)
                 seen.add(key)
         safe_path.parent.mkdir(parents=True, exist_ok=True)
@@ -1343,8 +1358,6 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": True}
     page_size = max(1, int(max_targets))
     page = rows[offset:offset + page_size]
-    # A single template set is filtered against one exact HackerOne scope
-    # record at a time, so URL-path scopes cannot inherit another asset's paths.
     page_scope_ref = page[0]["scope_reference"]
     page = [row for row in page if row["scope_reference"] == page_scope_ref]
     page_size = len(page)
@@ -1375,7 +1388,7 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False}
-    if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
+    if os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() != "true":
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
@@ -1397,19 +1410,16 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": False,
                 "template_update": update}
     configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
-    rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
+    from .rate_policy import effective_rate_limit
+    rate, rate_duration = effective_rate_limit(
+        str(program.get("policy") or ""), page_asset.instruction, configured_rate,
+    )
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
-    # Keep the default worker footprint appropriate for small 0.2-vCPU containers;
-    # operators may raise these explicitly when CPU capacity is available.
-    # One worker and one target per batch keep scans responsive under the
-    # common 0.2-vCPU service quota; higher values remain operator-configurable.
     concurrency = _int_setting("HUNTER350_NUCLEI_CONCURRENCY", 1, 1)
     bulk_size = _int_setting("HUNTER350_NUCLEI_BULK_SIZE", 1, 1)
     retries = _int_setting("HUNTER350_NUCLEI_RETRIES", 1, 0, 5)
     results = []
-    # Keep inputs, staged templates, sanitized matches and resume state on the
-    # persistent volume. Raw Nuclei output is ephemeral and sanitized before persistence.
     template_digest_value = str(fingerprint.get("digest") or "")
     interactsh = owned_interactsh_url()
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
@@ -1440,200 +1450,215 @@ def run_nuclei_batch(
     raw_output_file = Path(raw_output_name)
     resume_file = state_root / "resume.cfg"
     safe_template_dir = state_root / "scope-safe-templates"
-    _guard_nuclei_operation(
-        "target_inventory_write",
-        lambda: target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8"),
-    )
-    ready_marker = state_root / "scope-safe-templates.ready"
-    # The bucket slice is chosen before the marker check so a staged tree from
-    # an older deployment (pre-bucketing, or a different bucket rotation) is
-    # detected as stale and restaged. Restaging is cheap: the content-keyed
-    # validation cache survives, so already-validated templates in the new
-    # slice validate instantly.
-    bucket_count = _template_bucket_count()
-    if bucket_count > 1:
-        # Bucketing pays off only when the inventory is large; a small
-        # inventory is scanned whole (and never lands in an empty bucket).
-        discovered_yaml = sum(
-            1 for item in template_root.rglob("*")
-            if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
-        )
-        if discovered_yaml < bucket_count * 50:
-            bucket_count = 1
-    bucket_index = _template_bucket_state(state_base, bucket_count)
-    expected_marker = f"v2:{bucket_count}:{bucket_index}:{template_digest_value}"
-    if safe_template_dir.exists():
-        try:
-            marker_content = (
-                ready_marker.read_text(encoding="utf-8").strip()
-                if ready_marker.is_file() else ""
-            )
-        except OSError:
-            marker_content = ""
-        if marker_content != expected_marker:
-            _guard_nuclei_operation(
-                "stale_template_stage_remove", lambda: shutil.rmtree(safe_template_dir)
-            )
-            ready_marker.unlink(missing_ok=True)
-    template_diagnostics = {}
-    staging_diagnostics_file = state_root / "template-staging-diagnostics.json"
-    if not safe_template_dir.exists():
-        template_diagnostics["template_bucket_count"] = bucket_count
-        template_diagnostics["template_bucket_index"] = bucket_index
-        safe_template_count = _guard_nuclei_operation(
-            "scope_safe_template_staging",
-            lambda: _prepare_scope_safe_templates(
-                template_root, safe_template_dir, owned_oast=bool(interactsh),
-                asset=page_asset, diagnostics=template_diagnostics,
-                bucket_count=bucket_count, bucket_index=bucket_index,
-            ),
-        )
-        _guard_nuclei_operation(
-            "template_ready_marker_write",
-            lambda: ready_marker.write_text(expected_marker, encoding="utf-8"),
-        )
-        try:
-            staging_diagnostics_file.write_text(
-                json.dumps(template_diagnostics, sort_keys=True), encoding="utf-8"
-            )
-        except OSError:
-            pass
-    else:
-        safe_template_count = sum(
-            1 for item in safe_template_dir.rglob("*")
-            if (item.is_file() or item.is_symlink())
-            and item.suffix.lower() in {".yaml", ".yml"}
-        )
-        try:
-            loaded = json.loads(staging_diagnostics_file.read_text(encoding="utf-8"))
-            if isinstance(loaded, dict):
-                template_diagnostics.update(loaded)
-        except (OSError, ValueError, TypeError):
-            pass
-    if safe_template_count == 0:
-        # Do not persist an empty "ready" stage: a later worker cycle must
-        # re-evaluate the source inventory and retain fresh rejection counts.
-        shutil.rmtree(safe_template_dir, ignore_errors=True)
-        ready_marker.unlink(missing_ok=True)
-        return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
-                "checks_run": 0, "candidate_endpoints": total,
-                "processed_endpoints": 0, "next_offset": offset,
-                "inventory_digest": digest, "cycle_complete": True,
-                "coverage_complete": False, "template_update": update,
-                "templates_discovered": int(template_diagnostics.get("templates_discovered", 0)),
-                "templates_accepted": 0,
-                "template_rejection_count": int(template_diagnostics.get("templates_rejected", 0)),
-                "template_filter": dict(template_diagnostics.get("template_filter", {}))}
-    staged_material = [template_digest_value, oast_fingerprint, scope_digest]
-    for staged in sorted(safe_template_dir.rglob("*")):
-        if staged.is_file() and staged.suffix.lower() in {".yaml", ".yml"}:
-            try:
-                staged_material.append(str(staged.relative_to(safe_template_dir)))
-                staged_material.append(hashlib.sha256(staged.read_bytes()).hexdigest())
-            except OSError:
-                return {"status": "NUCLEI_TEMPLATE_INVENTORY_READ_FAILED", "results": [],
-                        "checks_run": 0, "candidate_endpoints": total,
-                        "processed_endpoints": 0, "next_offset": offset,
-                        "inventory_digest": digest, "cycle_complete": False,
-                        "coverage_complete": False, "template_update": update}
-    validation_digest = hashlib.sha256("|".join(staged_material).encode()).hexdigest()
-    if not _guard_nuclei_operation(
-        "template_validation", lambda: _validate_scope_safe_templates(
-            binary, safe_template_dir, validation_digest, home,
-            diagnostics=template_diagnostics,
-        )
-    ):
-        return {"status": "NUCLEI_TEMPLATE_VALIDATION_FAILED", "results": [],
-                "checks_run": 0, "candidate_endpoints": total,
-                "processed_endpoints": 0, "next_offset": offset,
-                "inventory_digest": digest, "cycle_complete": False,
-                "coverage_complete": False, "template_validation": "FAILED",
-                "template_update": update,
-                "templates_discovered": int(template_diagnostics.get("templates_discovered", 0)),
-                "templates_accepted": int(template_diagnostics.get("templates_accepted", safe_template_count)),
-                "template_rejection_count": int(template_diagnostics.get("templates_rejected", 0)),
-                "template_filter": dict(template_diagnostics.get("template_filter", {})),
-                "template_validation_diagnostics": {
-                    key: value for key, value in template_diagnostics.items()
-                    if key.startswith("validation_")
-                }}
-    command = [
-        binary, "-l", str(target_file),
-        "-templates", str(safe_template_dir),
-        "-include-templates", str(safe_template_dir),
-        "-resume", str(resume_file),
-        "-severity", "info,low,medium,high,critical",
-        "-type", "http",
-        "-rate-limit", str(rate), "-rate-limit-duration", rate_duration,
-        "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
-        "-retries", str(retries), "-timeout", str(timeout),
-        "-disable-redirects",
-        # All staged templates already passed scope/method/payload preflight; do not
-        # narrow coverage to a small tag allowlist (for example, safe XSS/exposure checks).
-        "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
-        "-dast",
-        "-jsonl", "-omit-raw", "-omit-template", "-silent",
-        "-output", str(raw_output_file),
-    ]
-    if not private_ip_page:
-        command.append("-restrict-local-network-access")
-    if interactsh:
-        command.extend(["-interactsh-server", interactsh])
-        if interactsh_token:
-            command.extend(["-interactsh-token", interactsh_token])
-    else:
-        command.append("-no-interactsh")
-    # Template refresh, staging and local validation can take time. Re-fetch
-    # the live program and exact scope immediately before starting any target
-    # traffic; the earlier snapshot is not sufficient after those operations.
-    if not _scope_snapshot_matches(program, page, scope_digest):
-        shutil.rmtree(state_root, ignore_errors=True)
-        return {"status": "NUCLEI_SCOPE_CHANGED_BEFORE_LAUNCH", "results": [],
-                "checks_run": 0, "candidate_endpoints": total,
-                "processed_endpoints": 0, "next_offset": offset,
-                "inventory_digest": digest, "cycle_complete": False,
-                "coverage_complete": False, "scan_terminated": True,
-                "template_update": update}
     try:
-        process = _guard_nuclei_operation(
-            "nuclei_process_launch",
-            lambda: subprocess.Popen(
-                command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                env=_nuclei_process_env(home),
-            ),
+        _guard_nuclei_operation(
+            "target_inventory_write",
+            lambda: target_file.write_text("\n".join(row["url"] for row in page) + "\n", encoding="utf-8"),
         )
-        deadline = time.monotonic() + process_timeout
-        timed_out = False
-        scope_revoked = False
-        while True:
-            remaining = deadline - time.monotonic()
+        ready_marker = state_root / "scope-safe-templates.ready"
+        bucket_count = _template_bucket_count()
+        if bucket_count > 1:
+            discovered_yaml = sum(
+                1 for item in template_root.rglob("*")
+                if item.is_file() and item.suffix.lower() in {".yaml", ".yml"}
+            )
+            if discovered_yaml < bucket_count * 50:
+                bucket_count = 1
+        bucket_index = _template_bucket_state(state_base, bucket_count)
+        expected_marker = f"v2:{bucket_count}:{bucket_index}:{template_digest_value}"
+        if safe_template_dir.exists():
             try:
-                _stdout, stderr = process.communicate(timeout=max(0.1, min(5.0, remaining)))
-                break
-            except subprocess.TimeoutExpired:
-                if not _scope_snapshot_matches(program, page, scope_digest):
-                    scope_revoked = True
-                    break
-                if remaining <= 0:
-                    timed_out = True
-                    break
-        if scope_revoked or timed_out:
-            process.send_signal(signal.SIGINT)
+                marker_content = (
+                    ready_marker.read_text(encoding="utf-8").strip()
+                    if ready_marker.is_file() else ""
+                )
+            except OSError:
+                marker_content = ""
+            if marker_content != expected_marker:
+                _guard_nuclei_operation(
+                    "stale_template_stage_remove", lambda: shutil.rmtree(safe_template_dir)
+                )
+                ready_marker.unlink(missing_ok=True)
+                resume_file.unlink(missing_ok=True)
+        template_diagnostics = {}
+        staging_diagnostics_file = state_root / "template-staging-diagnostics.json"
+        if not safe_template_dir.exists():
+            template_diagnostics["template_bucket_count"] = bucket_count
+            template_diagnostics["template_bucket_index"] = bucket_index
+            safe_template_count = _guard_nuclei_operation(
+                "scope_safe_template_staging",
+                lambda: _prepare_scope_safe_templates(
+                    template_root, safe_template_dir, owned_oast=bool(interactsh),
+                    asset=page_asset, diagnostics=template_diagnostics,
+                    bucket_count=bucket_count, bucket_index=bucket_index,
+                ),
+            )
+            _guard_nuclei_operation(
+                "template_ready_marker_write",
+                lambda: ready_marker.write_text(expected_marker, encoding="utf-8"),
+            )
             try:
-                _stdout, stderr = process.communicate(timeout=30)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                _stdout, stderr = process.communicate()
-            _append_sanitized_nuclei_output(raw_output_file, output_file)
-            if scope_revoked:
-                shutil.rmtree(state_root, ignore_errors=True)
-                return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
-                        "checks_run": 0, "candidate_endpoints": total,
-                        "processed_endpoints": 0, "next_offset": offset,
-                        "inventory_digest": digest, "cycle_complete": False,
-                        "coverage_complete": False, "scan_terminated": True,
-                        "template_update": update}
-            if resume_file.exists():
+                staging_diagnostics_file.write_text(
+                    json.dumps(template_diagnostics, sort_keys=True), encoding="utf-8"
+                )
+            except OSError:
+                pass
+        else:
+            safe_template_count = sum(
+                1 for item in safe_template_dir.rglob("*")
+                if (item.is_file() or item.is_symlink())
+                and item.suffix.lower() in {".yaml", ".yml"}
+            )
+            try:
+                loaded = json.loads(staging_diagnostics_file.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    template_diagnostics.update(loaded)
+            except (OSError, ValueError, TypeError):
+                pass
+        if safe_template_count == 0:
+            shutil.rmtree(safe_template_dir, ignore_errors=True)
+            ready_marker.unlink(missing_ok=True)
+            return {"status": "NUCLEI_NO_SCOPE_SAFE_TEMPLATES", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": True,
+                    "coverage_complete": False, "template_update": update,
+                    "templates_discovered": int(template_diagnostics.get("templates_discovered", 0)),
+                    "templates_accepted": 0,
+                    "template_rejection_count": int(template_diagnostics.get("templates_rejected", 0)),
+                    "template_filter": dict(template_diagnostics.get("template_filter", {}))}
+        staged_material = [template_digest_value, oast_fingerprint, scope_digest]
+        for staged in sorted(safe_template_dir.rglob("*")):
+            if staged.is_file() and staged.suffix.lower() in {".yaml", ".yml"}:
+                try:
+                    staged_material.append(str(staged.relative_to(safe_template_dir)))
+                    staged_material.append(hashlib.sha256(staged.read_bytes()).hexdigest())
+                except OSError:
+                    return {"status": "NUCLEI_TEMPLATE_INVENTORY_READ_FAILED", "results": [],
+                            "checks_run": 0, "candidate_endpoints": total,
+                            "processed_endpoints": 0, "next_offset": offset,
+                            "inventory_digest": digest, "cycle_complete": False,
+                            "coverage_complete": False, "template_update": update}
+        validation_digest = hashlib.sha256("|".join(staged_material).encode()).hexdigest()
+        if not _guard_nuclei_operation(
+            "template_validation", lambda: _validate_scope_safe_templates(
+                binary, safe_template_dir, validation_digest, home,
+                diagnostics=template_diagnostics,
+            )
+        ):
+            return {"status": "NUCLEI_TEMPLATE_VALIDATION_FAILED", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "template_validation": "FAILED",
+                    "template_update": update,
+                    "templates_discovered": int(template_diagnostics.get("templates_discovered", 0)),
+                    "templates_accepted": int(template_diagnostics.get("templates_accepted", safe_template_count)),
+                    "template_rejection_count": int(template_diagnostics.get("templates_rejected", 0)),
+                    "template_filter": dict(template_diagnostics.get("template_filter", {})),
+                    "template_validation_diagnostics": {
+                        key: value for key, value in template_diagnostics.items()
+                        if key.startswith("validation_")
+                    }}
+        command = [
+            binary, "-l", str(target_file),
+            "-templates", str(safe_template_dir),
+            "-include-templates", str(safe_template_dir),
+            "-resume", str(resume_file),
+            "-severity", "info,low,medium,high,critical",
+            "-type", "http",
+            "-rate-limit", str(rate), "-rate-limit-duration", rate_duration,
+            "-concurrency", str(concurrency), "-bulk-size", str(bulk_size),
+            "-retries", str(retries), "-timeout", str(timeout),
+            "-disable-redirects", "-duc",
+            "-exclude-tags", "dos,denial-of-service,stress,flood,load-test,bruteforce,brute-force,password-spray,destructive,credential-stuffing",
+            "-dast",
+            "-jsonl", "-omit-raw", "-omit-template", "-silent",
+            "-output", str(raw_output_file),
+        ]
+        if not private_ip_page:
+            command.append("-restrict-local-network-access")
+        if interactsh:
+            command.extend(["-interactsh-server", interactsh])
+            if interactsh_token:
+                command.extend(["-interactsh-token", interactsh_token])
+        else:
+            command.append("-no-interactsh")
+        if not _scope_snapshot_matches(program, page, scope_digest):
+            shutil.rmtree(state_root, ignore_errors=True)
+            return {"status": "NUCLEI_SCOPE_CHANGED_BEFORE_LAUNCH", "results": [],
+                    "checks_run": 0, "candidate_endpoints": total,
+                    "processed_endpoints": 0, "next_offset": offset,
+                    "inventory_digest": digest, "cycle_complete": False,
+                    "coverage_complete": False, "scan_terminated": True,
+                    "template_update": update}
+        process = None
+        try:
+            process = _guard_nuclei_operation(
+                "nuclei_process_launch",
+                lambda: subprocess.Popen(
+                    command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                    env=_nuclei_process_env(home), start_new_session=True,
+                ),
+            )
+            deadline = time.monotonic() + process_timeout
+            timed_out = False
+            scope_revoked = False
+            while True:
+                remaining = deadline - time.monotonic()
+                try:
+                    _stdout, stderr = process.communicate(timeout=max(0.1, min(5.0, remaining)))
+                    break
+                except subprocess.TimeoutExpired:
+                    if not _scope_snapshot_matches(program, page, scope_digest):
+                        scope_revoked = True
+                        break
+                    if remaining <= 0:
+                        timed_out = True
+                        break
+            if scope_revoked or timed_out:
+                sig = signal.SIGTERM if scope_revoked else signal.SIGINT
+                grace = 3 if scope_revoked else 30
+                try:
+                    os.killpg(process.pid, sig)
+                except (ProcessLookupError, OSError):
+                    try:
+                        process.send_signal(sig)
+                    except OSError:
+                        pass
+                try:
+                    _stdout, stderr = process.communicate(timeout=grace)
+                except subprocess.TimeoutExpired:
+                    try:
+                        os.killpg(process.pid, signal.SIGKILL)
+                    except (ProcessLookupError, OSError):
+                        process.kill()
+                    _stdout, stderr = process.communicate(timeout=5)
+                _append_sanitized_nuclei_output(raw_output_file, output_file)
+                if scope_revoked:
+                    shutil.rmtree(state_root, ignore_errors=True)
+                    return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
+                            "checks_run": 0, "candidate_endpoints": total,
+                            "processed_endpoints": 0, "next_offset": offset,
+                            "inventory_digest": digest, "cycle_complete": False,
+                            "coverage_complete": False, "scan_terminated": True,
+                            "template_update": update}
+                if resume_file.exists():
+                    return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
+                            "checks_run": 0, "candidate_endpoints": total,
+                            "processed_endpoints": 0, "next_offset": offset,
+                            "inventory_digest": digest, "cycle_complete": False,
+                            "coverage_complete": False, "resume_state_saved": True,
+                            "returncode": process.returncode,
+                            "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
+                            "template_update": update}
+                return {"status": "NUCLEI_TIMEOUT", "results": [], "checks_run": 0,
+                        "candidate_endpoints": total, "processed_endpoints": 0,
+                        "next_offset": offset, "inventory_digest": digest,
+                        "cycle_complete": False, "coverage_complete": False,
+                        "resume_state_saved": False, "template_update": update}
+            if process.returncode != 0 and resume_file.exists():
+                _append_sanitized_nuclei_output(raw_output_file, output_file)
                 return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
                         "checks_run": 0, "candidate_endpoints": total,
                         "processed_endpoints": 0, "next_offset": offset,
@@ -1642,105 +1667,106 @@ def run_nuclei_batch(
                         "returncode": process.returncode,
                         "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
                         "template_update": update}
-            return {"status": "NUCLEI_TIMEOUT", "results": [], "checks_run": 0,
-                    "candidate_endpoints": total, "processed_endpoints": 0,
-                    "next_offset": offset, "inventory_digest": digest,
-                    "cycle_complete": False, "coverage_complete": False,
-                    "resume_state_saved": False, "template_update": update}
-        if process.returncode != 0 and resume_file.exists():
+            if process.returncode != 0:
+                _append_sanitized_nuclei_output(raw_output_file, output_file)
+                return {"status": "NUCLEI_EXECUTION_FAILED", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "returncode": process.returncode,
+                        "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
+                        "template_update": update}
             _append_sanitized_nuclei_output(raw_output_file, output_file)
-            return {"status": "NUCLEI_INTERRUPTED_RESUMABLE", "results": [],
-                    "checks_run": 0, "candidate_endpoints": total,
-                    "processed_endpoints": 0, "next_offset": offset,
-                    "inventory_digest": digest, "cycle_complete": False,
-                    "coverage_complete": False, "resume_state_saved": True,
-                    "returncode": process.returncode,
-                    "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
-                    "template_update": update}
-        if process.returncode != 0:
-            _append_sanitized_nuclei_output(raw_output_file, output_file)
-            return {"status": "NUCLEI_EXECUTION_FAILED", "results": [],
-                    "checks_run": 0, "candidate_endpoints": total,
-                    "processed_endpoints": 0, "next_offset": offset,
-                    "inventory_digest": digest, "cycle_complete": False,
-                    "coverage_complete": False, "returncode": process.returncode,
-                    "error_diagnostic": _sanitize_template_update_diagnostic(stderr),
-                    "template_update": update}
-        _append_sanitized_nuclei_output(raw_output_file, output_file)
-        # This bucket's slice was fully scanned; the next newly staged tree
-        # rotates to the next slice so coverage completes across cycles.
-        _advance_template_bucket(state_base, _template_bucket_count())
-        if re.search(
-            r"(?i)(?:dial tcp|connection refused|connection reset|i/o timeout|"
-            r"context deadline exceeded|no such host|network is unreachable|"
-            r"tls: handshake failure|x509: certificate)",
-            str(stderr or ""),
-        ):
-            return {"status": "NUCLEI_INCOMPLETE_NETWORK_ERRORS", "results": [],
-                    "checks_run": 0, "candidate_endpoints": total,
-                    "processed_endpoints": 0, "next_offset": offset,
-                    "inventory_digest": digest, "cycle_complete": False,
-                    "coverage_complete": False, "template_update": update}
-        if not _scope_snapshot_matches(program, page, scope_digest):
+            if re.search(
+                r"(?i)(?:dial tcp|connection refused|connection reset|i/o timeout|"
+                r"context deadline exceeded|no such host|network is unreachable|"
+                r"tls: handshake failure|x509: certificate)",
+                str(stderr or ""),
+            ):
+                return {"status": "NUCLEI_INCOMPLETE_NETWORK_ERRORS", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "template_update": update}
+            if not _scope_snapshot_matches(program, page, scope_digest):
+                shutil.rmtree(state_root, ignore_errors=True)
+                return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
+                        "checks_run": 0, "candidate_endpoints": total,
+                        "processed_endpoints": 0, "next_offset": offset,
+                        "inventory_digest": digest, "cycle_complete": False,
+                        "coverage_complete": False, "template_update": update}
+            # Rotate bucket only AFTER network and live scope checks succeed.
+            _advance_template_bucket(state_base, _template_bucket_count())
+            assets = _current_assets(program)
+            if output_file.exists():
+                seen_matches = set()
+                with output_file.open("r", encoding="utf-8", errors="replace") as stream:
+                    for line in stream:
+                        try:
+                            match = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if not isinstance(match, dict):
+                            continue
+                        matched_at = str(match.get("matched-at") or match.get("host") or "")
+                        try:
+                            candidate_url = matched_at if "://" in matched_at else "https://" + matched_at
+                            parsed = urlsplit(candidate_url)
+                            _ = parsed.port
+                        except ValueError:
+                            continue
+                        matched_url = candidate_url if parsed.hostname else ""
+                        if not matched_url:
+                            continue
+                        asset = next((
+                            item for item in assets
+                            if url_is_in_scope(matched_url, item)
+                            and any(item.scope_reference == row["scope_reference"]
+                                    and urlsplit(row["url"]).hostname == parsed.hostname
+                                    for row in page)
+                        ), None)
+                        if not asset:
+                            continue
+                        info = match.get("info") if isinstance(match.get("info"), dict) else {}
+                        raw_tags = info.get("tags") or []
+                        if isinstance(raw_tags, str):
+                            raw_tags = [tag.strip() for tag in raw_tags.split(",") if tag.strip()]
+                        if not isinstance(raw_tags, list):
+                            raw_tags = []
+                        sanitized = {
+                            "url": matched_url[:1000],
+                            "scope_reference": asset.scope_reference,
+                            "check": "NUCLEI_TEMPLATE_MATCH",
+                            "template_id": str(match.get("template-id") or "")[:160],
+                            "name": str(info.get("name") or "")[:240],
+                            "severity": str(info.get("severity") or "unknown")[:40].lower(),
+                            "tags": [str(tag)[:60] for tag in raw_tags[:30]],
+                            "matcher_name": str(match.get("matcher-name") or "")[:120],
+                            "status": "MATCH_REQUIRES_INDEPENDENT_VALIDATION",
+                            "proof_status": "NOT_PROVEN",
+                            "raw_response_retained": False,
+                            "report_submitted": False,
+                        }
+                        match_key = (sanitized["url"], sanitized["template_id"], sanitized["matcher_name"])
+                        if match_key not in seen_matches:
+                            seen_matches.add(match_key)
+                            results.append(sanitized)
+            resume_file.unlink(missing_ok=True)
             shutil.rmtree(state_root, ignore_errors=True)
-            return {"status": "NUCLEI_SCOPE_CHANGED_DURING_SCAN", "results": [],
-                    "checks_run": 0, "candidate_endpoints": total,
-                    "processed_endpoints": 0, "next_offset": offset,
-                    "inventory_digest": digest, "cycle_complete": False,
-                    "coverage_complete": False, "template_update": update}
-        assets = _current_assets(program)
-        if output_file.exists():
-            seen_matches = set()
-            for line in output_file.read_text(encoding="utf-8", errors="replace").splitlines():
+        finally:
+            if process is not None and process.poll() is None:
                 try:
-                    match = json.loads(line)
-                except json.JSONDecodeError:
-                    continue
-                matched_at = str(match.get("matched-at") or match.get("host") or "")
-                parsed = urlsplit(matched_at if "://" in matched_at else "https://" + matched_at)
-                matched_url = matched_at if "://" in matched_at else (
-                    "https://" + matched_at if parsed.hostname else ""
-                )
-                asset = next((
-                    item for item in assets
-                    if url_is_in_scope(matched_url, item)
-                    and any(item.scope_reference == row["scope_reference"]
-                            and urlsplit(row["url"]).hostname == parsed.hostname
-                            for row in page)
-                ), None)
-                if not asset:
-                    continue
-                info = match.get("info") if isinstance(match.get("info"), dict) else {}
-                raw_tags = info.get("tags") or []
-                if isinstance(raw_tags, str):
-                    raw_tags = [tag.strip() for tag in raw_tags.split(",") if tag.strip()]
-                if not isinstance(raw_tags, list):
-                    raw_tags = []
-                sanitized = {
-                    "url": matched_url[:1000],
-                    "scope_reference": asset.scope_reference,
-                    "check": "NUCLEI_TEMPLATE_MATCH",
-                    "template_id": str(match.get("template-id") or "")[:160],
-                    "name": str(info.get("name") or "")[:240],
-                    "severity": str(info.get("severity") or "unknown")[:40].lower(),
-                    "tags": [str(tag)[:60] for tag in raw_tags[:30]],
-                    "matcher_name": str(match.get("matcher-name") or "")[:120],
-                    "status": "MATCH_REQUIRES_INDEPENDENT_VALIDATION",
-                    "proof_status": "NOT_PROVEN",
-                    "raw_response_retained": False,
-                    "report_submitted": False,
-                }
-                match_key = (sanitized["url"], sanitized["template_id"], sanitized["matcher_name"])
-                if match_key not in seen_matches:
-                    seen_matches.add(match_key)
-                    results.append(sanitized)
-        resume_file.unlink(missing_ok=True)
-        shutil.rmtree(state_root, ignore_errors=True)
+                    os.killpg(process.pid, signal.SIGKILL)
+                except (ProcessLookupError, OSError):
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
     except (OSError, ValueError) as exc:
-        try:
-            raw_output_file.unlink(missing_ok=True)
-        except OSError:
-            pass
         return {"status": "NUCLEI_LAUNCH_FAILED", "results": results, "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
@@ -1750,6 +1776,11 @@ def run_nuclei_batch(
                 "error_filename": getattr(exc, "filename", None),
                 "error_strerror": getattr(exc, "strerror", None),
                 "template_update": update}
+    finally:
+        try:
+            raw_output_file.unlink(missing_ok=True)
+        except OSError:
+            pass
     processed = len(page)
     next_offset = offset + processed
     cycle_complete = next_offset >= total

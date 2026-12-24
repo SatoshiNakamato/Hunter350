@@ -36,7 +36,9 @@ class ValidationVDPScopeTests(unittest.TestCase):
                      "authorization_header_present": True}
         pairs = [{"account_a": account_a, "account_b": account_b}] * 2
         plan = {
-            "program_handle": "sample-program", "scope_reference": "scope-vdp",
+            "program_handle": "sample-program",
+            "scope_url": "https://example.com",
+            "scope_reference": "scope-vdp",
             "target_url": "https://example.com/app/{{resource_id_b}}",
             "resource_id_b": "synthetic-id",
             "expected_synthetic_marker": "SYNTHETIC-MARKER-123",

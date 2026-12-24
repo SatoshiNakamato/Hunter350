@@ -3,10 +3,12 @@ from __future__ import annotations
 
 import json
 import os
+import stat
 import time
 from pathlib import Path
 
 HEARTBEAT = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+_DEFAULT_HEARTBEAT = HEARTBEAT
 
 
 def _health_max_age_seconds(value: str | None = None) -> int:
@@ -20,6 +22,7 @@ def _health_max_age_seconds(value: str | None = None) -> int:
 
 
 MAX_AGE_SECONDS = _health_max_age_seconds()
+_DEFAULT_MAX_AGE_SECONDS = MAX_AGE_SECONDS
 
 
 def _worker_cycle_yield_seconds(value: str | None = None) -> int:
@@ -34,9 +37,10 @@ def _worker_cycle_yield_seconds(value: str | None = None) -> int:
 
 def _persistent_storage_status() -> dict:
     """Check mount/path readiness without reading or parsing persistent state."""
-    state_path = Path(os.getenv("HUNTER350_RESEARCH_STATE", "/data/research.json"))
+    raw_state = os.getenv("HUNTER350_RESEARCH_STATE", "").strip()
+    state_path = Path(raw_state or "/data/research.json").resolve(strict=False)
     parent = state_path.parent
-    data_root = Path("/data")
+    data_root = Path("/data").resolve(strict=False)
     requires_mount = state_path == data_root or data_root in state_path.parents
     parent_exists = parent.exists()
     writable = parent_exists and os.access(parent, os.W_OK)
@@ -55,16 +59,26 @@ def _persistent_storage_status() -> dict:
 def health_status() -> dict:
     # The removed global HUNTER350_AUTOMATION_APPROVED switch must not appear
     # in health state: authorization is decided independently per program.
-    result = {"status": "UNHEALTHY", "heartbeat": str(HEARTBEAT),
+    heartbeat = (
+        HEARTBEAT
+        if HEARTBEAT != _DEFAULT_HEARTBEAT
+        else Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "").strip() or "/data/worker.heartbeat")
+    )
+    max_age = MAX_AGE_SECONDS if MAX_AGE_SECONDS != _DEFAULT_MAX_AGE_SECONDS else _health_max_age_seconds()
+    result = {"status": "UNHEALTHY", "heartbeat": str(heartbeat),
               "heartbeat_age_seconds": None, "persistent_storage_ready": False,
               "autonomous_research_enabled": True,
               "autonomous_research_state": "ENABLED",
               "worker_mode": "CONTINUOUS", "cycle_yield_seconds": _worker_cycle_yield_seconds(),
               "program_policy_gate": "RECHECKED_BEFORE_ACTIVE_RESEARCH"}
     try:
-        age = max(0.0, time.time() - HEARTBEAT.stat().st_mtime)
-        result["heartbeat_age_seconds"] = round(age, 1)
-        result["heartbeat_fresh"] = age <= MAX_AGE_SECONDS
+        info = heartbeat.lstat()
+        if not stat.S_ISREG(info.st_mode):
+            result["heartbeat_fresh"] = False
+        else:
+            raw_age = time.time() - info.st_mtime
+            result["heartbeat_age_seconds"] = round(raw_age, 1)
+            result["heartbeat_fresh"] = 0.0 <= raw_age <= max_age
     except OSError:
         result["heartbeat_fresh"] = False
     # Liveness must not parse the full research ledger or decrypt the vault

@@ -16,8 +16,8 @@ class EngineeringAgentTests(unittest.TestCase):
 
     def test_allowed_path_accepts_nonprotected_source_and_docs(self):
         self.assertEqual(
-            agent._allowed_path("hunter350/self_evolution.py").name,
-            "self_evolution.py",
+            agent._allowed_path("hunter350/branding.py").name,
+            "branding.py",
         )
         self.assertEqual(agent._allowed_path("docs/new-note.md").name, "new-note.md")
         self.assertEqual(agent._allowed_path("research/new-note.json").name, "new-note.json")
@@ -25,11 +25,23 @@ class EngineeringAgentTests(unittest.TestCase):
 
     def test_allowed_path_rejects_protected_and_outside_paths(self):
         for path in (
+            "hunter350/__init__.py",
+            "hunter350/self_evolution.py",
             "hunter350/scope.py",
             "hunter350/ai_analysis.py",
             "hunter350/public_research.py",
             "hunter350/engineering_agent.py",
+            "hunter350/redaction.py",
+            "hunter350/state_store.py",
             "hunter350/worker.py",
+            "hunter350/registration_discovery.py",
+            "hunter350/secret_impact.py",
+            "hunter350/rate_policy.py",
+            "hunter350/research_tips.py",
+            "hunter350/resource_guard.py",
+            "hunter350/authz_matrix.py",
+            "hunter350/adaptive_research.py",
+            "hunter350/contextual_learning.py",
             "../outside.py",
             ".github/workflows/unsafe.yml",
             "requirements.txt",
@@ -40,7 +52,22 @@ class EngineeringAgentTests(unittest.TestCase):
 
     def test_generated_tests_reject_network_and_process_execution(self):
         agent._validate_generated_test("import unittest\nclass T(unittest.TestCase):\n    pass\n")
-        for source in ("import socket", "import subprocess", "import urllib.request", "eval(1 + 1)", "import os\nos.system('id')"):
+        for source in (
+            "import socket",
+            "import subprocess",
+            "import urllib.request",
+            "import http.client",
+            "import smtplib",
+            "import shutil",
+            "import sqlite3",
+            "import yaml",
+            "eval(1 + 1)",
+            "import os\nos.system('id')",
+            "from os import system",
+            "import os as o\no.system('id')",
+            "import os\ngetattr(os, 'system')('id')",
+            "open('.git/config')",
+        ):
             with self.subTest(source=source), self.assertRaises(agent.EngineeringError):
                 agent._validate_generated_test(source)
 

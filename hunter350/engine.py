@@ -25,6 +25,7 @@ from .research_resources import safe_payload_marker
 from .resource_guard import heavy_stage_deferred
 from .safe_http import safe_https_opener
 from .scope import (
+    compute_scope_digest,
     observation_targets,
     safe_scope_identifier,
     scope_asset_from_api,
@@ -53,6 +54,23 @@ def _positive_int_env(name: str, default: int) -> int:
         return max(1, int(default))
 
 
+def _parse_retry_after_seconds(headers, default: int = 60) -> int:
+    raw = str((headers or {}).get("Retry-After", "")).strip()
+    if not raw:
+        return default
+    try:
+        return max(1, min(int(raw), 86400))
+    except ValueError:
+        try:
+            from email.utils import parsedate_to_datetime
+            dt = parsedate_to_datetime(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return max(1, min(int((dt - datetime.now(UTC)).total_seconds()), 86400))
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+
 def _automation_prohibited(policy: str, program_policy: str = "") -> bool:
     """Block explicit asset restrictions; otherwise inherit program permission."""
     return not activity_policy_allows(
@@ -62,6 +80,8 @@ def _automation_prohibited(policy: str, program_policy: str = "") -> bool:
 
 def _cookie_observations(headers) -> list[str]:
     results = []
+    if not headers:
+        return results
     for raw in headers.get_all("Set-Cookie", []) or []:
         parts = [p.strip() for p in raw.split(";")]
         name = parts[0].split("=", 1)[0][:80] if parts else "unknown"
@@ -87,18 +107,13 @@ def probe_cors(url: str, timeout: int = 8, authorization_check=None) -> dict:
     try:
         opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
-            headers, status = response.headers, response.status
+            headers, status = response.headers or {}, response.status
     except HTTPError as exc:
-        headers, status = exc.headers, exc.code
+        with exc:
+            headers, status = exc.headers or {}, exc.code
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         return {"status": None, "error": type(exc).__name__, "observation": None}
-    retry_after_seconds = 60
-    if status in {429, 503}:
-        raw_retry = str(headers.get("Retry-After", "60"))
-        try:
-            retry_after_seconds = max(1, min(int(raw_retry), 86400))
-        except (TypeError, ValueError):
-            retry_after_seconds = 60
+    retry_after_seconds = _parse_retry_after_seconds(headers) if status in {429, 503} else 60
     allowed_origin = str(headers.get("Access-Control-Allow-Origin", "")).strip()
     allow_credentials = str(headers.get("Access-Control-Allow-Credentials", "")).strip().lower() == "true"
     detail = None
@@ -140,20 +155,17 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
     try:
         opener = safe_https_opener(url, _NoRedirect())
         with opener.open(request, timeout=timeout) as response:
-            status, headers = response.status, response.headers
+            status, headers = response.status, response.headers or {}
     except HTTPError as exc:
-        status, headers = exc.code, exc.headers
+        with exc:
+            status, headers = exc.code, exc.headers or {}
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         return {"url": url, "error": type(exc).__name__,
                 "observed_at": datetime.now(UTC).isoformat(), "observations": []}
 
     observations = []
     if status in {429, 503}:
-        raw_retry = str((headers or {}).get("Retry-After", "60"))
-        try:
-            retry_after = max(1, min(int(raw_retry), 86400))
-        except (TypeError, ValueError):
-            retry_after = 60
+        retry_after = _parse_retry_after_seconds(headers)
         safe_headers = _safe_response_headers(headers)
         return {"url": url, "status": status, "headers": safe_headers,
                 "observations": [], "response_body_collected": False,
@@ -169,7 +181,7 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
                 "response_body_collected": False, "redirects_followed": False}
     if cors.get("status") in {429, 503}:
         retry_after = max(1, min(int(cors.get("retry_after_seconds", 60) or 60), 86400))
-        return {"url": url, "status": status, "headers": {},
+        return {"url": url, "status": cors["status"], "get_status": status, "headers": {},
                 "observations": [], "response_body_collected": False,
                 "redirects_followed": False, "rate_limited": True,
                 "retry_after_seconds": retry_after,
@@ -316,7 +328,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     else:
                         try:
                             passive = run_passive_subfinder(asset)
-                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                            for raw_host in passive.get("hosts", []):
+                                if not isinstance(raw_host, str):
+                                    continue
+                                hostname = raw_host.strip().lower().rstrip(".")
+                                if (hostname and hostname not in seen_candidate_hosts
+                                        and url_is_in_scope("https://" + hostname + "/", asset)):
+                                    seen_candidate_hosts.add(hostname)
+                                    known_hosts.append(hostname)
                         except UpstreamToolError as exc:
                             unresolved_wildcards.append({
                                 "scope_reference": asset.scope_reference,
@@ -337,7 +356,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                     else:
                         try:
                             passive = run_passive_amass(asset)
-                            known_hosts = sorted(set(known_hosts) | set(passive.get("hosts", [])))
+                            for raw_host in passive.get("hosts", []):
+                                if not isinstance(raw_host, str):
+                                    continue
+                                hostname = raw_host.strip().lower().rstrip(".")
+                                if (hostname and hostname not in seen_candidate_hosts
+                                        and url_is_in_scope("https://" + hostname + "/", asset)):
+                                    seen_candidate_hosts.add(hostname)
+                                    known_hosts.append(hostname)
                         except UpstreamToolError as exc:
                             unresolved_wildcards.append({
                                 "scope_reference": asset.scope_reference,
@@ -345,10 +371,14 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                                 "reason": "AMASS_" + str(exc)[:120],
                                 "source": "AMASS", "active_requests_made": 0,
                             })
-            known_hosts = sorted({
-                host for host in known_hosts
-                if url_is_in_scope("https://" + host + "/", asset)
-            })
+            # Preserve append-only insertion order so new passive discoveries never shift asset_offset indices.
+            deduped_hosts = []
+            seen_final = set()
+            for host in known_hosts:
+                if host not in seen_final and url_is_in_scope("https://" + host + "/", asset):
+                    seen_final.add(host)
+                    deduped_hosts.append(host)
+            known_hosts = deduped_hosts
             wildcard_hosts_added[wildcard_key] = list(known_hosts)
             if discovery.get("page_complete") is not True:
                 unresolved_wildcards.append({
@@ -382,11 +412,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             })
             continue
         assets.extend((asset, url) for url in urls)
-    # Append passive wildcard targets after declared assets. New CT names then
-    # cannot shift the offsets of later declared in-scope targets.
     assets.extend(wildcard_target_assets)
-    # Stable deduplication is essential for a resumable cursor: duplicate scope
-    # records must not consume page slots or starve later eligible assets.
     unique_assets, seen_assets = [], set()
     for asset, url in assets:
         key = (str(asset.scope_reference), str(url))
@@ -394,26 +420,12 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             seen_assets.add(key)
             unique_assets.append((asset, url))
     assets = unique_assets
-    # Hash declared scope only. Passive CT cursor and host growth are a separate
-    # queue frontier and must not reset the target pagination cursor.
-    scope_digest = hashlib.sha256("\\n".join(
-        sorted(
-            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
-            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
-            for asset in context_assets
-        )
-        + sorted(
-            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
-            for row in scope_inventory_gaps
-        )
-    ).encode("utf-8")).hexdigest()
+    scope_digest = compute_scope_digest(program, raw_assets)
     total_assets = len(assets)
     try:
         requested_offset = max(0, int(asset_offset))
     except (TypeError, ValueError):
         requested_offset = 0
-    # A changed scope inventory invalidates the old cursor and restarts from the
-    # beginning, avoiding skipped assets after program scope edits.
     if str(asset_cursor_digest or "") != scope_digest:
         requested_offset = 0
     if total_assets:
@@ -444,8 +456,26 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "active_requests_made": 0,
             })
             continue
+        deferred, defer_reason = heavy_stage_deferred("surface_discovery")
+        if deferred:
+            results.append({
+                "url": url, "status": "RESOURCE_GUARD_DEFERRED",
+                "resource_guard_deferred": True, "resource_guard_reason": defer_reason,
+                "scope_reference": asset.scope_reference, "program": handle,
+                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
+                "surface_manifest": {
+                    "inventory_truncated": True, "surface_complete": False,
+                    "wordlist_complete": False, "rate_limited": False,
+                    "resource_guard_deferred": True, "endpoints": [],
+                    "external_references": [],
+                },
+                "upstream_inventory": {"status": "NOT_RUN_RESOURCE_GUARD", "signal_only": True},
+                "terminal_recon": {"status": "NOT_RUN_RESOURCE_GUARD", "commands": []},
+                "active_requests_made": 0,
+            })
+            break
         authorization_guard = ScopeAuthorizationGuard(
-            program, asset, url, required_permission="BROWSER_AUTOMATION_ALLOWED"
+            program, asset, url, required_permission="AUTOMATED_SCANNING_ALLOWED"
         )
         if not authorization_guard():
             result = {
@@ -485,24 +515,6 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
             f"{asset.scope_reference}|{url}".encode()
         ).hexdigest()[:24]
         surface_cursor_row = surface_cursors.get(asset_key, {})
-        deferred, defer_reason = heavy_stage_deferred("surface_discovery")
-        if deferred:
-            results.append({
-                "url": url, "status": "RESOURCE_GUARD_DEFERRED",
-                "resource_guard_deferred": True, "resource_guard_reason": defer_reason,
-                "scope_reference": asset.scope_reference, "program": handle,
-                "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
-                "surface_manifest": {
-                    "inventory_truncated": True, "surface_complete": False,
-                    "wordlist_complete": False, "rate_limited": False,
-                    "resource_guard_deferred": True, "endpoints": [],
-                    "external_references": [],
-                },
-                "upstream_inventory": {"status": "NOT_RUN_RESOURCE_GUARD", "signal_only": True},
-                "terminal_recon": {"status": "NOT_RUN_RESOURCE_GUARD", "commands": []},
-                "active_requests_made": 0,
-            })
-            break
         from .secret_impact import prove_key_impact
 
         secret_probe_policy = str(program.get("policy") or "")
@@ -568,18 +580,27 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                                                    authorization_check=authorization_guard)
                     result["upstream_inventory"] = upstream
                     katana_rows = (upstream.get("tools", {}).get("katana", {}) or {}).get("endpoints", [])
-                    existing = {str(row.get("url") or "") for row in result["surface_manifest"].get("endpoints", [])
-                                if isinstance(row, dict)}
+                    endpoints_list = result["surface_manifest"].setdefault("endpoints", [])
+                    existing = {str(row.get("url") or "") for row in endpoints_list if isinstance(row, dict)}
+                    added = 0
                     for discovered in katana_rows:
-                        if discovered not in existing and url_is_in_scope(discovered, asset):
-                            parsed_discovered = urlsplit(discovered)
-                            result["surface_manifest"].setdefault("endpoints", []).append({
-                                "url": discovered, "source": "katana",
-                                "query_parameter_names": [pair.split("=", 1)[0][:80]
-                                    for pair in parsed_discovered.query.split("&") if pair][:30],
-                                "class_hints": [], "declared_methods": ["GET"],
-                                "scope_reference": asset.scope_reference,
-                            })
+                        if added >= 100:
+                            break
+                        if not isinstance(discovered, str) or not url_is_in_scope(discovered, asset):
+                            continue
+                        parsed_discovered = urlsplit(discovered)
+                        clean_url = f"{parsed_discovered.scheme.lower()}://{parsed_discovered.netloc}{parsed_discovered.path or '/'}"
+                        if clean_url in existing:
+                            continue
+                        existing.add(clean_url)
+                        endpoints_list.append({
+                            "url": clean_url, "source": "katana",
+                            "query_parameter_names": [pair.split("=", 1)[0][:80]
+                                for pair in parsed_discovered.query.split("&") if pair][:30],
+                            "class_hints": [], "declared_methods": ["GET"],
+                            "scope_reference": asset.scope_reference,
+                        })
+                        added += 1
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     result["upstream_inventory"] = {
                         "status": "ERROR", "error_type": type(exc).__name__,
@@ -610,7 +631,7 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                                                 "commands": []}
         result.update({"program": handle, "program_url": program.get("url"),
             "scope_url": program.get("url"), "scope_reference": asset.scope_reference,
-            "asset_type": asset.asset_type, "asset_identifier": asset.identifier, 
+            "asset_type": asset.asset_type, "asset_identifier": asset.identifier,
             "max_severity": asset.max_severity,
             "scope_instruction": asset.instruction[:1000]})
         results.append(result)
@@ -619,23 +640,30 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
         if index + 1 < len(page):
             time.sleep(max(0.1, float(delay)))
     rate_limited = any(
-        bool((item.get("surface_manifest") or {}).get("rate_limited"))
+        bool((item.get("surface_manifest") or {}).get("rate_limited")) or item.get("rate_limited") is True
         for item in results
     )
     resource_guard_deferred = any(
         item.get("resource_guard_deferred") is True for item in results
     )
-    # A deferred asset remains at the front of the next page. Never advance its
-    # durable cursor past work that was skipped because of memory pressure.
-    deferred_at_page_end = bool(results and results[-1].get("resource_guard_deferred") is True)
-    processed_assets = len(results) - (1 if deferred_at_page_end else 0)
+    # Never advance next_offset past trailing rate-limited or deferred assets.
+    processed_assets = len(results)
+    while processed_assets > 0:
+        tail = results[processed_assets - 1]
+        if (tail.get("resource_guard_deferred") is True
+                or tail.get("rate_limited") is True
+                or (tail.get("surface_manifest") or {}).get("rate_limited") is True):
+            processed_assets -= 1
+        else:
+            break
     next_offset = requested_offset + processed_assets
     cycle_complete = next_offset >= total_assets
     if cycle_complete:
         next_offset = 0
     retry_after_seconds = max((
         int((item.get("surface_manifest") or {}).get("retry_after_seconds", 60) or 60)
-        for item in results if (item.get("surface_manifest") or {}).get("rate_limited")
+        for item in results
+        if (item.get("surface_manifest") or {}).get("rate_limited") or item.get("rate_limited")
     ), default=0)
     return {"program": program, "status": (
                 "RATE_LIMITED" if rate_limited else
@@ -658,7 +686,11 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 "page_complete": processed_assets == len(page),
                 "next_offset": next_offset,
                 "cycle_complete": cycle_complete,
-                "coverage_complete": cycle_complete and not rate_limited and not any(row.get("status") == "DEFERRED_ASSET_RATE_LIMIT" for row in results) and not unresolved_wildcards and wildcard_scope_count == 0 and not scope_inventory_gaps,
+                "coverage_complete": (
+                    cycle_complete and not rate_limited and not resource_guard_deferred
+                    and not any(row.get("status") == "DEFERRED_ASSET_RATE_LIMIT" for row in results)
+                    and not unresolved_wildcards and wildcard_scope_count == 0 and not scope_inventory_gaps
+                ),
                 "unresolved_wildcard_assets": unresolved_wildcards,
                 "scope_inventory_gaps": scope_inventory_gaps,
                 "wildcard_scope_count": wildcard_scope_count,
@@ -712,10 +744,10 @@ def format_scan_digest(result: dict) -> str:
         lines += [f"Scope reference: {item.get('scope_reference', 'n/a')}", ""]
     if result.get("skipped"):
         lines += ["## Skipped scope entries"] + [f"- {item}" for item in result["skipped"][:30]] + [""]
-    if result.get("status") == "BLOCKED_POLICY_AUTOMATION_PROHIBITED":
+    if result.get("status") in {"BLOCKED_POLICY_AUTOMATION_PROHIBITED", "BLOCKED_EXPLICIT_POLICY_RESTRICTION"}:
         lines.append("The program policy appears to prohibit automated scanning. No targets were contacted.")
-    if result.get("status") == "BLOCKED_POLICY_MISSING":
-        lines.append("The program policy was unavailable in the API response. No targets were contacted.")
+    if result.get("status") in {"BLOCKED_POLICY_MISSING", "BLOCKED_PROGRAM_NOT_RESEARCH_ELIGIBLE"}:
+        lines.append("The program policy or eligibility was unavailable. No targets were contacted.")
     lines += ["## What this means",
         "Missing headers or version banners are usually hardening observations, not automatically bounty-eligible bugs. They do not establish high severity or a vulnerability chain.",
         "A reportable chain requires separately verified weaknesses and a safe, demonstrated end-to-end impact using researcher-controlled accounts/resources.",

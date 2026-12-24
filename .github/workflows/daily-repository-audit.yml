@@ -52,12 +52,12 @@ jobs:
           fi
           changed="$(git diff --name-only "$BASE_SHA" "$GITHUB_SHA")"
           printf '%s\n' "$changed"
-          if printf '%s\n' "$changed" | grep -Eq '^(Dockerfile|\.dockerignore|requirements\.txt|docker-entrypoint\.sh|hunter350/|resources/)'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(Dockerfile|\.dockerignore|requirements\.txt|docker-entrypoint\.sh|docker-healthcheck\.sh|config/|\.github/seccomp/chromium-userns\.json|hunter350/|resources/)'; then
             echo "production=true" >> "$GITHUB_OUTPUT"
           else
             echo "production=false" >> "$GITHUB_OUTPUT"
           fi
-          if printf '%s\n' "$changed" | grep -Eq '^(fixture_service/|hunter350/__init__\.py$|hunter350/class_proof_contracts\.py$)'; then
+          if printf '%s\n' "$changed" | grep -Eq '^(fixture_service/|\.dockerignore$|hunter350/__init__\.py$|hunter350/class_proof_contracts\.py$)'; then
             echo "fixture=true" >> "$GITHUB_OUTPUT"
           else
             echo "fixture=false" >> "$GITHUB_OUTPUT"
@@ -89,10 +89,20 @@ jobs:
             exit 1
           fi
           python -m py_compile "${python_files[@]}"
-      - name: Check shell entrypoint syntax
-        run: sh -n docker-entrypoint.sh
+      - name: Check shell entrypoint and healthcheck syntax
+        run: sh -n docker-entrypoint.sh docker-healthcheck.sh
       - name: Check patch whitespace and conflict markers
-        run: git diff --check
+        shell: bash
+        run: |
+          if [[ "${GITHUB_EVENT_NAME}" == "pull_request" && -n "${{ github.event.pull_request.base.sha }}" ]]; then
+            git fetch --no-tags --depth=1 origin "${{ github.event.pull_request.base.sha }}" 2>/dev/null || true
+            git diff --check "${{ github.event.pull_request.base.sha }}" HEAD
+          elif [[ "${GITHUB_EVENT_NAME}" == "push" && -n "${{ github.event.before }}" && ! "${{ github.event.before }}" =~ ^0+$ ]]; then
+            git fetch --no-tags --depth=1 origin "${{ github.event.before }}" 2>/dev/null || true
+            git diff --check "${{ github.event.before }}" HEAD
+          else
+            git diff --check
+          fi
       - name: Validate approved fixture proof contracts
         run: |
           python - <<'PY'
@@ -175,12 +185,12 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - name: Initialize CodeQL
-        uses: github/codeql-action/init@v3
+        uses: github/codeql-action/init@107d1bed955603d0450c957e04541fd3660ec063 # v3
         with:
           languages: python
           queries: security-extended
       - name: Analyze repository with CodeQL
-        uses: github/codeql-action/analyze@v3
+        uses: github/codeql-action/analyze@107d1bed955603d0450c957e04541fd3660ec063 # v3
         with:
           category: "/language:python"
 

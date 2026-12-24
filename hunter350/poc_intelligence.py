@@ -92,6 +92,7 @@ def _safe_public_url(url: str) -> bool:
         parsed = urlsplit(str(url or ""))
         host = (parsed.hostname or "").lower().rstrip(".")
         if (parsed.scheme != "https" or host not in ALLOWED_HOSTS
+                or "@" in parsed.netloc
                 or parsed.username or parsed.password or parsed.port not in (None, 443)
                 or parsed.query or parsed.fragment):
             return False
@@ -103,10 +104,9 @@ def _safe_public_url(url: str) -> bool:
 
 
 def _redact(text: str) -> str:
-    value = html.unescape(str(text or ""))
-    value = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", value)
-    value = re.sub(r"(?i)(authorization|cookie|set-cookie|password|token|secret|api[_-]?key)(\s*[:=]\s*)[^\s,;]+",
-                   r"\1\2[REDACTED]", value)
+    from .redaction import redact
+
+    value = redact(html.unescape(str(text or "")))
     value = re.sub(r"https?://[^\s\"'<>]+", "[URL REDACTED]", value)
     value = re.sub(r"\b[A-Za-z0-9_-]{32,}\b", "[OPAQUE VALUE REDACTED]", value)
     return value[:12000]
@@ -169,7 +169,8 @@ def ingest_public_report(url: str, *, timeout: int = 20) -> dict:
                 return {"status": "UNSUPPORTED_CONTENT_TYPE", "source_url": url}
             raw = response.read(MAX_SOURCE_BYTES + 1)
     except HTTPError as exc:
-        return {"status": "SOURCE_HTTP_" + str(exc.code), "source_url": url}
+        with exc:
+            return {"status": "SOURCE_HTTP_" + str(exc.code), "source_url": url}
     except (URLError, TimeoutError, OSError) as exc:
         return {"status": "SOURCE_UNAVAILABLE_" + type(exc).__name__, "source_url": url}
     if len(raw) > MAX_SOURCE_BYTES:
@@ -225,6 +226,24 @@ def _seed_urls() -> tuple[str, ...]:
     return urls or SEED_REPORTS
 
 
+def _atomic_write_json(path: Path, payload: object) -> None:
+    path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    fd, temp_name = tempfile.mkstemp(prefix="." + path.stem + "-", dir=str(path.parent))
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as handle:
+            json.dump(payload, handle, ensure_ascii=False, separators=(",", ":"))
+            handle.flush()
+            os.fsync(handle.fileno())
+        os.replace(temp_name, path)
+    finally:
+        try:
+            if os.path.exists(temp_name):
+                os.unlink(temp_name)
+        except OSError:
+            pass
+
+
 def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
                                     *, force: bool = False) -> dict:
     """Refresh configured public seed disclosures at most daily; unavailable pages remain pending."""
@@ -267,24 +286,13 @@ def refresh_public_poc_intelligence(urls: tuple[str, ...] | None = None,
         statuses[url] = result.get("status")
         if result.get("status", "").startswith("INGESTED"):
             known[url] = result
-    STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
     merged = sorted(known.values(), key=lambda row: str(row.get("source_url")))[:MAX_RECORDS]
-    fd, temp_name = tempfile.mkstemp(prefix=".poc-intelligence-", dir=str(STORE_PATH.parent))
-    try:
-        with os.fdopen(fd, "w", encoding="utf-8") as handle:
-            json.dump(merged, handle, ensure_ascii=False, separators=(",", ":"))
-            handle.flush()
-            os.fsync(handle.fileno())
-        os.replace(temp_name, STORE_PATH)
-    finally:
-        try:
-            os.unlink(temp_name)
-        except OSError:
-            pass
-    state_path.parent.mkdir(parents=True, exist_ok=True)
-    state_path.write_text(json.dumps({
-        "last_attempt_at": now.isoformat(), "source_statuses": statuses,
-    }, separators=(",", ":")), encoding="utf-8")
+    if not STORE_PATH.is_symlink():
+        _atomic_write_json(STORE_PATH, merged)
+    if not state_path.is_symlink():
+        _atomic_write_json(state_path, {
+            "last_attempt_at": now.isoformat(), "source_statuses": statuses,
+        })
     return {"status": "COMPLETED", "sources_checked": len(urls),
             "ingested": sum(v.startswith("INGESTED") for v in statuses.values() if isinstance(v, str)),
             "source_statuses": statuses, "records": len(merged)}

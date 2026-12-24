@@ -68,7 +68,7 @@ def build_capability_snapshot() -> dict[str, Any]:
         "HUNTER350_NUCLEI_TEMPLATE_DIR",
         os.getenv("NUCLEI_TEMPLATES_DIR", str(nuclei_home / "nuclei-templates")),
     ))
-    nuclei_enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() == "true"
+    nuclei_enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() == "true"
     return {
         "schema_version": 1,
         "active_discovery": {

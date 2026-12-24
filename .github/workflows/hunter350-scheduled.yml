@@ -28,24 +28,6 @@ jobs:
     timeout-minutes: 35
     env:
       HUNTER350_AI_STATE_PATH: .hunter350-state/ai_provider_state.json
-      FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
-      FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
-      HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || '' }}
-      HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
-      HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || '' }}
-      H350_OWNER_TOKEN: ${{ secrets.H350_OWNER_TOKEN }}
-      H350_ACCOUNT_A_TOKEN: ${{ secrets.H350_ACCOUNT_A_TOKEN }}
-      H350_ACCOUNT_B_TOKEN: ${{ secrets.H350_ACCOUNT_B_TOKEN }}
-      H350_SYNTHETIC_RESOURCE_ID: ${{ secrets.H350_SYNTHETIC_RESOURCE_ID }}
-      H350_SYNTHETIC_MARKER: ${{ secrets.H350_SYNTHETIC_MARKER }}
-      H350_AUTH_TARGET_TEMPLATE: ${{ secrets.H350_AUTH_TARGET_TEMPLATE }}
-      H350_SSRF_CALLBACK_URL_TEMPLATE: ${{ secrets.H350_SSRF_CALLBACK_URL_TEMPLATE }}
-      H350_SSRF_VERIFIER_URL_TEMPLATE: ${{ secrets.H350_SSRF_VERIFIER_URL_TEMPLATE }}
-      SMTP_HOST: ${{ secrets.SMTP_HOST }}
-      SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
-      SMTP_USER: ${{ secrets.SMTP_USER }}
-      SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
-      ALERT_TO: ${{ vars.ALERT_TO || 'Ineed2pnaga@gmail.com' }}
       HUNTER350_RESEARCH_STATE: ".hunter350-state/research.json"
       HUNTER350_RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       HUNTER350_RUN_STATUS: failure
@@ -56,6 +38,10 @@ jobs:
         uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
       - name: Restore cross-run research memory
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
@@ -65,12 +51,43 @@ jobs:
             hunter350-research-
       - name: Test SMTP configuration
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'test-email' }}
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          ALERT_TO: ${{ vars.ALERT_TO }}
         run: python -m hunter350 --test-email
       - name: Discover public bounty programs
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'discover' }}
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          ALERT_TO: ${{ vars.ALERT_TO }}
         run: python -m hunter350 --discover
       - name: Run sequential program research (manual fallback)
         if: ${{ github.event_name == 'workflow_dispatch' && inputs.mode == 'hunt' }}
+        env:
+          FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
+          FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
+          HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || '' }}
+          HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
+          HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || '' }}
+          H350_OWNER_TOKEN: ${{ secrets.H350_OWNER_TOKEN }}
+          H350_ACCOUNT_A_TOKEN: ${{ secrets.H350_ACCOUNT_A_TOKEN }}
+          H350_ACCOUNT_B_TOKEN: ${{ secrets.H350_ACCOUNT_B_TOKEN }}
+          H350_SYNTHETIC_RESOURCE_ID: ${{ secrets.H350_SYNTHETIC_RESOURCE_ID }}
+          H350_SYNTHETIC_MARKER: ${{ secrets.H350_SYNTHETIC_MARKER }}
+          H350_AUTH_TARGET_TEMPLATE: ${{ secrets.H350_AUTH_TARGET_TEMPLATE }}
+          H350_SSRF_CALLBACK_URL_TEMPLATE: ${{ secrets.H350_SSRF_CALLBACK_URL_TEMPLATE }}
+          H350_SSRF_VERIFIER_URL_TEMPLATE: ${{ secrets.H350_SSRF_VERIFIER_URL_TEMPLATE }}
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          ALERT_TO: ${{ vars.ALERT_TO }}
         run: python -m hunter350 --hunt
       - name: Save cross-run research memory
         if: ${{ always() }}
@@ -80,4 +97,10 @@ jobs:
           key: hunter350-research-${{ github.run_id }}-${{ github.run_attempt }}
       - name: Email operational failure notice
         if: ${{ failure() }}
+        env:
+          SMTP_HOST: ${{ secrets.SMTP_HOST }}
+          SMTP_PORT: ${{ secrets.SMTP_PORT || '587' }}
+          SMTP_USER: ${{ secrets.SMTP_USER }}
+          SMTP_APP_PASSWORD: ${{ secrets.SMTP_APP_PASSWORD }}
+          ALERT_TO: ${{ vars.ALERT_TO }}
         run: python -m hunter350 --ops-alert

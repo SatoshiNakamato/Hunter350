@@ -10,9 +10,13 @@ from urllib.parse import urlsplit, urlunsplit
 
 
 def _safe_endpoint(value: str) -> str:
-    parsed = urlsplit(str(value or ""))
-    if (parsed.scheme != "https" or not parsed.hostname or parsed.username
-            or parsed.password or parsed.port not in (None, 443)):
+    try:
+        parsed = urlsplit(str(value or ""))
+        port = parsed.port
+    except ValueError:
+        return ""
+    if (parsed.scheme != "https" or not parsed.hostname or "@" in parsed.netloc
+            or parsed.username or parsed.password or port not in (None, 443)):
         return ""
     return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))[:1000]
 
@@ -86,6 +90,7 @@ def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
                           already_queued: set[tuple[str, str, str]] | None = None,
                           limit: int = 40) -> list[dict]:
     """Keep only new hypotheses bound to endpoints already present in the observed inventory."""
+    cap = max(1, min(int(limit), 100))
     seen = set(already_queued or ())
     selected = []
     for task in tasks or []:
@@ -104,6 +109,8 @@ def select_feedback_tasks(tasks: list[dict], *, known_endpoints: set,
         seen.add(key)
         selected.append({**task, "endpoint": endpoint, "adaptive_source": "validation_feedback",
                          "proof_status": "NOT_PROVEN"})
+        if len(selected) >= cap:
+            break
     return selected
 
 

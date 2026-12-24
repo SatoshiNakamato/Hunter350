@@ -10,7 +10,7 @@ import re
 from datetime import UTC, datetime
 from urllib.parse import urlsplit, urlunsplit
 
-from .reporting import redact
+from .redaction import redact
 
 _SECRET_VALUE = re.compile(
     r"(?i)(authorization|cookie|set-cookie|x-api-key|password|token|secret)"
@@ -27,8 +27,18 @@ def safe_text(value, limit: int = 2400) -> str:
 
 
 def safe_url(value: str) -> str:
-    parsed = urlsplit(str(value or ""))
-    if parsed.scheme not in {"http", "https"} or not parsed.hostname or parsed.username or parsed.password:
+    try:
+        parsed = urlsplit(str(value or ""))
+        _ = parsed.port
+    except ValueError:
+        return "[URL withheld: invalid or credential-bearing URL]"
+    if (
+        parsed.scheme not in {"http", "https"}
+        or not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+    ):
         return "[URL withheld: invalid or credential-bearing URL]"
     query_names = []
     for pair in parsed.query.split("&") if parsed.query else []:
@@ -56,7 +66,7 @@ def score_report_quality(package: dict) -> dict:
         ("scope_reference", bool(str(package.get("scope_reference") or "").strip()), 5),
         ("technical_description", bool(str(package.get("technical_details") or package.get("root_cause_explanation") or "").strip()), 10),
         ("preconditions", bool(_items(package.get("preconditions"), 15)), 5),
-        ("reproduction_steps", bool(_items(proof.get("reproduction_steps") or package.get("reproduction_steps"), 20)), 15),
+        ("reproduction_steps", bool(_items(proof.get("reproduction_steps") or package.get("reproduction_steps"), 20)), 10),
         ("request_templates", bool(_items(package.get("request_examples"), 12)), 10),
         ("expected_behavior", bool(str(proof.get("expected_behavior") or package.get("expected_behavior") or "").strip()), 5),
         ("observed_behavior", bool(str(proof.get("observed_behavior") or "").strip()), 5),

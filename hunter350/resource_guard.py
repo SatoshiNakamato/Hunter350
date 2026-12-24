@@ -15,6 +15,7 @@ from __future__ import annotations
 import ctypes
 import gc
 import os
+import threading
 import time
 
 
@@ -98,6 +99,7 @@ def memory_snapshot() -> dict:
     # quarter is retained as a safety reserve; anonymous memory is never credited.
     reclaimable_credit = reclaimable_bytes * 3 // 4
     effective_current = max(0, current - reclaimable_credit) if current is not None else None
+    raw_peak = _read_int_file(f"{root}/memory.peak")
     snapshot: dict = {
         "current_mb": current // (1024 * 1024) if current is not None else None,
         "limit_mb": limit // (1024 * 1024) if limit is not None else None,
@@ -109,10 +111,7 @@ def memory_snapshot() -> dict:
         },
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
-        "memory_peak_mb": (
-            _read_int_file(f"{root}/memory.peak") // (1024 * 1024)
-            if _read_int_file(f"{root}/memory.peak") is not None else None
-        ),
+        "memory_peak_mb": raw_peak // (1024 * 1024) if raw_peak is not None else None,
         "memory_events": _memory_events(root),
     }
     if limit is not None and current is not None:
@@ -177,17 +176,12 @@ def memory_ceiling_mb() -> int:
 
 def memory_floor_mb() -> int:
     """Keep a small emergency headroom reserve before launching heavy stages."""
-    # Retain a modest 64 MB emergency reserve on small containers. The
-    # arbitrary 350 MB usage ceiling is disabled; this reserve only avoids OOM.
     return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 64, 0, 4096)
 
 
 def cpu_ceiling() -> float:
     """Optional CPU pressure ceiling; disabled by default (0)."""
     try:
-        # Match the small Northflank worker's 0.2-core quota: recent usage at
-        # 0.18-0.19 is normal near-saturation, not a reason to starve serialized
-        # Nuclei/browser work forever. Memory remains the primary OOM guard.
         value = float(os.getenv("HUNTER350_RESOURCE_GUARD_CPU_CEILING", "0"))
     except (TypeError, ValueError):
         value = 0.0
@@ -198,39 +192,9 @@ def cooldown_seconds() -> int:
     return _int_setting("HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS", 60, 30, 3600)
 
 
+_STATE_LOCK = threading.Lock()
 _CPU_SAMPLE: dict = {"usage_usec": None, "wall": None}
-
-
-def cpu_fraction() -> float | None:
-    """Fraction of one core used since the previous call (cgroup v2 cpu.stat).
-
-    The first call only primes the sample and returns None (unknown). The
-    sample is deliberately process-lifetime wide: a bursty single reading is
-    less meaningful than sustained usage between research cycles.
-    """
-    try:
-        with open(f"{_cgroup_root()}/cpu.stat", encoding="utf-8") as handle:
-            fields = dict(
-                (parts[0], int(parts[1]))
-                for parts in (line.split() for line in handle if len(line.split()) >= 2)
-            )
-    except (OSError, ValueError, IndexError):
-        return None
-    usage = fields.get("usage_usec")
-    if usage is None:
-        return None
-    now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
-    _CPU_SAMPLE["usage_usec"] = usage
-    _CPU_SAMPLE["wall"] = now
-    if previous_usage is None or previous_wall is None:
-        return None
-    elapsed = now - previous_wall
-    if elapsed <= 0:
-        return None
-    used_seconds = max(0, usage - previous_usage) / 1_000_000
-    return min(1.0, used_seconds / elapsed / 1.0)
+_COOLDOWNS: dict[str, tuple[float, str]] = {}
 
 
 def _cpu_stat_now() -> int | None:
@@ -244,44 +208,56 @@ def _cpu_stat_now() -> int | None:
     return None
 
 
-def measure_pressure() -> dict:
+def _sample_cpu_fraction(*, min_window_seconds: float = 1.0) -> float | None:
+    usage_now = _cpu_stat_now()
+    if usage_now is None:
+        return None
+    now = time.monotonic()
+    with _STATE_LOCK:
+        previous_usage = _CPU_SAMPLE["usage_usec"]
+        previous_wall = _CPU_SAMPLE["wall"]
+        if previous_usage is None or previous_wall is None:
+            _CPU_SAMPLE["usage_usec"] = usage_now
+            _CPU_SAMPLE["wall"] = now
+            return None
+        elapsed = now - previous_wall
+        if elapsed < min_window_seconds:
+            return None
+        _CPU_SAMPLE["usage_usec"] = usage_now
+        _CPU_SAMPLE["wall"] = now
+        used_seconds = max(0, usage_now - previous_usage) / 1_000_000
+        return min(8.0, used_seconds / elapsed)
+
+
+def cpu_fraction() -> float | None:
+    """Fraction of cores used since the previous call (cgroup v2 cpu.stat)."""
+    return _sample_cpu_fraction(min_window_seconds=1.0)
+
+
+def measure_pressure(*, cpu_value: float | None = None, sample_cpu: bool = True) -> dict:
     """One-shot pressure snapshot: memory plus CPU use since the last call."""
     snapshot = memory_snapshot()
-    usage_now = _cpu_stat_now()
-    now = time.monotonic()
-    previous_usage = _CPU_SAMPLE["usage_usec"]
-    previous_wall = _CPU_SAMPLE["wall"]
-    cpu = None
-    if (usage_now is not None and previous_usage is not None
-            and previous_wall is not None and now - previous_wall > 0):
-        cpu = min(
-            1.0,
-            max(0, usage_now - previous_usage) / 1_000_000 / (now - previous_wall),
-        )
-    _CPU_SAMPLE["usage_usec"] = usage_now
-    _CPU_SAMPLE["wall"] = now
-    snapshot["cpu_fraction"] = cpu
+    if sample_cpu and cpu_value is None:
+        cpu_value = _sample_cpu_fraction(min_window_seconds=1.0)
+    snapshot["cpu_fraction"] = cpu_value
     return snapshot
 
 
-# Stage -> (deferred_until, reason). Process-local: a worker restart clears
-# pressure anyway, so persistence would only delay recovery.
-_COOLDOWNS: dict[str, tuple[float, str]] = {}
-
-
 def reset_resource_guard_state() -> None:
-    _COOLDOWNS.clear()
-    _CPU_SAMPLE["usage_usec"] = None
-    _CPU_SAMPLE["wall"] = None
+    with _STATE_LOCK:
+        _COOLDOWNS.clear()
+        _CPU_SAMPLE["usage_usec"] = None
+        _CPU_SAMPLE["wall"] = None
 
 
 def release_process_memory() -> bool:
-    """Collect unreachable objects and return free glibc arenas before a heavy stage.
-
-    This is best-effort: non-glibc runtimes simply return False. It never changes
-    cgroup limits or bypasses the memory guard.
-    """
+    """Collect unreachable objects, drop cached wordlists, and trim glibc arenas."""
     gc.collect()
+    try:
+        from .research_resources import clear_wordlist_cache
+        clear_wordlist_cache()
+    except (ImportError, AttributeError):
+        pass
     try:
         trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
         if trim is None:
@@ -294,20 +270,19 @@ def release_process_memory() -> bool:
 
 
 def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]:
-    """Return (deferred, reason) for a heavy stage such as nuclei or browser_recon.
-
-    Within a stage's cooldown the answer is cached, so repeated calls in one
-    cycle never re-sample. Ceiling value 0 disables the corresponding check.
-    """
-    now = time.time()
-    cached = _COOLDOWNS.get(stage)
-    if cached and cached[0] > now:
-        return True, cached[1]
-    if cached:
-        _COOLDOWNS.pop(stage, None)
+    """Return (deferred, reason) for a heavy stage such as nuclei or browser_recon."""
+    now = time.monotonic()
+    with _STATE_LOCK:
+        cached = _COOLDOWNS.get(stage)
+        if cached and cached[0] > now:
+            return True, cached[1]
+        if cached:
+            _COOLDOWNS.pop(stage, None)
     if sample:
+        # Sample CPU BEFORE running GC/malloc_trim so cleanup CPU is never billed into the trigger.
+        cpu_before = _sample_cpu_fraction(min_window_seconds=1.0)
         release_process_memory()
-        pressure = measure_pressure()
+        pressure = measure_pressure(cpu_value=cpu_before, sample_cpu=False)
     else:
         pressure = {}
     reasons: list[str] = []
@@ -318,10 +293,6 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         suffix = f"(raw={raw_current}MB)" if raw_current is not None and raw_current != current else ""
         reasons.append(f"memory={current}MB{suffix}>=ceiling={ceiling}MB")
     floor = memory_floor_mb()
-    # The emergency reserve must use actual cgroup headroom. Reclaimable
-    # page cache is only a planning estimate: the kernel may not reclaim it
-    # quickly enough to satisfy the next allocation, and memory.current can
-    # already be at memory.max while effective_available still looks healthy.
     raw_available = pressure.get("available_mb")
     available = raw_available if raw_available is not None else pressure.get("effective_available_mb")
     if floor and available is not None and available < floor:
@@ -333,5 +304,6 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     if not reasons:
         return False, ""
     reason = ";".join(reasons)
-    _COOLDOWNS[stage] = (now + cooldown_seconds(), reason)
+    with _STATE_LOCK:
+        _COOLDOWNS[stage] = (time.monotonic() + cooldown_seconds(), reason)
     return True, reason

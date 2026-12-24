@@ -51,7 +51,10 @@ def context_key(row: dict) -> str:
 def _channel(row: dict) -> str:
     adapter = str(row.get("proof_adapter") or "").lower()
     status = str(row.get("status") or "").upper()
-    return "fixture" if ("fixture" in adapter or "FIXTURE" in status) else "live"
+    origin = str(row.get("proof_origin") or "").upper()
+    if row.get("fixture_only") is True or origin == "APPROVED_FIXTURE_ONLY" or "fixture" in adapter or "FIXTURE" in status:
+        return "fixture"
+    return "live"
 
 
 def record_contextual_outcomes(state: dict, program: str, results: list[dict]) -> dict:
@@ -63,6 +66,8 @@ def record_contextual_outcomes(state: dict, program: str, results: list[dict]) -
         kind = _class_name(row.get("class") or row.get("check"))
         channel = _channel(row)
         key = channel + ":" + kind + ":" + context_key(row)
+        if key not in root and len(root) >= 500:
+            root.pop(next(iter(root)), None)
         stats = root.setdefault(key, {"attempts": 0, "proofs": 0, "signals": 0,
                                       "alpha": 1.0, "beta": 1.0})
         status = str(row.get("status") or "").upper()
@@ -90,9 +95,16 @@ def contextual_score(task: dict, stats: dict | None) -> float:
     row = stats.get(key)
     if not isinstance(row, dict):
         return 50.0
-    alpha = max(1.0, float(row.get("alpha", 1.0)))
-    beta = max(1.0, float(row.get("beta", 1.0)))
-    attempts = max(0, int(row.get("attempts", 0)))
+    try:
+        alpha = float(row.get("alpha", 1.0))
+        beta = float(row.get("beta", 1.0))
+        attempts = max(0, int(row.get("attempts", 0)))
+    except (TypeError, ValueError):
+        return 50.0
+    if not math.isfinite(alpha) or not math.isfinite(beta):
+        return 50.0
+    alpha = max(1.0, alpha)
+    beta = max(1.0, beta)
     posterior = alpha / (alpha + beta)
     exploration = math.sqrt(2.0 * math.log(attempts + 2.0) / (attempts + 1.0))
     return round(100.0 * min(1.0, 0.75 * posterior + 0.25 * min(1.0, exploration)), 3)

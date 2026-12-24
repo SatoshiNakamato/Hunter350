@@ -31,7 +31,7 @@ def safe_scope_identifier(value: object, limit: int = 200) -> str:
         pass
     # Also sanitize malformed or scheme-less identifiers. Never expose URL
     # userinfo, query strings, or fragments in diagnostics and persisted state.
-    raw = re.sub(r"(?i)^(?:https?:)?//[^/]*@", "//", raw)
+    raw = re.sub(r"(?i)^(?:[a-z][a-z0-9+.-]*:)?//[^/]*@", "//", raw)
     if "://" not in raw and "@" in raw.split("/", 1)[0]:
         raw = raw.split("/", 1)[0].rsplit("@", 1)[-1] + (
             "/" + raw.split("/", 1)[1] if "/" in raw else ""
@@ -91,6 +91,12 @@ def scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         return None
 
 
+_COMMON_SINGLE_PUBLIC_SUFFIXES = {
+    "com", "org", "net", "edu", "gov", "io", "co", "dev", "app", "ai", "uk", "de",
+    "fr", "jp", "in", "ru", "cn", "br", "au", "ca", "nl", "se", "ch", "es", "it",
+}
+
+
 def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
     if not isinstance(item, dict):
         return None
@@ -99,27 +105,48 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         return None
     kind = str(attrs.get("asset_type") or "").upper()
     ident = str(attrs.get("asset_identifier") or "").strip()
-    if not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}:
+    if (not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}
+            or "\\" in ident
+            or any(ord(char) <= 32 or ord(char) == 127 for char in ident)):
         return None
     if kind == "WILDCARD":
-        if not ident.startswith("*.") or "/" in ident:
+        if (not ident.startswith("*.")
+                or any(ch in ident for ch in ("/", "?", "#", ":", "@"))):
             return None
-        _host(ident[2:])
+        root = ident[2:]
+        if "*" in root:
+            return None
+        normalized_root = _host(root)
+        labels = normalized_root.split(".")
+        if len(labels) < 2 or normalized_root in _COMMON_SINGLE_PUBLIC_SUFFIXES:
+            return None
+        try:
+            import ipaddress
+            ipaddress.ip_address(normalized_root)
+            return None
+        except ValueError:
+            pass
+        ident = "*." + normalized_root
     elif kind == "DOMAIN":
-        if "*" in ident or "/" in ident or "://" in ident:
+        if any(ch in ident for ch in ("*", "/", "?", "#", ":", "@")) or "://" in ident:
             return None
-        _host(ident)
+        ident = _host(ident)
     else:
         if "*" in ident:
             return None
         parsed = urlsplit(ident if "://" in ident else "https://" + ident)
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
+        scheme = parsed.scheme.lower()
+        if (scheme not in {"https", "http"} or not parsed.hostname
+                or "@" in parsed.netloc):
             return None
-        if parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
+        port = parsed.port
+        if port not in (None, 443 if scheme == "https" else 80):
             return None
-        # Query strings may contain signed URLs, session tokens, or other secrets.
-        # Scope authorization is path-based, so never persist or request them.
-        ident = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+        host = _host(parsed.hostname)
+        netloc = f"[{host}]" if ":" in host else host
+        if port is not None:
+            netloc = f"{netloc}:{port}"
+        ident = urlunsplit((scheme, netloc, parsed.path or "/", "", ""))
     scope_reference = str(attrs.get("reference") or item.get("id") or "").strip()
     if not scope_reference:
         return None
@@ -137,9 +164,14 @@ def target_url(asset: ScopedAsset) -> str:
     if asset.asset_type == "URL":
         raw = asset.identifier if "://" in asset.identifier else "https://" + asset.identifier
         parsed = urlsplit(raw)
-        return urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+        host = _host(parsed.hostname or "")
+        netloc = f"[{host}]" if ":" in host else host
+        if parsed.port is not None:
+            netloc = f"{netloc}:{parsed.port}"
+        return urlunsplit((parsed.scheme.lower(), netloc, parsed.path or "/", "", ""))
     if asset.asset_type == "DOMAIN":
-        return "https://" + _host(asset.identifier) + "/"
+        host = _host(asset.identifier)
+        return "https://" + (f"[{host}]" if ":" in host else host) + "/"
     raise ScopeError("Wildcard scope needs a concrete in-scope hostname; it is not expanded or guessed.")
 
 def _safe_scope_path(path: str) -> str | None:
@@ -169,26 +201,29 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
                 or any(ord(char) <= 32 or ord(char) == 127 for char in raw_url)):
             return False
         parsed = urlsplit(raw_url)
-        if (parsed.scheme.lower() not in {"https", "http"} or not parsed.hostname
+        scheme = parsed.scheme.lower()
+        if (scheme not in {"https", "http"} or not parsed.hostname
                 or "@" in parsed.netloc):
             return False
-        # URL assets bind scheme/port exactly; domain and wildcard assets include both default web ports.
         if asset.asset_type == "URL":
             base = urlsplit(target_url(asset))
-            candidate_port = parsed.port if parsed.port is not None else (443 if parsed.scheme == "https" else 80)
+            candidate_port = parsed.port if parsed.port is not None else (443 if scheme == "https" else 80)
             base_port = base.port if base.port is not None else (443 if base.scheme == "https" else 80)
-            if parsed.scheme != base.scheme or candidate_port != base_port:
+            if scheme != base.scheme or candidate_port != base_port:
                 return False
-        elif parsed.scheme not in {"https", "http"} or parsed.port not in (
-            None, 443 if parsed.scheme == "https" else 80
-        ):
+        elif parsed.port not in (None, 443 if scheme == "https" else 80):
             return False
         candidate = _host(parsed.hostname)
         if asset.asset_type == "WILDCARD":
+            if not asset.identifier.startswith("*."):
+                return False
             root = _host(asset.identifier[2:])
+            labels = root.split(".") if root else []
+            if "*" in root or len(labels) < 2 or root in _COMMON_SINGLE_PUBLIC_SUFFIXES:
+                return False
             return candidate.endswith("." + root) and candidate != root
         base = urlsplit(target_url(asset))
-        if candidate != (base.hostname or "").lower():
+        if candidate != _host(base.hostname or ""):
             return False
         if asset.asset_type == "DOMAIN":
             return True
@@ -208,9 +243,11 @@ def observation_targets(asset: ScopedAsset) -> list[str]:
     if asset.asset_type == "WILDCARD":
         return []
     if asset.asset_type == "DOMAIN":
+        host = _host(asset.identifier)
+        formatted = f"[{host}]" if ":" in host else host
         urls = [
-            "https://" + _host(asset.identifier) + "/",
-            "http://" + _host(asset.identifier) + "/",
+            "https://" + formatted + "/",
+            "http://" + formatted + "/",
         ]
         if not all(url_is_in_scope(url, asset) for url in urls):
             raise ScopeError("Normalized domain targets failed their scope check.")
@@ -219,3 +256,57 @@ def observation_targets(asset: ScopedAsset) -> list[str]:
     if not url_is_in_scope(url, asset):
         raise ScopeError("Normalized target failed its own scope check.")
     return [url]
+
+
+def compute_scope_digest(program: dict, raw_assets: list[dict]) -> str:
+    """Single canonical SHA-256 fingerprint for a program's declared structured scope."""
+    import hashlib
+
+    from .policy import activity_policy_allows
+
+    handle = str((program or {}).get("handle") or "")
+    policy = str((program or {}).get("policy") or "")
+    context_assets: list[ScopedAsset] = []
+    scope_inventory_gaps: list[dict] = []
+    for raw in raw_assets or []:
+        asset = scope_asset_from_api(raw, handle)
+        if asset is None:
+            attrs = raw.get("attributes") if isinstance(raw, dict) else {}
+            attrs = attrs if isinstance(attrs, dict) else {}
+            scope_inventory_gaps.append({
+                "asset_type": str(attrs.get("asset_type") or "unknown")[:40],
+                "asset_identifier": safe_scope_identifier(attrs.get("asset_identifier")),
+                "reason": "UNSUPPORTED_OR_MALFORMED_SCOPE_ASSET",
+            })
+            continue
+        if not asset.eligible_for_submission:
+            continue
+        context_assets.append(asset)
+        if not activity_policy_allows(policy, asset.instruction, activity="passive_recon"):
+            scope_inventory_gaps.append({
+                "asset_type": asset.asset_type,
+                "asset_identifier": asset.identifier,
+                "reason": "ASSET_POLICY_BLOCKS_AUTOMATION",
+            })
+            continue
+        if asset.asset_type != "WILDCARD":
+            try:
+                observation_targets(asset)
+            except ValueError:
+                scope_inventory_gaps.append({
+                    "asset_type": asset.asset_type,
+                    "asset_identifier": asset.identifier,
+                    "reason": "UNSCANNABLE_SCOPE_ASSET",
+                })
+    material = "\n".join(
+        sorted(
+            f"{asset.scope_reference}|{asset.asset_type}|{asset.identifier}|"
+            f"{asset.eligible_for_submission}|{asset.eligible_for_bounty}|{asset.instruction}"
+            for asset in context_assets
+        )
+        + sorted(
+            f"GAP|{row.get('asset_type', '')}|{row.get('asset_identifier', '')}|{row.get('reason', '')}"
+            for row in scope_inventory_gaps
+        )
+    )
+    return hashlib.sha256(material.encode("utf-8")).hexdigest()

@@ -24,10 +24,19 @@ SEVERITY_VALUE = {"critical": 4, "high": 3, "medium": 2, "low": 1, "unrated": 0}
 
 
 def _url_ok(value: str) -> bool:
-    parsed = urlsplit(str(value or ""))
-    return bool(parsed.scheme == "https" and parsed.hostname and
-                not parsed.username and not parsed.password and
-                parsed.port in (None, 443))
+    try:
+        parsed = urlsplit(str(value or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    return bool(
+        parsed.scheme == "https"
+        and parsed.hostname
+        and "@" not in parsed.netloc
+        and not parsed.username
+        and not parsed.password
+        and port in (None, 443)
+    )
 
 
 def _class(value: str) -> str:
@@ -61,7 +70,10 @@ def prioritize_tasks(tasks: list[dict], retained_leads: list[dict] | None = None
     whole cycle on near-identical classes/origins when other work is available.
     """
     lead_counts = Counter(
-        (_class(row.get("class") or row.get("check")), str(row.get("target") or ""))
+        (
+            _class(row.get("class") or row.get("check")),
+            str(row.get("target") or row.get("url") or row.get("endpoint") or ""),
+        )
         for row in (retained_leads or []) if isinstance(row, dict)
     )
     from .contextual_learning import contextual_score

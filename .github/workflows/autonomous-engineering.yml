@@ -9,26 +9,30 @@ on:
         type: string
   issues:
     types: [labeled]
-  schedule:
-    - cron: "17 4 * * *"
+  # Paused until operator re-enables after verifying isolated review/publish.
+  # schedule:
+  #   - cron: "17 4 * * *"
 
 permissions:
-  contents: write
-  pull-requests: write
-  issues: read
+  contents: read
 
 concurrency:
   group: hunter350-autonomous-maintenance
   cancel-in-progress: false
 
 jobs:
-  engineer:
+  propose-and-validate:
     if: >-
       github.event_name != 'issues' ||
       (github.event.label.name == 'engineering-task' &&
        github.event.issue.user.login == github.repository_owner)
     runs-on: ubuntu-latest
     timeout-minutes: 55
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      has_changes: ${{ steps.check.outputs.has_changes }}
     steps:
       - name: Check out the default branch without persisting credentials
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -51,7 +55,7 @@ jobs:
           python -m pip install ruff
 
       - name: Restore persistent LLM provider quota state
-        uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hunter350-ai-provider-state.json
           key: hunter350-ai-provider-state-${{ github.run_id }}
@@ -69,7 +73,6 @@ jobs:
         env:
           HUNTER350_ENGINEERING_TASK: ${{ inputs.task || github.event.issue.title || '' }}
           HUNTER350_ENGINEERING_ISSUE_BODY: ${{ github.event.issue.body || '' }}
-          GH_TOKEN: ${{ github.token }}
           HUNTER350_AI_STATE_PATH: ${{ runner.temp }}/hunter350-ai-provider-state.json
           HUNTER350_AI_STATE_PERSISTENT: "true"
           FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
@@ -81,12 +84,86 @@ jobs:
           HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
         run: python -m hunter350.engineering_agent propose
 
-      - name: Compile and run the complete test suite without provider credentials
+      - name: Compile, lint, and run the complete test suite without provider credentials
         env:
           HUNTER350_ENGINEERING_TASK: ""
-        run: python -m hunter350.engineering_agent validate
+        run: |
+          python -m hunter350.engineering_agent validate
+          ruff check hunter350 fixture_service tests --select E4,E7,E9,F,I,B,BLE,UP,RUF --ignore E701,E402,RUF001
 
-      - name: Independently review the complete proposed diff
+      - name: Export validated patch and metadata as untrusted artifact
+        id: check
+        shell: bash
+        run: |
+          if [ -f .git/hunter350-engineering-proposal.json ]; then
+            cp .git/hunter350-engineering-proposal.json "$RUNNER_TEMP/proposal.json"
+            git -c core.hooksPath=/dev/null -c core.fsmonitor=false -c core.pager=cat diff --no-ext-diff --binary HEAD > "$RUNNER_TEMP/proposal.patch"
+            has_changes=$(python -c 'import json,os; d=json.load(open(os.environ["RUNNER_TEMP"]+"/proposal.json")); print("true" if d.get("validated") and d.get("changes") else "false")')
+            echo "has_changes=$has_changes" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_changes=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Upload validated proposal artifact
+        if: steps.check.outputs.has_changes == 'true'
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: engineering-proposal-${{ github.run_id }}
+          path: |
+            ${{ runner.temp }}/proposal.json
+            ${{ runner.temp }}/proposal.patch
+          retention-days: 7
+
+      - name: Save persistent LLM provider quota state
+        if: always()
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hunter350-ai-provider-state.json
+          key: hunter350-ai-provider-state-${{ github.run_id }}
+
+  review-and-publish:
+    needs: propose-and-validate
+    if: needs.propose-and-validate.outputs.has_changes == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      # Fresh trusted checkout of main: never execute code from the mutated tree
+      # with FREEPI_API_KEY or GH_TOKEN.
+      - name: Check out clean trusted main
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: main
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: requirements.txt
+
+      - name: Install runtime dependencies
+        run: python -m pip install -r requirements.txt
+
+      - name: Download validated proposal artifact
+        uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: engineering-proposal-${{ github.run_id }}
+          path: ${{ runner.temp }}/incoming-proposal
+
+      - name: Restore persistent LLM provider quota state
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/hunter350-ai-provider-state.json
+          key: hunter350-ai-provider-state-review-${{ github.run_id }}
+          restore-keys: |
+            hunter350-ai-provider-state-
+
+      - name: Independently review the complete proposed diff from clean main
         env:
           FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
           HUNTER350_AI_STATE_PATH: ${{ runner.temp }}/hunter350-ai-provider-state.json
@@ -94,18 +171,23 @@ jobs:
           FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
           HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || '' }}
           HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
+          HUNTER350_AI_MAX_TOKENS: ${{ vars.HUNTER350_AI_MAX_TOKENS || '8192' }}
           HUNTER350_AI_TIMEOUT_SECONDS: ${{ vars.HUNTER350_AI_TIMEOUT_SECONDS || '240' }}
           HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
+          HUNTER350_PROPOSAL_METADATA: ${{ runner.temp }}/incoming-proposal/proposal.json
+          HUNTER350_PROPOSAL_PATCH: ${{ runner.temp }}/incoming-proposal/proposal.patch
         run: python -m hunter350.engineering_agent review
+
+      - name: Publish approved patch as draft PR from clean main
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HUNTER350_PROPOSAL_METADATA: ${{ runner.temp }}/incoming-proposal/proposal.json
+          HUNTER350_PROPOSAL_PATCH: ${{ runner.temp }}/incoming-proposal/proposal.patch
+        run: python -m hunter350.engineering_agent publish
 
       - name: Save persistent LLM provider quota state
         if: always()
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/hunter350-ai-provider-state.json
-          key: hunter350-ai-provider-state-${{ github.run_id }}
-
-      - name: Publish only as a draft pull request
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: python -m hunter350.engineering_agent publish
+          key: hunter350-ai-provider-state-review-${{ github.run_id }}

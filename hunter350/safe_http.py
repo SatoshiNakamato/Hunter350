@@ -15,9 +15,25 @@ from urllib.request import (
     HTTPDefaultErrorHandler,
     HTTPErrorProcessor,
     HTTPHandler,
+    HTTPRedirectHandler,
     HTTPSHandler,
     OpenerDirector,
 )
+
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        return None
+
+
+class _BlockedHTTPHandler(HTTPHandler):
+    def http_open(self, request):
+        raise URLError("HTTP scheme is blocked on an HTTPS-pinned opener")
+
+
+class _BlockedHTTPSHandler(HTTPSHandler):
+    def https_open(self, request):
+        raise URLError("HTTPS scheme is blocked on an HTTP-pinned opener")
 
 
 def _is_public_ip(value: str) -> bool:
@@ -73,9 +89,6 @@ def resolve_public_https_target(url: str) -> tuple[str, str, int]:
             raise ValueError("hostname resolves to a non-public or mixed address set")
         return host, addresses[0], port
     except (OSError, ValueError, TypeError) as exc:
-        # Preserve the safe, non-secret resolver/validation reason. Provider
-        # callers use this to distinguish a local preflight block (no HTTP
-        # request was sent) from an HTTP response returned by the provider.
         detail = f"{type(exc).__name__}: {exc!s}"[:180]
         raise URLError(f"Blocked unsafe or unresolved HTTP(S) destination ({detail})") from exc
 
@@ -131,9 +144,11 @@ class _PinnedHTTPHandler(HTTPHandler):
 
     def http_open(self, request):
         parsed = urlsplit(request.full_url)
+        port = parsed.port if parsed.port is not None else 80
         if ((parsed.hostname or "").rstrip(".").lower() != self._pinned_host
                 or parsed.scheme.lower() != "http"
-                or (parsed.port or 80) != self._pinned_port):
+                or "@" in parsed.netloc
+                or port != self._pinned_port):
             raise URLError("Pinned HTTP handler cannot be reused for another host or port")
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPConnection(
@@ -146,20 +161,17 @@ class _PinnedHTTPHandler(HTTPHandler):
 class _PinnedHTTPSHandler(HTTPSHandler):
     def __init__(self, host: str, pinned_ip: str):
         super().__init__()
-        # Some urllib releases set a private ``_check_hostname`` attribute and
-        # forward it to ``do_open``. This handler always passes one explicit
-        # ``self._context`` (certificate and hostname verification on) and never
-        # the legacy flag, so drop the attribute entirely for identical behavior
-        # across Python versions.
         self.__dict__.pop("_check_hostname", None)
         self._pinned_host = host
         self._pinned_ip = pinned_ip
 
     def https_open(self, request):
         parsed = urlsplit(request.full_url)
+        port = parsed.port if parsed.port is not None else 443
         if ((parsed.hostname or "").rstrip(".").lower() != self._pinned_host
                 or parsed.scheme.lower() != "https"
-                or (parsed.port or 443) != 443):
+                or "@" in parsed.netloc
+                or port != 443):
             raise URLError("Pinned HTTPS handler cannot be reused for another host or port")
         return self.do_open(
             lambda host, **kwargs: _PinnedHTTPSConnection(
@@ -171,23 +183,21 @@ class _PinnedHTTPSHandler(HTTPSHandler):
 
 
 def safe_https_opener(url: str, *handlers):
-    """Build a no-proxy, DNS-pinned HTTP(S) opener for one public host."""
+    """Build a no-proxy, no-redirect, DNS-pinned HTTP(S) opener for one public host."""
     host, pinned_ip, port = resolve_public_https_target(url)
     parsed = urlsplit(url)
-    pinned_handler = (
-        _PinnedHTTPSHandler(host, pinned_ip)
-        if parsed.scheme.lower() == "https"
-        else _PinnedHTTPHandler(host, pinned_ip, port)
-    )
-    # Do not use build_opener(): its defaults include general HTTP and redirect
-    # handlers plus FTP/file/data handlers. A redirect could otherwise escape
-    # the one-host DNS pin. Register only the handlers needed for urllib's
-    # response/error processing and this pinned scheme.
+    if parsed.scheme.lower() == "https":
+        scheme_handlers = (_PinnedHTTPSHandler(host, pinned_ip), _BlockedHTTPHandler())
+    else:
+        scheme_handlers = (_PinnedHTTPHandler(host, pinned_ip, port), _BlockedHTTPSHandler())
+    has_redirect_handler = any(isinstance(h, HTTPRedirectHandler) for h in handlers)
+    redirect_handlers = () if has_redirect_handler else (_NoRedirect(),)
     opener = OpenerDirector()
     for handler in (
         HTTPDefaultErrorHandler(),
         HTTPErrorProcessor(),
-        pinned_handler,
+        *scheme_handlers,
+        *redirect_handlers,
         *handlers,
     ):
         opener.add_handler(handler)

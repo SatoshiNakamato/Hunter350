@@ -18,9 +18,11 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .class_proof_contracts import validate_class_proof
+from .class_validators import CLASS_SPECS
 from .hackerone import fetch_structured_scopes
+from .impact_gate import evaluate_finding
 from .policy import asset_automation_policy_status, automation_policy_status
-from .safe_http import safe_https_opener
+from .safe_http import _is_public_ip, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope import target_url as scope_target_url
 from .scope_guard import ScopeAuthorizationGuard
@@ -126,8 +128,8 @@ def fixture_readiness() -> dict:
             blocked[kind] = "FIXTURE_ID_TARGET_URL_OR_SCOPE_REFERENCE_MISSING"
         else:
             target = urlsplit(str(row.get("target_url") or ""))
-            if (target.scheme not in {"http", "https"} or not target.hostname
-                    or target.username or target.password or target.fragment):
+            if (target.scheme != "https" or not target.hostname
+                    or "@" in target.netloc or target.username or target.password or target.fragment):
                 blocked[kind] = "IN_SCOPE_TARGET_URL_INVALID"
             elif ack != ACK_VALUE:
                 blocked[kind] = "EXPLICIT_OWNERSHIP_ACK_REQUIRED"
@@ -199,7 +201,7 @@ def _public_fixture_host(host: str) -> bool:
     try:
         addresses = {item[4][0].split("%", 1)[0]
                      for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-        return bool(addresses) and all(ipaddress.ip_address(value).is_global for value in addresses)
+        return bool(addresses) and all(_is_public_ip(ipaddress.ip_address(value)) for value in addresses)
     except (OSError, ValueError):
         return False
 
@@ -236,20 +238,21 @@ def _request_fixture(kind: str, row: dict, program: dict, asset, authorization_c
             status = int(response.status)
             raw = response.read(MAX_RESPONSE_BYTES + 1)
     except HTTPError as exc:
-        if exc.code in {429, 503}:
-            raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
-            try:
-                retry_after = max(1, min(int(raw_retry), 86400))
-            except (TypeError, ValueError):
-                retry_after = 60
-            return {
-                "class": kind, "status": "FIXTURE_RATE_LIMITED",
-                "http_status": int(exc.code), "rate_limited": True,
-                "retry_after_seconds": retry_after, "proof_status": "NOT_PROVEN",
-            }
-        return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
-                "error_type": type(exc).__name__, "http_status": int(exc.code),
-                "proof_status": "NOT_PROVEN"}
+        with exc:
+            if exc.code in {429, 503}:
+                raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+                try:
+                    retry_after = max(1, min(int(raw_retry), 86400))
+                except (TypeError, ValueError):
+                    retry_after = 60
+                return {
+                    "class": kind, "status": "FIXTURE_RATE_LIMITED",
+                    "http_status": int(exc.code), "rate_limited": True,
+                    "retry_after_seconds": retry_after, "proof_status": "NOT_PROVEN",
+                }
+            return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
+                    "error_type": type(exc).__name__, "http_status": int(exc.code),
+                    "proof_status": "NOT_PROVEN"}
     except (URLError, TimeoutError, OSError) as exc:
         return {"class": kind, "status": "FIXTURE_REQUEST_FAILED",
                 "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN"}
@@ -284,16 +287,35 @@ def _request_fixture(kind: str, row: dict, program: dict, asset, authorization_c
         return {"class": kind, "status": "FIXTURE_REPORT_PACKAGE_BINDING_MISMATCH",
                 "proof_status": "NOT_PROVEN", "class_proof_gate": gate}
     evidence = package.get("evidence")
-    if not isinstance(evidence, dict) or not isinstance(result.get("evidence"), dict):
+    outer_evidence = result.get("evidence")
+    if not isinstance(evidence, dict) or not isinstance(outer_evidence, dict):
         return {"class": kind, "status": "FIXTURE_EVIDENCE_MISSING", "proof_status": "NOT_PROVEN"}
+    if outer_evidence != evidence:
+        return {"class": kind, "status": "FIXTURE_EVIDENCE_MISMATCH", "proof_status": "NOT_PROVEN"}
+    spec = CLASS_SPECS.get(kind)
+    if spec and any(evidence.get(flag) is True or proof.get(flag) is True for flag in spec.forbidden):
+        return {"class": kind, "status": "PROHIBITED_METHOD_REJECTED",
+                "proof_status": "NOT_PROVEN", "class_proof_gate": gate}
     # Locally verified facts may be added; vulnerability impact/reproducibility flags
     # must originate in the returned evidence and pass the downstream evidence gate.
     evidence.update({"scope_rechecked": True, "program_authorized": True,
                      "researcher_owned_test_data": True})
     digest = hashlib.sha256(raw).hexdigest()
-    artifact = str(package.get("evidence_artifact") or "")[:1800]
-    package["evidence_artifact"] = (artifact + "\nApproved fixture response SHA-256: " + digest).strip()
+    existing_artifact = str(package.get("evidence_artifact") or evidence.get("evidence_artifact") or "")[:1800]
+    package["evidence_artifact"] = (existing_artifact + "\nApproved fixture response SHA-256: " + digest).strip()
     evidence["evidence_artifact"] = package["evidence_artifact"]
+    package["fixture_only"] = True
+    package["proof_origin"] = "APPROVED_FIXTURE_ONLY"
+    synthetic_ok = (
+        evidence.get("fixture_only") is True
+        and evidence.get("production_target_tested") is False
+        and evidence.get("reproducible") is True
+    )
+    impact_gate = evaluate_finding(evidence)
+    if not synthetic_ok and not impact_gate.reportable:
+        return {"class": kind, "status": "FIXTURE_IMPACT_GATE_FAILED",
+                "proof_status": "NOT_PROVEN", "impact_gate_reasons": list(impact_gate.reasons),
+                "class_proof_gate": gate}
     return {"class": kind, "status": "FIXTURE_PROOF_CAPTURED", "proof_status": "EVIDENCE_CAPTURED",
             "check": "APPROVED_CLASS_FIXTURE_" + kind.upper(), "url": url,
             "fixture_url": url, "target_url": str(row.get("target_url") or ""),
@@ -334,9 +356,19 @@ def run_approved_fixture_validators(program: dict, tasks: list[dict] | None = No
     scheduled = [{"class": kind, "program": handle}
                  for kind in requested_classes if kind in ready_classes]
     fixture_config = _fixture_map()
+    service_url_cfg = str(fixture_config.get("service_url") or "")
+    per_class_digest = {
+        row["class"]: {
+            "url": str((fixture_config.get(row["class"]) or {}).get("url") or ""),
+            "fixture_id": str((fixture_config.get(row["class"]) or {}).get("fixture_id") or ""),
+            "scope_reference": str((fixture_config.get(row["class"]) or {}).get("scope_reference") or ""),
+        }
+        for row in scheduled if not service_url_cfg and isinstance(fixture_config.get(row["class"]), dict)
+    }
     inventory_digest = hashlib.sha256(json.dumps({
         "classes": [row["class"] for row in scheduled],
-        "service_url": str(fixture_config.get("service_url") or ""),
+        "service_url": service_url_cfg,
+        "per_class": per_class_digest,
     }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:

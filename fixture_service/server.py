@@ -9,10 +9,13 @@ vulnerability evidence.
 from __future__ import annotations
 
 import hashlib
+import hmac
 import json
 import os
+import re
+import threading
 import time
-from http.server import BaseHTTPRequestHandler, HTTPServer
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from typing import Any
 from urllib.parse import urlsplit
 
@@ -55,11 +58,37 @@ CLASS_PROFILES = {
 }
 MAX_BODY = 32768
 MAX_REQUESTS_PER_MINUTE = 60
+_MAX_FIELD_LEN = 256
+_MAX_URL_LEN = 512
+_SAFE_CORRELATION_RE = re.compile(r"^[A-Za-z0-9._:-]{8,128}$")
+_CONTROL_CHARS_RE = re.compile(r"[\x00-\x1f\x7f]+")
 _RATE: dict[str, list[float]] = {}
+_RATE_LOCK = threading.Lock()
+_CONCURRENCY_SEM = threading.BoundedSemaphore(8)
 
 
 def _sha(value: str) -> str:
     return hashlib.sha256(value.encode("utf-8")).hexdigest()
+
+
+def _valid_https_url(value: str, *, allow_query: bool = True) -> bool:
+    if not value or len(value) > _MAX_URL_LEN:
+        return False
+    try:
+        parsed = urlsplit(value)
+        port = parsed.port
+    except ValueError:
+        return False
+    return bool(
+        parsed.scheme == "https"
+        and parsed.hostname
+        and "@" not in parsed.netloc
+        and not parsed.username
+        and not parsed.password
+        and port in (None, 443)
+        and not parsed.fragment
+        and (allow_query or not parsed.query)
+    )
 
 
 def _synthetic_proof(kind: str, fixture_id: str, correlation_id: str,
@@ -135,12 +164,14 @@ class FixtureHandler(BaseHTTPRequestHandler):
     def setup(self) -> None:
         super().setup()
         # Bound slow-client header/body reads so a stalled connection cannot
-        # hold the single-threaded fixture protocol server indefinitely.
+        # hold a handler thread indefinitely.
         self.connection.settimeout(10)
+        self._deadline = time.monotonic() + 15.0
 
     def log_message(self, fmt: str, *args: Any) -> None:
-        # Avoid logging request bodies, target URLs, or scope details.
-        print("fixture_http " + (fmt % args))
+        # Avoid logging request bodies, target URLs, or scope details; sanitize control chars.
+        message = _CONTROL_CHARS_RE.sub(" ", fmt % args)[:300]
+        print("fixture_http " + message)
 
     def _send(self, status: int, payload: dict[str, Any]) -> None:
         body = _json_bytes(payload)
@@ -152,18 +183,39 @@ class FixtureHandler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def _authorized(self) -> bool:
+        expected = os.getenv("HUNTER350_FIXTURE_SECRET", "").strip()
+        if not expected:
+            return True
+        supplied = self.headers.get("X-Hunter350-Fixture-Secret", "").strip()
+        if not supplied:
+            auth = self.headers.get("Authorization", "").strip()
+            if auth.lower().startswith("bearer "):
+                supplied = auth[7:].strip()
+        return bool(supplied) and hmac.compare_digest(supplied, expected)
+
     def _rate_limited(self) -> bool:
         now = time.time()
         address = self.client_address[0] if self.client_address else "unknown"
-        recent = [stamp for stamp in _RATE.get(address, []) if now - stamp < 60]
-        if len(recent) >= MAX_REQUESTS_PER_MINUTE:
+        if os.getenv("HUNTER350_FIXTURE_TRUST_PROXY", "").strip().lower() == "true":
+            forwarded = str(self.headers.get("X-Forwarded-For") or "").split(",")[-1].strip()
+            if forwarded:
+                address = forwarded[:64]
+        with _RATE_LOCK:
+            recent = [stamp for stamp in _RATE.get(address, []) if now - stamp < 60]
+            if len(recent) >= MAX_REQUESTS_PER_MINUTE:
+                _RATE[address] = recent
+                return True
+            recent.append(now)
             _RATE[address] = recent
-            return True
-        recent.append(now)
-        _RATE[address] = recent
-        if len(_RATE) > 2048:
-            for key in list(_RATE)[:512]:
-                _RATE.pop(key, None)
+            if len(_RATE) > 2048:
+                expired = [key for key, stamps in _RATE.items() if not stamps or now - stamps[-1] >= 60]
+                for key in expired:
+                    _RATE.pop(key, None)
+                if len(_RATE) > 2048:
+                    oldest = sorted(_RATE.items(), key=lambda item: item[1][-1] if item[1] else 0.0)
+                    for key, _ in oldest[:len(_RATE) - 1536]:
+                        _RATE.pop(key, None)
         return False
 
     def do_GET(self) -> None:
@@ -184,37 +236,64 @@ class FixtureHandler(BaseHTTPRequestHandler):
         if self.path not in {"/hunter350/validate", "/hunter350/chain-edge"}:
             self._send(404, {"error": "not_found"})
             return
-        if self._rate_limited():
-            self._send(429, {"error": "rate_limited"})
+        if not _CONCURRENCY_SEM.acquire(timeout=2):
+            self._send(503, {"error": "server_busy"})
             return
         try:
-            length = int(self.headers.get("Content-Length", "0"))
-        except ValueError:
-            self._send(400, {"error": "invalid_content_length"})
-            return
-        if length < 2 or length > MAX_BODY:
-            self._send(413, {"error": "request_size_rejected"})
-            return
-        if "application/json" not in self.headers.get("Content-Type", "").lower():
-            self._send(415, {"error": "application_json_required"})
-            return
-        try:
-            payload = json.loads(self.rfile.read(length).decode("utf-8"))
-        except (UnicodeDecodeError, json.JSONDecodeError):
-            self._send(400, {"error": "invalid_json"})
-            return
-        if not isinstance(payload, dict):
-            self._send(400, {"error": "json_object_required"})
-            return
-        try:
-            if self.path == "/hunter350/validate":
-                result = self._class_response(payload)
-            else:
-                result = self._chain_response(payload)
-        except ValueError as exc:
-            self._send(400, {"error": str(exc)[:160]})
-            return
-        self._send(200, result)
+            if not self._authorized():
+                self._send(401, {"error": "unauthorized"})
+                return
+            if self._rate_limited():
+                self._send(429, {"error": "rate_limited"})
+                return
+            if self.headers.get("Transfer-Encoding"):
+                self._send(400, {"error": "transfer_encoding_rejected"})
+                return
+            length_headers = self.headers.get_all("Content-Length") or []
+            if len(length_headers) != 1 or not length_headers[0].strip().isdigit():
+                self._send(400, {"error": "invalid_content_length"})
+                return
+            length = int(length_headers[0].strip())
+            if length < 2 or length > MAX_BODY:
+                self._send(413, {"error": "request_size_rejected"})
+                return
+            if "application/json" not in self.headers.get("Content-Type", "").lower():
+                self._send(415, {"error": "application_json_required"})
+                return
+            header_corr = str(self.headers.get("X-Hunter350-Correlation") or "").strip()
+            if header_corr and not _SAFE_CORRELATION_RE.fullmatch(header_corr):
+                self._send(400, {"error": "invalid_correlation_header"})
+                return
+            raw_body = self.rfile.read(length)
+            if time.monotonic() > self._deadline:
+                self._send(408, {"error": "request_timeout"})
+                return
+            try:
+                payload = json.loads(raw_body.decode("utf-8"))
+            except (UnicodeDecodeError, json.JSONDecodeError):
+                self._send(400, {"error": "invalid_json"})
+                return
+            if not isinstance(payload, dict):
+                self._send(400, {"error": "json_object_required"})
+                return
+            if header_corr and str(payload.get("correlation_id") or "").strip() != header_corr:
+                self._send(400, {"error": "correlation_mismatch"})
+                return
+            try:
+                if self.path == "/hunter350/validate":
+                    result = self._class_response(payload)
+                else:
+                    result = self._chain_response(payload)
+            except ValueError as exc:
+                self._send(400, {"error": str(exc)[:160]})
+                return
+            encoded = _json_bytes(result)
+            if len(encoded) > MAX_BODY:
+                self._send(413, {"error": "response_size_exceeded"})
+                return
+            self._send(200, result)
+        finally:
+            _CONCURRENCY_SEM.release()
 
     @staticmethod
     def _class_response(payload: dict[str, Any]) -> dict[str, Any]:
@@ -231,9 +310,17 @@ class FixtureHandler(BaseHTTPRequestHandler):
             raise ValueError("class_or_case_profile_not_supported")
         if not all((fixture_id, correlation_id, handle, scope_reference, target_url, fixture_url)):
             raise ValueError("request_binding_incomplete")
-        target = urlsplit(target_url)
-        if target.scheme != "https" or not target.hostname or target.username or target.password or target.fragment:
+        if (
+            len(fixture_id) > _MAX_FIELD_LEN
+            or len(handle) > _MAX_FIELD_LEN
+            or len(scope_reference) > _MAX_FIELD_LEN
+            or not _SAFE_CORRELATION_RE.fullmatch(correlation_id)
+        ):
+            raise ValueError("request_field_invalid")
+        if not _valid_https_url(target_url, allow_query=True):
             raise ValueError("subject_target_url_invalid")
+        if not _valid_https_url(fixture_url, allow_query=False):
+            raise ValueError("fixture_url_invalid")
         safety = payload.get("safety")
         required_safety = ("synthetic_data_only", "no_third_party_data", "no_host_file_access",
                            "no_internal_network_access", "no_real_transactions",
@@ -302,23 +389,37 @@ class FixtureHandler(BaseHTTPRequestHandler):
         safety = payload.get("safety")
         if not all((correlation_id, fixture_id, handle, from_scope, to_scope)):
             raise ValueError("chain_binding_incomplete")
+        if (
+            len(fixture_id) > _MAX_FIELD_LEN
+            or len(handle) > _MAX_FIELD_LEN
+            or len(from_scope) > _MAX_FIELD_LEN
+            or len(to_scope) > _MAX_FIELD_LEN
+            or not _SAFE_CORRELATION_RE.fullmatch(correlation_id)
+        ):
+            raise ValueError("chain_field_invalid")
         if not isinstance(components, list) or len(components) != 2 or not all(isinstance(x, dict) for x in components):
             raise ValueError("two_components_required")
         if not isinstance(safety, dict) or safety.get("synthetic_data_only") is not True or safety.get("no_production_state_change") is not True or safety.get("no_third_party_data") is not True or safety.get("no_arbitrary_payloads") is not True:
             raise ValueError("chain_safety_constraints_missing")
         source, target = components
         for component in (source, target):
-            endpoint = urlsplit(str(component.get("endpoint") or ""))
-            if endpoint.scheme != "https" or not endpoint.hostname or not component.get("scope_reference") or not component.get("proof_artifact_sha256"):
+            endpoint_url = str(component.get("endpoint") or "").strip()
+            digest = str(component.get("proof_artifact_sha256") or "").strip()
+            if (
+                not _valid_https_url(endpoint_url, allow_query=True)
+                or not component.get("scope_reference")
+                or not re.fullmatch(r"[0-9a-fA-F]{64}", digest)
+            ):
                 raise ValueError("component_binding_invalid")
         if source.get("scope_reference") != from_scope or target.get("scope_reference") != to_scope:
             raise ValueError("component_scope_binding_mismatch")
-        from_class = str(source.get("class") or "").lower()
-        to_class = str(target.get("class") or "").lower()
+        from_class = str(source.get("class") or "").lower()[:80]
+        to_class = str(target.get("class") or "").lower()[:80]
+        plan_id = str(payload.get("plan_id") or "")[:120]
         artifact = (
             "SYNTHETIC CHAIN-EDGE CONTRACT CONFORMANCE ONLY\n"
             "No production dependency was exercised and no target endpoint was contacted.\n"
-            f"from={from_class}; to={to_class}; plan={payload.get('plan_id') or ''!s}; "
+            f"from={from_class}; to={to_class}; plan={plan_id}; "
             f"source_digest={source['proof_artifact_sha256']}; target_digest={target['proof_artifact_sha256']}"
         )
         edge = {
@@ -353,8 +454,9 @@ class FixtureHandler(BaseHTTPRequestHandler):
         }
 
 
-class FixtureHTTPServer(HTTPServer):
+class FixtureHTTPServer(ThreadingHTTPServer):
     allow_reuse_address = True
+    daemon_threads = True
 
 
 def main() -> None:

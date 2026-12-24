@@ -13,19 +13,17 @@ jobs:
     env:
       FREEPI_API_KEY: ${{ secrets.FREEPI_API_KEY }}
       FREEPI_MODEL: ${{ vars.FREEPI_MODEL || 'deepseek-v4.1-flash' }}
-      FREEAI_API_KEY: ${{ secrets.FREEAI_API_KEY }}
-      HUNTER350_FREEAI_MODEL: ${{ vars.HUNTER350_FREEAI_MODEL || 'auto/reasoning:free' }}
       HUNTER350_ENGINEERING_MODEL: ${{ vars.HUNTER350_ENGINEERING_MODEL || '' }}
       HUNTER350_AI_MODEL_FALLBACK: ${{ vars.HUNTER350_AI_MODEL_FALLBACK || '' }}
       HUNTER350_AI_REASONING_EFFORT: ${{ vars.HUNTER350_AI_REASONING_EFFORT || '' }}
     steps:
       - name: Check out the repository
-        uses: actions/checkout@v5
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Python
-        uses: actions/setup-python@v6
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
-          python-version: "3.11"
+          python-version: "3.12"
 
       - name: Run provider smoke tests
         run: python scripts/ai_provider_smoke.py

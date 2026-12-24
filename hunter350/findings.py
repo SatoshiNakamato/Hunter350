@@ -1,24 +1,14 @@
 """Legacy lead persistence; only the evidence pipeline may send report alerts."""
 from __future__ import annotations
 
+import fcntl
 import json
 import os
-import re
 from datetime import UTC, datetime
 
+from .redaction import redact, redact_url
 from .scope import ScopedAsset, url_is_in_scope
 
-SECRET_PATTERNS = [
-    (re.compile(r"(?i)(authorization\s*[:=]\s*bearer\s+)[^\s,;]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)(api[_-]?key\s*[:=]\s*)[^\s,;]+"), r"\1[REDACTED]"),
-    (re.compile(r"(?i)(password\s*[:=]\s*)[^\s,;]+"), r"\1[REDACTED]"),
-]
-
-def redact(value: str) -> str:
-    result = value
-    for pattern, replacement in SECRET_PATTERNS:
-        result = pattern.sub(replacement, result)
-    return result
 
 def report_candidate(*, title: str, target: str, description: str,
                      evidence: str, scope_asset: ScopedAsset,
@@ -29,9 +19,9 @@ def report_candidate(*, title: str, target: str, description: str,
         raise ValueError("Candidate asset is not eligible for submission.")
     if not url_is_in_scope(target, scope_asset):
         raise ValueError("Candidate URL is not inside the supplied structured scope asset.")
-    os.makedirs("data", exist_ok=True)
+    os.makedirs("data", mode=0o700, exist_ok=True)
     item = {
-        "title": redact(title), "target": target,
+        "title": redact(title), "target": redact_url(target),
         "description": redact(description), "evidence": redact(evidence),
         "poc_steps": redact(poc_steps), "confidence": confidence,
         "status": "LEAD_NOT_PROVEN — EVIDENCE_PIPELINE_REQUIRED",
@@ -40,6 +30,17 @@ def report_candidate(*, title: str, target: str, description: str,
         "scope_reference": scope_asset.scope_reference,
         "observed_at": datetime.now(UTC).isoformat(),
     }
-    with open("data/findings.jsonl", "a", encoding="utf-8") as handle:
-        handle.write(json.dumps(item, sort_keys=True) + "\n")
+    flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open("data/findings.jsonl", flags, 0o600)
+    try:
+        os.fchmod(fd, 0o600)
+        with os.fdopen(fd, "a", encoding="utf-8", closefd=False) as handle:
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            try:
+                handle.write(json.dumps(item, sort_keys=True) + "\n")
+                handle.flush()
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+    finally:
+        os.close(fd)
     return item

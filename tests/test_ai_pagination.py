@@ -132,9 +132,19 @@ class AIPaginationTests(unittest.TestCase):
             }]},
         }]}
         expected = {"status": "COMPLETE", "github_code_references": [], "nvd_cves": []}
-        with patch("hunter350.public_research.search_public_research", return_value=expected) as research, patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "freepi")):
-            result = analyze_surface(scan)
-        self.assertEqual(result["status"], "SKIPPED_NO_API_KEY")
+        # C13: skip external GitHub/NVD research when no AI key is configured.
+        with patch("hunter350.public_research.search_public_research", return_value=expected) as research, \
+             patch("hunter350.ai_analysis._configured_ai_providers", return_value=([], "freepi")):
+            skipped = analyze_surface(scan)
+        self.assertEqual(skipped["status"], "SKIPPED_NO_API_KEY")
+        research.assert_not_called()
+        # When a provider is configured and eligible, public research executes before prompting.
+        with patch("hunter350.public_research.search_public_research", return_value=expected) as research, \
+             patch("hunter350.ai_analysis._configured_ai_providers", return_value=([("freepi", "k", "m")], "freepi")), \
+             patch("hunter350.ai_analysis._provider_available", return_value=True), \
+             patch("hunter350.ai_analysis._call_provider_with_adaptive_page",
+                   return_value=({"recommendations": []}, [{"url": "https://example.com/api"}], 1, {"provider": "freepi"})):
+            analyze_surface(scan)
         research.assert_called_once()
         self.assertIn("server side request forgery", research.call_args.args[0][0])
         self.assertEqual(scan["public_poc_patterns"], [expected])

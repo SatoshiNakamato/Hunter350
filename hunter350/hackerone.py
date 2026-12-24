@@ -62,8 +62,28 @@ query Scopes($handle: String!, $from: Int, $size: Int) {
 }"""
 
 
+def _parse_retry_after(headers, default: float = 1.0) -> float:
+    raw = str((headers or {}).get("Retry-After", "")).strip()
+    if not raw:
+        return default
+    try:
+        return max(0.5, min(float(int(raw)), 10.0))
+    except ValueError:
+        try:
+            from datetime import UTC, datetime
+            from email.utils import parsedate_to_datetime
+            dt = parsedate_to_datetime(raw)
+            if dt.tzinfo is None:
+                dt = dt.replace(tzinfo=UTC)
+            return max(0.5, min((dt - datetime.now(UTC)).total_seconds(), 10.0))
+        except (TypeError, ValueError, OverflowError):
+            return default
+
+
 def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
     """POST a read-only public query with bounded retries for transient outages."""
+    import http.client
+
     body = json.dumps({"query": query, "variables": variables}).encode("utf-8")
     request = Request(
         GRAPHQL_URL,
@@ -76,7 +96,7 @@ def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
         method="POST",
     )
     transient_http = {408, 425, 429, 500, 502, 503, 504}
-    raw = None
+    raw_bytes = None
     for attempt in range(3):
         try:
             with safe_https_opener(GRAPHQL_URL, _NoRedirect()).open(
@@ -86,34 +106,36 @@ def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
                     raise HackerOneError(
                         f"HackerOne public GraphQL returned HTTP {response.status}."
                     )
-                raw = response.read(2_000_000).decode("utf-8")
+                raw_bytes = response.read(2_000_001)
             break
         except HTTPError as exc:
-            if exc.code in transient_http and attempt < 2:
-                # Public program data is read-only. Retry gateway/rate-limit
-                # failures briefly, without credentials or stale-policy fallback.
-                time.sleep(min(attempt + 1, 2))
+            with exc:
+                code = exc.code
+                delay = _parse_retry_after(exc.headers, default=float(min(attempt + 1, 2)))
+            if code in transient_http and attempt < 2:
+                time.sleep(delay)
                 continue
             raise HackerOneError(
-                f"HackerOne public GraphQL returned HTTP {exc.code}."
+                f"HackerOne public GraphQL returned HTTP {code}."
             ) from exc
-        except (URLError, TimeoutError) as exc:
+        except (URLError, TimeoutError, OSError, http.client.HTTPException) as exc:
             if attempt < 2:
                 time.sleep(min(attempt + 1, 2))
                 continue
             raise HackerOneError(
                 f"HackerOne public GraphQL unavailable ({type(exc).__name__})."
             ) from exc
-        except (json.JSONDecodeError, UnicodeError) as exc:
-            raise HackerOneError(
-                f"HackerOne public GraphQL returned invalid data ({type(exc).__name__})."
-            ) from exc
-    if raw is None:
+    if raw_bytes is None:
         raise HackerOneError("HackerOne public GraphQL request did not complete.")
+    if len(raw_bytes) > 2_000_000:
+        raise HackerOneError("HackerOne public GraphQL response exceeded 2 MB limit.")
     try:
+        raw = raw_bytes.decode("utf-8")
         payload = json.loads(raw)
-    except json.JSONDecodeError as exc:
-        raise HackerOneError("HackerOne public GraphQL returned invalid JSON.") from exc
+    except (UnicodeError, json.JSONDecodeError) as exc:
+        raise HackerOneError(
+            f"HackerOne public GraphQL returned invalid data ({type(exc).__name__})."
+        ) from exc
     if not isinstance(payload, dict):
         raise HackerOneError("HackerOne public GraphQL returned a non-object response.")
     if payload.get("errors"):
@@ -267,12 +289,12 @@ def format_digest(programs: list[dict]) -> str:
 def fetch_structured_scopes(
     handle: str, max_pages: int | None = None
 ) -> list[dict]:
-    """Fetch every public structured scope using HackerOne's offset-paginated search."""
+    """Fetch public structured scope using HackerOne's offset-paginated search."""
     normalized_handle = str(handle or "").strip()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}", normalized_handle):
         raise HackerOneError("Invalid HackerOne program handle.")
-    if max_pages is not None:
-        max_pages = max(1, int(max_pages))
+    effective_max_pages = 50 if max_pages is None else max(1, int(max_pages))
+    max_assets = 5000
 
     page_size = 100
     offset = 0
@@ -344,7 +366,6 @@ def fetch_structured_scopes(
                     "instruction": node.get("instruction") or "",
                     "eligible_for_bounty": eligible_bounty,
                     "eligible_for_submission": eligible_submission,
-                    # The public search document does not expose max_severity.
                     "max_severity": "unknown",
                     "reference": asset_id,
                 },
@@ -355,6 +376,10 @@ def fetch_structured_scopes(
                     f"HackerOne public scope returned conflicting duplicate asset IDs for '{normalized_handle}'."
                 )
             assets_by_id[asset_id] = normalized
+            if len(assets_by_id) > max_assets:
+                raise HackerOneError(
+                    f"HackerOne public scope exceeded asset safety cap for '{normalized_handle}'."
+                )
 
         has_next = page_info["hasNextPage"]
         if not has_next:
@@ -368,10 +393,10 @@ def fetch_structured_scopes(
             raise HackerOneError(
                 f"HackerOne public scope pagination made no progress for '{normalized_handle}'."
             )
-        if max_pages is not None and page + 1 >= max_pages:
+        if page + 1 >= effective_max_pages:
             raise HackerOneError(
                 f"HackerOne public scope page limit reached before completion for '{normalized_handle}'."
             )
-        offset += page_size
+        offset += len(nodes)
         page += 1
         time.sleep(0.25)

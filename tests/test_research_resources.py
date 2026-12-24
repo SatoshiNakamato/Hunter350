@@ -41,17 +41,20 @@ class ResearchResourceTests(unittest.TestCase):
         self.assertEqual(counts["parameters"], len(lists["parameters"]))
 
     def test_wordlist_inventory_is_built_once_and_reused_across_pages(self):
+        from unittest.mock import patch
+
         from hunter350 import research_resources
 
-        research_resources._wordlist_inventory.cache_clear()
-        first = wordlist_candidate_page("https://example.com/", self.asset, limit=10)
-        second = wordlist_candidate_page(
-            "https://example.com/", self.asset,
-            offset=first["next_offset"], limit=10,
-        )
-        info = research_resources._wordlist_inventory.cache_info()
-        self.assertEqual(info.misses, 1)
-        self.assertEqual(info.hits, 1)
+        research_resources._WORDLIST_META_CACHE.clear()
+        with patch.object(research_resources, "_iter_unique_words", wraps=research_resources._iter_unique_words) as iter_words:
+            first = wordlist_candidate_page("https://example.com/", self.asset, limit=10)
+            second = wordlist_candidate_page(
+                "https://example.com/", self.asset,
+                offset=first["next_offset"], limit=10,
+            )
+        self.assertEqual(len(research_resources._WORDLIST_META_CACHE), 1)
+        # _wordlist_meta runs once (cached across pages), plus each page streams only up to offset+limit.
+        self.assertEqual(iter_words.call_count, 3)
         self.assertEqual(first["wordlist_digest"], second["wordlist_digest"])
         self.assertTrue(first["candidates"])
         self.assertTrue(second["candidates"])
