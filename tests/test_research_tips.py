@@ -37,7 +37,7 @@ class CommittedTipsFileTests(unittest.TestCase):
 class LoaderTests(unittest.TestCase):
     def test_committed_file_loads_through_the_loader(self):
         tips = load_research_tips()
-        self.assertEqual(len(tips), 24)
+        self.assertEqual(len(tips), 26)
         identifiers = {t["id"] for t in tips}
         self.assertIn("TIP-005-idor-unpredictable-ids-leak", identifiers)
         self.assertIn("TIP-017-sqli-json-xml-function-injection", identifiers)
@@ -45,6 +45,8 @@ class LoaderTests(unittest.TestCase):
         self.assertIn("TIP-020-progressive-vulnerability-chaining", identifiers)
         self.assertIn("TIP-021-human-style-cross-artifact-pattern-detection", identifiers)
         self.assertIn("TIP-022-build-gray-box-context-from-public-and-permitted-surfaces", identifiers)
+        self.assertIn("TIP-023-password-reset-token-lifecycle-and-account-recovery", identifiers)
+        self.assertIn("TIP-024-evidence-first-hunt-workflow-and-independent-triage", identifiers)
 
     def test_dedupes_by_id_across_files(self):
         with tempfile.TemporaryDirectory() as directory:
