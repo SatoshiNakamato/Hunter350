@@ -39,7 +39,7 @@ from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligen
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .research_memory import MemoryError as ResearchMemoryError, ResearchMemory
+from .research_memory import ResearchMemory, MemoryError as ResearchMemoryError
 from .resource_guard import heavy_stage_deferred, memory_floor_mb, memory_snapshot
 from .validation_engine import build_validation_queue
 
