@@ -54,8 +54,9 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 patch.object(autonomous, "memory_floor_mb", return_value=256),
             ):
                 memory.collect = collect
+                error_type, error_at = autonomous._release_exception_frames(error)
                 result = autonomous._schedule_memory_pressure_retry(
-                    memory, {"handle": "wickr"}, error
+                    memory, {"handle": "wickr"}, error_type, error_at
                 )
 
         self.assertIsNone(error_ref.__traceback__)
@@ -106,6 +107,30 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
         self.assertEqual(memory.save_calls, 0)
         self.assertEqual(result["retry_after_minutes"], 60)
 
+    def test_non_memory_exception_frames_are_released_too(self):
+        class Payload:
+            pass
+
+        references = []
+
+        def fail_with_large_local():
+            payload = Payload()
+            references.append(weakref.ref(payload))
+            raise ValueError("ordinary research-stage failure")
+
+        real_collect = gc.collect
+        try:
+            fail_with_large_local()
+        except ValueError as error:
+            error_ref = error
+            with patch.object(autonomous.gc, "collect", side_effect=real_collect):
+                error_type, error_at = autonomous._release_exception_frames(error)
+
+        self.assertEqual(error_type, "ValueError")
+        self.assertIn("test_autonomous_memory_recovery.py:", error_at)
+        self.assertIsNone(error_ref.__traceback__)
+        self.assertIsNone(references[0](), "ordinary failure frames must not pin large locals")
+
     def test_retry_marker_failure_falls_back_without_raising(self):
         try:
             raise builtins.MemoryError("simulated allocation failure")
@@ -115,8 +140,9 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                     raise builtins.MemoryError("still low on memory")
 
             with patch.object(autonomous.gc, "collect"):
+                error_type, error_at = autonomous._release_exception_frames(error)
                 result = autonomous._schedule_memory_pressure_retry(
-                    RetryFails(), {"handle": "wickr"}, error
+                    RetryFails(), {"handle": "wickr"}, error_type, error_at
                 )
 
         self.assertEqual(result["retry_after_minutes"], 60)
