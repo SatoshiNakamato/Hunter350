@@ -72,7 +72,6 @@ class BoundedResearchMemoryTests(unittest.TestCase):
     def test_oversized_primary_recovers_from_bounded_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
-            backup = path.with_suffix(".json.bak")
             backup.write_text(json.dumps({
                 "schema_version": 1, "programs": {}, "findings": {},
                 "leads": {}, "checkpoints": {}, "checkpoint_events": [],
