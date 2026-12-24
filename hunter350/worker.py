@@ -35,7 +35,7 @@ def _acquire_worker_lock():
     try:
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.ftruncate(descriptor, 0)
-        os.write(descriptor, f"{os.getpid()}\\n".encode("ascii"))
+        os.write(descriptor, f"{os.getpid()}".encode("ascii"))
         return os.fdopen(descriptor, "a+")
     except Exception:
         os.close(descriptor)
