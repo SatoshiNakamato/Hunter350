@@ -14,7 +14,7 @@ class _MemoryStub:
         self.retry_calls = 0
         self.save_calls = 0
 
-    def record_failure(self, selected, error_type, *, base_delay_minutes, max_delay_minutes):
+    def record_failure(self, selected, error_type, *, base_delay_minutes=15, max_delay_minutes=360):
         self.retry_calls += 1
         assert self.error.__traceback__ is None
         assert self.collect.called
@@ -100,8 +100,9 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 patch.object(autonomous, "memory_floor_mb", return_value=256),
             ):
                 memory.collect = collect
+                error_type, error_at = autonomous._release_exception_frames(error)
                 result = autonomous._schedule_memory_pressure_retry(
-                    memory, {"handle": "wickr"}, error
+                    memory, {"handle": "wickr"}, error_type, error_at
                 )
 
         self.assertEqual(memory.retry_calls, 1)
