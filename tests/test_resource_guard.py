@@ -263,11 +263,15 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertFalse(deferred)
 
     def test_missing_cgroup_files_degrade_to_no_deferral(self):
-        with patch.dict(os.environ, self._env()):
+        # Use a dedicated nonexistent cgroup root. The Docker/CI host may expose
+        # real cgroup files even when this fixture directory is empty.
+        missing_root = str(Path(self.temp.name) / "missing-cgroup")
+        with patch.dict(os.environ, self._env(HUNTER350_CGROUP_ROOT=missing_root)), \\
+             patch("hunter350.resource_guard._meminfo_available_mb", return_value=400):
             deferred, reason = resource_guard.heavy_stage_deferred("nuclei")
+            snapshot = resource_guard.memory_snapshot()
         self.assertFalse(deferred)
         self.assertEqual(reason, "")
-        snapshot = resource_guard.memory_snapshot()
         self.assertIsNone(snapshot["current_mb"])
 
     def test_cooldown_expires_and_the_stage_is_retried(self):
