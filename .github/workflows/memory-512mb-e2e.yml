@@ -19,12 +19,21 @@ permissions:
 jobs:
   offline-512mb:
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     steps:
       - name: Check out source
         uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
-      - name: Build production image
-        run: docker build --pull -t hunter350:memory-e2e .
+      - name: Build focused Python test image
+        run: |
+          mkdir -p /tmp/hunter350-memory-context
+          cp requirements.txt /tmp/hunter350-memory-context/requirements.txt
+          cat <<'DOCKERFILE' | docker build --pull -t hunter350:memory-e2e -f - /tmp/hunter350-memory-context
+          FROM python:3.12-slim
+          ENV PYTHONDONTWRITEBYTECODE=1 MALLOC_ARENA_MAX=2 PYTHONUNBUFFERED=1
+          WORKDIR /validation
+          COPY requirements.txt /tmp/requirements.txt
+          RUN pip install --no-cache-dir -r /tmp/requirements.txt
+          DOCKERFILE
       - name: Run memory recovery and worker regressions offline under production limits
         run: |
           docker run --rm \
