@@ -34,7 +34,11 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
             raise builtins.MemoryError("simulated research allocation failure")
         except builtins.MemoryError as error:
             memory = _MemoryStub(error)
-            with patch.object(autonomous.gc, "collect") as collect:
+            with (
+                patch.object(autonomous.gc, "collect") as collect,
+                patch.object(autonomous, "memory_snapshot", return_value={"available_mb": 300}),
+                patch.object(autonomous, "memory_floor_mb", return_value=256),
+            ):
                 memory.collect = collect
                 result = autonomous._schedule_memory_pressure_retry(
                     memory, {"handle": "wickr"}, error
@@ -61,6 +65,25 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 )
 
         self.assertEqual(memory.retry_calls, 1)
+        self.assertEqual(result["retry_after_minutes"], 60)
+
+    def test_unknown_headroom_skips_full_snapshot_rewrite(self):
+        try:
+            raise builtins.MemoryError("simulated allocation failure")
+        except builtins.MemoryError as error:
+            memory = _MemoryStub(error)
+            with (
+                patch.object(autonomous.gc, "collect") as collect,
+                patch.object(autonomous, "memory_snapshot", return_value={"available_mb": None}),
+                patch.object(autonomous, "memory_floor_mb", return_value=256),
+            ):
+                memory.collect = collect
+                result = autonomous._schedule_memory_pressure_retry(
+                    memory, {"handle": "wickr"}, error
+                )
+
+        self.assertEqual(memory.retry_calls, 1)
+        self.assertEqual(memory.save_calls, 0)
         self.assertEqual(result["retry_after_minutes"], 60)
 
     def test_retry_marker_failure_falls_back_without_raising(self):
