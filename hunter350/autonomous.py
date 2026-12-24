@@ -57,6 +57,13 @@ def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException
     recovered enough headroom; otherwise retain it in memory for this process.
     """
     error_type = type(error).__name__
+    trace = error.__traceback__
+    while trace is not None and trace.tb_next is not None:
+        trace = trace.tb_next
+    error_at = (
+        f"{trace.tb_frame.f_code.co_filename.rsplit('/', 1)[-1]}:{trace.tb_lineno}"
+        if trace is not None else "unknown"
+    )
     try:
         error.__traceback__ = None
     except Exception:  # noqa: BLE001 - traceback release is best-effort
@@ -67,7 +74,7 @@ def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException
     except Exception:  # noqa: BLE001 - cleanup must not mask the original failure
         pass
 
-    fallback = {"failure_attempts": 0, "retry_after_minutes": 60}
+    fallback = {"failure_attempts": 0, "retry_after_minutes": 60, "error_at": error_at}
     try:
         retry = memory.record_failure(
             selected, error_type, base_delay_minutes=60, max_delay_minutes=360
@@ -81,7 +88,7 @@ def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException
             memory.save()
     except Exception:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
         pass
-    return retry
+    return {**retry, "error_at": error_at}
 
 
 def _bounded_provider_errors(value, limit: int = 10):
@@ -1952,6 +1959,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         retry = _schedule_memory_pressure_retry(memory, selected, exc)
         print(
             f"Research memory pressure for @{handle}: {error_type}; "
+            f"error_at={retry.get('error_at', 'unknown')}; "
             f"retry_in_minutes={retry['retry_after_minutes']}; "
             "last durable checkpoint preserved; full-state rewrite skipped during recovery.",
             flush=True,
