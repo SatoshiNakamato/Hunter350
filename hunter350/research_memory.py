@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
 MAX_RESEARCH_STATE_BYTES = 8 * 1024 * 1024
+MAX_RECOVERABLE_RESEARCH_STATE_BYTES = 256 * 1024 * 1024
 MAX_NESTED_COLLECTION_ITEMS = 500
 STATE_COLLECTION_LIMITS = {
     "programs": 100, "findings": 2000, "leads": 2000, "checkpoints": 1000,
@@ -95,16 +96,92 @@ def _compact_run_value(value, *, key: str = "", depth: int = 0):
 
 
 def _read_bounded_state(path: Path):
-    """Read at most the configured ceiling plus one byte, even if the file grows."""
-    with path.open("rb") as stream:
-        payload = stream.read(MAX_RESEARCH_STATE_BYTES + 1)
-    if len(payload) > MAX_RESEARCH_STATE_BYTES:
-        raise MemoryError(
-            f"size_exceeds_limit; observed_at_least={len(payload)} bytes; "
-            f"limit={MAX_RESEARCH_STATE_BYTES} bytes"
-        )
-    return json.loads(payload.decode("utf-8"))
+    """Stream and compact a snapshot without materializing its full JSON document.
 
+    The 8 MiB limit remains the maximum *written* snapshot size. Recovery accepts
+    larger legacy snapshots up to a separate disk-input ceiling, retaining only
+    the newest configured entries while parsing each collection.
+    """
+    size = path.stat().st_size
+    if size > MAX_RECOVERABLE_RESEARCH_STATE_BYTES:
+        raise MemoryError(
+            f"recovery_input_exceeds_limit; observed={size} bytes; "
+            f"limit={MAX_RECOVERABLE_RESEARCH_STATE_BYTES} bytes"
+        )
+
+    try:
+        import ijson
+    except ImportError as exc:
+        raise MemoryError("Streaming research-state recovery dependency is unavailable.") from exc
+
+    stack = []
+    root = None
+
+    def attach(value):
+        nonlocal root
+        if not stack:
+            root = value
+            return
+        container, pending_key, limit = stack[-1]
+        if isinstance(container, dict):
+            if pending_key is None:
+                raise MemoryError("Research snapshot contains an unexpected object value.")
+            container[pending_key] = value
+            stack[-1][1] = None
+            if len(container) > limit:
+                container.pop(next(iter(container)))
+        else:
+            container.append(value)
+            if len(container) > limit:
+                del container[:len(container) - limit]
+
+    def child_limit():
+        if not stack:
+            return 256
+        parent, pending_key, _ = stack[-1]
+        if isinstance(parent, dict):
+            return STATE_COLLECTION_LIMITS.get(
+                str(pending_key), MAX_NESTED_COLLECTION_ITEMS
+            )
+        return MAX_NESTED_COLLECTION_ITEMS
+
+    try:
+        with path.open("rb") as stream:
+            for _, event, value in ijson.parse(stream, use_float=True):
+                if event == "start_map":
+                    value = {}
+                    limit = child_limit()
+                    attach(value)
+                    stack.append([value, None, limit])
+                elif event == "start_array":
+                    value = []
+                    limit = child_limit()
+                    attach(value)
+                    stack.append([value, None, limit])
+                elif event == "map_key":
+                    if not stack or not isinstance(stack[-1][0], dict):
+                        raise MemoryError("Research snapshot object structure is invalid.")
+                    stack[-1][1] = value
+                elif event in {"string", "number", "boolean", "null"}:
+                    attach(value)
+                elif event in {"end_map", "end_array"}:
+                    if not stack:
+                        raise MemoryError("Research snapshot nesting is invalid.")
+                    stack.pop()
+    except MemoryError:
+        raise
+    except Exception as exc:
+        raise json.JSONDecodeError(
+            f"Unable to stream research snapshot: {type(exc).__name__}", "", 0
+        ) from exc
+
+    if stack or not isinstance(root, dict):
+        raise MemoryError("Research snapshot root must be a complete JSON object.")
+    for row in root.get("runs", []):
+        if isinstance(row, dict):
+            details = _compact_run_value(row.get("details") or {})
+            row["details"] = details if isinstance(details, dict) else {}
+    return root
 
 def _state_file_diagnostic(path: Path, exc: Exception) -> str:
     """Describe a failed snapshot without exposing any persisted contents."""

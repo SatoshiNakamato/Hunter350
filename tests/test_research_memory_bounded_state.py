@@ -99,6 +99,55 @@ class BoundedResearchMemoryTests(unittest.TestCase):
                     memory.save()
             self.assertEqual(path.read_bytes(), original)
 
+    def test_streaming_reader_recovers_oversized_snapshot_and_keeps_newest_records(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            backup = path.with_suffix(".json.bak")
+            with path.open("w", encoding="utf-8") as stream:
+                stream.write('{"schema_version":1,"programs":{},"findings":{')
+                for index in range(3000):
+                    if index:
+                        stream.write(",")
+                    stream.write(json.dumps(str(index)))
+                    stream.write(":")
+                    stream.write(json.dumps({"summary": "x" * 3000}))
+                stream.write('},"runs":[]}')
+            original_size = path.stat().st_size
+            self.assertGreater(original_size, research_memory.MAX_RESEARCH_STATE_BYTES)
+
+            memory = ResearchMemory(str(path))
+
+            self.assertEqual(len(memory.state["findings"]), 2000)
+            self.assertNotIn("0", memory.state["findings"])
+            self.assertIn("2999", memory.state["findings"])
+            self.assertEqual(path.stat().st_size, original_size)
+            self.assertFalse(backup.exists(), "loading must not rotate or overwrite snapshots")
+
+    def test_streaming_reader_uses_oversized_backup_without_touching_either_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            backup = path.with_suffix(".json.bak")
+            path.write_text("{broken", encoding="utf-8")
+            with backup.open("w", encoding="utf-8") as stream:
+                stream.write('{"schema_version":1,"programs":{},"findings":{')
+                for index in range(3000):
+                    if index:
+                        stream.write(",")
+                    stream.write(json.dumps(str(index)))
+                    stream.write(":")
+                    stream.write(json.dumps({"summary": "y" * 3000}))
+                stream.write('},"runs":[]}')
+            before_primary = path.read_bytes()
+            backup_size = backup.stat().st_size
+
+            memory = ResearchMemory(str(path))
+
+            self.assertTrue(memory._recovered_from_backup)
+            self.assertEqual(len(memory.state["findings"]), 2000)
+            self.assertIn("2999", memory.state["findings"])
+            self.assertEqual(path.read_bytes(), before_primary)
+            self.assertEqual(backup.stat().st_size, backup_size)
+
 
 if __name__ == "__main__":
     unittest.main()
