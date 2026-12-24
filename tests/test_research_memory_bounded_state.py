@@ -51,6 +51,24 @@ class BoundedResearchMemoryTests(unittest.TestCase):
             self.assertNotIn("chain_validation_plans", details)
             self.assertNotIn("evidence", details)
 
+    def test_save_compacts_legacy_run_details_already_in_state(self):
+        with tempfile.TemporaryDirectory() as directory:
+            memory = ResearchMemory(str(Path(directory) / "research.json"))
+            memory.state["runs"] = [{
+                "at": "now",
+                "status": "COMPLETED",
+                "details": {
+                    "program": "wickr",
+                    "evidence": [{"body": "x" * 10000}] * 100,
+                    "diagnostic": "z" * 1000,
+                },
+            }]
+            memory.save()
+            details = memory.state["runs"][0]["details"]
+            self.assertEqual(details["program"], "wickr")
+            self.assertNotIn("evidence", details)
+            self.assertEqual(len(details["diagnostic"]), 240)
+
     def test_oversized_primary_recovers_from_bounded_backup(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
