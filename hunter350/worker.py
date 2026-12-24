@@ -25,6 +25,7 @@ from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
+from .research_memory import MemoryError as ResearchMemoryError
 from .upstream_tools import tool_status
 
 
@@ -166,6 +167,15 @@ def _is_quota_limited(exc: Exception) -> bool:
         "rate limit", "quota", "resource_exhausted", "too many requests",
         "http 429", "http_429", "daily limit", "lebrel_daily_text_limit_reached",
     ))
+
+def _state_recovery_backoff(previous: int) -> int:
+    """Back off persistently broken state storage without restarting the worker."""
+    try:
+        configured = int(os.getenv("HUNTER350_STATE_MAX_BACKOFF_SECONDS", "3600"))
+    except (TypeError, ValueError):
+        configured = 3600
+    maximum = max(60, min(configured, 86400))
+    return min(maximum, max(60, previous * 2 if previous else 60))
 
 
 def _startup_ai_healthcheck() -> None:
@@ -410,6 +420,7 @@ def run_worker(
     interval = _interval_seconds() if interval_seconds is None else max(1, min(int(interval_seconds), 5))
     stop = threading.Event()
     quota_delay = 0
+    state_recovery_delay = 0
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
@@ -475,11 +486,14 @@ def run_worker(
             cycles += 1
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
+            state_recovery_failed = False
             try:
                 result = hunt_fn()
+                state_recovery_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                 quota_limited = _is_quota_limited(exc)
+                state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
@@ -516,8 +530,17 @@ def run_worker(
                     "worker remains running.",
                     flush=True,
                 )
+            elif state_recovery_failed:
+                state_recovery_delay = _state_recovery_backoff(state_recovery_delay)
+                wait_for = state_recovery_delay
+                print(
+                    f"{AGENT_NAME} research memory unavailable; retry_in_seconds={wait_for}; "
+                    "worker remains running; no state snapshot was overwritten.",
+                    flush=True,
+                )
             else:
                 quota_delay = 0
+                state_recovery_delay = 0
                 wait_for = interval
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
