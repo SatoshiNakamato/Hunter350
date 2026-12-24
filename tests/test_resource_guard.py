@@ -266,7 +266,7 @@ class ResourceGuardTests(unittest.TestCase):
         # Use a dedicated nonexistent cgroup root. The Docker/CI host may expose
         # real cgroup files even when this fixture directory is empty.
         missing_root = str(Path(self.temp.name) / "missing-cgroup")
-        with patch.dict(os.environ, self._env(HUNTER350_CGROUP_ROOT=missing_root)), \\
+        with patch.dict(os.environ, self._env(HUNTER350_CGROUP_ROOT=missing_root)), \
              patch("hunter350.resource_guard._meminfo_available_mb", return_value=400):
             deferred, reason = resource_guard.heavy_stage_deferred("nuclei")
             snapshot = resource_guard.memory_snapshot()
