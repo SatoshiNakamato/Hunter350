@@ -1,0 +1,40 @@
+name: 512 MiB offline memory regression
+
+on:
+  pull_request:
+    paths:
+      - "Dockerfile"
+      - "requirements.txt"
+      - "hunter350/**"
+      - "tests/test_research_memory_*.py"
+      - "tests/test_resource_guard.py"
+      - "tests/test_worker.py"
+      - ".github/workflows/memory-512mb-e2e.yml"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  offline-512mb:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Check out source
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+      - name: Build production image
+        run: docker build --pull -t hunter350:memory-e2e .
+      - name: Run memory recovery and worker regressions offline under production limits
+        run: |
+          docker run --rm \
+            --network none \
+            --memory=512m \
+            --memory-swap=512m \
+            --cpus=0.2 \
+            --pids-limit=128 \
+            --mount "type=bind,src=$PWD/hunter350,dst=/validation/hunter350,readonly" \
+            --mount "type=bind,src=$PWD/tests,dst=/validation/tests,readonly" \
+            --workdir /validation \
+            --entrypoint /bin/sh \
+            hunter350:memory-e2e \
+            -ec 'export PYTHONPATH=/validation; python -m unittest -v tests.test_research_memory_bounded_state tests.test_research_memory_recovery_diagnostics tests.test_resource_guard tests.test_worker; python -c "import hunter350.worker; print(\x27worker import OK\x27)"'
