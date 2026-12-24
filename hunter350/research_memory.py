@@ -112,7 +112,7 @@ def _state_file_diagnostic(path: Path, exc: Exception) -> str:
     except OSError as stat_error:
         size = f"unavailable:{type(stat_error).__name__}"
     reason = "size_limit" if "size_exceeds_limit" in str(exc) else type(exc).__name__
-    detail = str(exc).replace("\\n", " ")[:120]
+    detail = str(exc).replace("\n", " ")[:120]
     return f"{path.name}[size={size}; reason={reason}; detail={detail}]"
 
 
@@ -345,7 +345,7 @@ class ResearchMemory:
             if not isinstance(state["knowledge_sync_pending"], list):
                 raise MemoryError("Research knowledge sync queue is invalid; refusing to overwrite it.")
             _compact_state_collections(state)
-    
+
             return state
 
         try:
