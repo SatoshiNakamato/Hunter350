@@ -168,6 +168,7 @@ def _is_quota_limited(exc: Exception) -> bool:
         "http 429", "http_429", "daily limit", "lebrel_daily_text_limit_reached",
     ))
 
+
 def _state_recovery_backoff(previous: int) -> int:
     """Back off persistently broken state storage without restarting the worker."""
     try:
