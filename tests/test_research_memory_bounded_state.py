@@ -103,9 +103,8 @@ class BoundedResearchMemoryTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
             backup = path.with_suffix(".json.bak")
-            prefix = '{"schema_version":1,"programs":{},"findings":{'
             with path.open("w", encoding="utf-8") as stream:
-                stream.write(prefix)
+                stream.write('{"schema_version":1,"programs":{},"findings":{')
                 for index in range(3000):
                     if index:
                         stream.write(",")
