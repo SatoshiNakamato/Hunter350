@@ -328,11 +328,17 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         pressure = {}
     reasons: list[str] = []
     ceiling = memory_ceiling_mb()
-    current = pressure.get("effective_current_mb", pressure.get("current_mb"))
+    # Admission must use the kernel-enforced cgroup counters, not an estimate
+    # of cache reclaimability. File cache can be dirty, active, or slow to
+    # reclaim; discounting it here can launch Chromium with only a few MB free.
     raw_current = pressure.get("current_mb")
-    if ceiling and current is not None and current >= ceiling:
-        suffix = f"(raw={raw_current}MB)" if raw_current is not None and raw_current != current else ""
-        reasons.append(f"memory={current}MB{suffix}>=ceiling={ceiling}MB")
+    effective_current = pressure.get("effective_current_mb")
+    if ceiling and raw_current is not None and raw_current >= ceiling:
+        suffix = (
+            f"(cache_adjusted={effective_current}MB)"
+            if effective_current is not None and effective_current != raw_current else ""
+        )
+        reasons.append(f"memory={raw_current}MB{suffix}>=ceiling={ceiling}MB")
     floor = memory_floor_mb()
     # Use cgroup-aware headroom after conservatively discounting only inactive
     # file cache and reclaimable slab. Raw headroom is still logged because it
@@ -340,10 +346,14 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     # shmem/tmpfs, active file pages, or anonymous memory.
     raw_available = pressure.get("available_mb")
     effective_available = pressure.get("effective_available_mb")
-    available = effective_available if effective_available is not None else raw_available
-    if floor and available is not None and available < floor:
-        suffix = f"(raw={raw_available}MB)" if raw_available is not None and raw_available != available else ""
-        reasons.append(f"memory_available={available}MB{suffix}<floor={floor}MB")
+    # The emergency reserve is deliberately based on actual cgroup headroom.
+    # effective_available remains diagnostic only and never authorizes a stage.
+    if floor and raw_available is not None and raw_available < floor:
+        suffix = (
+            f"(cache_adjusted={effective_available}MB)"
+            if effective_available is not None and effective_available != raw_available else ""
+        )
+        reasons.append(f"memory_available={raw_available}MB{suffix}<floor={floor}MB")
     cpu_ceiling_value = cpu_ceiling()
     cpu = pressure.get("cpu_fraction")
     if cpu_ceiling_value and cpu is not None and cpu >= cpu_ceiling_value:
