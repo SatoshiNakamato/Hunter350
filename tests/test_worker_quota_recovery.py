@@ -56,6 +56,15 @@ class WorkerQuotaRecoveryTests(unittest.TestCase):
         self.assertEqual(result, 0)
         self.assertEqual(waits, [60, 60])
 
+    def test_research_memory_failure_uses_exponential_backoff(self):
+        result, waits = self._run([
+            worker.ResearchMemoryError("both research snapshots are unreadable"),
+            worker.ResearchMemoryError("both research snapshots are unreadable"),
+            0,
+        ])
+        self.assertEqual(result, 0)
+        self.assertEqual(waits, [60, 120])
+
     def test_quota_classifier_does_not_match_unrelated_errors(self):
         self.assertTrue(worker._is_quota_limited(RuntimeError("HTTP 429")))
         self.assertTrue(worker._is_quota_limited(RuntimeError("LEBREL_DAILY_TEXT_LIMIT_REACHED")))

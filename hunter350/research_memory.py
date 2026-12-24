@@ -5,6 +5,7 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 """
 from __future__ import annotations
 
+import builtins
 import hashlib
 import json
 import os
@@ -93,16 +94,26 @@ def _compact_run_value(value, *, key: str = "", depth: int = 0):
 
 
 def _read_bounded_state(path: Path):
-    """Reject unexpectedly large state files before allocating their decoded contents."""
+    """Read at most the configured ceiling plus one byte, even if the file grows."""
+    with path.open("rb") as stream:
+        payload = stream.read(MAX_RESEARCH_STATE_BYTES + 1)
+    if len(payload) > MAX_RESEARCH_STATE_BYTES:
+        raise MemoryError(
+            f"size_exceeds_limit; observed_at_least={len(payload)} bytes; "
+            f"limit={MAX_RESEARCH_STATE_BYTES} bytes"
+        )
+    return json.loads(payload.decode("utf-8"))
+
+
+def _state_file_diagnostic(path: Path, exc: Exception) -> str:
+    """Describe a failed snapshot without exposing any persisted contents."""
     try:
         size = path.stat().st_size
-    except OSError:
-        raise
-    if size > MAX_RESEARCH_STATE_BYTES:
-        raise MemoryError(
-            f"Research state file exceeds the {MAX_RESEARCH_STATE_BYTES // (1024 * 1024)} MiB safety ceiling."
-        )
-    return json.loads(path.read_text(encoding="utf-8"))
+    except OSError as stat_error:
+        size = f"unavailable:{type(stat_error).__name__}"
+    reason = "size_limit" if "size_exceeds_limit" in str(exc) else type(exc).__name__
+    detail = str(exc).replace("\n", " ")[:120]
+    return f"{path.name}[size={size}; reason={reason}; detail={detail}]"
 
 
 
@@ -263,69 +274,98 @@ class ResearchMemory:
         backup = self.path.with_suffix(self.path.suffix + ".bak")
         if not self.path.exists() and not backup.exists():
             return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "completed_programs": {}, "program_queue_cursor": "", "runs": []}
+        primary_error = None
         try:
             state = _read_bounded_state(self.path)
-        except (OSError, UnicodeError, json.JSONDecodeError, MemoryError):
+        except (OSError, UnicodeError, json.JSONDecodeError, MemoryError, builtins.MemoryError) as exc:
+            primary_error = exc
             try:
                 state = _read_bounded_state(backup)
-            except (OSError, UnicodeError, json.JSONDecodeError, MemoryError) as backup_error:
-                raise MemoryError("Research memory and its recovery backup are unreadable or exceed the safety ceiling; refusing to overwrite either.") from backup_error
+            except (OSError, UnicodeError, json.JSONDecodeError, MemoryError, builtins.MemoryError) as backup_error:
+                primary_detail = _state_file_diagnostic(self.path, primary_error)
+                backup_detail = _state_file_diagnostic(backup, backup_error)
+                raise MemoryError(
+                    "Research memory recovery failed; both snapshots were preserved. "
+                    f"primary={primary_detail}; backup={backup_detail}"
+                ) from backup_error
             self._recovered_from_backup = True
-        if (not isinstance(state, dict) or state.get("schema_version") != 1
-                or not isinstance(state.get("programs"), dict)
-                or not isinstance(state.get("findings"), dict)
-                or not isinstance(state.get("runs"), list)):
-            raise MemoryError("Research memory schema is invalid; refusing to overwrite it.")
-        state.setdefault("leads", {})
-        if not isinstance(state["leads"], dict):
-            raise MemoryError("Research lead ledger is invalid; refusing to overwrite it.")
-        state.setdefault("checkpoints", {})
-        if not isinstance(state["checkpoints"], dict):
-            raise MemoryError("Research checkpoint ledger is invalid; refusing to overwrite it.")
-        state.setdefault("checkpoint_events", [])
-        if not isinstance(state["checkpoint_events"], list):
-            raise MemoryError("Research checkpoint event journal is invalid; refusing to overwrite it.")
-        state.setdefault("scope_cursors", {})
-        if not isinstance(state["scope_cursors"], dict):
-            raise MemoryError("Research scope cursor ledger is invalid; refusing to overwrite it.")
-        state.setdefault("work_rate_limits", {})
-        if not isinstance(state["work_rate_limits"], dict):
-            raise MemoryError("Research work rate-limit ledger is invalid; refusing to overwrite it.")
-        state.setdefault("work_cursors", {})
-        if not isinstance(state["work_cursors"], dict):
-            raise MemoryError("Research work cursor ledger is invalid; refusing to overwrite it.")
-        state.setdefault("surface_cursors", {})
-        if not isinstance(state["surface_cursors"], dict):
-            raise MemoryError("Research surface cursor ledger is invalid; refusing to overwrite it.")
-        state.setdefault("wildcard_cursors", {})
-        if not isinstance(state["wildcard_cursors"], dict):
-            raise MemoryError("Wildcard discovery cursor ledger is invalid; refusing to overwrite it.")
-        state.setdefault("wildcard_inventory", {})
-        if not isinstance(state["wildcard_inventory"], dict):
-            raise MemoryError("Wildcard host inventory is invalid; refusing to overwrite it.")
-        state.setdefault("ai_hypotheses", {})
-        if not isinstance(state["ai_hypotheses"], dict):
-            raise MemoryError("AI hypothesis ledger is invalid; refusing to overwrite it.")
-        state.setdefault("class_research_stats", {})
-        if not isinstance(state["class_research_stats"], dict):
-            raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
-        state.setdefault("application_context", {})
-        if not isinstance(state["application_context"], dict):
-            raise MemoryError("Research application context is invalid; refusing to overwrite it.")
-        state.setdefault("program_queue_cursor", "")
-        if not isinstance(state["program_queue_cursor"], str):
-            raise MemoryError("Research program queue cursor is invalid; refusing to overwrite it.")
-        state.setdefault("account_requests", {})
-        if not isinstance(state["account_requests"], dict):
-            raise MemoryError("Account request ledger is invalid; refusing to overwrite it.")
-        state.setdefault("completed_programs", {})
-        if not isinstance(state["completed_programs"], dict):
-            raise MemoryError("Completed-program ledger is invalid; refusing to overwrite it.")
-        state.setdefault("knowledge_sync_pending", [])
-        if not isinstance(state["knowledge_sync_pending"], list):
-            raise MemoryError("Research knowledge sync queue is invalid; refusing to overwrite it.")
-        _compact_state_collections(state)
-        return state
+
+        def validate(candidate):
+            state = candidate
+            if (not isinstance(state, dict) or state.get("schema_version") != 1
+                    or not isinstance(state.get("programs"), dict)
+                    or not isinstance(state.get("findings"), dict)
+                    or not isinstance(state.get("runs"), list)):
+                raise MemoryError("Research memory schema is invalid; refusing to overwrite it.")
+            state.setdefault("leads", {})
+            if not isinstance(state["leads"], dict):
+                raise MemoryError("Research lead ledger is invalid; refusing to overwrite it.")
+            state.setdefault("checkpoints", {})
+            if not isinstance(state["checkpoints"], dict):
+                raise MemoryError("Research checkpoint ledger is invalid; refusing to overwrite it.")
+            state.setdefault("checkpoint_events", [])
+            if not isinstance(state["checkpoint_events"], list):
+                raise MemoryError("Research checkpoint event journal is invalid; refusing to overwrite it.")
+            state.setdefault("scope_cursors", {})
+            if not isinstance(state["scope_cursors"], dict):
+                raise MemoryError("Research scope cursor ledger is invalid; refusing to overwrite it.")
+            state.setdefault("work_rate_limits", {})
+            if not isinstance(state["work_rate_limits"], dict):
+                raise MemoryError("Research work rate-limit ledger is invalid; refusing to overwrite it.")
+            state.setdefault("work_cursors", {})
+            if not isinstance(state["work_cursors"], dict):
+                raise MemoryError("Research work cursor ledger is invalid; refusing to overwrite it.")
+            state.setdefault("surface_cursors", {})
+            if not isinstance(state["surface_cursors"], dict):
+                raise MemoryError("Research surface cursor ledger is invalid; refusing to overwrite it.")
+            state.setdefault("wildcard_cursors", {})
+            if not isinstance(state["wildcard_cursors"], dict):
+                raise MemoryError("Wildcard discovery cursor ledger is invalid; refusing to overwrite it.")
+            state.setdefault("wildcard_inventory", {})
+            if not isinstance(state["wildcard_inventory"], dict):
+                raise MemoryError("Wildcard host inventory is invalid; refusing to overwrite it.")
+            state.setdefault("ai_hypotheses", {})
+            if not isinstance(state["ai_hypotheses"], dict):
+                raise MemoryError("AI hypothesis ledger is invalid; refusing to overwrite it.")
+            state.setdefault("class_research_stats", {})
+            if not isinstance(state["class_research_stats"], dict):
+                raise MemoryError("Research class research statistics are invalid; refusing to overwrite them.")
+            state.setdefault("application_context", {})
+            if not isinstance(state["application_context"], dict):
+                raise MemoryError("Research application context is invalid; refusing to overwrite it.")
+            state.setdefault("program_queue_cursor", "")
+            if not isinstance(state["program_queue_cursor"], str):
+                raise MemoryError("Research program queue cursor is invalid; refusing to overwrite it.")
+            state.setdefault("account_requests", {})
+            if not isinstance(state["account_requests"], dict):
+                raise MemoryError("Account request ledger is invalid; refusing to overwrite it.")
+            state.setdefault("completed_programs", {})
+            if not isinstance(state["completed_programs"], dict):
+                raise MemoryError("Completed-program ledger is invalid; refusing to overwrite it.")
+            state.setdefault("knowledge_sync_pending", [])
+            if not isinstance(state["knowledge_sync_pending"], list):
+                raise MemoryError("Research knowledge sync queue is invalid; refusing to overwrite it.")
+            _compact_state_collections(state)
+
+            return state
+
+        try:
+            return validate(state)
+        except MemoryError as primary_schema_error:
+            if self._recovered_from_backup:
+                raise
+            try:
+                backup_state = _read_bounded_state(backup)
+                state = validate(backup_state)
+            except (OSError, UnicodeError, json.JSONDecodeError, MemoryError, builtins.MemoryError) as backup_error:
+                primary_detail = _state_file_diagnostic(self.path, primary_schema_error)
+                backup_detail = _state_file_diagnostic(backup, backup_error)
+                raise MemoryError(
+                    "Research memory recovery failed validation; both snapshots were preserved. "
+                    f"primary={primary_detail}; backup={backup_detail}"
+                ) from backup_error
+            self._recovered_from_backup = True
+            return state
 
     def storage_status(self) -> dict:
         """Report whether the configured state location is backed by writable storage."""
