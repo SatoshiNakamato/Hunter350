@@ -64,6 +64,8 @@ def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException
         f"{trace.tb_frame.f_code.co_filename.rsplit('/', 1)[-1]}:{trace.tb_lineno}"
         if trace is not None else "unknown"
     )
+    # The local traceback reference itself retains the frame and its locals.
+    del trace
     try:
         error.__traceback__ = None
     except Exception:  # noqa: BLE001 - traceback release is best-effort
