@@ -100,6 +100,37 @@ def _schedule_memory_pressure_retry(
     return {**retry, "error_at": error_at}
 
 
+def _persist_research_failure_after_unwind(
+    memory, selected: dict, outcome: dict, sequence_number: int
+) -> dict:
+    """Persist a small retry after the research frame has released large locals."""
+    gc.collect()
+    handle = str(selected.get("handle") or "")
+    error_type = str(outcome.get("error_type") or "ResearchError")
+    error_at = str(outcome.get("error_at") or "unknown")
+    try:
+        retry = memory.record_failure(selected, error_type)
+        memory.save()
+        print(
+            f"Research failed for @{handle}: {error_type}; error_at={error_at}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}.",
+            flush=True,
+        )
+        return {"status": "RETRY_SCHEDULED", "target_requests": 0}
+    except (MemoryError, ResearchMemoryError):
+        retry = _schedule_memory_pressure_retry(
+            memory, selected, error_type, error_at
+        )
+        print(
+            f"Research recovery bookkeeping hit memory pressure for @{handle}; "
+            f"original_error={error_type}; error_at={error_at}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}; "
+            "last durable checkpoint preserved.",
+            flush=True,
+        )
+        return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
+
+
 def _bounded_provider_errors(value, limit: int = 10):
     """Bound provider diagnostics without assuming their container type."""
     if isinstance(value, dict):
@@ -1965,47 +1996,18 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             retained_lead_count += 1
     except (MemoryError, ResearchMemoryError) as exc:
         error_type, error_at = _release_exception_frames(exc)
-        retry = _schedule_memory_pressure_retry(memory, selected, error_type, error_at)
-        print(
-            f"Research memory pressure for @{handle}: {error_type}; "
-            f"error_at={error_at}; retry_in_minutes={retry['retry_after_minutes']}; "
-            "last durable checkpoint preserved; retry persistence gated by measured cgroup headroom.",
-            flush=True,
-        )
-        return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
-    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+        # Return only small metadata. The caller persists retry state after this
+        # function unwinds and releases the large research-stage local variables.
+        return {
+            "status": "MEMORY_PRESSURE_PENDING", "error_type": error_type,
+            "error_at": error_at, "target_requests": 0,
+        }
+    except Exception as exc:  # noqa: BLE001 - caller persists after this frame unwinds
         error_type, error_at = _release_exception_frames(exc)
-        try:
-            previous = memory.checkpoint_for(handle)
-            memory.record_checkpoint(handle, "PROGRAM_INTERRUPTED", {
-                "error_type": error_type,
-                "error_at": error_at,
-                "interrupted_after_phase": str(previous.get("phase") or "UNKNOWN"),
-                "recovery_mode": "FRESH_SCOPE_AND_POLICY_REDISCOVERY",
-            })
-            retry = memory.record_failure(selected, error_type)
-            memory.record_run("PROGRAM_RESEARCH_ERROR_RETRY_SCHEDULED", {
-                "sequence_number": sequence_number, "selected_program": handle,
-                "error_type": error_type, "error_at": error_at,
-                "failure_attempts": retry["failure_attempts"],
-                "retry_after_minutes": retry["retry_after_minutes"], "target_requests": 0,
-            })
-            print(
-                f"Research failed for @{handle}: {error_type}; error_at={error_at}; "
-                f"retry_in_minutes={retry['retry_after_minutes']}.",
-                flush=True,
-            )
-            return {"status": "RETRY_SCHEDULED", "target_requests": 0}
-        except (MemoryError, ResearchMemoryError):
-            retry = _schedule_memory_pressure_retry(memory, selected, error_type, error_at)
-            print(
-                f"Research recovery bookkeeping hit memory pressure for @{handle}; "
-                f"original_error={error_type}; error_at={error_at}; "
-                f"retry_in_minutes={retry['retry_after_minutes']}; "
-                "last durable checkpoint preserved.",
-                flush=True,
-            )
-            return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
+        return {
+            "status": "RESEARCH_ERROR_PENDING", "error_type": error_type,
+            "error_at": error_at, "target_requests": 0,
+        }
 
     final_status = str(scan_result.get("status", "SCAN_COMPLETED"))
     recon_requests = sum(
@@ -2918,9 +2920,16 @@ def run_autonomous_hunt() -> int:
         memory.mark_program_attempted(selected_handle)
         memory.set_program_queue_cursor(selected_handle)
         sequence_number = programs.index(selected) + 1
-        outcomes.append(_research_program(
+        outcome = _research_program(
             memory, selected, sequence_number, len(programs), len(due),
-        ))
+        )
+        if outcome.get("status") in {
+            "MEMORY_PRESSURE_PENDING", "RESEARCH_ERROR_PENDING",
+        }:
+            outcome = _persist_research_failure_after_unwind(
+                memory, selected, outcome, sequence_number
+            )
+        outcomes.append(outcome)
 
     summary = {
         "discovered_programs": len(programs),
