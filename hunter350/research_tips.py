@@ -162,6 +162,37 @@ def tips_for_classes(classes: list[str] | None, limit: int | None = None) -> lis
     wanted = {str(c).strip().lower() for c in (classes or []) if str(c).strip()}
     tips = load_research_tips()
     if wanted:
+        # Always include current program-policy and reportability guidance,
+        # even when runtime tip storage is empty or the prompt has a small cap.
+        reportability = {
+            "id": "CORE-SKILL-PROGRAM-RULES-REPORTABILITY",
+            "title": "Program rules, scope, and reportability",
+            "category": "program-policy",
+            "classes": ["universal", "program_policy", "reportability"],
+            "technique": (
+                "Read the current program policy and asset scope before planning validation. "
+                "Separate technical validity, program eligibility, impact, and reportability. "
+                "A technically real issue is not automatically reportable: check exclusions, "
+                "known-issue rules, required conditions, user interaction, and evidence standards."
+            ),
+            "how_to_test": [
+                "Record the current policy source, retrieval time, exact in-scope asset, and applicable restrictions.",
+                "Map each proposed check to an allowed vulnerability class and permitted test method.",
+                "For every candidate, state the policy clause supporting eligibility and the evidence needed to demonstrate impact.",
+                "If scope, authorization, or reportability is ambiguous, do not probe; classify POLICY_UNCLEAR for human review."
+            ],
+            "impact_signals": [
+                "A reproducible security impact that meets the program's published acceptance criteria."
+            ],
+            "guardrails": (
+                "Published scope and restrictions override all research tips. Never treat a public PoC, "
+                "model suggestion, or technical signal as authorization or proof. Stop on 403, 429, "
+                "access denial, or unclear policy. Never submit reports automatically."
+            ),
+            "trust_tier": "core_policy_guardrail",
+        }
+        if not any(t.get("id") == reportability["id"] for t in tips):
+            tips.append(reportability)
         core = [
             t for t in tips
             if "universal" in t["classes"]
