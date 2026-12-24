@@ -131,6 +131,42 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
         self.assertIsNone(error_ref.__traceback__)
         self.assertIsNone(references[0](), "ordinary failure frames must not pin large locals")
 
+    def test_failure_persistence_runs_only_after_research_frame_unwinds(self):
+        class Payload:
+            pass
+
+        references = []
+        captured_errors = []
+
+        def research_frame():
+            payload = Payload()
+            references.append(weakref.ref(payload))
+            try:
+                raise ValueError("ordinary research failure")
+            except ValueError as error:
+                captured_errors.append(error)
+                error_type, error_at = autonomous._release_exception_frames(error)
+                return {
+                    "status": "RESEARCH_ERROR_PENDING",
+                    "error_type": error_type,
+                    "error_at": error_at,
+                    "target_requests": 0,
+                }
+
+        outcome = research_frame()
+        self.assertIsNone(references[0](), "research locals must be released before persistence")
+        memory = _MemoryStub(captured_errors[0])
+        real_collect = gc.collect
+        with patch.object(autonomous.gc, "collect", side_effect=real_collect) as collect:
+            memory.collect = collect
+            result = autonomous._persist_research_failure_after_unwind(
+                memory, {"handle": "wickr"}, outcome, 1
+            )
+
+        self.assertEqual(memory.retry_calls, 1)
+        self.assertEqual(memory.save_calls, 1)
+        self.assertEqual(result["status"], "RETRY_SCHEDULED")
+
     def test_retry_marker_failure_falls_back_without_raising(self):
         try:
             raise builtins.MemoryError("simulated allocation failure")
