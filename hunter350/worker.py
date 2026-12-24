@@ -24,8 +24,8 @@ from .browser import browser_runtime_healthcheck
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
-from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
 from .research_memory import MemoryError as ResearchMemoryError
+from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
 from .upstream_tools import tool_status
 
 
