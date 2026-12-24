@@ -52,8 +52,9 @@ def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException
     Do not write a full interruption checkpoint or run-history row here: both
     serialize the entire research snapshot and can reproduce the allocation
     failure that brought us into this handler. The last completed checkpoint is
-    already durable. Persist the compact retry marker only if the worker has
-    recovered enough headroom; otherwise retain it in memory for this process.
+    already durable. After cleanup, attempt one normal atomic state save only
+    when measured cgroup headroom exceeds the configured reserve; otherwise
+    retain the retry marker in memory and leave the durable snapshot untouched.
     """
     error_type = type(error).__name__
     trace = error.__traceback__
@@ -1960,7 +1961,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
             f"Research memory pressure for @{handle}: {error_type}; "
             f"error_at={retry.get('error_at', 'unknown')}; "
             f"retry_in_minutes={retry['retry_after_minutes']}; "
-            "last durable checkpoint preserved; full-state rewrite skipped during recovery.",
+            "last durable checkpoint preserved; retry persistence gated by measured cgroup headroom.",
             flush=True,
         )
         return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
