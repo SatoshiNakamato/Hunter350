@@ -33,6 +33,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
         try:
             raise builtins.MemoryError("simulated research allocation failure")
         except builtins.MemoryError as error:
+            error_ref = error
             memory = _MemoryStub(error)
             with (
                 patch.object(autonomous.gc, "collect") as collect,
@@ -44,7 +45,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                     memory, {"handle": "wickr"}, error
                 )
 
-        self.assertIsNone(error.__traceback__)
+        self.assertIsNone(error_ref.__traceback__)
         self.assertEqual(memory.retry_calls, 1)
         self.assertEqual(memory.save_calls, 1)
         self.assertEqual(result["retry_after_minutes"], 60)
