@@ -143,6 +143,24 @@ def _persist_research_failure_after_unwind(
         return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
 
 
+RCE_ONLY_CLASSES = frozenset({
+    # These classes can indicate server-side code execution, but automated
+    # proof is restricted to researcher-controlled approved fixtures.
+    "command_injection",
+    "template_injection",
+    "deserialization",
+})
+
+
+def _rce_only_tasks(tasks: list[dict]) -> list[dict]:
+    """Keep only narrowly defined RCE-relevant hypotheses."""
+    return [
+        task for task in tasks
+        if isinstance(task, dict)
+        and str(task.get("class") or "").strip().lower() in RCE_ONLY_CLASSES
+    ]
+
+
 def _bounded_provider_errors(value, limit: int = 10):
     """Bound provider diagnostics without assuming their container type."""
     if isinstance(value, dict):
@@ -1277,6 +1295,71 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         tasks = prioritize_tasks(raw_tasks, prior_leads,
                                  class_stats=memory.class_research_stats(handle),
                                  contextual_stats=memory.contextual_research_stats(handle))
+        # RCE-only mode is deliberately fail-closed: the normal broad
+        # validation, browser, chain, signup, and other class stages are
+        # bypassed. RCE hypotheses are exercised only on the configured,
+        # researcher-controlled approved fixture service; no live-target
+        # command execution or exploit payloads are dispatched.
+        rce_tasks = _rce_only_tasks(tasks)
+        rce_fixture_validation = {
+            "status": "NO_RCE_HYPOTHESES", "checks_run": 0, "results": [],
+            "coverage_complete": True, "cycle_complete": True,
+        }
+        if rce_tasks and not memory.work_rate_limited(handle, "approved_class_fixtures"):
+            rce_fixture_validation = _run_resumable_fixture_validators(
+                memory, selected, rce_tasks,
+                limit=min(_positive_int("HUNTER350_MAX_RCE_FIXTURE_CHECKS", 3, 1), 3),
+            )
+        rce_results = [
+            row for row in rce_fixture_validation.get("results", [])
+            if isinstance(row, dict)
+        ]
+        if rce_results:
+            memory.record_validation_outcomes(handle, rce_results)
+            memory.record_application_context(handle, rce_results)
+            memory.record_contextual_outcomes(handle, rce_results)
+        memory.record_checkpoint(handle, "RCE_ONLY_VALIDATION_COMPLETED", {
+            "rce_hypotheses": len(rce_tasks),
+            "fixture_checks": int(rce_fixture_validation.get("checks_run", 0) or 0),
+            "fixture_proofs": int(rce_fixture_validation.get("proven_count", 0) or 0),
+            "live_target_exploit_attempts": 0,
+            "other_vulnerability_validators": "DISABLED_BY_RCE_ONLY_MODE",
+        })
+        try:
+            rce_evidence_report = process_live_evidence_results(
+                rce_results, handle, program=selected
+            )
+        except Exception as evidence_exc:  # noqa: BLE001 - preserve cycle and retry evidence next pass
+            rce_evidence_report = {
+                "validated": 0, "pending": 0, "email_sent": False,
+                "error_type": type(evidence_exc).__name__,
+                "hackerone_submissions": 0,
+            }
+        memory.record_checkpoint(handle, "RCE_ONLY_EVIDENCE_HANDOFF_COMPLETED", {
+            "validated_packages": int(rce_evidence_report.get("validated", 0) or 0),
+            "pending_packages": int(rce_evidence_report.get("pending", 0) or 0),
+            "email_sent": rce_evidence_report.get("email_sent") is True,
+            "hackerone_submissions": 0,
+        })
+        memory.save()
+        print(
+            f"RCE-only mode @{handle}: hypotheses={len(rce_tasks)}; "
+            f"fixture_checks={rce_fixture_validation.get('checks_run', 0)}; "
+            f"fixture_proofs={rce_fixture_validation.get('proven_count', 0)}; "
+            f"live_target_exploit_attempts=0; "
+            f"email_sent={rce_evidence_report.get('email_sent') is True}; "
+            "other vulnerability validators=disabled; hackerone_submissions=0.",
+            flush=True,
+        )
+        return {
+            "status": "RCE_ONLY_COMPLETED",
+            "target_requests": int(scan_result.get("target_requests", 0) or 0),
+            "rce_hypotheses": len(rce_tasks),
+            "rce_fixture_checks": int(rce_fixture_validation.get("checks_run", 0) or 0),
+            "rce_fixture_proofs": int(rce_fixture_validation.get("proven_count", 0) or 0),
+            "evidence_email_sent": rce_evidence_report.get("email_sent") is True,
+            "hackerone_submissions": 0,
+        }
         # AI/retained class hypotheses are hints only; merge them into the exact
         # discovered route so the appropriate owned-fixture validator can run.
         task_hints = {}
