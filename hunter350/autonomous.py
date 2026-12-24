@@ -1,7 +1,6 @@
 """Sequential, multi-program autonomous HackerOne research."""
 from __future__ import annotations
 
-import builtins
 import copy
 import gc
 import hashlib
@@ -1954,7 +1953,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
                 "signal_summary": "; ".join(summary_parts),
             })
             retained_lead_count += 1
-    except (builtins.MemoryError, ResearchMemoryError) as exc:
+    except (MemoryError, ResearchMemoryError) as exc:
         error_type = type(exc).__name__
         retry = _schedule_memory_pressure_retry(memory, selected, exc)
         print(
