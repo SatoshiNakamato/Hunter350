@@ -93,9 +93,15 @@ def memory_snapshot() -> dict:
     current = _read_int_file(f"{root}/memory.current")
     limit = _read_int_file(f"{root}/memory.max")
     stats = _memory_stat(root)
-    reclaimable_bytes = stats.get("inactive_file", 0) + stats.get("slab_reclaimable", 0)
-    # Credit only 75% of inactive file cache/reclaimable slab. The remaining
-    # quarter is retained as a safety reserve; anonymous memory is never credited.
+    # cgroup v2 reports tmpfs/shared memory in both file-related counters.
+    # It is not ordinary page cache and must never be credited as reclaimable.
+    inactive_file = stats.get("inactive_file", 0)
+    shmem = stats.get("shmem", 0)
+    reclaimable_file = max(0, inactive_file - shmem)
+    reclaimable_bytes = reclaimable_file + stats.get("slab_reclaimable", 0)
+    # Credit only 75% of genuinely inactive page cache and reclaimable slab.
+    # Keep the remaining quarter as a reserve; anon, active file and shmem
+    # remain fully charged in the effective estimate.
     reclaimable_credit = reclaimable_bytes * 3 // 4
     effective_current = max(0, current - reclaimable_credit) if current is not None else None
     snapshot: dict = {
@@ -328,14 +334,16 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         suffix = f"(raw={raw_current}MB)" if raw_current is not None and raw_current != current else ""
         reasons.append(f"memory={current}MB{suffix}>=ceiling={ceiling}MB")
     floor = memory_floor_mb()
-    # The emergency reserve must use actual cgroup headroom. Reclaimable
-    # page cache is only a planning estimate: the kernel may not reclaim it
-    # quickly enough to satisfy the next allocation, and memory.current can
-    # already be at memory.max while effective_available still looks healthy.
+    # Use cgroup-aware headroom after conservatively discounting only inactive
+    # file cache and reclaimable slab. Raw headroom is still logged because it
+    # includes cache pages the kernel can reclaim under pressure. Never credit
+    # shmem/tmpfs, active file pages, or anonymous memory.
     raw_available = pressure.get("available_mb")
-    available = raw_available if raw_available is not None else pressure.get("effective_available_mb")
+    effective_available = pressure.get("effective_available_mb")
+    available = effective_available if effective_available is not None else raw_available
     if floor and available is not None and available < floor:
-        reasons.append(f"memory_available={available}MB<floor={floor}MB")
+        suffix = f"(raw={raw_available}MB)" if raw_available is not None and raw_available != available else ""
+        reasons.append(f"memory_available={available}MB{suffix}<floor={floor}MB")
     cpu_ceiling_value = cpu_ceiling()
     cpu = pressure.get("cpu_fraction")
     if cpu_ceiling_value and cpu is not None and cpu >= cpu_ceiling_value:
