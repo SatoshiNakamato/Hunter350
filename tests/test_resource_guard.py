@@ -28,9 +28,15 @@ class _FakeCgroup:
             encoding="utf-8",
         )
 
-    def set_reclaimable(self, *, inactive_file_mb: int = 0, slab_reclaimable_mb: int = 0):
+    def set_reclaimable(
+        self, *, inactive_file_mb: int = 0, active_file_mb: int = 0,
+        file_mb: int = 0, shmem_mb: int = 0, slab_reclaimable_mb: int = 0,
+    ):
         (self.root / "memory.stat").write_text(
+            f"file {file_mb * 1024 * 1024}\n"
+            f"active_file {active_file_mb * 1024 * 1024}\n"
             f"inactive_file {inactive_file_mb * 1024 * 1024}\n"
+            f"shmem {shmem_mb * 1024 * 1024}\n"
             f"slab_reclaimable {slab_reclaimable_mb * 1024 * 1024}\n",
             encoding="utf-8",
         )
@@ -91,6 +97,21 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertEqual(snapshot["reclaimable_mb"], 128)
         self.assertEqual(snapshot["effective_current_mb"], 327)
         self.assertEqual(snapshot["effective_available_mb"], 161)
+
+    def test_snapshot_reports_file_cache_and_shmem_without_crediting_active_cache(self):
+        self.cgroup.set_memory(current_mb=480, limit_mb=488)
+        self.cgroup.set_reclaimable(
+            file_mb=397, active_file_mb=300, inactive_file_mb=90, shmem_mb=7,
+        )
+        with patch.dict(os.environ, self._env()):
+            snapshot = resource_guard.memory_snapshot()
+        self.assertEqual(snapshot["file_cache_mb"], 397)
+        self.assertEqual(snapshot["active_file_mb"], 300)
+        self.assertEqual(snapshot["inactive_file_mb"], 90)
+        self.assertEqual(snapshot["shmem_mb"], 7)
+        self.assertEqual(snapshot["memory_stat_mb"]["active_file"], 300)
+        # Only inactive cache receives the conservative planning credit.
+        self.assertEqual(snapshot["reclaimable_mb"], 90)
 
     def test_reclaimable_cache_does_not_hide_anonymous_memory_pressure(self):
         self.cgroup.set_memory(current_mb=480, limit_mb=512)
@@ -242,11 +263,15 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertFalse(deferred)
 
     def test_missing_cgroup_files_degrade_to_no_deferral(self):
-        with patch.dict(os.environ, self._env()):
+        # Use a dedicated nonexistent cgroup root. The Docker/CI host may expose
+        # real cgroup files even when this fixture directory is empty.
+        missing_root = str(Path(self.temp.name) / "missing-cgroup")
+        with patch.dict(os.environ, self._env(HUNTER350_CGROUP_ROOT=missing_root)), \
+             patch("hunter350.resource_guard._meminfo_available_mb", return_value=400):
             deferred, reason = resource_guard.heavy_stage_deferred("nuclei")
+            snapshot = resource_guard.memory_snapshot()
         self.assertFalse(deferred)
         self.assertEqual(reason, "")
-        snapshot = resource_guard.memory_snapshot()
         self.assertIsNone(snapshot["current_mb"])
 
     def test_cooldown_expires_and_the_stage_is_retried(self):
