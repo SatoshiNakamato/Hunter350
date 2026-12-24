@@ -60,7 +60,7 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(ready["file_mode"], 0o600)
             self.assertNotIn("private-token", str(ready))
 
-    def test_health_status_repairs_group_read_write_vault_permissions(self):
+    def test_health_status_reports_insecure_permissions_without_mutating(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
             key = Fernet.generate_key().decode()
@@ -68,10 +68,13 @@ class AccountVaultTests(unittest.TestCase):
             vault.put("sample-program", "A", {"status": "CREATED", "access_token": "private-token"})
             os.chmod(path, 0o660)
             status = vault.health_status()
-            self.assertEqual(status["status"], "READY")
-            self.assertEqual(status["file_mode"], 0o600)
+            self.assertEqual(status["status"], "INSECURE_FILE_PERMISSIONS")
+            self.assertEqual(status["file_mode"], 0o660)
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o660)
+            # Normal authenticated read repairs permissions before returning credentials.
             self.assertEqual(AccountVault(path=path, key=key).get("sample-program", "A")["access_token"],
                              "private-token")
+            self.assertEqual(os.stat(path).st_mode & 0o777, 0o600)
 
     def test_vault_refuses_to_follow_symlinked_vault_path(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -30,8 +30,19 @@ MAX_OUTPUT_BYTES = 2_000_000
 DEFAULT_TIMEOUT = 180
 
 
+_MAX_TARGETS = 100
+_ENV_ALLOWLIST = (
+    "PATH", "HOME", "TMPDIR", "LANG", "LC_ALL", "TZ",
+    "XDG_CACHE_HOME", "XDG_CONFIG_HOME", "SSL_CERT_FILE", "SSL_CERT_DIR",
+)
+
+
 class UpstreamToolError(RuntimeError):
     pass
+
+
+class AuthorizationRevokedError(UpstreamToolError):
+    """Raised when live scope or policy authorization is revoked during execution."""
 
 
 def tool_status() -> dict:
@@ -44,19 +55,23 @@ def tool_status() -> dict:
     return rows
 
 
+def _minimal_child_env() -> dict[str, str]:
+    env = {key: os.environ[key] for key in _ENV_ALLOWLIST if os.environ.get(key)}
+    env["NO_COLOR"] = "1"
+    env["TERM"] = "dumb"
+    return env
+
+
 def _run(name: str, args: list[str], *, input_text: str = "",
          timeout: int = DEFAULT_TIMEOUT, authorization_check=None,
          monitored_output_path: str | None = None) -> str:
-    """Run a tool with bounded disk-backed output and kill its process group on limits."""
+    """Run a tool with minimal env, bounded disk-backed output, and process-group kill."""
     binary = shutil.which(name)
     if not binary:
         raise UpstreamToolError(f"{name} is not installed")
     if not isinstance(args, list) or any(not isinstance(x, str) or "\x00" in x for x in args):
         raise UpstreamToolError("Invalid upstream tool arguments")
-    child_env = {**os.environ, "NO_COLOR": "1", "TERM": "dumb"}
-    for key in ("HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy",
-                "https_proxy", "all_proxy"):
-        child_env.pop(key, None)
+    child_env = _minimal_child_env()
     bounded_timeout = max(5, min(int(timeout), 900))
     input_file = output_file = None
     process = None
@@ -78,7 +93,10 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                 os.killpg(process.pid, signal.SIGKILL)
             except (ProcessLookupError, PermissionError):
                 process.kill()
-            process.wait()
+            try:
+                process.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
 
     try:
         input_file = tempfile.TemporaryFile(mode="w+t", encoding="utf-8")
@@ -86,7 +104,7 @@ def _run(name: str, args: list[str], *, input_text: str = "",
         input_file.seek(0)
         output_file = tempfile.TemporaryFile(mode="w+b")
         if callable(authorization_check) and not authorization_check():
-            raise UpstreamToolError("authorization is no longer current")
+            raise AuthorizationRevokedError("authorization is no longer current")
         process = subprocess.Popen(
             [binary, *args], stdin=input_file, stdout=output_file,
             stderr=subprocess.DEVNULL, env=child_env, close_fds=True,
@@ -113,12 +131,12 @@ def _run(name: str, args: list[str], *, input_text: str = "",
                 last_auth_check = now
                 if not authorization_check():
                     stop_process()
-                    raise UpstreamToolError("authorization changed during upstream scan")
+                    raise AuthorizationRevokedError("authorization changed during upstream scan")
             time.sleep(0.1)
         if process.returncode:
             raise UpstreamToolError(f"{name} exited with status {process.returncode}")
         if callable(authorization_check) and not authorization_check():
-            raise UpstreamToolError("authorization changed after upstream scan")
+            raise AuthorizationRevokedError("authorization changed after upstream scan")
         output_size = os.fstat(output_file.fileno()).st_size
         if output_size > MAX_OUTPUT_BYTES:
             raise UpstreamToolError(f"{name} output exceeded the safe parsing limit")
@@ -133,6 +151,8 @@ def _run(name: str, args: list[str], *, input_text: str = "",
             stop_process()
         raise UpstreamToolError(f"{name} execution failed: {type(exc).__name__}") from exc
     finally:
+        if process is not None:
+            stop_process()
         if output_file is not None:
             output_file.close()
         if input_file is not None:
@@ -140,7 +160,11 @@ def _run(name: str, args: list[str], *, input_text: str = "",
 
 def _domain_in_scope(host: str, asset: ScopedAsset) -> bool:
     candidate = str(host or "").strip().lower().rstrip(".")
-    if not candidate or "/" in candidate or ":" in candidate:
+    if not candidate or "/" in candidate or candidate.startswith("-"):
+        return False
+    if candidate.startswith("[") and candidate.endswith("]"):
+        candidate = candidate[1:-1]
+    elif ":" in candidate:
         return False
     if asset.asset_type == "WILDCARD":
         root = asset.identifier[2:].lower().rstrip(".")
@@ -148,7 +172,7 @@ def _domain_in_scope(host: str, asset: ScopedAsset) -> bool:
     if asset.asset_type == "DOMAIN":
         return candidate == asset.identifier.lower().rstrip(".")
     parsed = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
-    return candidate == (parsed.hostname or "").lower()
+    return candidate == (parsed.hostname or "").lower().rstrip(".")
 
 
 def _json_lines(raw: str) -> list[dict]:
@@ -177,12 +201,18 @@ def _tool_endpoint(row: dict) -> str:
     return ""
 
 
-def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180) -> dict:
+def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180,
+                          authorization_check=None) -> dict:
     """Passive-only subdomain discovery for a wildcard scope asset."""
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
     root = asset.identifier[2:].lower().rstrip(".")
-    raw = _run("subfinder", ["-d", root, "-silent", "-json", "-rl", "1"], timeout=timeout)
+    if not root or root.startswith("-") or "/" in root:
+        return {"status": "BLOCKED_INVALID_DOMAIN", "hosts": []}
+    raw = _run(
+        "subfinder", ["-d", root, "-silent", "-json", "-rl", "1", "-duc"],
+        timeout=timeout, authorization_check=authorization_check,
+    )
     hosts = set()
     for row in _json_lines(raw):
         host = str(row.get("host") or row.get("input") or "").lower().rstrip(".")
@@ -192,15 +222,20 @@ def run_passive_subfinder(asset: ScopedAsset, *, timeout: int = 180) -> dict:
             "scope_reference": asset.scope_reference, "signal_only": True}
 
 
-def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
+def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300,
+                      authorization_check=None) -> dict:
     """Optional passive-only Amass enumeration; no active brute force or probing."""
     if asset.asset_type != "WILDCARD" or not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_WILDCARD_SCOPE", "hosts": []}
     root = asset.identifier[2:].lower().rstrip(".")
+    if not root or root.startswith("-") or "/" in root:
+        return {"status": "BLOCKED_INVALID_DOMAIN", "hosts": []}
     with tempfile.TemporaryDirectory(prefix="hunter350-amass-") as temp:
         output = str(Path(temp) / "amass.json")
-        _run("amass", ["enum", "-passive", "-d", root, "-json", output], timeout=timeout,
-             monitored_output_path=output)
+        _run(
+            "amass", ["enum", "-passive", "-d", root, "-json", output], timeout=timeout,
+            monitored_output_path=output, authorization_check=authorization_check,
+        )
         try:
             output_path = Path(output)
             if output_path.stat().st_size > MAX_OUTPUT_BYTES:
@@ -218,10 +253,13 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
 
 
 def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
+                         delay_seconds: float | None = None,
                          timeout: int = 180, authorization_check=None) -> dict:
     """Probe exact-scope URLs using ProjectDiscovery's per-target pinned-IP input."""
-
-    targets = sorted({u for u in urls if isinstance(u, str) and url_is_in_scope(u, asset)})
+    targets = sorted({
+        u for u in urls
+        if isinstance(u, str) and not u.startswith("-") and url_is_in_scope(u, asset)
+    })[:_MAX_TARGETS]
     if not targets:
         return {"status": "NO_IN_SCOPE_TARGETS", "results": []}
     pinned_rows = []
@@ -241,13 +279,18 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
     if not pinned_rows:
         return {"status": "BLOCKED_UNSAFE_OR_UNRESOLVED_DNS", "results": [],
                 "rejected_dns_targets": rejected_dns}
+    if delay_seconds is not None and float(delay_seconds) > 1.0:
+        per_minute = max(1, min(60, int(60.0 / float(delay_seconds))))
+        rate_args = ["-rate-limit-minute", str(per_minute)]
+    else:
+        rate_args = ["-rate-limit", str(max(1, min(int(rate), 10)))]
     with tempfile.TemporaryDirectory(prefix="hunter350-httpx-") as temp:
         source = Path(temp) / "targets.jsonl"
         source.write_text("\n".join(pinned_rows) + "\n", encoding="utf-8")
         raw = _run("httpx", ["-l", str(source), "-json", "-silent", "-no-color",
             "-no-redirect", "-no-fallback-scheme", "-exclude", "private-ips",
             "-status-code", "-title", "-tech-detect",
-            "-rate-limit", str(max(1, min(int(rate), 10))), "-threads", "1",
+            *rate_args, "-threads", "1",
             "-timeout", "8", "-retries", "0", "-duc"], timeout=timeout, authorization_check=authorization_check)
     results = []
     for row in _json_lines(raw):
@@ -269,27 +312,27 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
 def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
                        timeout: int = 180, authorization_check=None) -> dict:
     """Collect TLS metadata against DNS-pinned IPs while preserving hostname SNI."""
-
     if asset.asset_type == "URL":
         return {"status": "SKIPPED_PATH_SCOPED_URL_ASSET", "results": []}
     hosts = set()
     for url in urls:
-        if not isinstance(url, str) or not url_is_in_scope(url, asset):
+        if not isinstance(url, str) or url.startswith("-") or not url_is_in_scope(url, asset):
             continue
         parsed = urlsplit(url)
-        if parsed.scheme == "https" and parsed.hostname:
-            hosts.add(parsed.hostname)
+        if parsed.scheme == "https" and parsed.hostname and not parsed.hostname.startswith("-"):
+            hosts.add(parsed.hostname.lower().rstrip("."))
     if not hosts:
         return {"status": "NO_IN_SCOPE_TLS_TARGETS", "results": []}
     results = []
     rejected_dns = 0
     errors = 0
-    for host in sorted(hosts):
+    for host in sorted(hosts)[:_MAX_TARGETS]:
         if callable(authorization_check) and not authorization_check():
             return {"status": "BLOCKED_AUTHORIZATION", "results": results,
                     "authorization_revoked": True}
         try:
-            _resolved_host, pinned_ip, _port = resolve_public_https_target("https://" + host + "/")
+            target_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            _resolved_host, pinned_ip, _port = resolve_public_https_target("https://" + target_host + "/")
         except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             rejected_dns += 1
             continue
@@ -297,13 +340,14 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
             raw = _run("tlsx", ["-u", pinned_ip, "-sni", host, "-j", "-silent", "-nc",
                 "-san", "-cn", "-tv", "-cipher", "-c", "1", "-timeout", "8",
                 "-retry", "0", "-delay", "1s", "-vc", "-duc"], timeout=timeout, authorization_check=authorization_check)
+        except AuthorizationRevokedError:
+            return {"status": "BLOCKED_AUTHORIZATION", "results": results,
+                    "authorization_revoked": True}
         except UpstreamToolError:
             errors += 1
             continue
         for row in _json_lines(raw):
             reported_host = str(row.get("host") or row.get("input") or "").lower().rstrip(".")
-            # The connection destination is the pinned IP; only the SNI name
-            # associated with this exact input is retained as the scoped host.
             if reported_host and reported_host not in {pinned_ip.lower(), host.lower()}:
                 continue
             results.append({
@@ -344,18 +388,23 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
                      rate: int = 1, delay_seconds: float = 2.0,
                      timeout: int = 180, authorization_check=None) -> dict:
     """Scope-filtered, non-submitting crawl; only URL inventory is retained."""
-
-    if not asset.eligible_for_submission or not url_is_in_scope(start_url, asset):
+    if (not asset.eligible_for_submission or not isinstance(start_url, str)
+            or start_url.startswith("-") or not url_is_in_scope(start_url, asset)):
         return {"status": "BLOCKED_SCOPE", "endpoints": []}
     if asset.asset_type == "URL":
         parsed_scope = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
         if parsed_scope.path not in {"", "/"}:
             return {"status": "SKIPPED_PATH_SCOPED_REDIRECT_BOUNDARY", "endpoints": []}
+    try:
+        _host, _pinned_ip, _port = resolve_public_https_target(start_url)
+    except Exception:  # noqa: BLE001 - block non-public/unresolved crawl target
+        return {"status": "BLOCKED_UNSAFE_OR_UNRESOLVED_DNS", "endpoints": []}
     scope_regex = _katana_scope_regex(asset)
     raw = _run("katana", ["-u", start_url, "-d", "2", "-jc", "-jsonl",
         "-silent", "-fs", "fqdn", "-cs", scope_regex, "-e", "private-ips",
-        "-dr", "-c", "1", "-p", "1", "-rl", str(max(1, min(int(rate), 10))),
-        "-delay", str(max(1, int(delay_seconds))), "-timeout", "8", "-retry", "0"], timeout=timeout, authorization_check=authorization_check)
+        "-dr", "-duc", "-c", "1", "-p", "1", "-rl", str(max(1, min(int(rate), 10))),
+        "-delay", str(max(1, int(delay_seconds))), "-timeout", "8", "-retry", "0"],
+        timeout=timeout, authorization_check=authorization_check)
     endpoints = set()
     for row in _json_lines(raw):
         url = _tool_endpoint(row)
@@ -376,29 +425,48 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
     urls = sorted({
         str(row.get("url")) for row in manifest.get("endpoints", [])
         if isinstance(row, dict) and url_is_in_scope(str(row.get("url") or ""), asset)
-    })
+    })[:_MAX_TARGETS]
     base = asset.identifier if asset.asset_type == "URL" else (
         "https://" + asset.identifier if asset.asset_type == "DOMAIN" else ""
     )
-    if base and url_is_in_scope(base, asset):
+    if base and url_is_in_scope(base, asset) and base not in urls:
         urls.append(base)
     results = {"httpx": {"status": "NOT_RUN", "results": []},
                "tlsx": {"status": "NOT_RUN", "results": []},
                "katana": {"status": "NOT_RUN", "endpoints": []}}
+    revoked = False
     if shutil.which("httpx"):
         try:
-            results["httpx"] = run_httpx_inventory(asset, urls, rate=rate, authorization_check=authorization_check)
+            results["httpx"] = run_httpx_inventory(
+                asset, urls, rate=rate, delay_seconds=delay_seconds,
+                authorization_check=authorization_check,
+            )
+            revoked = results["httpx"].get("authorization_revoked") is True
+        except AuthorizationRevokedError:
+            results["httpx"] = {"status": "BLOCKED_AUTHORIZATION", "results": [], "authorization_revoked": True}
+            revoked = True
         except UpstreamToolError as exc:
             results["httpx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
-    if shutil.which("tlsx"):
+    if not revoked and shutil.which("tlsx"):
         try:
             results["tlsx"] = run_tlsx_inventory(asset, urls, authorization_check=authorization_check)
+            revoked = results["tlsx"].get("authorization_revoked") is True
+        except AuthorizationRevokedError:
+            results["tlsx"] = {"status": "BLOCKED_AUTHORIZATION", "results": [], "authorization_revoked": True}
+            revoked = True
         except UpstreamToolError as exc:
             results["tlsx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
-    if shutil.which("katana") and base:
+    if not revoked and shutil.which("katana") and base:
         try:
             results["katana"] = run_katana_crawl(asset, base, rate=rate, delay_seconds=delay_seconds, authorization_check=authorization_check)
+            revoked = results["katana"].get("authorization_revoked") is True
+        except AuthorizationRevokedError:
+            results["katana"] = {"status": "BLOCKED_AUTHORIZATION", "endpoints": [], "authorization_revoked": True}
+            revoked = True
         except UpstreamToolError as exc:
             results["katana"] = {"status": "ERROR", "error": str(exc)[:160], "endpoints": []}
+    if revoked:
+        return {"status": "BLOCKED_AUTHORIZATION", "authorization_revoked": True,
+                "tools": results, "signal_only": True, "scope_reference": asset.scope_reference}
     return {"status": "COMPLETED", "tools": results,
             "signal_only": True, "scope_reference": asset.scope_reference}

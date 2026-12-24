@@ -23,22 +23,40 @@ class ProvenanceError(ValueError):
 _SENSITIVE_KEY = re.compile(r"(?i)(authorization|cookie|password|passwd|token|secret|credential|api.?key)")
 _SENSITIVE_VALUE = re.compile(r"(?i)(bearer\s+\S+|https?://[^\s?#]+[^\s]*[?#]|(?:authorization|cookie|set-cookie)\s*[:=])")
 
-def _ledger_tip(lines: list[bytes]) -> str:
-    """Validate every existing event before extending the append-only chain."""
+def _scan_ledger_stream(stream, *, match_event: tuple[str, dict, list] | None = None) -> tuple[str, int, dict | None]:
+    """Single-pass streaming chain validation and optional idempotency lookup."""
     previous = ""
-    for number, raw in enumerate(lines, 1):
+    count = 0
+    matched = None
+    for raw in stream:
+        line = raw.rstrip(b"\r\n")
+        if not line:
+            continue
+        count += 1
         try:
-            event = json.loads(raw)
+            event = json.loads(line)
             claimed = event.pop("event_hash")
             expected = hashlib.sha256(_canonical(event)).hexdigest()
-            if (claimed != expected or event.get("sequence") != number
+            if (claimed != expected or event.get("sequence") != count
                     or event.get("previous_event_hash", "") != previous):
                 raise ProvenanceError("Existing provenance ledger failed integrity checks.")
+            event_with_hash = {**event, "event_hash": claimed}
+            if (match_event is not None and matched is None
+                    and event.get("event_type") == match_event[0]
+                    and event.get("details") == match_event[1]
+                    and event.get("artifacts") == match_event[2]):
+                matched = event_with_hash
             previous = claimed
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             if isinstance(exc, ProvenanceError):
                 raise
             raise ProvenanceError("Existing provenance ledger is malformed.") from exc
+    return previous, count, matched
+
+
+def _ledger_tip(lines: list[bytes]) -> str:
+    """Validate every existing event before extending the append-only chain."""
+    previous, _count, _matched = _scan_ledger_stream(lines)
     return previous
 
 def _canonical(value: dict) -> bytes:
@@ -126,7 +144,7 @@ def record_evidence_event(
         if isinstance(value, str) and _SENSITIVE_VALUE.search(value):
             raise ProvenanceError("Credential-bearing or query-string chronology values are not accepted.")
         safe_details[key_text] = value if not isinstance(value, str) else value[:500]
-    manifest.parent.mkdir(parents=True, exist_ok=True)
+    manifest.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     flags = os.O_CREAT | os.O_APPEND | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
     fd = os.open(manifest, flags, 0o600)
     try:
@@ -135,17 +153,15 @@ def record_evidence_event(
             raise ProvenanceError("Provenance ledger must be a regular file.")
         os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
+        os.lseek(fd, 0, os.SEEK_SET)
         with os.fdopen(os.dup(fd), "rb") as reader:
-            existing = reader.read().splitlines()
-        previous = _ledger_tip(existing)
-        for raw in existing:
-            prior_event = json.loads(raw)
-            if (prior_event.get("event_type") == kind
-                    and prior_event.get("details") == safe_details
-                    and prior_event.get("artifacts") == artifacts):
-                return prior_event
+            previous, count, matched = _scan_ledger_stream(
+                reader, match_event=(kind, safe_details, artifacts)
+            )
+        if matched is not None:
+            return matched
         event = {
-            "sequence": len(existing) + 1,
+            "sequence": count + 1,
             "recorded_at_utc": datetime.now(UTC).isoformat(),
             "event_type": kind,
             "details": safe_details,
@@ -166,7 +182,7 @@ def record_evidence_event(
         os.close(fd)
 
 def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> dict:
-    """Verify ledger hash chain and each referenced file's current SHA-256."""
+    """Verify ledger hash chain and each referenced file's current SHA-256 (streaming)."""
     root = Path(evidence_root).resolve(strict=True)
     manifest_input = Path(manifest_path)
     if manifest_input.is_symlink():
@@ -174,39 +190,53 @@ def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> d
     manifest = manifest_input.resolve(strict=True)
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Provenance ledger must be outside the evidence root.")
-    if not manifest.is_file():
-        raise ProvenanceError("Provenance ledger must be a regular file.")
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0)
     try:
-        lines = manifest.read_text(encoding="utf-8").splitlines()
+        fd = os.open(manifest, flags)
     except OSError as exc:
         raise ProvenanceError("Provenance ledger could not be read.") from exc
     previous = ""
     issues = []
     verified_events = 0
     verified_artifacts = 0
-    for number, line in enumerate(lines, 1):
-        try:
-            event = json.loads(line)
-            claimed = event.pop("event_hash")
-            expected = hashlib.sha256(_canonical(event)).hexdigest()
-            if claimed != expected or event.get("sequence") != number:
-                issues.append({"line": number, "status": "LEDGER_HASH_MISMATCH"})
-            if event.get("previous_event_hash", "") != previous:
-                issues.append({"line": number, "status": "LEDGER_CHAIN_MISMATCH"})
-            previous = claimed
-            verified_events += 1
-            for artifact in event.get("artifacts", []):
+    try:
+        info = os.fstat(fd)
+        if not stat.S_ISREG(info.st_mode):
+            raise ProvenanceError("Provenance ledger must be a regular file.")
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            for number, raw in enumerate(stream, 1):
+                line = raw.rstrip(b"\r\n")
+                if not line:
+                    continue
                 try:
-                    path, relative = _safe_artifact(root, artifact["path"])
-                    digest, size, _ = _digest_file(path)
-                    if relative != artifact["path"] or digest != artifact["sha256"] or size != artifact["size_bytes"]:
-                        issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_MISMATCH"})
-                    else:
-                        verified_artifacts += 1
-                except (OSError, KeyError, TypeError, ProvenanceError):
-                    issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_UNAVAILABLE_OR_UNSAFE"})
-        except (ValueError, KeyError, TypeError, AttributeError):
-            issues.append({"line": number, "status": "MALFORMED_EVENT"})
+                    event = json.loads(line)
+                    claimed = event.pop("event_hash")
+                    expected = hashlib.sha256(_canonical(event)).hexdigest()
+                    if claimed != expected or event.get("sequence") != number:
+                        issues.append({"line": number, "status": "LEDGER_HASH_MISMATCH"})
+                    if event.get("previous_event_hash", "") != previous:
+                        issues.append({"line": number, "status": "LEDGER_CHAIN_MISMATCH"})
+                    previous = claimed
+                    verified_events += 1
+                    for artifact in event.get("artifacts", []):
+                        try:
+                            path, relative = _safe_artifact(root, artifact["path"])
+                            digest, size, _ = _digest_file(path)
+                            if (relative != artifact["path"]
+                                    or digest != artifact["sha256"]
+                                    or size != artifact["size_bytes"]):
+                                issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_MISMATCH"})
+                            else:
+                                verified_artifacts += 1
+                        except (OSError, KeyError, TypeError, ProvenanceError):
+                            issues.append({"line": number, "path": artifact.get("path"), "status": "ARTIFACT_UNAVAILABLE_OR_UNSAFE"})
+                except (ValueError, KeyError, TypeError, AttributeError):
+                    issues.append({"line": number, "status": "MALFORMED_EVENT"})
+    except OSError as exc:
+        raise ProvenanceError("Provenance ledger could not be read.") from exc
+    finally:
+        os.close(fd)
     return {
         "status": "VERIFIED" if not issues else "INTEGRITY_FAILURE",
         "events_checked": verified_events,

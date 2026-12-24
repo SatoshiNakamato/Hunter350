@@ -67,16 +67,17 @@ def _redact(text: str, secrets: list[str]) -> str:
 
 
 def _capture(response, secrets: list[str]) -> dict:
-    body = response.read(MAX_BODY_BYTES) if hasattr(response, "read") else b""
+    body = response.read(MAX_BODY_BYTES + 1) if hasattr(response, "read") else b""
     if not isinstance(body, bytes):
         body = bytes(body or b"")
-    truncated = len(body) >= MAX_BODY_BYTES
+    truncated = len(body) > MAX_BODY_BYTES
+    body = body[:MAX_BODY_BYTES]
     text = body.decode("utf-8", errors="replace")
     return {
         "body_sha256": hashlib.sha256(body).hexdigest(),
         "body_length": len(body),
         "body_truncated": truncated,
-        "excerpt": _redact(text[:EXCERPT_CHARS], secrets),
+        "excerpt": _redact(text, secrets)[:EXCERPT_CHARS],
         "content_type": _redact(
             str(getattr(response, "headers", {}).get("Content-Type", "") or ""), secrets
         ),
@@ -110,6 +111,11 @@ def diff_identities(
             "status": "NO_IDENTITIES_CONFIGURED",
             "error": "both researcher-owned account tokens are required",
         }
+    if tokens["account_a"] == tokens["account_b"]:
+        return {
+            "status": "IDENTICAL_IDENTITIES",
+            "error": "account_a and account_b tokens must be distinct",
+        }
 
     identities = [
         ("anonymous", {}),
@@ -129,8 +135,9 @@ def diff_identities(
                 status = int(getattr(response, "status", 200) or 200)
                 capture = _capture(response, secrets)
         except HTTPError as exc:
-            status = int(exc.code)
-            capture = _capture(exc, secrets)
+            with exc:
+                status = int(exc.code)
+                capture = _capture(exc, secrets)
         except Exception as exc:  # noqa: BLE001 - transport boundary; report, never crash
             statuses[name] = -1
             captures[name] = {"error": _redact(f"{type(exc).__name__}: {exc}", secrets)[:200]}
@@ -145,11 +152,27 @@ def diff_identities(
         divergences.append({"kind": "status_divergence", "statuses": dict(statuses)})
     hash_a = captures.get("account_a", {}).get("body_sha256")
     hash_b = captures.get("account_b", {}).get("body_sha256")
-    if hash_a and hash_b and hash_a != hash_b:
+    if (
+        request_method != "HEAD"
+        and 200 <= statuses.get("account_a", 0) < 300
+        and 200 <= statuses.get("account_b", 0) < 300
+        and hash_a
+        and hash_b
+        and hash_a != hash_b
+    ):
         divergences.append({"kind": "body_divergence_account_a_vs_b"})
     hash_anon = captures.get("anonymous", {}).get("body_sha256")
-    if hash_anon and hash_a and hash_anon == hash_a and statuses.get("anonymous") == 200:
-        divergences.append({"kind": "anonymous_receives_account_a_body"})
+    anon_len = int(captures.get("anonymous", {}).get("body_length") or 0)
+    if (
+        request_method != "HEAD"
+        and 200 <= statuses.get("anonymous", 0) < 300
+        and anon_len > 0
+        and hash_anon
+    ):
+        if 200 <= statuses.get("account_a", 0) < 300 and hash_anon == hash_a:
+            divergences.append({"kind": "anonymous_receives_account_a_body"})
+        if 200 <= statuses.get("account_b", 0) < 300 and hash_anon == hash_b:
+            divergences.append({"kind": "anonymous_receives_account_b_body"})
 
     candidate_class = "none"
     if any(row["kind"] == "body_divergence_account_a_vs_b" for row in divergences):

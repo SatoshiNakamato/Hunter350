@@ -24,7 +24,7 @@ from .approved_fixture_validators import (
 )
 from .hackerone import fetch_structured_scopes
 from .policy import asset_automation_policy_status, automation_policy_status  # noqa: F401
-from .safe_http import safe_https_opener
+from .safe_http import _is_public_ip, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 
@@ -37,6 +37,27 @@ MAX_EDGE_CHECKS = 8
 class _NoRedirect(HTTPRedirectHandler):
     def redirect_request(self, req, fp, code, msg, headers, newurl):
         return None
+
+
+def _valid_fixture_row(row: object) -> bool:
+    if not isinstance(row, dict):
+        return False
+    try:
+        parsed = urlsplit(str(row.get("url") or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    return bool(
+        parsed.scheme == "https"
+        and parsed.hostname
+        and "@" not in parsed.netloc
+        and not parsed.username
+        and not parsed.password
+        and port in (None, 443)
+        and not parsed.query
+        and not parsed.fragment
+        and all(str(row.get(key) or "").strip() for key in ("fixture_id", "from_class", "to_class"))
+    )
 
 
 def chain_fixture_readiness() -> dict:
@@ -60,9 +81,14 @@ def chain_fixture_readiness() -> dict:
         if not isinstance(row, dict):
             blocked.append("INVALID_ROW")
             continue
-        parsed = urlsplit(str(row.get("url") or ""))
-        if (parsed.scheme != "https" or not parsed.hostname or parsed.username
-                or parsed.password or parsed.port not in (None, 443)
+        try:
+            parsed = urlsplit(str(row.get("url") or ""))
+            port = parsed.port
+        except ValueError:
+            blocked.append("FIXTURE_URL_INVALID")
+            continue
+        if (parsed.scheme != "https" or not parsed.hostname or "@" in parsed.netloc
+                or parsed.username or parsed.password or port not in (None, 443)
                 or parsed.query or parsed.fragment):
             blocked.append("FIXTURE_URL_INVALID")
         elif not all(str(row.get(key) or "").strip() for key in
@@ -82,7 +108,7 @@ def _public_host(host: str) -> bool:
     try:
         addresses = {item[4][0].split("%", 1)[0]
                      for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
-        return bool(addresses) and all(ipaddress.ip_address(value).is_global for value in addresses)
+        return bool(addresses) and all(_is_public_ip(ipaddress.ip_address(value)) for value in addresses)
     except (OSError, ValueError):
         return False
 
@@ -103,7 +129,11 @@ def _component_proofs(results: list[dict]) -> dict:
                 or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
             continue
         package = row.get("evidence_package")
-        if not isinstance(package, dict):
+        if (
+            not isinstance(package, dict)
+            or package.get("fixture_only") is True
+            or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
+        ):
             continue
         # Fixture proof is keyed to its declared subject endpoint for adapter
         # compatibility checks, never treated as proof that the subject is vulnerable.
@@ -197,15 +227,14 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                         "from_class": a[1], "to_class": b[1],
                     }]
                 else:
-                    fixture_rows = mapping if isinstance(mapping, list) else []
+                    fixture_rows = [row for row in (mapping if isinstance(mapping, list) else []) if _valid_fixture_row(row)]
                 for fixture in fixture_rows:
                     if not isinstance(fixture, dict):
                         continue
                     if (str(fixture.get("from_class") or "").lower() != a[1]
                             or str(fixture.get("to_class") or "").lower() != b[1]):
                         continue
-                    key = (str(plan.get("id") or ""), a, b,
-                           str(fixture.get("fixture_id") or ""), str(fixture.get("url") or ""))
+                    key = (a, b, str(fixture.get("fixture_id") or ""), str(fixture.get("url") or ""))
                     if key in seen:
                         continue
                     seen.add(key)
@@ -269,7 +298,8 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
         if not _public_host(host):
             rows.append({"status": "FIXTURE_HOST_NOT_PUBLIC",
                          "proof_status": "NOT_PROVEN", "plan_id": plan.get("id")})
-            break
+            processed += 1
+            continue
 
         # Re-fetch current scope and policy for both active components. The fixture
         # endpoint itself is never treated as a bounty asset.
@@ -347,24 +377,25 @@ def run_approved_chain_edge_fixtures(program: dict, plans: list[dict],
                 raw = response.read(MAX_RESPONSE_BYTES + 1)
                 status = int(response.status)
         except HTTPError as exc:
-            if exc.code in {429, 503}:
-                rate_limited = True
-                raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
-                try:
-                    retry_after_seconds = max(1, min(int(raw_retry), 86400))
-                except (TypeError, ValueError):
-                    retry_after_seconds = 60
-                rows.append({
-                    "status": "EDGE_FIXTURE_RATE_LIMITED",
-                    "http_status": int(exc.code),
-                    "retry_after_seconds": retry_after_seconds,
-                    "proof_status": "NOT_PROVEN", "plan_id": plan.get("id"),
-                })
+            with exc:
+                if exc.code in {429, 503}:
+                    rate_limited = True
+                    raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+                    try:
+                        retry_after_seconds = max(1, min(int(raw_retry), 86400))
+                    except (TypeError, ValueError):
+                        retry_after_seconds = 60
+                    rows.append({
+                        "status": "EDGE_FIXTURE_RATE_LIMITED",
+                        "http_status": int(exc.code),
+                        "retry_after_seconds": retry_after_seconds,
+                        "proof_status": "NOT_PROVEN", "plan_id": plan.get("id"),
+                    })
+                    break
+                rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
+                             "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
+                             "plan_id": plan.get("id")})
                 break
-            rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
-                         "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",
-                         "plan_id": plan.get("id")})
-            break
         except (URLError, TimeoutError, OSError) as exc:
             rows.append({"status": "EDGE_FIXTURE_REQUEST_FAILED",
                          "error_type": type(exc).__name__, "proof_status": "NOT_PROVEN",

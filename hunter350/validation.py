@@ -42,11 +42,7 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 
-def load_plan(path: str) -> dict:
-    try:
-        plan = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ValidationError(f"Cannot read validation plan: {exc}") from exc
+def validate_plan(plan: object) -> dict:
     if not isinstance(plan, dict):
         raise ValidationError("Validation plan must be a JSON object.")
     required = ("program_handle", "scope_url", "scope_reference", "target_url",
@@ -69,6 +65,14 @@ def load_plan(path: str) -> dict:
     return plan
 
 
+def load_plan(path: str) -> dict:
+    try:
+        plan = json.loads(Path(path).read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        raise ValidationError(f"Cannot read validation plan: {exc}") from exc
+    return validate_plan(plan)
+
+
 def _request_once(url: str, token: str | None, authorization_check=None) -> dict:
     if callable(authorization_check) and not authorization_check():
         raise ValidationError("Current authorization was revoked; validation request stopped.")
@@ -86,8 +90,9 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
             headers = response.headers
             body = response.read(MAX_BODY + 1)
     except HTTPError as exc:
-        status, headers = exc.code, exc.headers
-        body = exc.read(MAX_BODY + 1)
+        with exc:
+            status, headers = exc.code, exc.headers
+            body = exc.read(MAX_BODY + 1)
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Target request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_BODY:
@@ -117,28 +122,38 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str, author
     if not MARKER.fullmatch(marker):
         raise ValidationError("Invalid synthetic marker.")
     parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+    ):
         raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
     pairs = []
     for _ in range(2):
+        result_anon = _request_once(url, None, authorization_check)
         result_a = _request_once(url, token_a, authorization_check)
         result_b = _request_once(url, token_b, authorization_check)
+        result_anon["marker_present"] = marker in result_anon.pop("_body")
         result_a["marker_present"] = marker in result_a.pop("_body")
         result_b["marker_present"] = marker in result_b.pop("_body")
-        pairs.append((result_a, result_b))
+        pairs.append((result_a, result_b, result_anon))
     confirmed = all(
-        200 <= a["status"] < 300 and a["marker_present"]
+        not (200 <= anon["status"] < 300 and anon["marker_present"])
+        and 200 <= a["status"] < 300 and a["marker_present"]
         and 200 <= b["status"] < 300 and b["marker_present"]
-        for a, b in pairs
+        for a, b, anon in pairs
     )
     return {
         "status": "CONFIRMED_CROSS_ACCOUNT_READ" if confirmed else "NOT_CONFIRMED",
         "account_a": pairs[-1][0],
         "account_b": pairs[-1][1],
-        "repeated_pairs": [{"account_a": a, "account_b": b} for a, b in pairs],
+        "anonymous_control": pairs[-1][2],
+        "repeated_pairs": [{"account_a": a, "account_b": b, "anonymous": anon} for a, b, anon in pairs],
         "marker": marker,
         "method": "GET",
-        "request_count": 4,
+        "request_count": 6,
         "reproducible": confirmed,
         "response_bodies_retained": False,
     }
@@ -150,7 +165,13 @@ def anonymous_access_check(url: str, owner_token: str, marker: str, authorizatio
     if not owner_token or not MARKER.fullmatch(marker):
         raise ValidationError("A researcher-owned resource token and valid marker are required.")
     parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+    ):
         raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
     pairs = []
     for _ in range(2):
@@ -231,6 +252,7 @@ def run_auth_plan(path: str) -> int:
     latest = result["pairs"][-1]
     package = {"packages": [{
         "validator": "api_exposure",
+        "impact_type": "sensitive_data_exposure",
         "proof_adapter": "owned_synthetic_authorization.v1",
         "proof_origin": "RESEARCHER_OWNED_SYNTHETIC_RESOURCE",
         "title": "Unauthenticated access to researcher-owned synthetic API resource",
@@ -254,7 +276,7 @@ def run_auth_plan(path: str) -> int:
         "remediation": "Enforce authentication and object-level authorization on every resource read. Deny by default, bind resource ownership to the authenticated principal, and ensure caches cannot serve private responses to anonymous callers. Add server-side authorization checks rather than relying on client-side route hiding.",
         "request_examples": [
             'Anonymous request: curl -i "$TARGET_URL" (no Authorization header).',
-            'Owner control: curl -i -H "Authorization: Bearer $H350_OWNER_TOKEN" "$TARGET_URL".',
+            f'Owner control: curl -i -H "Authorization: Bearer ${plan["owner_token_env"]}" "$TARGET_URL".',
         ],
         "regression_tests": [
             "Anonymous GET to the private synthetic resource returns 401 or 403 and never contains the marker.",
@@ -337,8 +359,7 @@ def run_validation_plan(path: str) -> int:
 
 def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
                              token_b_override: str | None = None) -> int:
-    if not isinstance(plan, dict):
-        raise ValidationError("Validation plan must be a JSON object.")
+    plan = validate_plan(plan)
     try:
         program = fetch_program_details(plan["program_handle"])
     except Exception as exc:
@@ -380,6 +401,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
     package = {
         "packages": [{
             "validator": validator_kind,
+            "impact_type": "authorization_bypass",
             "proof_adapter": "owned_synthetic_authorization.v1",
             "proof_origin": "RESEARCHER_OWNED_SYNTHETIC_RESOURCE",
             "id": f"{program['handle']}:{plan['scope_reference']}:authorization:{result['account_a']['body_sha256'][:12]}",
@@ -391,7 +413,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "scope_snapshot_at": datetime.now(UTC).isoformat(),
             "root_cause": "cross-account-object-authorization",
             "root_cause_explanation": "The same private object identifier returned Account B's unique synthetic marker when requested using a distinct researcher-owned Account A token. The owner account is the control and confirms the marker belongs to Account B.",
-            "technical_details": "Two repeated differential rounds were executed. Each round made one GET with Account A and one GET with Account B against the same exact resource. Only status, marker-presence boolean, response byte count and SHA-256 were retained; response bodies and bearer tokens were discarded.",
+            "technical_details": "Two repeated differential rounds were executed. Each round made one anonymous negative control GET, one GET with Account A, and one GET with Account B against the same exact resource. Only status, marker-presence boolean, response byte count and SHA-256 were retained; response bodies and bearer tokens were discarded.",
             "preconditions": [
                 "Two distinct researcher-owned accounts with separate tokens.",
                 "A synthetic object owned by Account B containing a unique non-sensitive marker.",
@@ -404,8 +426,8 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             ],
             "remediation": "Enforce object-level authorization on the server for every read and mutation. Derive the principal from the validated session, verify ownership or explicit sharing before resolving the object, and deny by default. Do not rely on opaque identifiers or frontend checks as authorization controls.",
             "request_examples": [
-                'Account A: curl -i -H "Authorization: Bearer $H350_ACCOUNT_A_TOKEN" "$TARGET_URL".',
-                'Owner Account B control: curl -i -H "Authorization: Bearer $H350_ACCOUNT_B_TOKEN" "$TARGET_URL".',
+                f'Account A: curl -i -H "Authorization: Bearer ${plan["account_a_token_env"]}" "$TARGET_URL".',
+                f'Owner Account B control: curl -i -H "Authorization: Bearer ${plan["account_b_token_env"]}" "$TARGET_URL".',
             ],
             "regression_tests": [
                 "Account B can retrieve its own synthetic object.",

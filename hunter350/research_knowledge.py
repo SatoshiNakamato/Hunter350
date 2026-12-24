@@ -32,31 +32,31 @@ def _now() -> str:
     return datetime.now(UTC).isoformat()
 
 
-def _clean(value: object, limit: int = _MAX_TEXT) -> str:
-    """Remove common secrets and volatile URL data before persistence."""
-    text = str(value or "")
-    text = re.sub(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*", "Bearer [REDACTED]", text)
-    text = re.sub(
-        r"(?i)(authorization|cookie|set-cookie|password|token|secret|api[_-]?key)"
-        r"(\s*[:=]\s*)[^\s,;]+",
-        r"\1\2[REDACTED]", text,
-    )
+def _clean(value: object, limit: int = _MAX_TEXT, *, redact_opaque: bool = True) -> str:
+    """Remove credentials, JSON-quoted secrets, URLs, and high-entropy opaque tokens."""
+    from .redaction import redact
+
+    text = redact(value, strip_url_values=True, redact_opaque=redact_opaque)
     text = re.sub(r"(?i)https?://[^\s\"'<>]+", "[URL REDACTED]", text)
-    text = re.sub(r"\b[A-Za-z0-9_-]{40,}\b", "[OPAQUE VALUE REDACTED]", text)
     return text[:limit]
 
 
 def _endpoint_fingerprint(value: object) -> str:
-    """Hash endpoint identity; never retain host, path, query, or fragment."""
+    """Hash endpoint identity; return empty string for blank/malformed URLs."""
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
     try:
-        parsed = urlsplit(str(value or ""))
-        identity = "|".join((
-            parsed.scheme.lower(), (parsed.hostname or "").lower(),
-            str(parsed.port or ""), parsed.path or "/",
-        ))
+        parsed = urlsplit(raw)
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
     except (TypeError, ValueError):
-        identity = ""
-    return hashlib.sha256(identity.encode("utf-8")).hexdigest() if identity else ""
+        return ""
+    if not scheme or not host:
+        return ""
+    identity = "|".join((scheme, host, str(port or ""), parsed.path or "/"))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def default_database_path() -> Path:
@@ -93,13 +93,12 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
         elif status.startswith(("PENDING", "HYPOTHESIS", "LEAD")):
             outcome = "hypothesis"
         else:
-            # A quiet response is not automatically a refutation.
             outcome = "no_signal"
         events.append({
             "event_id": uuid.uuid4().hex,
-            "program": _clean(program, 160),
-            "vulnerability_class": _clean(row.get("class") or row.get("check") or "unknown", 100).lower(),
-            "technique": _clean(adapter, 160),
+            "program": _clean(program, 160, redact_opaque=False),
+            "vulnerability_class": _clean(row.get("class") or row.get("check") or "unknown", 100, redact_opaque=False).lower(),
+            "technique": _clean(adapter, 160, redact_opaque=False),
             "outcome": outcome,
             "status": status,
             "proof_status": proof,
@@ -111,6 +110,15 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
     return events
 
 
+_INITIALIZED_DBS: set[tuple[str, int, int]] = set()
+_MAX_LEDGER_ROWS = 100_000
+
+
+def _fts_quote_query(query: str) -> str:
+    tokens = [tok for tok in re.findall(r"[A-Za-z0-9_]+", query) if tok][:16]
+    return " ".join(f'"{tok}"' for tok in tokens)
+
+
 class KnowledgeStore:
     """SQLite/FTS5 local store for reusable knowledge and append-only test events."""
 
@@ -118,21 +126,47 @@ class KnowledgeStore:
         self.path = Path(path) if path is not None else default_database_path()
 
     def _connect(self):
+        import stat
+
+        connection = None
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+            flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(str(self.path), flags, 0o600)
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode):
+                    raise KnowledgeStoreError("Research knowledge database must be a regular file.")
+                os.fchmod(fd, 0o600)
+            finally:
+                os.close(fd)
             connection = sqlite3.connect(str(self.path), timeout=30)
             connection.row_factory = sqlite3.Row
+            connection.execute("PRAGMA journal_mode=WAL")
             connection.execute("PRAGMA busy_timeout=30000")
             connection.execute("PRAGMA foreign_keys=ON")
-            try:
-                os.chmod(self.path, 0o600)
-            except OSError:
-                pass
             return connection
         except (OSError, sqlite3.Error) as exc:
+            if connection is not None:
+                try:
+                    connection.close()
+                except sqlite3.Error:
+                    pass
+            if isinstance(exc, KnowledgeStoreError):
+                raise
             raise KnowledgeStoreError("Research knowledge database is unavailable.") from exc
 
+    def _db_identity(self) -> tuple[str, int, int] | None:
+        try:
+            st = self.path.lstat()
+            return (str(self.path.resolve()), st.st_dev, st.st_ino)
+        except OSError:
+            return None
+
     def initialize(self) -> None:
+        db_id = self._db_identity()
+        if db_id is not None and db_id in _INITIALIZED_DBS:
+            return
         connection = self._connect()
         try:
             connection.executescript("""
@@ -189,9 +223,6 @@ class KnowledgeStore:
                     applied_at TEXT NOT NULL
                 );
             """)
-            # Deduplicate historical retry rows exactly once. Running this
-            # database-wide GROUP BY during every record_events() call caused
-            # repeated full-ledger scans on the small worker allocation.
             migration = connection.execute(
                 "SELECT 1 FROM schema_migrations WHERE version=1"
             ).fetchone()
@@ -219,6 +250,9 @@ class KnowledgeStore:
                         (_now(),),
                     )
             try:
+                fts_existed = bool(connection.execute(
+                    "SELECT 1 FROM sqlite_master WHERE type='table' AND name='knowledge_fts'"
+                ).fetchone())
                 connection.execute("""
                     CREATE VIRTUAL TABLE IF NOT EXISTS knowledge_fts
                     USING fts5(title, body, vulnerability_class, content='knowledge_documents', content_rowid='id')
@@ -239,10 +273,16 @@ class KnowledgeStore:
                       VALUES(new.id,new.title,new.body,new.vulnerability_class);
                     END;
                 """)
+                if not fts_existed:
+                    doc_count = connection.execute("SELECT COUNT(*) FROM knowledge_documents").fetchone()[0]
+                    if doc_count:
+                        connection.execute("INSERT INTO knowledge_fts(knowledge_fts) VALUES('rebuild')")
             except sqlite3.OperationalError:
-                # LIKE search remains available on SQLite builds without FTS5.
                 pass
             connection.commit()
+            fresh_id = self._db_identity()
+            if fresh_id is not None:
+                _INITIALIZED_DBS.add(fresh_id)
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Research knowledge schema could not be initialized.") from exc
         finally:
@@ -265,17 +305,26 @@ class KnowledgeStore:
                          proof_status,evidence_tier,channel,endpoint_fingerprint,occurred_at)
                         VALUES(?,?,?,?,?,?,?,?,?,?,?)
                     """, (
-                        str(event["event_id"]), _clean(event.get("program"), 160),
-                        _clean(event.get("vulnerability_class"), 100).lower(),
-                        _clean(event.get("technique"), 160),
+                        str(event["event_id"]), _clean(event.get("program"), 160, redact_opaque=False),
+                        _clean(event.get("vulnerability_class"), 100, redact_opaque=False).lower(),
+                        _clean(event.get("technique"), 160, redact_opaque=False),
                         event.get("outcome") if event.get("outcome") in OUTCOMES else "hypothesis",
-                        _clean(event.get("status"), 100), _clean(event.get("proof_status"), 80),
+                        _clean(event.get("status"), 100, redact_opaque=False),
+                        _clean(event.get("proof_status"), 80, redact_opaque=False),
                         event.get("evidence_tier") if event.get("evidence_tier") in TRUST_TIERS else "unverified",
                         event.get("channel") if event.get("channel") in CHANNELS else "live",
                         str(event.get("endpoint_fingerprint") or "")[:64],
-                        _clean(event.get("occurred_at") or _now(), 50),
+                        _clean(event.get("occurred_at") or _now(), 50, redact_opaque=False),
                     ))
                     inserted += cursor.rowcount
+                if inserted:
+                    total = connection.execute("SELECT COUNT(*) FROM test_ledger").fetchone()[0]
+                    if total > _MAX_LEDGER_ROWS:
+                        excess = total - _MAX_LEDGER_ROWS
+                        connection.execute(
+                            "DELETE FROM test_ledger WHERE rowid IN (SELECT rowid FROM test_ledger ORDER BY occurred_at ASC LIMIT ?)",
+                            (excess,),
+                        )
             return inserted
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Research test history could not be persisted.") from exc
@@ -296,7 +345,7 @@ class KnowledgeStore:
         try:
             parsed_source = urlsplit(str(source_url or ""))
             if (parsed_source.scheme != "https" or not parsed_source.hostname
-                    or parsed_source.username or parsed_source.password
+                    or "@" in parsed_source.netloc
                     or parsed_source.port not in (None, 443)
                     or parsed_source.query or parsed_source.fragment):
                 source_url = ""
@@ -304,8 +353,9 @@ class KnowledgeStore:
                 source_url = "https://" + parsed_source.netloc.lower() + parsed_source.path
         except (TypeError, ValueError):
             source_url = ""
-        source_revision = _clean(source_revision, 120)
+        source_revision = _clean(source_revision, 120, redact_opaque=False)
         digest = hashlib.sha256((clean_title + "\n" + clean_body).encode()).hexdigest()
+        clean_program = _clean(program, 160, redact_opaque=False)
         self.initialize()
         connection = self._connect()
         try:
@@ -316,12 +366,12 @@ class KnowledgeStore:
                      content_sha256,trust_tier,created_at)
                     VALUES(?,?,?,?,?,?,?,?,?,?)
                 """, (kind, clean_title, clean_body,
-                      _clean(vulnerability_class, 100).lower(), _clean(program, 160),
+                      _clean(vulnerability_class, 100, redact_opaque=False).lower(), clean_program,
                       source_url, source_revision, digest, trust_tier, _now()))
                 row = connection.execute("""
                     SELECT id,trust_tier,content_sha256 FROM knowledge_documents
                     WHERE kind=? AND program=? AND source_url=? AND source_revision=? AND content_sha256=?
-                """, (kind, _clean(program, 160), source_url, source_revision, digest)).fetchone()
+                """, (kind, clean_program, source_url, source_revision, digest)).fetchone()
             return {"id": row["id"], "inserted": cursor.rowcount == 1,
                     "trust_tier": row["trust_tier"], "sha256": row["content_sha256"]}
         except sqlite3.Error as exc:
@@ -331,26 +381,32 @@ class KnowledgeStore:
 
     def search(self, query: str, *, vulnerability_class: str = "",
                program: str = "", limit: int = 8) -> list[dict]:
-        query = _clean(query, 300).strip()
+        query = _clean(query, 300, redact_opaque=False).strip()
         if not query:
             return []
         self.initialize()
         connection = self._connect()
         limit = max(1, min(int(limit), 50))
+        safe_program = _clean(program, 160, redact_opaque=False)
+        fts_query = _fts_quote_query(query)
         try:
             rows = []
-            try:
-                rows = connection.execute("""
-                    SELECT d.id,d.kind,d.title,d.body,d.vulnerability_class,
-                           d.program,d.source_url,d.source_revision,d.trust_tier,d.created_at
-                    FROM knowledge_fts JOIN knowledge_documents d ON d.id=knowledge_fts.rowid
-                    WHERE knowledge_fts MATCH ? AND (?='' OR d.vulnerability_class=?)
-                      AND (d.kind='reference' OR (?<>'' AND d.program=?))
-                    ORDER BY rank LIMIT ?
-                """, (query, vulnerability_class.lower(), vulnerability_class.lower(),
-                      _clean(program, 160), _clean(program, 160), limit)).fetchall()
-            except sqlite3.OperationalError:
-                pattern = "%" + query.replace("%", "\\%").replace("_", "\\_") + "%"
+            if fts_query:
+                try:
+                    rows = connection.execute("""
+                        SELECT d.id,d.kind,d.title,d.body,d.vulnerability_class,
+                               d.program,d.source_url,d.source_revision,d.trust_tier,d.created_at
+                        FROM knowledge_fts JOIN knowledge_documents d ON d.id=knowledge_fts.rowid
+                        WHERE knowledge_fts MATCH ? AND (?='' OR d.vulnerability_class=?)
+                          AND (d.kind='reference' OR (?<>'' AND d.program=?))
+                        ORDER BY rank LIMIT ?
+                    """, (fts_query, vulnerability_class.lower(), vulnerability_class.lower(),
+                          safe_program, safe_program, limit)).fetchall()
+                except sqlite3.OperationalError:
+                    rows = []
+            if not rows:
+                escaped = query.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+                pattern = "%" + escaped + "%"
                 rows = connection.execute("""
                     SELECT id,kind,title,body,vulnerability_class,program,source_url,
                            source_revision,trust_tier,created_at
@@ -360,8 +416,7 @@ class KnowledgeStore:
                       AND (kind='reference' OR (?<>'' AND program=?))
                     ORDER BY id DESC LIMIT ?
                 """, (pattern, pattern, vulnerability_class.lower(),
-                      vulnerability_class.lower(), _clean(program, 160),
-                      _clean(program, 160), limit)).fetchall()
+                      vulnerability_class.lower(), safe_program, safe_program, limit)).fetchall()
             return [dict(row) for row in rows]
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Knowledge search could not be completed.") from exc

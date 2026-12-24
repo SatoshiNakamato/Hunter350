@@ -25,6 +25,7 @@ _PERMISSION_ACTIVITIES = {
 }
 
 _CACHE: dict[tuple[str, str], dict] = {}
+_IN_FLIGHT: dict[tuple[str, str], threading.Event] = {}
 _LOCK = threading.RLock()
 
 
@@ -59,6 +60,45 @@ class ScopeAuthorizationGuard:
         self._last_check = 0.0
         self._authorized = False
         self.reason = "NOT_CHECKED"
+        self.current_program: dict = {}
+        self.current_assets: list = []
+
+    def _get_cached_or_refresh(self, handle: str, cache_key: tuple[str, str], now: float, force: bool) -> dict:
+        while True:
+            event_to_wait = None
+            is_refresher = False
+            with _LOCK:
+                cached = _CACHE.get(cache_key)
+                refresh_interval = (
+                    float(cached.get("retry_interval_seconds", self.interval_seconds))
+                    if cached else self.interval_seconds
+                )
+                stale = force or not cached or now - float(cached.get("checked_at", 0)) >= refresh_interval
+                if not stale and cached is not None:
+                    return cached
+                existing_event = _IN_FLIGHT.get(cache_key)
+                if existing_event is not None:
+                    event_to_wait = existing_event
+                else:
+                    event = threading.Event()
+                    _IN_FLIGHT[cache_key] = event
+                    is_refresher = True
+            if event_to_wait is not None:
+                event_to_wait.wait(timeout=30.0)
+                force = False
+                now = time.monotonic()
+                continue
+            if is_refresher:
+                try:
+                    fresh = self._refresh(handle, now, self._activity, self.program, self.required_permission)
+                    with _LOCK:
+                        _CACHE[cache_key] = fresh
+                    return fresh
+                finally:
+                    with _LOCK:
+                        done = _IN_FLIGHT.pop(cache_key, None)
+                        if done is not None:
+                            done.set()
 
     def __call__(self, *, force: bool = False) -> bool:
         now = time.monotonic()
@@ -67,35 +107,27 @@ class ScopeAuthorizationGuard:
             self._last_check = now
             self._authorized = False
             self.reason = "MISSING_PROGRAM_HANDLE"
+            self.current_program = {}
+            self.current_assets = []
             return False
 
         cache_key = (handle, self.required_permission)
-        with _LOCK:
-            cached = _CACHE.get(cache_key)
-            # Successful policy/scope snapshots use the configured freshness
-            # interval. Transient API failures use a short cooldown so one
-            # HackerOne outage cannot poison every class in a long fixture batch.
-            refresh_interval = (
-                float(cached.get("retry_interval_seconds", self.interval_seconds))
-                if cached else self.interval_seconds
-            )
-            if force or not cached or now - float(cached.get("checked_at", 0)) >= refresh_interval:
-                cached = self._refresh(handle, now, self._activity, self.program, self.required_permission)
-                _CACHE[cache_key] = cached
+        cached = self._get_cached_or_refresh(handle, cache_key, now, force)
 
         self._last_check = now
+        self.current_program = dict(cached.get("program") or {})
+        self.current_assets = [item for item in cached.get("assets", []) if item is not None]
         if cached.get("authorized") is not True:
             self._authorized = False
             self.reason = str(cached.get("reason") or "AUTHORIZATION_REFRESH_FAILED")
             return False
 
         current = next((
-            item for item in cached.get("assets", [])
-            if item is not None
-            and item.scope_reference == self.asset.scope_reference
+            item for item in self.current_assets
+            if item.scope_reference == self.asset.scope_reference
             and item.eligible_for_submission
             and activity_policy_allows(
-                str(cached["program"].get("policy") or ""),
+                str(self.current_program.get("policy") or ""),
                 item.instruction,
                 activity=self._activity,
             )

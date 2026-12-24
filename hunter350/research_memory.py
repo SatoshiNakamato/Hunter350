@@ -5,26 +5,73 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 """
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import json
 import os
 import shutil
+import stat
 import tempfile
+import time
+from contextlib import contextmanager
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
 
+from .state_store import ResearchStateStore
+
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
+MAX_SPOOL_FILE_LINES = 5000
+MAX_SPOOL_FILE_BYTES = 2 * 1024 * 1024
+MAX_SPOOL_FILES = 1000
+MAX_SOURCE_FAILURES = 200
+MAX_WILDCARD_HOSTS_PER_SCOPE = 5000
+MAX_AI_HYPOTHESES_PER_PROGRAM = 500
+MAX_CHAIN_CANDIDATES_PER_PROGRAM = 2000
+MAX_COMPONENT_PROOFS_PER_PROGRAM = 500
+MAX_CONTEXTUAL_DEPS_PER_PROGRAM = 500
+MAX_LEADS_TOTAL = 5000
+MAX_FINDINGS_TOTAL = 2000
+MAX_APP_CONTEXT_TOTAL = 5000
+MAX_APP_CONTEXT_PER_PROGRAM = 1000
+MAX_RUNS = 200
+
 
 class MemoryError(RuntimeError):
     pass
 
+
 def _now():
     return datetime.now(UTC).isoformat()
 
+
+def _safe_urlsplit(value: str):
+    try:
+        parsed = urlsplit(str(value or ""))
+        _ = parsed.port
+        return parsed
+    except ValueError:
+        return None
+
+
+def _parse_iso_utc(value: str) -> datetime | None:
+    text = str(value or "").strip()
+    if not text:
+        return None
+    try:
+        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+    except (TypeError, ValueError):
+        return None
+    if parsed.tzinfo is None:
+        parsed = parsed.replace(tzinfo=UTC)
+    return parsed.astimezone(UTC)
+
+
 def _target_key(value: str) -> str:
-    parsed = urlsplit(str(value))
+    parsed = _safe_urlsplit(value)
+    if parsed is None:
+        return "invalid/path-sha256:" + hashlib.sha256(str(value or "").encode("utf-8")).hexdigest()[:24]
     host = (parsed.hostname or "").lower()
     path = parsed.path or "/"
     path_hash = hashlib.sha256(path.encode("utf-8")).hexdigest()[:24]
@@ -42,12 +89,19 @@ def fingerprint_finding(item: dict) -> str:
     ]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
+
 class ResearchMemory:
     def __init__(self, path: str | None = None):
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
+        self._lock_path = self.path.with_name(self.path.name + ".lock")
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
-        self.state = self._load()
+        self._state_store = ResearchStateStore(self.path)
+        self._last_saved_digest: str | None = None
+        self._pending_count_cache: int | None = None
+        with self._file_lock(exclusive=False):
+            self.state = self._load()
+        self._migrate_high_cardinality_to_sqlite()
         # Move legacy in-memory backlog to an independently durable, bounded-read
         # spool before any further research can append to the state snapshot.
         legacy_pending = self.state.get("knowledge_sync_pending", [])
@@ -56,67 +110,199 @@ class ResearchMemory:
             self.state["knowledge_sync_pending"] = []
             self.save()
 
+    @contextmanager
+    def _file_lock(self, *, exclusive: bool = True):
+        self.path.parent.mkdir(parents=True, exist_ok=True)
+        flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        try:
+            fd = os.open(str(self._lock_path), flags, 0o600)
+        except OSError as exc:
+            raise MemoryError("Research memory lock file could not be opened.") from exc
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode):
+                raise MemoryError("Research memory lock file must be a regular file.")
+            fcntl.flock(fd, fcntl.LOCK_EX if exclusive else fcntl.LOCK_SH)
+            try:
+                yield
+            finally:
+                fcntl.flock(fd, fcntl.LOCK_UN)
+        finally:
+            os.close(fd)
+
+    def _migrate_high_cardinality_to_sqlite(self) -> None:
+        """One-time idempotent mirror/bound of high-cardinality legacy JSON maps into SQLite."""
+        try:
+            if self.state.get("_sqlite_migrated_v1"):
+                return
+            changed = False
+            for prog, rows in (self.state.get("wildcard_inventory") or {}).items():
+                if isinstance(rows, dict):
+                    for scope_ref, hosts in rows.items():
+                        if isinstance(hosts, list) and len(hosts) > MAX_WILDCARD_HOSTS_PER_SCOPE:
+                            self._state_store.put_item(
+                                "wildcard_inventory", prog, scope_ref, hosts,
+                                max_per_program=500,
+                            )
+                            rows[scope_ref] = hosts[-MAX_WILDCARD_HOSTS_PER_SCOPE:]
+                            changed = True
+            for fp, row in list((self.state.get("leads") or {}).items()):
+                if isinstance(row, dict):
+                    self._state_store.put_item(
+                        "leads", str(row.get("program") or ""), fp, row,
+                        max_per_program=MAX_LEADS_TOTAL,
+                    )
+            if changed:
+                self.state["_sqlite_migrated_v1"] = True
+                self.save()
+            else:
+                self.state["_sqlite_migrated_v1"] = True
+        except Exception:  # noqa: BLE001 - SQLite sidecar migration must not break startup
+            return
+
+    def _ensure_spool_dir(self) -> None:
+        if self._knowledge_spool.is_symlink():
+            raise MemoryError("Knowledge spool path must not be a symlink.")
+        self._knowledge_spool.mkdir(parents=True, exist_ok=True, mode=0o700)
+        try:
+            info = self._knowledge_spool.lstat()
+            if not stat.S_ISDIR(info.st_mode):
+                raise MemoryError("Knowledge spool path must be a directory.")
+            os.chmod(self._knowledge_spool, 0o700)
+        except PermissionError:
+            pass
+        except OSError as exc:
+            raise MemoryError("Knowledge spool directory is unavailable.") from exc
+
+    def _sweep_orphan_spool_tmp(self, max_age_seconds: float = 300.0) -> None:
+        now = time.time()
+        try:
+            with os.scandir(self._knowledge_spool) as entries:
+                for entry in entries:
+                    if not (entry.name.startswith("batch-") and entry.name.endswith(".tmp")):
+                        continue
+                    try:
+                        if not entry.is_file(follow_symlinks=False):
+                            continue
+                        if now - entry.stat(follow_symlinks=False).st_mtime > max_age_seconds:
+                            os.unlink(entry.path)
+                    except OSError:
+                        continue
+        except OSError:
+            pass
+
+    def _quarantine_spool_file(self, path: Path) -> None:
+        quarantine_dir = self._knowledge_spool / "quarantine"
+        try:
+            if quarantine_dir.is_symlink():
+                return
+            quarantine_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
+            target = quarantine_dir / path.name
+            if target.exists():
+                target = quarantine_dir / f"{path.stem}-{int(time.time())}{path.suffix}"
+            os.replace(path, target)
+            self._pending_count_cache = None
+        except OSError:
+            pass
+
     def _queue_knowledge_events(self, events: list[dict]) -> int:
         """Atomically persist one validation batch outside the growing JSON state.
 
-        A batch is written to a private temporary file, fsynced, and renamed into
-        the spool. A crash before rename leaves no visible partial batch; a crash
-        after SQLite commit but before spool deletion is safe because event IDs
-        are idempotent in the knowledge ledger.
+        A batch is written to a private temporary file, fsynced, and hard-linked
+        into the spool so existing batches can never be silently overwritten.
         """
         rows = list(events or [])
         if not rows:
             return 0
-        # Never silently filter malformed rows: callers may be migrating the only
-        # durable copy of historical validation evidence.
         if any(not isinstance(row, dict)
                or not str(row.get("event_id") or "").strip() for row in rows):
             raise MemoryError("Validation event batch is malformed; refusing to discard evidence.")
-        self._knowledge_spool.mkdir(parents=True, exist_ok=True, mode=0o700)
+        self._ensure_spool_dir()
+        self._sweep_orphan_spool_tmp()
+        existing_files = 0
         try:
-            os.chmod(self._knowledge_spool, 0o700)
-        except OSError:
-            pass
-        fd, temporary = tempfile.mkstemp(
-            prefix="batch-", suffix=".tmp", dir=str(self._knowledge_spool)
-        )
-        final = str(Path(temporary).with_suffix(".json"))
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                for row in rows:
-                    stream.write(json.dumps(row, sort_keys=True, separators=(",", ":")))
-                    stream.write("\n")
-                stream.flush()
-                os.fsync(stream.fileno())
-            os.replace(temporary, final)
-            directory_fd = os.open(
-                self._knowledge_spool, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+            with os.scandir(self._knowledge_spool) as entries:
+                for entry in entries:
+                    if entry.name.startswith("batch-") and entry.name.endswith(".json"):
+                        existing_files += 1
+                        if existing_files >= MAX_SPOOL_FILES:
+                            raise MemoryError("Knowledge spool file limit reached; refusing unbounded growth.")
+        except MemoryError:
+            raise
+        except OSError as exc:
+            raise MemoryError("Knowledge spool could not be inspected.") from exc
+        written = 0
+        for start in range(0, len(rows), MAX_SPOOL_FILE_LINES):
+            chunk = rows[start:start + MAX_SPOOL_FILE_LINES]
+            fd, temporary = tempfile.mkstemp(
+                prefix="batch-", suffix=".tmp", dir=str(self._knowledge_spool)
             )
+            final = str(Path(temporary).with_suffix(".json"))
+            chunk_bytes = 0
             try:
-                os.fsync(directory_fd)
+                with os.fdopen(fd, "w", encoding="utf-8") as stream:
+                    for row in chunk:
+                        line = json.dumps(row, sort_keys=True, separators=(",", ":")) + "\n"
+                        chunk_bytes += len(line.encode("utf-8"))
+                        if chunk_bytes > MAX_SPOOL_FILE_BYTES:
+                            raise MemoryError("Validation event batch exceeds maximum spool file size.")
+                        stream.write(line)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                try:
+                    os.link(temporary, final)
+                except OSError:
+                    if os.path.exists(final):
+                        final_fd, alt_final = tempfile.mkstemp(
+                            prefix="batch-", suffix=".json", dir=str(self._knowledge_spool)
+                        )
+                        os.close(final_fd)
+                        os.replace(temporary, alt_final)
+                    else:
+                        os.replace(temporary, final)
+                else:
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass
+                directory_fd = os.open(
+                    self._knowledge_spool, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
+                )
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+                written += len(chunk)
             finally:
-                os.close(directory_fd)
-        finally:
-            if os.path.exists(temporary):
-                os.unlink(temporary)
-        return len(rows)
+                if os.path.exists(temporary):
+                    try:
+                        os.unlink(temporary)
+                    except OSError:
+                        pass
+        self._pending_count_cache = None
+        return written
 
     def _pending_knowledge_files(self):
         """Iterate spool entries without materializing/sorting an unbounded filename list."""
-        if not self._knowledge_spool.is_dir():
+        if self._knowledge_spool.is_symlink() or not self._knowledge_spool.is_dir():
             return iter(())
 
         def _files():
-            with os.scandir(self._knowledge_spool) as entries:
-                for entry in entries:
-                    if (entry.name.startswith("batch-") and entry.name.endswith(".json")
-                            and entry.is_file(follow_symlinks=False)):
-                        yield Path(entry.path)
+            try:
+                with os.scandir(self._knowledge_spool) as entries:
+                    for entry in entries:
+                        if (entry.name.startswith("batch-") and entry.name.endswith(".json")
+                                and entry.is_file(follow_symlinks=False)):
+                            yield Path(entry.path)
+            except OSError:
+                return
 
         return _files()
 
     def _pending_knowledge_count(self) -> int:
-        """Count queued rows without retaining the backlog in process memory."""
+        """Count queued rows using a cached counter to avoid O(total lines) rescans."""
+        if self._pending_count_cache is not None:
+            return self._pending_count_cache
         count = 0
         for path in self._pending_knowledge_files():
             try:
@@ -124,15 +310,17 @@ class ResearchMemory:
                     for line in stream:
                         if line.strip():
                             count += 1
-            except OSError as exc:
-                raise MemoryError("Durable research knowledge queue could not be read.") from exc
+            except (OSError, UnicodeDecodeError):
+                self._quarantine_spool_file(path)
+        self._pending_count_cache = count
         return count
 
     def _sync_knowledge_spool(self, *, batch_size: int = 250) -> tuple[bool, int]:
-        """Replay durable batches in bounded chunks; retain a file until all rows commit."""
+        """Replay durable batches in bounded chunks; quarantine corrupt files instead of wedging."""
         from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 
         store = KnowledgeStore()
+        quarantined = 0
         for path in self._pending_knowledge_files():
             try:
                 with path.open("r", encoding="utf-8") as stream:
@@ -146,17 +334,20 @@ class ResearchMemory:
                                 continue
                             row = json.loads(line)
                             if not isinstance(row, dict) or not row.get("event_id"):
-                                raise MemoryError("Durable research knowledge queue contains an invalid event.")
+                                raise ValueError("Invalid event row.")
                             batch.append(row)
                         if not batch:
                             break
                         store.record_events(batch)
             except KnowledgeStoreError:
                 return False, self._pending_knowledge_count()
-            except (OSError, UnicodeError, json.JSONDecodeError) as exc:
-                raise MemoryError("Durable research knowledge queue is unreadable; refusing to discard it.") from exc
+            except (OSError, UnicodeError, json.JSONDecodeError, ValueError):
+                self._quarantine_spool_file(path)
+                quarantined += 1
+                continue
             try:
                 path.unlink()
+                self._pending_count_cache = None
                 directory_fd = os.open(
                     self._knowledge_spool, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0)
                 )
@@ -165,10 +356,12 @@ class ResearchMemory:
                 finally:
                     os.close(directory_fd)
             except OSError:
-                # The SQLite rows are committed; retaining the batch is safe and
-                # the primary-key event IDs make the next replay idempotent.
                 return False, self._pending_knowledge_count()
-        return True, 0
+        if quarantined:
+            self._pending_count_cache = None
+        else:
+            self._pending_count_cache = 0
+        return quarantined == 0, self._pending_knowledge_count()
 
     def _load(self):
         backup = self.path.with_suffix(self.path.suffix + ".bak")
@@ -176,10 +369,10 @@ class ResearchMemory:
             return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "completed_programs": {}, "program_queue_cursor": "", "runs": []}
         try:
             state = json.loads(self.path.read_text(encoding="utf-8"))
-        except (OSError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             try:
                 state = json.loads(backup.read_text(encoding="utf-8"))
-            except (OSError, json.JSONDecodeError) as backup_error:
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as backup_error:
                 raise MemoryError("Research memory and its recovery backup are unreadable; refusing to overwrite either.") from backup_error
             self._recovered_from_backup = True
         if (not isinstance(state, dict) or state.get("schema_version") != 1
@@ -263,40 +456,55 @@ class ResearchMemory:
         }
 
     def save(self):
-        """Durably replace state while retaining the previous valid snapshot."""
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        backup = self.path.with_suffix(self.path.suffix + ".bak")
-        fd, tmp = tempfile.mkstemp(prefix="research-", suffix=".tmp", dir=str(self.path.parent))
-        backup_tmp = None
-        try:
-            with os.fdopen(fd, "w", encoding="utf-8") as stream:
-                json.dump(self.state, stream, sort_keys=True, separators=(",", ":"))
-                stream.flush()
-                os.fsync(stream.fileno())
-
-            # Never rotate a corrupt primary over the known-good backup during recovery.
-            if self.path.exists() and not self._recovered_from_backup:
-                backup_fd, backup_tmp = tempfile.mkstemp(
-                    prefix="research-backup-", suffix=".tmp", dir=str(self.path.parent)
-                )
-                with os.fdopen(backup_fd, "wb") as backup_stream, self.path.open("rb") as current:
-                    shutil.copyfileobj(current, backup_stream)
-                    backup_stream.flush()
-                    os.fsync(backup_stream.fileno())
-                os.replace(backup_tmp, backup)
-                backup_tmp = None
-
-            os.replace(tmp, self.path)
-            self._recovered_from_backup = False
-            directory_fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+        """Durably replace state under flock while retaining the previous valid snapshot."""
+        payload = json.dumps(self.state, sort_keys=True, separators=(",", ":")).encode("utf-8")
+        digest = hashlib.sha256(payload).hexdigest()
+        if (digest == self._last_saved_digest and not self._recovered_from_backup
+                and self.path.exists()):
+            return
+        with self._file_lock(exclusive=True):
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            backup = self.path.with_suffix(self.path.suffix + ".bak")
+            fd, tmp = tempfile.mkstemp(prefix="research-", suffix=".tmp", dir=str(self.path.parent))
+            backup_tmp = None
             try:
-                os.fsync(directory_fd)
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(payload)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+
+                # Never rotate a corrupt primary over the known-good backup during recovery.
+                if self.path.exists() and not self._recovered_from_backup:
+                    backup_fd, backup_tmp = tempfile.mkstemp(
+                        prefix="research-backup-", suffix=".tmp", dir=str(self.path.parent)
+                    )
+                    with os.fdopen(backup_fd, "wb") as backup_stream, self.path.open("rb") as current:
+                        shutil.copyfileobj(current, backup_stream)
+                        backup_stream.flush()
+                        os.fsync(backup_stream.fileno())
+                    os.replace(backup_tmp, backup)
+                    backup_tmp = None
+                    dir_fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                    try:
+                        os.fsync(dir_fd)
+                    finally:
+                        os.close(dir_fd)
+
+                os.replace(tmp, self.path)
+                self._recovered_from_backup = False
+                self._last_saved_digest = digest
+                directory_fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
             finally:
-                os.close(directory_fd)
-        finally:
-            for temporary in (tmp, backup_tmp):
-                if temporary and os.path.exists(temporary):
-                    os.unlink(temporary)
+                for temporary in (tmp, backup_tmp):
+                    if temporary and os.path.exists(temporary):
+                        try:
+                            os.unlink(temporary)
+                        except OSError:
+                            pass
 
     def program_due(self, handle: str, interval_hours: int = 24) -> bool:
         """Programs are continuously eligible; deduplication belongs to task/endpoint state.
@@ -375,12 +583,8 @@ class ResearchMemory:
             except (TypeError, ValueError):
                 updated = 0.0
             if not updated:
-                try:
-                    from datetime import UTC, datetime
-                    updated = datetime.fromisoformat(
-                        str(row.get("updated_at") or "")).replace(tzinfo=UTC).timestamp()
-                except (TypeError, ValueError):
-                    updated = 0.0
+                parsed_ts = _parse_iso_utc(str(row.get("updated_at") or ""))
+                updated = parsed_ts.timestamp() if parsed_ts is not None else 0.0
             # Only timestamped entries can expire; entries with no timestamp
             # information at all predate instrumentation and stay readable.
             if updated and current - updated > self.PENDING_AI_MAX_AGE_SECONDS:
@@ -442,30 +646,29 @@ class ResearchMemory:
             raise MemoryError("Rate-limit program handle is required.")
         seconds = max(1, min(int(retry_after_seconds), 86400))
         row = self.state.setdefault("programs", {}).setdefault(handle, {"name": handle})
-        until = (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
-        row["rate_limit_until"] = until
+        candidate_until = datetime.now(UTC) + timedelta(seconds=seconds)
+        existing_until = _parse_iso_utc(str(row.get("rate_limit_until") or ""))
+        effective_until = max(existing_until, candidate_until) if existing_until else candidate_until
+        row["rate_limit_until"] = effective_until.isoformat()
         row["rate_limit_reason"] = str(reason or "HTTP_RATE_LIMIT")[:80]
         self.save()
-        return {"rate_limited": True, "retry_after_seconds": seconds, "until": until}
+        return {"rate_limited": True,
+                "retry_after_seconds": max(1, int((effective_until - datetime.now(UTC)).total_seconds())),
+                "until": effective_until.isoformat()}
 
     def program_rate_limit_info(self, program: str) -> dict:
         row = self.state.setdefault("programs", {}).get(str(program or ""), {})
         value = str(row.get("rate_limit_until") or "") if isinstance(row, dict) else ""
         reason = str(row.get("rate_limit_reason") or "") if isinstance(row, dict) else ""
-        if not value:
+        until = _parse_iso_utc(value)
+        if until is None:
             return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
-        try:
-            until = datetime.fromisoformat(value)
-            if until.tzinfo is None:
-                until = until.replace(tzinfo=UTC)
-            remaining = int((until - datetime.now(UTC)).total_seconds())
-            return {
-                "rate_limited": remaining > 0,
-                "retry_after_seconds": max(0, remaining),
-                "reason": reason,
-            }
-        except (TypeError, ValueError):
-            return {"rate_limited": False, "retry_after_seconds": 0, "reason": ""}
+        remaining = int((until - datetime.now(UTC)).total_seconds())
+        return {
+            "rate_limited": remaining > 0,
+            "retry_after_seconds": max(0, remaining),
+            "reason": reason,
+        }
 
     def program_rate_limited(self, program: str) -> bool:
         return self.program_rate_limit_info(program).get("rate_limited") is True
@@ -476,53 +679,77 @@ class ResearchMemory:
         phase_key = str(phase or "").strip()[:100]
         if not asset:
             return [phase_key] if phase_key else []
-        parsed = urlsplit(str(asset))
-        try:
-            port = parsed.port
-        except ValueError:
-            port = None
-        origin = (parsed.scheme.lower() + "://" + (parsed.hostname or "").lower()
-                  + ((":" + str(port)) if port else ""))
-        if parsed.scheme not in {"http", "https"} or not parsed.hostname:
+        parsed = _safe_urlsplit(str(asset))
+        if parsed is None or parsed.scheme.lower() not in {"http", "https"} or not parsed.hostname:
             origin = str(asset).strip().lower()[:300]
+        else:
+            scheme = parsed.scheme.lower()
+            host = parsed.hostname.lower()
+            formatted_host = f"[{host}]" if ":" in host and not host.startswith("[") else host
+            port = parsed.port
+            default_port = 443 if scheme == "https" else 80
+            port_part = f":{port}" if port is not None and port != default_port else ""
+            origin = f"{scheme}://{formatted_host}{port_part}"
         origin_digest = hashlib.sha256(origin.encode("utf-8")).hexdigest()[:32]
         asset_digest = hashlib.sha256((origin + "\n" + str(scope_reference or "").strip()[:200]).encode("utf-8")).hexdigest()[:32]
         return [phase_key + "::origin::" + origin_digest, phase_key + "::asset::" + asset_digest]
 
+    def _prune_expired_work_rate_limits(self, handle: str, *, now: datetime | None = None) -> bool:
+        root = self.state.get("work_rate_limits", {}).get(handle)
+        if not isinstance(root, dict):
+            return False
+        current = now or datetime.now(UTC)
+        expired = []
+        for key, row in root.items():
+            until = _parse_iso_utc(str(row.get("until") or "")) if isinstance(row, dict) else None
+            if until is None or until <= current:
+                expired.append(key)
+        for key in expired:
+            root.pop(key, None)
+        if not root and expired:
+            self.state["work_rate_limits"].pop(handle, None)
+        return bool(expired)
+
     def set_work_rate_limit(self, program: str, phase: str, retry_after_seconds: int,
                             reason: str = "HTTP_RATE_LIMIT", *, asset: str = "",
                             scope_reference: str = "") -> dict:
-        """Persist origin-wide and asset-specific server backoffs independently."""
+        """Persist origin-wide and asset-specific server backoffs without shrinking longer ones."""
         handle = str(program or "").strip()
         keys = self._work_rate_limit_keys(phase, asset, scope_reference)
         if not handle or not keys:
             raise MemoryError("Program and phase are required for a work rate limit.")
         seconds = max(1, min(int(retry_after_seconds), 86400))
+        now = datetime.now(UTC)
+        self._prune_expired_work_rate_limits(handle, now=now)
         root = self.state.setdefault("work_rate_limits", {}).setdefault(handle, {})
-        until = (datetime.now(UTC) + timedelta(seconds=seconds)).isoformat()
+        candidate_until = now + timedelta(seconds=seconds)
+        effective_until = candidate_until
         for key in keys:
-            root[key] = {"until": until, "reason": str(reason or "HTTP_RATE_LIMIT")[:80]}
+            prev_row = root.get(key)
+            prev_until = _parse_iso_utc(str(prev_row.get("until") or "")) if isinstance(prev_row, dict) else None
+            chosen = max(prev_until, candidate_until) if prev_until else candidate_until
+            if chosen > effective_until:
+                effective_until = chosen
+            root[key] = {"until": chosen.isoformat(), "reason": str(reason or "HTTP_RATE_LIMIT")[:80]}
         self.save()
         return {"rate_limited": True, "phase": str(phase)[:100], "origin_scoped": bool(asset),
-                "asset_scoped": bool(asset), "retry_after_seconds": seconds, "until": until}
+                "asset_scoped": bool(asset),
+                "retry_after_seconds": max(1, int((effective_until - now).total_seconds())),
+                "until": effective_until.isoformat()}
 
     def work_rate_limit_info(self, program: str, phase: str, *, asset: str = "",
                              scope_reference: str = "") -> dict:
-        root = self.state.setdefault("work_rate_limits", {}).get(str(program or ""), {})
+        handle = str(program or "")
+        root = self.state.setdefault("work_rate_limits", {}).get(handle, {})
         keys = self._work_rate_limit_keys(phase, asset, scope_reference)
         rows = [root.get(key, {}) for key in keys] if isinstance(root, dict) else []
+        now = datetime.now(UTC)
         active = []
         for row in rows:
-            value = str(row.get("until") or "") if isinstance(row, dict) else ""
-            if not value:
+            until = _parse_iso_utc(str(row.get("until") or "")) if isinstance(row, dict) else None
+            if until is None:
                 continue
-            try:
-                until = datetime.fromisoformat(value)
-                if until.tzinfo is None:
-                    until = until.replace(tzinfo=UTC)
-                remaining = int((until - datetime.now(UTC)).total_seconds())
-            except (TypeError, ValueError):
-                continue
+            remaining = int((until - now).total_seconds())
             if remaining > 0:
                 active.append((remaining, str(row.get("reason") or "")))
         if not active:
@@ -623,6 +850,7 @@ class ResearchMemory:
             "template_expression_canary": "template_injection",
             "open_redirect_canary": "open_redirect",
             "graphql_read_only": "graphql",
+            "graphql_typename_read_only": "graphql",
             "owned_synthetic_authorization": "authorization",
             "owned_callback_ssrf": "ssrf",
             "owned_ssrf_open_redirect_chain": "ssrf",
@@ -744,11 +972,23 @@ class ResearchMemory:
                 continue
             root[key] = context
             recorded += 1
-        if len(root) > 10000:
-            # Deterministic cap prevents unbounded metadata growth; asset discovery
-            # remains fully paginated and this cache can be repopulated on later cycles.
-            for key in list(root)[:-10000]:
+        if len(root) > MAX_APP_CONTEXT_PER_PROGRAM:
+            for key in list(root)[:-MAX_APP_CONTEXT_PER_PROGRAM]:
                 root.pop(key, None)
+        app_root = self.state.setdefault("application_context", {})
+        total_cached = sum(len(v) for v in app_root.values() if isinstance(v, dict))
+        if total_cached > MAX_APP_CONTEXT_TOTAL:
+            excess = total_cached - MAX_APP_CONTEXT_TOTAL
+            for prog_key in list(app_root):
+                if excess <= 0:
+                    break
+                bucket = app_root.get(prog_key)
+                if not isinstance(bucket, dict):
+                    continue
+                drop = min(len(bucket), excess)
+                for key in list(bucket)[:drop]:
+                    bucket.pop(key, None)
+                excess -= drop
         if recorded:
             self.save()
         return {"recorded": recorded, "cached_endpoints": len(root)}
@@ -904,9 +1144,20 @@ class ResearchMemory:
             if host and host not in seen:
                 seen.add(host)
                 merged.append(host)
-        inventory[scope_ref] = merged
-        self.save()
-        return len(merged) - before
+        added = len(merged) - before
+        if len(merged) > MAX_WILDCARD_HOSTS_PER_SCOPE:
+            try:
+                self._state_store.put_item(
+                    "wildcard_inventory", program, scope_ref, merged, max_per_program=500,
+                )
+            except Exception:  # noqa: BLE001
+                pass
+            inventory[scope_ref] = merged[-MAX_WILDCARD_HOSTS_PER_SCOPE:]
+        else:
+            inventory[scope_ref] = merged
+        if added:
+            self.save()
+        return added
 
     def work_cursor_for(self, handle: str, phase: str, inventory_digest: str = "") -> dict:
         """Read a resumable phase cursor; changed inventories safely restart that phase."""
@@ -1004,6 +1255,9 @@ class ResearchMemory:
                     "kind": str(failure.get("kind") or "unknown")[:40],
                     "attempts": attempts,
                 }
+        if len(safe_failures) > MAX_SOURCE_FAILURES:
+            for old_key in list(safe_failures)[:-MAX_SOURCE_FAILURES]:
+                safe_failures.pop(old_key, None)
         if safe_failures:
             safe_cursor["source_failures"] = safe_failures
         if complete:
@@ -1094,6 +1348,9 @@ class ResearchMemory:
                 row["last_seen"] = _now()
                 if task.get("source"):
                     row["source"] = str(task.get("source"))[:80]
+        if len(root) > MAX_CHAIN_CANDIDATES_PER_PROGRAM:
+            for old_key in list(root)[:-MAX_CHAIN_CANDIDATES_PER_PROGRAM]:
+                root.pop(old_key, None)
         if recorded or tasks:
             self.save()
         return {"recorded": recorded, "candidate_components": len(root)}
@@ -1125,6 +1382,7 @@ class ResearchMemory:
             "template_expression_canary": "template_injection",
             "open_redirect_canary": "open_redirect",
             "graphql_read_only": "graphql",
+            "graphql_typename_read_only": "graphql",
             "owned_synthetic_authorization": "authorization",
             "owned_callback_ssrf": "ssrf",
             "isolated_browser_xss_canary": "xss",
@@ -1136,16 +1394,16 @@ class ResearchMemory:
             if (not isinstance(package, dict)
                     or str(proof_row.get("proof_status") or "").upper() != "EVIDENCE_CAPTURED"
                     or proof_row.get("fixture_only") is True
-                    or str(proof_row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
+                    or package.get("fixture_only") is True
+                    or str(proof_row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
+                    or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
                 return False
-            try:
-                parsed = urlsplit(target)
-                parsed_port = parsed.port
-            except ValueError:
+            parsed = _safe_urlsplit(target)
+            if parsed is None:
                 return False
             artifact = str(package.get("evidence_artifact_sha256") or package.get("evidence_artifact") or "")
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password
-                    or parsed_port not in (None, 443) or not scope_ref or not kind or not artifact):
+                    or parsed.port not in (None, 443) or not scope_ref or not kind or not artifact):
                 return False
             safe_target = parsed._replace(query="", fragment="").geturl()[:1000]
             artifact_value = artifact.removeprefix("sha256:")
@@ -1190,8 +1448,11 @@ class ResearchMemory:
                 scope_ref = str(result.get("scope_reference") or "").strip()
                 raw_kind = str(result.get("class") or "").strip().lower()[:80]
                 kind = aliases.get(raw_kind, raw_kind)
-                parsed = urlsplit(target)
-                safe_target = parsed._replace(query="", fragment="").geturl() if parsed.scheme == "https" else ""
+                parsed = _safe_urlsplit(target)
+                safe_target = (
+                    parsed._replace(query="", fragment="").geturl()[:1000]
+                    if parsed is not None and parsed.scheme == "https" else ""
+                )
                 key = hashlib.sha256(
                     "\n".join((program.lower(), scope_ref, safe_target, kind)).encode("utf-8")
                 ).hexdigest()
@@ -1234,6 +1495,9 @@ class ResearchMemory:
             if _store(target, scope_ref, kind, result):
                 recorded += 1
 
+        if len(root) > MAX_COMPONENT_PROOFS_PER_PROGRAM:
+            for old_key in list(root)[:-MAX_COMPONENT_PROOFS_PER_PROGRAM]:
+                root.pop(old_key, None)
         if recorded or removed:
             self.save()
         return {"recorded": recorded, "removed_stale": removed,
@@ -1271,13 +1535,9 @@ class ResearchMemory:
             status = str(node.get("scope_status") or "")
             if not host or not scope_ref or status not in {"OUT_OF_SCOPE", "IN_SCOPE_OTHER_ASSET"}:
                 continue
-            try:
-                parsed = urlsplit("https://" + (f"[{host}]" if ":" in host and not host.startswith("[") else host))
-                parsed_port = parsed.port
-            except ValueError:
-                continue
-            if (not parsed.hostname or parsed.username or parsed.password
-                    or parsed_port is not None or parsed.path or parsed.query or parsed.fragment):
+            parsed = _safe_urlsplit("https://" + (f"[{host}]" if ":" in host and not host.startswith("[") else host))
+            if (parsed is None or not parsed.hostname or parsed.username or parsed.password
+                    or parsed.port is not None or parsed.path or parsed.query or parsed.fragment):
                 continue
             source = str(node.get("source") or "reference")[:40]
             key = hashlib.sha256(
@@ -1292,6 +1552,9 @@ class ResearchMemory:
                 "last_seen": _now(),
             }
             recorded += 1
+        if len(root) > MAX_CONTEXTUAL_DEPS_PER_PROGRAM:
+            for old_key in list(root)[:-MAX_CONTEXTUAL_DEPS_PER_PROGRAM]:
+                root.pop(old_key, None)
         if recorded:
             self.save()
         return {"recorded": recorded, "contextual_dependencies": len(root)}
@@ -1369,13 +1632,12 @@ class ResearchMemory:
             root = {}
             self.state["registration_candidates"][handle] = root
         recorded = 0
+        updated = False
         for row in rows or []:
             if not isinstance(row, dict):
                 continue
-            try:
-                parsed = urlsplit(str(row.get("endpoint") or ""))
-                _ = parsed.port  # ValueError on invalid port -> row rejected
-            except ValueError:
+            parsed = _safe_urlsplit(str(row.get("endpoint") or ""))
+            if parsed is None:
                 continue
             endpoint = parsed._replace(query="", fragment="").geturl()[:500]
             if (parsed.scheme != "https" or not parsed.hostname or parsed.username
@@ -1387,9 +1649,12 @@ class ResearchMemory:
                 (parsed.netloc.lower() + parsed.path).encode("utf-8")).hexdigest()[:32]
             existing = root.get(key)
             if isinstance(existing, dict):
-                existing["fields"] = sorted(
+                merged_fields = sorted(
                     set(existing.get("fields") or []) | set(fields))[:10]
+                if merged_fields != existing.get("fields"):
+                    existing["fields"] = merged_fields
                 existing["last_seen"] = _now()
+                updated = True
             elif len(root) >= 12:
                 continue
             else:
@@ -1397,7 +1662,7 @@ class ResearchMemory:
                              "source": str(row.get("source") or "browser_form")[:40],
                              "first_seen": _now(), "last_seen": _now()}
                 recorded += 1
-        if recorded:
+        if recorded or updated:
             self.save()
         return {"recorded": recorded, "candidates": len(root)}
 
@@ -1539,6 +1804,9 @@ class ResearchMemory:
                 "status": str(finding.get("status") or "LEAD")[:80],
             }
             self.state["findings"][key] = record
+            if len(self.state["findings"]) > MAX_FINDINGS_TOTAL:
+                for old_key in list(self.state["findings"])[:-MAX_FINDINGS_TOTAL]:
+                    self.state["findings"].pop(old_key, None)
             result = {"disposition": "NEW_FINGERPRINT", "fingerprint": key, "seen_count": 1}
         return result
 
@@ -1557,13 +1825,13 @@ class ResearchMemory:
             endpoint = str(item.get("endpoint") or "").strip()
             scope_ref = str(item.get("scope_reference") or "").strip()
             kind = str(item.get("class") or "").strip().lower()
-            parsed = urlsplit(endpoint)
-            if (parsed.scheme != "https" or not parsed.hostname
+            parsed = _safe_urlsplit(endpoint)
+            if (parsed is None or parsed.scheme != "https" or not parsed.hostname
                     or parsed.username or parsed.password or parsed.port not in (None, 443)
                     or not scope_ref or not kind):
                 continue
             safe_endpoint = parsed._replace(query="", fragment="").geturl()[:1000]
-            material = "\\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
+            material = "\n".join((handle.lower(), scope_ref, safe_endpoint, kind))
             fingerprint = hashlib.sha256(material.encode("utf-8")).hexdigest()
             previous = ledger.get(fingerprint, {})
             severity = str(item.get("severity") or "unrated").lower()
@@ -1602,7 +1870,19 @@ class ResearchMemory:
                 "source": "AI_HYPOTHESIS_ONLY",
             }
             ledger[fingerprint] = row
+            try:
+                self._state_store.put_item(
+                    "ai_hypotheses", handle, fingerprint, row,
+                    max_per_program=MAX_AI_HYPOTHESES_PER_PROGRAM,
+                )
+            except Exception:  # noqa: BLE001
+                pass
             stored += 1
+        # Enforce bounded in-JSON cache per program.
+        prog_keys = [k for k, v in ledger.items() if isinstance(v, dict) and str(v.get("program") or "") == handle]
+        if len(prog_keys) > MAX_AI_HYPOTHESES_PER_PROGRAM:
+            for old_key in prog_keys[:-MAX_AI_HYPOTHESES_PER_PROGRAM]:
+                ledger.pop(old_key, None)
         if stored:
             self.save()
         return stored
@@ -1659,26 +1939,23 @@ class ResearchMemory:
         key = hashlib.sha256(material.encode("utf-8")).hexdigest()
         now = _now()
         row = self.state["leads"].get(key)
+        parsed_target = _safe_urlsplit(target)
+        safe_target = ""
+        if (parsed_target is not None and parsed_target.scheme == "https"
+                and parsed_target.hostname and not parsed_target.username
+                and not parsed_target.password and parsed_target.port in (None, 443)):
+            safe_target = parsed_target._replace(query="", fragment="").geturl()[:1000]
         if row:
             row["last_seen"] = now
             row["seen_count"] = int(row.get("seen_count", 1)) + 1
-            parsed_target = urlsplit(target)
-            if (parsed_target.scheme == "https" and parsed_target.hostname
-                    and not parsed_target.username and not parsed_target.password
-                    and parsed_target.port in (None, 443)):
-                row["target_url"] = parsed_target._replace(query="", fragment="").geturl()[:1000]
+            if safe_target:
+                row["target_url"] = safe_target
             row["scope_reference"] = str(lead.get("scope_reference") or row.get("scope_reference") or "")[:160]
             row["parameter"] = str(lead.get("parameter") or row.get("parameter") or "")[:80]
             row["latest_status"] = str(lead.get("status") or "OBSERVED")[:80]
             row["proof_status"] = str(lead.get("proof_status") or "NOT_PROVEN")[:40]
             disposition = "LEAD_UPDATED"
         else:
-            parsed_target = urlsplit(target)
-            safe_target = ""
-            if (parsed_target.scheme == "https" and parsed_target.hostname
-                    and not parsed_target.username and not parsed_target.password
-                    and parsed_target.port in (None, 443)):
-                safe_target = parsed_target._replace(query="", fragment="").geturl()[:1000]
             row = {
                 "fingerprint": key, "program": program[:120], "target_key": target_key,
                 "target_url": safe_target,
@@ -1692,7 +1969,16 @@ class ResearchMemory:
                 "investigation_status": "RETAINED_FOR_FOLLOW_UP",
             }
             self.state["leads"][key] = row
+            if len(self.state["leads"]) > MAX_LEADS_TOTAL:
+                for old_key in list(self.state["leads"])[:-MAX_LEADS_TOTAL]:
+                    self.state["leads"].pop(old_key, None)
             disposition = "LEAD_RETAINED"
+        try:
+            self._state_store.put_item(
+                "leads", program, key, row, max_per_program=MAX_LEADS_TOTAL,
+            )
+        except Exception:  # noqa: BLE001
+            pass
         self.save()
         return {"disposition": disposition, "fingerprint": key,
                 "seen_count": row["seen_count"]}
@@ -1706,7 +1992,18 @@ class ResearchMemory:
                 if row.get("investigation_status") != "CLOSED_FALSE_POSITIVE"]
 
     def record_run(self, status: str, details: dict | None = None):
-        self.state["runs"].append({"at": _now(), "status": str(status)[:80],
-                                   "details": details or {}})
-        self.state["runs"] = self.state["runs"][-200:]
+        compact_details: dict = {}
+        for key, value in (details or {}).items():
+            if key == "chain_validation_plans" and isinstance(value, list) and len(value) > 5:
+                compact_details["chain_validation_plans_count"] = len(value)
+                compact_details["chain_validation_plans"] = value[:5]
+                continue
+            compact_details[key] = value
+        row = {"at": _now(), "status": str(status)[:80], "details": compact_details}
+        self.state["runs"].append(row)
+        self.state["runs"] = self.state["runs"][-MAX_RUNS:]
+        try:
+            self._state_store.append_run(str(compact_details.get("selected_program") or ""), row)
+        except Exception:  # noqa: BLE001
+            pass
         self.save()

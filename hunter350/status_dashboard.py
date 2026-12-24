@@ -15,14 +15,16 @@ from .research_memory import DEFAULT_PATH
 
 
 def build_status_snapshot(path: str | None = None) -> dict:
-    state_path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
+    raw_path = (path if path is not None else os.getenv("HUNTER350_RESEARCH_STATE", "")).strip()
+    state_path = Path(raw_path or DEFAULT_PATH)
     if not state_path.exists():
         return {"status": "NO_STATE_FILE", "state_path": str(state_path),
                 "programs": 0, "open_leads": 0, "runs": 0,
                 "report_submission_enabled": False}
     try:
-        state = json.loads(state_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
+        with state_path.open("r", encoding="utf-8") as stream:
+            state = json.load(stream)
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         return {"status": "STATE_UNREADABLE", "state_path": str(state_path),
                 "error_type": type(exc).__name__, "report_submission_enabled": False}
     if not isinstance(state, dict):
@@ -31,6 +33,15 @@ def build_status_snapshot(path: str | None = None) -> dict:
     programs = state.get("programs") if isinstance(state.get("programs"), dict) else {}
     leads = state.get("leads") if isinstance(state.get("leads"), dict) else {}
     runs = state.get("runs") if isinstance(state.get("runs"), list) else []
+    try:
+        from .state_store import ResearchStateStore
+        store = ResearchStateStore(state_path)
+        if store.db_path.exists():
+            db_runs = store.recent_runs(limit=200)
+            if db_runs:
+                runs = db_runs
+    except Exception:  # noqa: BLE001 - dashboard remains readable even if sidecar DB is unavailable
+        pass
     program_statuses = Counter(str(row.get("last_status") or "UNKNOWN")
                                for row in programs.values() if isinstance(row, dict))
     lead_classes = Counter(str(row.get("class") or "unknown")
@@ -53,6 +64,8 @@ def build_status_snapshot(path: str | None = None) -> dict:
         if not isinstance(row, dict):
             continue
         details = row.get("details") if isinstance(row.get("details"), dict) else {}
+        report_gate = details.get("evidence_report_gate") if isinstance(details.get("evidence_report_gate"), dict) else {}
+        chain_gate = details.get("chain_evidence_report") if isinstance(details.get("chain_evidence_report"), dict) else {}
         recent.append({
             "at": str(row.get("at") or ""),
             "status": str(row.get("status") or ""),
@@ -60,7 +73,8 @@ def build_status_snapshot(path: str | None = None) -> dict:
             "target_requests": int(details.get("target_requests", 0) or 0),
             "adaptive_validation_checks": int(details.get("adaptive_validation_checks_run", 0) or 0),
             "browser_xss_proof_packages": int(details.get("browser_xss_proof_packages", 0) or 0),
-            "report_packages_validated": int((details.get("evidence_report_gate") or {}).get("validated", 0) or 0),
+            "report_packages_validated": int(report_gate.get("validated", 0) or 0),
+            "chain_evidence_validated": int(chain_gate.get("validated", 0) or 0),
             "hackerone_submissions": 0,
         })
     coverage = coverage_catalog()
@@ -107,6 +121,11 @@ def build_status_snapshot(path: str | None = None) -> dict:
         "report_packages_validated_total": sum(
             int(((row.get("details") or {}).get("evidence_report_gate") or {}).get("validated", 0) or 0)
             for row in runs if isinstance(row, dict)
+        ),
+        "chain_evidence_validated_total": sum(
+            int(((row.get("details") or {}).get("chain_evidence_report") or {}).get("validated", 0) or 0)
+            for row in runs if isinstance(row, dict)
+            and isinstance((row.get("details") or {}).get("chain_evidence_report"), dict)
         ),
         "recent_runs": recent,
         "report_submission_enabled": False,

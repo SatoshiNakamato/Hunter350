@@ -11,10 +11,19 @@ DEFAULT_CHAIN_PAGE_SIZE = 500
 
 
 def _valid_endpoint(value: str) -> bool:
-    parsed = urlsplit(str(value or ""))
-    return (parsed.scheme == "https" and bool(parsed.hostname)
-            and not parsed.username and not parsed.password
-            and parsed.port in (None, 443))
+    try:
+        parsed = urlsplit(str(value or ""))
+        port = parsed.port
+    except ValueError:
+        return False
+    return (
+        parsed.scheme == "https"
+        and bool(parsed.hostname)
+        and "@" not in parsed.netloc
+        and not parsed.username
+        and not parsed.password
+        and port in (None, 443)
+    )
 
 
 def _severity_rank(value: str) -> int:
@@ -105,14 +114,35 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
          sorted(str(value).upper() for value in row.get("declared_methods", ["GET"]))]
         for row in candidates
     ]
+    valid_context_nodes = []
+    for node in context_nodes or []:
+        if not isinstance(node, dict):
+            continue
+        program = str(node.get("program") or "")
+        scope_ref = str(node.get("source_scope_reference") or "")
+        host = str(node.get("host") or "").lower().rstrip(".")
+        if (not program or not scope_ref or not host
+                or node.get("context_only") is not True
+                or node.get("interaction_allowed") is not False
+                or node.get("scope_status") not in {"OUT_OF_SCOPE", "IN_SCOPE_OTHER_ASSET"}):
+            continue
+        valid_context_nodes.append({
+            "program": program,
+            "host": host[:253], "scheme": "https",
+            "source": str(node.get("source") or "reference")[:40],
+            "source_scope_reference": scope_ref[:120],
+            "scope_status": str(node.get("scope_status")),
+            "context_only": True, "interaction_allowed": False,
+            "relationship": "PASSIVE_REFERENCE_ONLY",
+        })
     contextual_material = sorted(
         (
-            str(node.get("program") or ""),
-            str(node.get("source_scope_reference") or ""),
-            str(node.get("host") or "").lower().rstrip("."),
-            str(node.get("scope_status") or ""),
+            node["program"],
+            node["source_scope_reference"],
+            node["host"],
+            node["scope_status"],
         )
-        for node in (context_nodes or []) if isinstance(node, dict)
+        for node in valid_context_nodes
     )
     candidate_digest = hashlib.sha256(
         json.dumps([canonical, contextual_material], separators=(",", ":"),
@@ -134,9 +164,11 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
     # Persist one shared path plus DFS frames. This is O(depth), not O(depth^2),
     # and does not materialize every edge or every possible chain combination.
     fresh_state = {"next_start": 0, "path": [], "stack": []}
+    cursor_reset = False
     state = dict(cursor_state) if isinstance(cursor_state, dict) else fresh_state
     if cursor_digest and cursor_digest != candidate_digest:
         state = fresh_state
+        cursor_reset = True
     try:
         next_start = int(state.get("next_start", 0))
         path = [int(value) for value in state.get("path", [])]
@@ -164,6 +196,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
             stack.append({"node": node, "host_pos": host_pos, "scope_pos": scope_pos})
     except (TypeError, ValueError):
         next_start, path, stack = 0, [], []
+        cursor_reset = True
     path_set = set(path)
 
     def next_path():
@@ -222,13 +255,13 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
             stack.append({"node": child, "host_pos": 0, "scope_pos": 0})
             return [candidates[index] for index in path]
 
-    offset = max(0, int(start_offset or 0))
+    offset = 0 if cursor_reset else max(0, int(start_offset or 0))
     # Legacy offset-only cursors are supported for a one-time safe migration.
-    if not isinstance(cursor_state, dict):
+    if not isinstance(cursor_state, dict) and not cursor_reset:
         for _ in range(offset):
             if next_path() is None:
                 break
-    limit = max(1, int(max_plans))
+    limit = max(1, min(int(max_plans), 2000))
     selected_groups = []
     for _ in range(limit):
         group = next_path()
@@ -250,26 +283,9 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
     cycle_complete = not has_more_hypotheses
 
     context_by_scope: dict[str, list[dict]] = {}
-    for node in context_nodes or []:
-        if not isinstance(node, dict):
-            continue
-        program = str(node.get("program") or "")
-        scope_ref = str(node.get("source_scope_reference") or "")
-        host = str(node.get("host") or "").lower().rstrip(".")
-        if (not program or not scope_ref or not host
-                or node.get("context_only") is not True
-                or node.get("interaction_allowed") is not False
-                or node.get("scope_status") not in {"OUT_OF_SCOPE", "IN_SCOPE_OTHER_ASSET"}):
-            continue
-        safe = {
-            "host": host[:253], "scheme": "https",
-            "source": str(node.get("source") or "reference")[:40],
-            "source_scope_reference": scope_ref[:120],
-            "scope_status": str(node.get("scope_status")),
-            "context_only": True, "interaction_allowed": False,
-            "relationship": "PASSIVE_REFERENCE_ONLY",
-        }
-        context_by_scope.setdefault(program + "::" + scope_ref, []).append(safe)
+    for node in valid_context_nodes:
+        safe = {key: value for key, value in node.items() if key != "program"}
+        context_by_scope.setdefault(node["program"] + "::" + node["source_scope_reference"], []).append(safe)
 
     plans = []
     for group in selected_groups:
@@ -361,6 +377,7 @@ def build_chain_validation_queue(tasks: list[dict], *, max_plans: int = DEFAULT_
         "candidate_digest": candidate_digest,
         "hypothesis_offset": offset,
         "next_hypothesis_offset": next_offset,
+        "cursor_reset": cursor_reset,
         "total_hypotheses": None,
         "total_hypotheses_known": False,
         "next_cursor_state": next_cursor_state,

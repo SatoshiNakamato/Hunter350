@@ -9,8 +9,11 @@ import json
 import re
 import time
 from urllib.error import HTTPError, URLError
-from urllib.parse import urlencode
-from urllib.request import HTTPRedirectHandler, Request, build_opener
+from urllib.parse import urlencode, urlsplit
+from urllib.request import HTTPRedirectHandler, Request
+
+from .redaction import redact
+from .safe_http import safe_https_opener
 
 
 class _NoRedirect(HTTPRedirectHandler):
@@ -24,16 +27,25 @@ _ALLOWED_HOSTS = {"api.github.com", "services.nvd.nist.gov"}
 
 
 def _request_json(url: str, *, token: str = "", timeout: int = 15) -> dict:
-    from urllib.parse import urlsplit
-
     parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.hostname not in _ALLOWED_HOSTS:
+    try:
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError("Research source URL port is invalid.") from exc
+    if (
+        parsed.scheme != "https"
+        or parsed.hostname not in _ALLOWED_HOSTS
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+        or port not in (None, 443)
+    ):
         raise ValueError("Research source is not allowlisted.")
     headers = {"Accept": "application/vnd.github+json, application/vnd.github.text-match+json" if parsed.hostname == "api.github.com" else "application/json", "User-Agent": "Hunter350-public-research/1.0"}
     if token and parsed.hostname == "api.github.com":
         headers["Authorization"] = "Bearer " + token
     request = Request(url, headers=headers, method="GET")
-    opener = build_opener(_NoRedirect())
+    opener = safe_https_opener(url, _NoRedirect())
     with opener.open(request, timeout=timeout) as response:
         if response.status != 200:
             raise RuntimeError(f"Research source returned HTTP {response.status}.")
@@ -72,7 +84,7 @@ def search_public_research(terms: list[str], *, github_token: str = "") -> dict:
                 output["github_repositories"].append({
                     "name": str(item.get("full_name") or "")[:160],
                     "url": str(item.get("html_url") or "")[:500],
-                    "description": str(item.get("description") or "")[:500],
+                    "description": redact(str(item.get("description") or ""))[:500],
                     "updated_at": str(item.get("updated_at") or "")[:40],
                     "stars": int(item.get("stargazers_count") or 0),
                     "source": "GitHub repository search",
@@ -93,8 +105,8 @@ def search_public_research(terms: list[str], *, github_token: str = "") -> dict:
                     "repository": str((item.get("repository") or {}).get("full_name") or "")[:160],
                     "path": str(item.get("path") or "")[:300],
                     "url": str(item.get("html_url") or "")[:500],
-                    "matching_excerpt": " ".join(str(x.get("fragment") or "")[:400]
-                                                   for x in matches[:2] if isinstance(x, dict))[:800],
+                    "matching_excerpt": redact(" ".join(str(x.get("fragment") or "")[:400]
+                                                        for x in matches[:2] if isinstance(x, dict)))[:800],
                     "source": "GitHub code search",
                     "trust": "UNVERIFIED_REFERENCE_NOT_PROOF",
                 })
@@ -116,7 +128,7 @@ def search_public_research(terms: list[str], *, github_token: str = "") -> dict:
                         if isinstance(x, dict) and str(x.get("url", "")).startswith("https://")]
                 output["nvd_cves"].append({
                     "id": str(cve.get("id") or "")[:40],
-                    "description": str(description)[:1000],
+                    "description": redact(str(description))[:1000],
                     "references": refs,
                     "published": str(cve.get("published") or "")[:40],
                     "source": "NIST NVD",

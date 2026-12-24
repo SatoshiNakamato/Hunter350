@@ -13,8 +13,8 @@ from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
-from .reporting import redact
-from .research_memory import ResearchMemory
+from .redaction import redact
+from .research_memory import ResearchMemory, fingerprint_finding
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validators import validate_evidence_package
 from .vulnerability_chaining import discover_chains
@@ -178,35 +178,172 @@ def load_package(path: str) -> dict:
         raise EvidencePackageError("Evidence package exceeds the 50-finding processing limit.")
     return value
 
+_CLASS_ALIASES = {
+    "server_side_request_forgery": "ssrf",
+    "cross_site_scripting": "xss",
+    "isolated_browser_dom_canary": "xss",
+    "owned_callback_ssrf": "ssrf",
+}
+
+
+def _normalize_vuln_class(value: object) -> str:
+    raw = str(value or "").strip().lower()
+    return _CLASS_ALIASES.get(raw, raw)
+
+
+def _fetch_live_policy_and_scopes(handle: str) -> tuple[bool, dict, list]:
+    current_program = {}
+    policy_allowed = False
+    if not handle:
+        return False, current_program, []
+    try:
+        current_program = fetch_program_details(handle)
+        policy_allowed = bool(
+            isinstance(current_program, dict)
+            and str(current_program.get("handle") or "") == handle
+            and current_program.get("research_eligible") is True
+            and activity_policy_allows(
+                str(current_program.get("policy") or ""),
+                activity="active_validation",
+            )
+        )
+    except Exception:  # noqa: BLE001 - fail closed when current policy cannot be verified
+        return False, {}, []
+    if not policy_allowed:
+        return False, current_program, []
+    try:
+        current_scope_assets = [
+            asset for raw in fetch_structured_scopes(handle)
+            if (asset := scope_asset_from_api(raw, handle)) is not None
+        ]
+    except Exception:  # noqa: BLE001 - fail-closed external boundary
+        return True, current_program, []
+    return True, current_program, current_scope_assets
+
+
+def _package_adapter_and_class_ok(package: dict) -> tuple[bool, str]:
+    adapter = str(package.get("proof_adapter") or "")
+    adapter_spec = LIVE_PROOF_ADAPTERS.get(adapter)
+    if adapter_spec is None:
+        return False, adapter
+    expected_origin = adapter_spec.evidence_origin
+    if str(package.get("proof_origin") or "").upper() != expected_origin:
+        return False, adapter
+    validator_class = _normalize_vuln_class(package.get("validator"))
+    if not validator_class or not trusted_live_adapter(adapter, validator_class):
+        return False, adapter
+    declared_class = _normalize_vuln_class(package.get("vulnerability_class") or package.get("class"))
+    if declared_class and (
+        declared_class != validator_class
+        or not trusted_live_adapter(adapter, declared_class)
+    ):
+        return False, adapter
+    return True, adapter
+
+
+def _scope_allows_target(
+    policy_allowed: bool,
+    current_program: dict,
+    current_scope_assets: list,
+    scope_ref: str,
+    target_url: str,
+) -> bool:
+    if not policy_allowed or not scope_ref or _endpoint_identity(target_url) is None:
+        return False
+    return any(
+        asset.eligible_for_submission
+        and asset.scope_reference == scope_ref
+        and activity_policy_allows(
+            str(current_program.get("policy") or ""),
+            asset.instruction,
+            activity="active_validation",
+        )
+        and url_is_in_scope(target_url, asset)
+        for asset in current_scope_assets
+    )
+
+
+def _preview_duplicate(item: dict, result, memory: ResearchMemory) -> dict:
+    finding_record = {
+        "program": item.get("program"),
+        "target": item.get("target"),
+        "root_cause": item.get("root_cause") or item.get("validator"),
+        "vulnerability_type": item.get("validator"),
+        "impact_type": item.get("impact_type", "unknown"),
+        "status": result.status,
+    }
+    key = fingerprint_finding(finding_record)
+    state = getattr(memory, "state", None)
+    findings = state.get("findings", {}) if isinstance(state, dict) else {}
+    existing = findings.get(key) if isinstance(findings, dict) else None
+    if existing:
+        return {
+            "disposition": "POSSIBLE_DUPLICATE_REVIEW",
+            "fingerprint": key,
+            "seen_count": int(existing.get("seen_count", 1)) + 1,
+            "previous": existing,
+            "_record": finding_record,
+        }
+    return {
+        "disposition": "NEW_FINGERPRINT",
+        "fingerprint": key,
+        "seen_count": 1,
+        "_record": finding_record,
+    }
+
+
 def process_evidence_package(path: str) -> int:
     case = load_package(path)
     memory = ResearchMemory()
     validated, pending, duplicates = [], [], []
+    seen = set()
+    policy_cache: dict[str, tuple[bool, dict, list]] = {}
     for item in case["packages"]:
         if not isinstance(item, dict):
             raise EvidencePackageError("Every package entry must be an object.")
+        if (
+            item.get("fixture_only") is True
+            or str(item.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
+        ):
+            pending.append({"package": item, "result": None, "reason": "FIXTURE_ONLY_BLOCKED"})
+            continue
+        adapter_ok, _adapter = _package_adapter_and_class_ok(item)
+        if not adapter_ok:
+            pending.append({"package": item, "result": None, "reason": "UNTRUSTED_ADAPTER_OR_CLASS"})
+            continue
+        handle = str(item.get("program") or "").strip()
+        scope_ref = str(item.get("scope_reference") or "").strip()
+        package_url = str(item.get("target") or "")
+        if handle not in policy_cache:
+            policy_cache[handle] = _fetch_live_policy_and_scopes(handle)
+        policy_allowed, current_program, current_scope_assets = policy_cache[handle]
+        if not _scope_allows_target(
+            policy_allowed, current_program, current_scope_assets, scope_ref, package_url
+        ):
+            pending.append({"package": item, "result": None, "reason": "LIVE_POLICY_OR_SCOPE_BLOCKED"})
+            continue
         result = validate_evidence_package(item)
-        record = {
-            "program": item.get("program"), "target": item.get("target"),
-            "root_cause": item.get("root_cause") or item.get("validator"),
-            "vulnerability_type": item.get("validator"),
-            "impact_type": item.get("impact_type", "unknown"),
-            "status": result.status,
-        }
-        duplicate = memory.record_finding(record)
-        summary = {"package": item, "result": result, "duplicate": duplicate}
-        if result.reportable:
-            try:
-                summary["provenance"] = _record_validated_evidence(item, result, duplicate)
-            except Exception as exc:  # noqa: BLE001 - evidence must be persisted before report delivery
-                summary["provenance_error"] = type(exc).__name__
-                pending.append(summary)
-                continue
-            validated.append(summary)
-            if duplicate["disposition"] == "POSSIBLE_DUPLICATE_REVIEW":
-                duplicates.append(summary)
-        else:
+        summary = {"package": item, "result": result}
+        if not result.reportable:
             pending.append(summary)
+            continue
+        preview = _preview_duplicate(item, result, memory)
+        identity = (preview["fingerprint"], str(item.get("title") or ""))
+        if identity in seen:
+            continue
+        try:
+            provenance = _record_validated_evidence(item, result, preview)
+        except Exception as exc:  # noqa: BLE001 - evidence must be persisted before report delivery
+            summary["provenance_error"] = type(exc).__name__
+            pending.append(summary)
+            continue
+        duplicate = memory.record_finding(preview["_record"])
+        seen.add(identity)
+        summary["duplicate"] = duplicate
+        summary["provenance"] = provenance
+        validated.append(summary)
+        if duplicate["disposition"] == "POSSIBLE_DUPLICATE_REVIEW":
+            duplicates.append(summary)
 
     chain_findings = []
     for row in validated:
@@ -242,6 +379,7 @@ def process_evidence_package(path: str) -> int:
 
     # Do not email weak leads. Validated packages get one consolidated, redacted PoC email.
     if validated:
+        memory.save()
         lines = [
             "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
             "Manual review only. No HackerOne report was submitted.",
@@ -299,45 +437,30 @@ def process_evidence_package(path: str) -> int:
     return 0
 
 
-def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
+def process_live_evidence_results(
+    results: list[dict],
+    program_handle: str,
+    *,
+    program: dict | None = None,
+    memory: ResearchMemory | None = None,
+) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.
 
     Ordinary scanner observations, AI hypotheses, and chain components are ignored.
     Each package must be bound to the same program and endpoint as its originating
     result, then pass validate_evidence_package before any email is sent.
     """
-    memory = ResearchMemory()
+    memory = memory if memory is not None else ResearchMemory()
     validated, pending, fixture_only_withheld = [], 0, 0
     seen = set()
     handle = str(program_handle or "").strip()
-    current_program = {}
     policy_allowed = False
-    if isinstance(program, dict) and str(program.get("handle") or "") == handle:
-        try:
-            # Re-fetch policy immediately before promoting evidence to an email.
-            # The original discovery record may be stale after a policy change.
-            current_program = fetch_program_details(handle)
-            policy_allowed = bool(
-                isinstance(current_program, dict)
-                and str(current_program.get("handle") or "") == handle
-                and current_program.get("research_eligible") is True
-                and activity_policy_allows(
-                    str(current_program.get("policy") or ""),
-                    activity="active_validation",
-                )
-            )
-        except Exception:  # noqa: BLE001 - fail closed when current policy cannot be verified
-            current_program = {}
-            policy_allowed = False
+    current_program = {}
     current_scope_assets = []
-    if policy_allowed:
-        try:
-            current_scope_assets = [
-                asset for raw in fetch_structured_scopes(handle)
-                if (asset := scope_asset_from_api(raw, handle)) is not None
-            ]
-        except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            current_scope_assets = []
+    if isinstance(program, dict) and str(program.get("handle") or "") == handle:
+        # Re-fetch policy immediately before promoting evidence to an email.
+        # The original discovery record may be stale after a policy change.
+        policy_allowed, current_program, current_scope_assets = _fetch_live_policy_and_scopes(handle)
     # Researcher-owned approved fixtures are deliberately not report sources.
     # Only adapters that can capture production-target evidence are trusted here.
     for row in results or []:
@@ -348,9 +471,12 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             continue
         # Researcher-owned fixtures validate adapter behavior only. They are never
         # bounty-target findings and must never enter the email/report pipeline.
-        if (row.get("fixture_only") is True
-                or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
-                or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"):
+        if (
+            row.get("fixture_only") is True
+            or package.get("fixture_only") is True
+            or str(row.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
+            or str(package.get("proof_origin") or "").upper() == "APPROVED_FIXTURE_ONLY"
+        ):
             # Synthetic fixture evidence is intentionally withheld from the live
             # report pipeline. It is not an unresolved production finding and
             # must not hold the program's evidence gate or scope cursor open.
@@ -365,28 +491,17 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
             pending += 1
             continue
         expected_origin = adapter_spec.evidence_origin
-        if (str(row.get("proof_origin") or "").upper() != expected_origin
-                or str(package.get("proof_origin") or "").upper() != expected_origin):
+        if (
+            str(row.get("proof_origin") or "").upper() != expected_origin
+            or str(package.get("proof_adapter") or "") != adapter
+        ):
             pending += 1
             continue
-        if str(package.get("proof_adapter") or "") != adapter:
+        adapter_ok, _ = _package_adapter_and_class_ok(package)
+        if not adapter_ok:
             pending += 1
             continue
-        vulnerability_class = str(
-            package.get("vulnerability_class") or package.get("class")
-            or package.get("validator") or ""
-        ).strip().lower()
-        aliases = {
-            "server_side_request_forgery": "ssrf",
-            "cross_site_scripting": "xss",
-            "isolated_browser_dom_canary": "xss",
-            "owned_callback_ssrf": "ssrf",
-        }
-        vulnerability_class = aliases.get(vulnerability_class, vulnerability_class)
-        if not trusted_live_adapter(adapter, vulnerability_class):
-            pending += 1
-            continue
-        if str(package.get("program") or "") != str(program_handle or ""):
+        if str(package.get("program") or "") != handle:
             pending += 1
             continue
         source_url = str(row.get("url") or row.get("target_url") or "")
@@ -395,21 +510,17 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         package_scope = str(package.get("scope_reference") or "").strip()
         # The evidence package must be bound to the exact scope record that
         # produced its source observation. Missing references are not accepted.
-        if (not source_scope or not package_scope or source_scope != package_scope
-                or _endpoint_identity(source_url) is None
-                or _endpoint_identity(source_url) != _endpoint_identity(package_url)):
+        if (
+            not source_scope
+            or not package_scope
+            or source_scope != package_scope
+            or _endpoint_identity(source_url) is None
+            or _endpoint_identity(source_url) != _endpoint_identity(package_url)
+        ):
             pending += 1
             continue
-        if not policy_allowed or not any(
-            asset.eligible_for_submission
-            and asset.scope_reference == source_scope
-            and activity_policy_allows(
-                str(current_program.get("policy") or ""),
-                asset.instruction,
-                activity="active_validation",
-            )
-            and url_is_in_scope(source_url, asset)
-            for asset in current_scope_assets
+        if not _scope_allows_target(
+            policy_allowed, current_program, current_scope_assets, source_scope, source_url
         ):
             pending += 1
             continue
@@ -421,22 +532,16 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         if not result.reportable:
             pending += 1
             continue
-        duplicate = memory.record_finding({
-            "program": program_handle,
-            "target": package_url,
-            "root_cause": package.get("root_cause") or package.get("validator"),
-            "vulnerability_type": package.get("validator"),
-            "impact_type": package.get("impact_type"),
-            "status": result.status,
-        })
+        preview = _preview_duplicate(package, result, memory)
+        identity = (preview["fingerprint"], str(package.get("title") or ""))
+        if identity in seen:
+            continue
         try:
-            provenance = _record_validated_evidence(package, result, duplicate)
+            provenance = _record_validated_evidence(package, result, preview)
         except Exception:  # noqa: BLE001 - do not email evidence that could not be persisted
             pending += 1
             continue
-        identity = (duplicate["fingerprint"], str(package.get("title") or ""))
-        if identity in seen:
-            continue
+        duplicate = memory.record_finding(preview["_record"])
         seen.add(identity)
         validated.append((package, result, duplicate, provenance))
 

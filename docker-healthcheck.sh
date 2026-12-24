@@ -13,8 +13,18 @@ esac
 [ "$max_age" -ge 120 ] || max_age=120
 [ "$max_age" -le 3600 ] || max_age=3600
 
-[ -d "$data_root" ] && [ -w "$data_root" ] && [ -f "$heartbeat" ] || exit 1
-awk -v mount="$data_root" '$2 == mount { found=1 } END { exit !found }' /proc/mounts
+probe_dir=$(dirname "$heartbeat")
+case "$heartbeat" in
+    /data/*)
+        awk -v mount="$data_root" '$2 == mount { found=1 } END { exit !found }' /proc/mounts
+        ;;
+esac
+
+if [ "$(id -u)" -eq 0 ] && command -v gosu >/dev/null 2>&1; then
+    exec gosu 10001:10001 "$0" "$@"
+fi
+
+[ -d "$probe_dir" ] && [ -w "$probe_dir" ] && [ -f "$heartbeat" ] && [ ! -L "$heartbeat" ] || exit 1
 
 now=$(date +%s)
 modified=$(stat -c %Y "$heartbeat")

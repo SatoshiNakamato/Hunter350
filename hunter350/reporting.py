@@ -4,11 +4,9 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from urllib.parse import urlparse
+from urllib.parse import urlsplit
 
-SECRET_HEADER = re.compile(r"(?im)^(authorization|proxy-authorization|cookie|set-cookie|x-api-key)\s*:\s*.*$")
-BEARER = re.compile(r"(?i)\bBearer\s+[A-Za-z0-9._~+/-]+=*")
-TOKEN = re.compile(r"(?i)(access_token|refresh_token|api[_-]?key|password|client_secret)(\s*[=:]\s*)[^\s&,;]+")
+from .redaction import redact as redact
 
 
 class ReportError(ValueError):
@@ -23,16 +21,26 @@ def required(obj, key):
 
 
 def https_url(value, field):
-    parsed = urlparse(value)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
+    try:
+        parsed = urlsplit(str(value or ""))
+        port = parsed.port
+    except ValueError as exc:
+        raise ReportError(f"{field} must be an HTTPS URL without embedded credentials.") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+        or port not in (None, 443)
+    ):
         raise ReportError(f"{field} must be an HTTPS URL without embedded credentials.")
     return value
 
 
-def redact(text):
-    text = SECRET_HEADER.sub(r"\1: [REDACTED]", text)
-    text = BEARER.sub("Bearer [REDACTED]", text)
-    return TOKEN.sub(r"\1\2[REDACTED]", text)
+def _tilde_fence(text: str) -> str:
+    longest = max((len(match.group(0)) for match in re.finditer(r"~+", text)), default=0)
+    return "~" * max(4, longest + 1)
 
 
 def load_case(path):
@@ -119,55 +127,59 @@ def validate_case(case):
 def render_report(case):
     findings = validate_case(case)
     program = case.get("program", {})
-    name = str(program.get("name") or "Program not specified")
+    name = redact(str(program.get("name") or "Program not specified"))
     program_url = https_url(required(program, "url"), "program.url")
     lines = [
         "# Hunter-350 — Vulnerability Validation Report", "",
         f"**Program:** [{name}]({program_url})",
-        f"**Generated:** {case.get('generated_at', 'Not supplied')}",
+        f"**Generated:** {redact(str(case.get('generated_at', 'Not supplied')))}",
         "**Submission status: NOT SUBMITTED — manual review only.**", "",
         "> Submission-readiness gate passed. Recheck current program policy, scope, and evidence before submission.", ""
     ]
     by_id = {f["id"]: f for f in findings}
     for f in findings:
-        lines += [f"## {f['id']} — {f['title']}", "",
-            f"- **Bug type:** {f['category']}", f"- **Severity assessment:** {f['severity']}",
-            f"- **Severity confidence:** {f.get('severity_confidence', 'Not separately rated')}",
-            f"- **Severity basis:** {f.get('severity_basis', 'Researcher assessment; compare with the program rubric')}",
-            f"- **CWE:** {f.get('cwe', 'Not mapped')}",
-            f"- **CVSS:** {f.get('cvss', 'Not calculated')}",
-            f"- **Affected component:** {f.get('affected_component', 'See affected URL and technical details')}",
+        lines += [f"## {redact(f['id'])} — {redact(f['title'])}", "",
+            f"- **Bug type:** {redact(f['category'])}", f"- **Severity assessment:** {redact(f['severity'])}",
+            f"- **Severity confidence:** {redact(str(f.get('severity_confidence', 'Not separately rated')))}",
+            f"- **Severity basis:** {redact(str(f.get('severity_basis', 'Researcher assessment; compare with the program rubric')))}",
+            f"- **CWE:** {redact(str(f.get('cwe', 'Not mapped')))}",
+            f"- **CVSS:** {redact(str(f.get('cvss', 'Not calculated')))}",
+            f"- **Affected component:** {redact(str(f.get('affected_component', 'See affected URL and technical details')))}",
             f"- **Affected URL:** [{f['target_url']}]({f['target_url']})",
             f"- **Program scope/policy:** [{f['scope_url']}]({f['scope_url']})",
-            f"- **Observed:** {f['observed_at']}", "",
-            "### Technical details", f["description"], "",
+            f"- **Observed:** {redact(f['observed_at'])}", "",
+            "### Technical details", redact(f["description"]), "",
             "### Reproduction / PoC steps"]
-        lines += [f"{i}. {step}" for i, step in enumerate(f["reproduction_steps"], 1)]
-        lines += ["", "### Demonstrated impact", f["impact_statement"]] + [f"- {x}" for x in f["impact"]]
+        lines += [f"{i}. {redact(str(step))}" for i, step in enumerate(f["reproduction_steps"], 1)]
+        lines += ["", "### Demonstrated impact", redact(f["impact_statement"])] + [f"- {redact(str(x))}" for x in f["impact"]]
         lines += ["", "### Evidence (credentials redacted)"]
         for ev in f["evidence"]:
-            lines += [f"**{ev['label']}**", "", "~~~~text", redact(ev["content"]), "~~~~", ""]
-        lines += ["### Severity rationale", f["severity_rationale"], "",
-                   "### Remediation", f.get("remediation", "Not supplied."), "",
-                   "### Limitations", f["limitations"], ""]
+            safe_ev = redact(ev["content"])
+            fence = _tilde_fence(safe_ev)
+            lines += [f"**{redact(ev['label'])}**", "", f"{fence}text", safe_ev, fence, ""]
+        lines += ["### Severity rationale", redact(f["severity_rationale"]), "",
+                   "### Remediation", redact(str(f.get("remediation", "Not supplied."))), "",
+                   "### Limitations", redact(f["limitations"]), ""]
         if f.get("related_ids"):
             lines += ["### Related findings (relationship does not itself prove a chain)"]
             for rid in f["related_ids"]:
-                lines.append(f"- **{rid} — {by_id[rid]['title']}**: {f.get('chain_explanation', 'Related for researcher review; no end-to-end chain claim is made.')}")
+                lines.append(f"- **{redact(rid)} — {redact(by_id[rid]['title'])}**: {redact(str(f.get('chain_explanation', 'Related for researcher review; no end-to-end chain claim is made.')))}")
             lines.append("")
         if f.get("references"):
-            lines += ["### Supporting links"] + [f"- [{r.get('title') or r['url']}]({r['url']})" for r in f["references"]] + [""]
+            lines += ["### Supporting links"] + [f"- [{redact(str(r.get('title') or r['url']))}]({r['url']})" for r in f["references"]] + [""]
         lines += ["---", ""]
 
     edges = case.get("chain_edges", [])
     if edges:
-        lines += ["## Demonstrated vulnerability chain", "", case["chain_assessment"], "",
+        lines += ["## Demonstrated vulnerability chain", "", redact(case["chain_assessment"]), "",
             "### Demonstrated dependencies"]
         for edge in edges:
-            lines.append(f"- **{edge['from']} → {edge['to']}**: {edge['dependency']}")
+            lines.append(f"- **{redact(edge['from'])} → {redact(edge['to'])}**: {redact(edge['dependency'])}")
         lines += ["", "### End-to-end chain evidence"]
         for ev in case["chain_evidence"]:
-            lines += [f"**{ev['label']}**", "", "~~~~text", redact(ev["content"]), "~~~~", ""]
+            safe_ev = redact(ev["content"])
+            fence = _tilde_fence(safe_ev)
+            lines += [f"**{redact(ev['label'])}**", "", f"{fence}text", safe_ev, fence, ""]
         lines += ["Combined severity is not automatically escalated; map demonstrated impact to the program rubric.", ""]
     elif len(findings) > 1:
         lines += ["## Related findings — chain not established", "",

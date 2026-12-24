@@ -57,10 +57,23 @@ def evaluate_finding(evidence: dict[str, Any]) -> GateResult:
         "alternative_explanations_checked",
     )
     missing = [key for key in required_true if evidence.get(key) is not True]
-    required_text = ("evidence_artifact", "impact_statement", "reproduction_steps")
-    missing.extend(key for key in required_text if not str(evidence.get(key) or "").strip())
+    for key in ("evidence_artifact", "impact_statement"):
+        value = evidence.get(key)
+        if not isinstance(value, str) or not value.strip():
+            missing.append(key)
+    steps = evidence.get("reproduction_steps")
+    steps_valid = (
+        (isinstance(steps, str) and bool(steps.strip()))
+        or (
+            isinstance(steps, (list, tuple))
+            and bool(steps)
+            and all(isinstance(step, str) and bool(step.strip()) for step in steps)
+        )
+    )
+    if not steps_valid:
+        missing.append("reproduction_steps")
 
-    if not evidence.get("scope_confirmed") or not evidence.get("policy_allows_test"):
+    if evidence.get("scope_confirmed") is not True or evidence.get("policy_allows_test") is not True:
         return GateResult("BLOCKED", tuple(missing or ["Scope or program authorization not confirmed."]), False)
     if missing:
         return GateResult("INTERNAL_LEAD_ONLY", tuple(missing), False)

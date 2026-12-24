@@ -30,6 +30,7 @@ from urllib.error import HTTPError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
+from .redaction import redact as _central_redact
 from .safe_http import safe_https_opener
 
 
@@ -83,9 +84,8 @@ def classify(value: str) -> str:
 
 
 def _redact(text: str, value: str) -> str:
-    if value:
-        text = text.replace(value, "[REDACTED]")
-    return _SECRET_TOKEN_RE.sub("[REDACTED]", text)
+    cleaned = _central_redact(text, extra_secrets=[value] if value else None)
+    return _SECRET_TOKEN_RE.sub("[REDACTED]", cleaned)
 
 
 def _probe_disabled() -> bool:
@@ -102,7 +102,7 @@ def _third_party_probe_enabled() -> bool:
 
 def _safe_read_url(url: str) -> str:
     parts = urlsplit((url or "").strip())
-    if parts.scheme != "https" or parts.username or parts.password:
+    if parts.scheme.lower() != "https" or "@" in parts.netloc or "\\" in (url or ""):
         raise ValueError("BLOCKED_URL")
     if not parts.hostname or parts.port not in (None, 443):
         raise ValueError("BLOCKED_URL")
@@ -127,11 +127,12 @@ def _send(
             status = int(getattr(response, "status", 200) or 200)
             body = response.read(MAX_BODY_BYTES)
     except HTTPError as exc:
-        status = int(exc.code)
-        try:
-            body = exc.read(MAX_BODY_BYTES)
-        except Exception:  # noqa: BLE001 - error bodies are optional
-            body = b""
+        with exc:
+            status = int(exc.code)
+            try:
+                body = exc.read(MAX_BODY_BYTES)
+            except Exception:  # noqa: BLE001 - error bodies are optional
+                body = b""
     except Exception as exc:  # noqa: BLE001 - transport boundary
         return {"status": -1, "error": _redact(f"{type(exc).__name__}: {exc}", value)[:160]}
     if not isinstance(body, bytes):
@@ -147,30 +148,42 @@ def _send(
 
 def _tier1(value: str, endpoints: list[str], timeout: int, authorization_check) -> dict:
     rows, accepted = [], []
+    requests_made = 0
     for raw_url in endpoints[:MAX_TIER1_ENDPOINTS]:
         try:
             url = _safe_read_url(raw_url)
         except ValueError:
             continue
         anonymous = _send(url, "GET", "", "Authorization", timeout, authorization_check)
+        requests_made += 1
         bearer = _send(url, "GET", value, "Authorization", timeout, authorization_check)
+        requests_made += 1
         x_api = None
         if bearer.get("status") in (401, 403):
             x_api = _send(url, "GET", value, "X-API-Key", timeout, authorization_check)
-        key_status = bearer.get("status")
-        if x_api and x_api.get("status") in range(200, 300):
-            key_status = x_api.get("status")
+            requests_made += 1
+        chosen = x_api if (x_api and x_api.get("status") in range(200, 300)) else bearer
+        key_status = chosen.get("status")
         anon_status = anonymous.get("status")
+        bogus_status = None
+        if key_status in range(200, 300) and anon_status in (401, 403, 404):
+            header_name = "X-API-Key" if chosen is x_api else "Authorization"
+            bogus = _send(url, "GET", "h350-invalid-control-token", header_name, timeout, authorization_check)
+            requests_made += 1
+            bogus_status = bogus.get("status")
+        clean_url = url.split("?", 1)[0].split("#", 1)[0]
         row = {
-            "url": url.split("?", 1)[0].split("#", 1)[0],
+            "url": clean_url,
             "anonymous_status": anon_status,
             "key_status": key_status,
-            "key_excerpt": (x_api or bearer).get("excerpt", ""),
+            "bogus_control_status": bogus_status,
+            "key_excerpt": chosen.get("excerpt", ""),
         }
         rows.append(row)
-        if key_status in range(200, 300) and anon_status in (401, 403, 404):
-            accepted.append(url)
-    return {"rows": rows, "accepted_endpoints": accepted}
+        if (key_status in range(200, 300) and anon_status in (401, 403, 404)
+                and bogus_status not in range(200, 300)):
+            accepted.append(clean_url)
+    return {"rows": rows, "accepted_endpoints": accepted, "requests_made": requests_made}
 
 
 def _tier2(value: str, family: str, timeout: int, authorization_check) -> dict:
@@ -215,7 +228,13 @@ def prove_key_impact(
         return {"status": "SKIPPED_AUTHORIZATION_GUARD_REQUIRED",
                 "key_sha256": key_sha256(value), "key_persisted": False}
     family = classify(value)
-    tier1 = _tier1(value, list(in_scope_endpoints or []), timeout, authorization_check)
+    # Never replay recognized third-party issuer secrets (Stripe/Slack/GitHub/OpenAI/AWS)
+    # against target endpoints.
+    if family:
+        tier1 = {"rows": [], "accepted_endpoints": [], "requests_made": 0,
+                 "skipped_reason": "THIRD_PARTY_SECRET_FAMILY"}
+    else:
+        tier1 = _tier1(value, list(in_scope_endpoints or []), timeout, authorization_check)
     if family and _third_party_probe_enabled():
         tier2 = _tier2(value, family, timeout, authorization_check)
     else:
@@ -228,7 +247,7 @@ def prove_key_impact(
         "key_sha256": key_sha256(value),
         "key_persisted": False,
         "read_only": True,
-        "requests_made": len(tier1.get("rows", [])) * 2 + (1 if tier2.get("http_status") is not None else 0),
+        "requests_made": int(tier1.get("requests_made", 0)) + (1 if tier2.get("http_status") is not None else 0),
         "tier1_in_scope": tier1,
         "tier2_identity": tier2,
     }

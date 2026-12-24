@@ -17,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .hackerone import fetch_program_details, fetch_structured_scopes
 from .policy import activity_policy_allows
-from .safe_http import safe_https_opener
+from .safe_http import _is_public_ip, safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .validation import ValidationError, _asset_allows_automation
@@ -30,16 +30,34 @@ class _NoRedirect(HTTPRedirectHandler):
         return None
 
 def _public_origin(url: str) -> tuple[str, str, int]:
-    parsed = urlparse(url)
-    if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password or parsed.port not in (None, 443):
-        raise ValidationError("Callback and verifier must be HTTPS URLs without credentials on port 443.")
-    host = parsed.hostname.lower().rstrip(".")
     try:
-        addresses = {item[4][0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
+        parsed = urlparse(url)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValidationError("Callback and verifier must be valid HTTPS URLs on port 443.") from exc
+    if (
+        parsed.scheme != "https"
+        or not parsed.hostname
+        or "@" in parsed.netloc
+        or parsed.username
+        or parsed.password
+        or port not in (None, 443)
+    ):
+        raise ValidationError("Callback and verifier must be HTTPS URLs without credentials on port 443.")
+    host = parsed.hostname.lower().rstrip(".").split("%", 1)[0]
+    try:
+        addresses = {item[4][0].split("%", 1)[0] for item in socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)}
     except OSError as exc:
         raise ValidationError("Researcher callback hostname did not resolve.") from exc
-    if not addresses or any(not ipaddress.ip_address(ip).is_global for ip in addresses):
+    if not addresses:
         raise ValidationError("Callback service must resolve only to public IP addresses.")
+    for ip_text in addresses:
+        try:
+            addr = ipaddress.ip_address(ip_text)
+        except ValueError as exc:
+            raise ValidationError("Callback service returned an invalid IP address.") from exc
+        if not _is_public_ip(addr):
+            raise ValidationError("Callback service must resolve only to public IP addresses.")
     return ("https", host, 443)
 
 class RateLimitedError(ValidationError):
@@ -49,7 +67,13 @@ class RateLimitedError(ValidationError):
         super().__init__("Server requested a rate-limit wait; no further SSRF requests were sent.")
 
 
-def _get(url: str, json_expected: bool = False, authorization_check=None) -> tuple[int, bytes]:
+def _get(
+    url: str,
+    json_expected: bool = False,
+    authorization_check=None,
+    *,
+    raise_on_rate_limit: bool = True,
+) -> tuple[int, bytes]:
     if callable(authorization_check) and not authorization_check():
         raise ValidationError("Current authorization was revoked; request stopped.")
     req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
@@ -57,14 +81,15 @@ def _get(url: str, json_expected: bool = False, authorization_check=None) -> tup
         with safe_https_opener(url, _NoRedirect()).open(req, timeout=8) as response:
             status, body = response.status, response.read(MAX_RESPONSE + 1)
     except HTTPError as exc:
-        if exc.code in {429, 503}:
-            raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
-            try:
-                retry_after = max(1, min(int(raw_retry), 86400))
-            except (TypeError, ValueError):
-                retry_after = 60
-            raise RateLimitedError(retry_after) from exc
-        status, body = exc.code, exc.read(MAX_RESPONSE + 1)
+        with exc:
+            if exc.code in {429, 503} and raise_on_rate_limit:
+                raw_retry = str((exc.headers or {}).get("Retry-After", "60"))
+                try:
+                    retry_after = max(1, min(int(raw_retry), 86400))
+                except (TypeError, ValueError):
+                    retry_after = 60
+                raise RateLimitedError(retry_after) from exc
+            status, body = exc.code, exc.read(MAX_RESPONSE + 1)
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Bounded request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_RESPONSE:
@@ -155,8 +180,8 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         tokens.append(token)
         callback_url = plan["callback_url_template"].replace("{{token}}", token)
         verifier_url = plan["verifier_url_template"].replace("{{token}}", token)
-        if _public_origin(callback_url) != callback_origin:
-            raise ValidationError("Callback URL origin changed after token substitution.")
+        if _public_origin(callback_url) != callback_origin or _public_origin(verifier_url) != verifier_origin:
+            raise ValidationError("Callback or verifier URL origin changed after token substitution.")
 
         delivery_url = callback_url
         if redirector_template:
@@ -173,7 +198,12 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         token_verified = False
         matching_events = 0
         for attempt in range(MAX_POLLS):
-            status, body = _get(verifier_url, True, authorization_check=authorization_check)
+            status, body = _get(
+                verifier_url,
+                True,
+                authorization_check=authorization_check,
+                raise_on_rate_limit=False,
+            )
             if 200 <= status < 300:
                 try:
                     payload = json.loads(body.decode("utf-8"))
@@ -300,6 +330,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             "unique_correlation_token": verified, "unique_callback_observed": verified,
             "callback_token_match": verified, "scope_rechecked": True,
             "callback_event_count": int(events_seen),
+            "independent_token_matches": len(verified_tokens),
             "callback_token_sha256": hashlib.sha256("|".join(tokens).encode()).hexdigest(),
             "callback_host": callback_origin[1],
             "target_request_count": 2,

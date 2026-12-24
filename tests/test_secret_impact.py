@@ -34,15 +34,18 @@ def _opener(dispatch):
 
 class SecretImpactTests(unittest.TestCase):
     def test_tier1_demonstrates_access_where_anonymous_is_denied(self):
+        first_party = "first-party-service-token-value"
+
         def dispatch(request):
-            if request.get_header("Authorization"):
+            auth = request.get_header("Authorization")
+            if auth == f"Bearer {first_party}":
                 return _Resp(200, b'{"invoices":["other-tenant"]}')
             return _Resp(401, b'{"error":"denied"}')
 
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener", return_value=_opener(dispatch)):
             result = secret_impact.prove_key_impact(
-                KEY, ["https://app.target.test/api/invoices"], authorization_check=lambda: True
+                first_party, ["https://app.target.test/api/invoices"], authorization_check=lambda: True
             )
         self.assertEqual(result["status"], "IMPACT_DEMONSTRATED")
         self.assertTrue(result["impact_observed"])
@@ -52,17 +55,28 @@ class SecretImpactTests(unittest.TestCase):
         )
         self.assertFalse(result["key_persisted"])
 
+    def test_third_party_family_skips_tier1_target_replay(self):
+        with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
+             patch("hunter350.secret_impact.safe_https_opener") as opener:
+            result = secret_impact.prove_key_impact(
+                KEY, ["https://app.target.test/api/invoices"], authorization_check=lambda: True
+            )
+        self.assertEqual(result["status"], "NO_ACCESS_DEMONSTRATED")
+        self.assertEqual(result["tier1_in_scope"]["skipped_reason"], "THIRD_PARTY_SECRET_FAMILY")
+        opener.assert_not_called()
+
     def test_key_value_is_never_present_in_output(self):
+        first_party = "first-party-secret-value-123456"
         with patch.dict(os.environ, {"HUNTER350_SECRET_IMPACT_PROOF": "on"}), \
              patch("hunter350.secret_impact.safe_https_opener",
-                   return_value=_opener(lambda request: _Resp(200, (KEY + " leaked").encode()))):
+                   return_value=_opener(lambda request: _Resp(200, (first_party + " leaked").encode()))):
             result = secret_impact.prove_key_impact(
-                KEY, ["https://app.target.test/api/me"], authorization_check=lambda: True
+                first_party, ["https://app.target.test/api/me"], authorization_check=lambda: True
             )
         serialized = json.dumps(result)
-        self.assertNotIn(KEY, serialized)
+        self.assertNotIn(first_party, serialized)
         self.assertIn("[REDACTED]", serialized)
-        self.assertIn(secret_impact.key_sha256(KEY), serialized)
+        self.assertIn(secret_impact.key_sha256(first_party), serialized)
 
     def test_family_identity_probe_proves_validity(self):
         def dispatch(request):
@@ -152,7 +166,7 @@ class SecretImpactTests(unittest.TestCase):
             seen.append((auth, x_api))
             if auth:
                 return _Resp(401, b"no")
-            if x_api:
+            if x_api == "first-party-service-token-value":
                 return _Resp(200, b'{"ok":true}')
             return _Resp(401, b"no")
 

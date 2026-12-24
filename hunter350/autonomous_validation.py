@@ -97,8 +97,9 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
             status, response_headers = response.status, response.headers
             payload = response.read(MAX_BODY + 1)
     except HTTPError as exc:
-        status, response_headers = exc.code, exc.headers
-        payload = exc.read(MAX_BODY + 1)
+        with exc:
+            status, response_headers = exc.code, exc.headers
+            payload = exc.read(MAX_BODY + 1)
     except (URLError, TimeoutError, OSError) as exc:
         return {"status": None, "error": type(exc).__name__, "body_bytes": 0}
     if len(payload) > MAX_BODY:
@@ -152,13 +153,22 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
         scope_ref = str(observation.get("scope_reference") or "")
         for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", []):
             url = str(endpoint.get("url") or "")
-            parsed = urlsplit(url)
+            try:
+                parsed = urlsplit(url)
+                _ = parsed.port
+            except ValueError:
+                continue
             # Query values can contain session tokens or personal data. Keep only
             # the in-scope path for generic validation and retain parameter NAMES
             # as metadata; never replay or persist the discovered query values.
             safe_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
-            if (parsed.scheme not in {"https", "http"} or not parsed.hostname
-                    or parsed.username or parsed.password):
+            if (
+                parsed.scheme not in {"https", "http"}
+                or not parsed.hostname
+                or "@" in parsed.netloc
+                or parsed.username
+                or parsed.password
+            ):
                 continue
             # Only declared read methods are eligible for generic live probes.
             # Write-only and unknown-method OpenAPI routes remain incomplete.
@@ -179,8 +189,8 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                               and url_is_in_scope(safe_url, a)), None)
             if not asset:
                 continue
-            scope_ref = str(asset.scope_reference)
-            binding = (safe_url, scope_ref)
+            asset_scope_ref = str(asset.scope_reference)
+            binding = (safe_url, asset_scope_ref)
             if binding in seen:
                 continue
             params = endpoint.get("query_parameter_names", [])
@@ -188,12 +198,12 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                 params = [name for name, _value in parse_qsl(parsed.query, keep_blank_values=True)]
             params = [str(p).strip()[:80] for p in params if str(p).strip()]
             declared_methods = endpoint.get("declared_methods")
-            rows.append({"url": safe_url, "scope_reference": scope_ref, "asset": asset,
+            rows.append({"url": safe_url, "scope_reference": asset_scope_ref, "asset": asset,
                          "query_parameter_names": sorted(set(params))[:20],
                          "declared_methods": sorted({
                              str(method).upper() for method in declared_methods
                          }),
-                         "class_hints": endpoint.get("class_hints", []),
+                         "class_hints": endpoint.get("class_hints", []) if isinstance(endpoint.get("class_hints"), list) else [],
                          "wordlist_candidate": (endpoint.get("wordlist_candidate") is True
                                                 or endpoint.get("source") == "hunter350_wordlist"),
                          "source": str(endpoint.get("source") or "")})
@@ -205,12 +215,22 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
 
 def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
     """Match a concrete synthetic-resource URL to an observed OpenAPI path template."""
-    resolved = urlsplit(resolved_url)
-    inventory = urlsplit(inventory_url)
-    if (resolved.scheme not in {"https", "http"} or inventory.scheme not in {"https", "http"}
-            or resolved.scheme != inventory.scheme or resolved.hostname != inventory.hostname
-            or (resolved.port or (443 if resolved.scheme == "https" else 80)) != (inventory.port or (443 if inventory.scheme == "https" else 80))
-            or resolved.username or resolved.password or inventory.username or inventory.password):
+    try:
+        resolved = urlsplit(resolved_url)
+        inventory = urlsplit(inventory_url)
+        r_port = resolved.port or (443 if resolved.scheme == "https" else 80)
+        i_port = inventory.port or (443 if inventory.scheme == "https" else 80)
+    except ValueError:
+        return False
+    if (
+        resolved.scheme not in {"https", "http"}
+        or inventory.scheme not in {"https", "http"}
+        or resolved.scheme != inventory.scheme
+        or resolved.hostname != inventory.hostname
+        or r_port != i_port
+        or "@" in resolved.netloc or "@" in inventory.netloc
+        or resolved.username or resolved.password or inventory.username or inventory.password
+    ):
         return False
     segments = inventory.path.split("/")
     pattern = "/".join(
@@ -222,11 +242,13 @@ def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
 
 def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     """Use researcher-owned synthetic fixture secrets when supplied; never invent records."""
-    from .account_access import credential_env_names
+    from .account_access import credential_env_names, load_program_bearer_tokens
+    from .validation import run_validation_plan_data
     names = credential_env_names(str(program.get("handle") or ""))
     program_config = {key: os.getenv(names[key], "").strip()
                       for key in ("resource_id", "marker", "target_template")}
-    if any(program_config.values()):
+    use_program_scope = any(program_config.values())
+    if use_program_scope:
         resource_id, marker, template = (
             program_config["resource_id"], program_config["marker"], program_config["target_template"]
         )
@@ -238,18 +260,20 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         return None
     from urllib.parse import quote
 
-    from .account_access import credential_env_names, load_program_bearer_tokens
-    from .validation import run_validation_plan_data
-    token_names = credential_env_names(str(program.get("handle") or ""))
+    token_names = names
     account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
     has_program_token_config = bool(
         os.getenv(token_names["account_a"], "").strip()
         or os.getenv(token_names["account_b"], "").strip()
-        or (account_a and account_b)
+        or os.getenv(token_names["owner"], "").strip()
+        or account_a
+        or account_b
     )
-    # Use legacy global tokens only when no program-specific token was supplied;
-    # never mix credentials from different target applications.
-    if not has_program_token_config:
+    # Never mix program-scoped config with global tokens, or global config with
+    # program-scoped tokens.
+    if not use_program_scope and has_program_token_config:
+        return {"status": "BLOCKED_MIXED_CREDENTIAL_SCOPE", "proof_status": "NOT_PROVEN"}
+    if not use_program_scope and not has_program_token_config:
         account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
         account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
     if account_a and account_b:
@@ -267,8 +291,8 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
                     str(value).strip().lower() for value in endpoint.get("class_hints", [])
                 } else "authorization"
             ),
-            "account_a_token_env": token_names["account_a"] if has_program_token_config else "H350_ACCOUNT_A_TOKEN",
-            "account_b_token_env": token_names["account_b"] if has_program_token_config else "H350_ACCOUNT_B_TOKEN",
+            "account_a_token_env": token_names["account_a"] if use_program_scope else "H350_ACCOUNT_A_TOKEN",
+            "account_b_token_env": token_names["account_b"] if use_program_scope else "H350_ACCOUNT_B_TOKEN",
             "accounts_are_distinct_researcher_owned": True,
         }
         try:
@@ -277,11 +301,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
-    from .account_access import credential_env_names
-    owner_name = credential_env_names(str(program.get("handle") or ""))["owner"]
-    owner_token_env = (
-        owner_name if os.getenv(owner_name, "").strip() else "H350_OWNER_TOKEN"
-    )
+    owner_token_env = token_names["owner"] if use_program_scope else "H350_OWNER_TOKEN"
     owner_token = os.getenv(owner_token_env, "").strip()
     if owner_token and "{{resource_id}}" in template:
         resolved = template.replace("{{resource_id}}", quote(resource_id, safe=""))
@@ -390,7 +410,8 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_count))
     fetchers = [
         row for row in endpoints
-        if any(str(param).lower() in SSRF_PARAMS for param in row.get("query_parameter_names", []))
+        if not re.search(r"\{[^{}]+\}", urlsplit(row["url"]).path)
+        and any(str(param).lower() in SSRF_PARAMS for param in row.get("query_parameter_names", []))
     ]
     fetchers.sort(key=lambda row: (row["url"], row["scope_reference"]))
     redirectors, redirect_seen = [], set()
@@ -402,7 +423,12 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         url = str(row.get("url") or row.get("target_url") or "")
         scope_ref = str(row.get("scope_reference") or "")
         parameter = str(row.get("parameter") or "")
-        if not url or not scope_ref or parameter.lower() not in REDIRECT_PARAMS:
+        if (
+            not url
+            or not scope_ref
+            or parameter.lower() not in REDIRECT_PARAMS
+            or re.search(r"\{[^{}]+\}", urlsplit(url).path)
+        ):
             continue
         key = (url, scope_ref, parameter)
         if key not in redirect_seen:
@@ -545,7 +571,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
-    limit = max(1, int(max_checks))
+    limit = max(1, min(int(max_checks), 200))
     has_inventory = any(
         isinstance((observation.get("surface_manifest") or {}).get("endpoints"), list)
         and (observation.get("surface_manifest") or {}).get("endpoints")
@@ -591,9 +617,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "next_offset": 0, "inventory_digest": "",
                 "cycle_complete": inventory_endpoint_count > 0}
 
-    inventory_digest = hashlib.sha256("\n".join(
+    inventory_digest = hashlib.sha256("\n".join(sorted(
         str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
-    ).encode("utf-8")).hexdigest()
+    )).encode("utf-8")).hexdigest()
     total_endpoints = len(all_endpoints)
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
@@ -607,10 +633,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     processed_endpoints = 0
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.
-    request_limit = max(12, limit * 12)
+    request_limit = max(16, limit * 16)
     pause = max(MIN_DELAY, float(delay))
 
-    def permitted(endpoint: dict, required_permission: str = "AUTOMATION_ALLOWED") -> bool:
+    def permitted(endpoint: dict, required_permission: str = "AUTOMATION_ALLOWED") -> tuple[bool, str]:
         asset = next((
             item for item in assets
             if item.scope_reference == endpoint["scope_reference"]
@@ -618,12 +644,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             and url_is_in_scope(endpoint["url"], item)
         ), None)
         if asset is None:
-            return False
+            return False, "ASSET_NOT_IN_SCOPE"
         authorization_check = ScopeAuthorizationGuard(
             program, asset, endpoint["url"], required_permission=required_permission,
         )
         _ACTIVE_AUTHORIZATION_CHECK.set(authorization_check)
-        return authorization_check()
+        ok = authorization_check()
+        return ok, str(getattr(authorization_check, "reason", "") or "")
 
     rate_limited = False
     retry_after_seconds = 0
@@ -635,10 +662,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # programs that explicitly permit automated scanning, while every
         # payload/canary or state-adjacent check below still requires the
         # broader AUTOMATION_ALLOWED permission at its own request boundary.
-        if not permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
-            # Do not advance the durable endpoint cursor on a policy/scope
-            # recheck failure. It is deferred work, not completed coverage.
-            results.append({"url": url, "status": "BLOCKED_SCANNER_POLICY_OR_SCOPE"})
+        allowed, reason = permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")
+        if not allowed:
+            results.append({"url": url, "status": "BLOCKED_SCANNER_POLICY_OR_SCOPE",
+                            "authorization_reason": reason})
+            if "ASSET" in reason.upper():
+                processed_endpoints += 1
+                continue
             break
 
         # OpenAPI path templates are inventory, not literal request paths. They
@@ -646,8 +676,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # resource fixture that substitutes a real test identifier.
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
-            if (_has_auth_fixture_hint(endpoint) and permitted(endpoint)):
-                if requests + 4 <= request_limit:
+            if (_has_auth_fixture_hint(endpoint) and permitted(endpoint)[0]):
+                if requests + 6 <= request_limit:
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                 else:
                     auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
@@ -657,8 +687,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE",
                     }:
-                        requests += 4
+                        requests += 6
                 else:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
                                     "status": "SKIPPED_NO_OWNED_FIXTURE",
@@ -678,7 +709,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
-        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
+        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")[0]:
             head = _request(url, method="HEAD", timeout=6)
             requests += 1
             retry_after_seconds = _retry_after_seconds(head)
@@ -723,7 +754,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # Wordlist paths get a bounded, unauthenticated GET as well as HEAD.
         # The response body is discarded; redirects are never followed.
         if (endpoint.get("wordlist_candidate") is True and requests < request_limit
-                and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")):
+                and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")[0]):
             discovered = _request(
                 url, method="GET", timeout=8,
                 headers={"Range": "bytes=0-4095", "Cache-Control": "no-store"},
@@ -758,7 +789,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0b. Host-header origin handling: a single unauthenticated HEAD with
         # reserved invalid host values. Redirects are never followed and no
         # password-reset action is triggered. This is a lead, not proof.
-        if requests < request_limit and permitted(endpoint):
+        if requests < request_limit and permitted(endpoint)[0]:
             host_probe = _request(url, method="HEAD", timeout=6, headers={
                 "Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
                 "X-Forwarded-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
@@ -796,7 +827,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             r"/(?:account|accounts|profile|profiles|dashboard|settings|billing|invoices?|orders?|private)(?:/|$)",
             urlsplit(url).path, re.IGNORECASE,
         )
-        if private_route and requests < request_limit and permitted(endpoint):
+        if private_route and requests < request_limit and permitted(endpoint)[0]:
             parsed_private = urlsplit(url)
             suffix_path = parsed_private.path.rstrip("/") + ".css"
             suffix_url = urlunsplit((parsed_private.scheme, parsed_private.netloc, suffix_path, "", ""))
@@ -845,7 +876,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # (cross-identity binding) requires the researcher's own two accounts
         # and runs only through the owned-fixture path.
         if (("push_token_registration" in {str(h).lower() for h in endpoint.get("class_hints", []) or []})
-                and requests < request_limit and permitted(endpoint)):
+                and requests < request_limit and permitted(endpoint)[0]):
             synthetic_token = safe_payload_marker("push-token-boundary", "H350-SYNTH-") + secrets.token_hex(8)
             push_probe = _request(url, method="POST", timeout=8,
                 body=json.dumps({
@@ -900,7 +931,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
-        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
+        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")[0]:
             cors = probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
             requests += 1
             retry_after_seconds = _retry_after_seconds(cors)
@@ -931,7 +962,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         for param in endpoint["query_parameter_names"][:2]:
             if requests >= request_limit:
                 break
-            if not permitted(endpoint):
+            if not permitted(endpoint)[0]:
                 break
             marker = safe_payload_marker("reflected-input-unique-marker", "H350-XSS-REFLECT") + "-" + secrets.token_hex(6)
             parsed = urlsplit(url)
@@ -968,7 +999,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # never proof.
         if endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
-            if permitted(endpoint):
+            if permitted(endpoint)[0]:
                 parsed = urlsplit(url)
                 marker = safe_payload_marker("sql-input-error-observation", "H350-SQL-CANARY") + "-" + secrets.token_hex(6)
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
@@ -1005,9 +1036,32 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # or command access is attempted.
         if endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
-            if permitted(endpoint):
+            if permitted(endpoint)[0]:
+                import ast
+                import operator
+
                 expression = safe_payload_marker("ssti-arithmetic-marker", "{{7*7}}")
-                expected = "49" if expression == "{{7*7}}" else "512647"
+                expected = ""
+                inner = expression.strip()
+                if inner.startswith("{{") and inner.endswith("}}"):
+                    inner = inner[2:-2].strip()
+                try:
+                    tree = ast.parse(inner, mode="eval")
+                    if (
+                        isinstance(tree.body, ast.BinOp)
+                        and isinstance(tree.body.op, (ast.Add, ast.Sub, ast.Mult))
+                        and isinstance(tree.body.left, ast.Constant)
+                        and isinstance(tree.body.right, ast.Constant)
+                        and type(tree.body.left.value) is int
+                        and type(tree.body.right.value) is int
+                    ):
+                        op = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul}[type(tree.body.op)]
+                        expected = str(op(tree.body.left.value, tree.body.right.value))
+                except (SyntaxError, ValueError, TypeError):
+                    expected = ""
+                if not expected:
+                    expression = "{{7*7}}"
+                    expected = "49"
                 parsed = urlsplit(url)
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: expression}), ""))
@@ -1043,20 +1097,44 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         redirect_params = [p for p in endpoint["query_parameter_names"]
                            if p.lower() in REDIRECT_PARAMS][:1]
         for param in redirect_params:
-            if requests >= request_limit or not permitted(endpoint):
+            if requests >= request_limit or not permitted(endpoint)[0]:
                 break
             callback_template = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
             callback_token = secrets.token_urlsafe(18)
             callback_destination = ""
             callback_host = ""
             if "{{token}}" in callback_template:
+                import ipaddress
+
+                from .safe_http import _is_public_ip
+
                 candidate_destination = callback_template.replace("{{token}}", callback_token)
-                parsed_callback = urlsplit(candidate_destination)
-                if (parsed_callback.scheme == "https" and parsed_callback.hostname
-                        and not parsed_callback.username and not parsed_callback.password
-                        and parsed_callback.port in (None, 443) and not parsed_callback.fragment):
+                try:
+                    parsed_callback = urlsplit(candidate_destination)
+                    cb_port = parsed_callback.port
+                except ValueError:
+                    parsed_callback = None
+                    cb_port = None
+                cb_host = (parsed_callback.hostname or "").lower().rstrip(".") if parsed_callback else ""
+                cb_ip_ok = True
+                if cb_host:
+                    try:
+                        cb_ip_ok = _is_public_ip(ipaddress.ip_address(cb_host.split("%", 1)[0]))
+                    except ValueError:
+                        cb_ip_ok = True
+                if (
+                    parsed_callback is not None
+                    and parsed_callback.scheme == "https"
+                    and cb_host
+                    and cb_ip_ok
+                    and "@" not in parsed_callback.netloc
+                    and not parsed_callback.username
+                    and not parsed_callback.password
+                    and cb_port in (None, 443)
+                    and not parsed_callback.fragment
+                ):
                     callback_destination = candidate_destination
-                    callback_host = parsed_callback.hostname.lower().rstrip(".")
+                    callback_host = cb_host
             destination = callback_destination or safe_payload_marker(
                 "open-redirect-owned-invalid-destination", "https://hunter350.invalid/"
             )
@@ -1107,7 +1185,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
-        if ("graphql" in path or path.endswith("/gql")) and requests < request_limit and permitted(endpoint):
+        if (
+            ("graphql" in path or path.endswith("/gql"))
+            and "POST" in endpoint.get("declared_methods", [])
+            and requests < request_limit
+            and permitted(endpoint)[0]
+        ):
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
             observed = _request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
@@ -1136,11 +1219,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
+        hints = endpoint.get("class_hints") if isinstance(endpoint.get("class_hints"), list) else []
         if (_has_auth_fixture_hint(endpoint)
-                or any(h in {"authorization", "authentication", "api_exposure", "idor"}
-                       for h in endpoint["class_hints"])):
-            if permitted(endpoint):
-                if requests + 4 <= request_limit:
+                or any(str(h).strip().lower() in {"authorization", "authentication", "api_exposure", "idor"}
+                       for h in hints)):
+            if permitted(endpoint)[0]:
+                if requests + 6 <= request_limit:
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                 else:
                     auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
@@ -1150,8 +1234,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE",
                     }:
-                        requests += 4
+                        requests += 6
                 else:
                     results.append({
                         "url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
@@ -1182,11 +1267,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "BLOCKED_SCANNER_POLICY_OR_SCOPE",
             "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
+            "BLOCKED_MIXED_CREDENTIAL_SCOPE",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
     response_incomplete = any(
         row.get("response_truncated") is True
+        or row.get("body_truncated") is True
         or ("http_status" in row and row.get("http_status") is None)
         for row in results if isinstance(row, dict)
     )

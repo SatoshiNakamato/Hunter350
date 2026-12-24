@@ -233,8 +233,10 @@ def qualify_class_evidence(vulnerability_class: str, evidence: dict) -> dict:
     if evidence.get("reproducible") is not True:
         return {"qualified": False, "status": "REPRODUCIBILITY_REQUIRED",
                 "missing": ["reproducible"]}
-    artifact = str(evidence.get("evidence_artifact") or "").strip()
-    impact = str(evidence.get("impact_statement") or "").strip()
+    raw_artifact = evidence.get("evidence_artifact")
+    raw_impact = evidence.get("impact_statement")
+    artifact = raw_artifact.strip() if isinstance(raw_artifact, str) else ""
+    impact = raw_impact.strip() if isinstance(raw_impact, str) else ""
     if not artifact or not impact:
         return {"qualified": False, "status": "ARTIFACT_AND_IMPACT_REQUIRED",
                 "missing": ["evidence_artifact", "impact_statement"]}

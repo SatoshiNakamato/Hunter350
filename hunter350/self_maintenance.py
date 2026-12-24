@@ -22,15 +22,20 @@ PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
     "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
     "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
-    "operations.py", "policy.py", "self_maintenance.py",
+    "operations.py", "policy.py", "self_maintenance.py", "engineering_agent.py", "public_research.py",
     "safe_http.py", "scope_guard.py", "nuclei_runner.py", "live_proof_registry.py",
-    "research_resources.py", "wildcard_discovery.py", "registration.py", "browser.py",
+    "research_resources.py", "wildcard_discovery.py", "registration.py", "registration_discovery.py", "browser.py",
     "account_vault.py", "account_access.py", "approved_fixture_validators.py",
     "chain_fixture_adapter.py", "ssrf_validation.py", "terminal.py",
     "autonomous_validation.py", "class_proof_contracts.py", "class_validators.py",
     "chain_executor.py", "chain_planner.py", "chain_edge_evidence.py", "upstream_tools.py", "poc_intelligence.py",
-    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py", "research_knowledge.py", "email_outbox.py", "evidence_provenance.py",
+    "poc_report.py", "worker.py", "runtime_health.py", "status_dashboard.py", "capability_audit.py",
+    "research_knowledge.py", "email_outbox.py", "evidence_provenance.py",
+    "secret_impact.py", "rate_policy.py", "research_tips.py", "resource_guard.py",
+    "authz_matrix.py", "self_evolution.py", "adaptive_research.py", "contextual_learning.py",
+    "redaction.py", "state_store.py",
 }
+PROTECTED_MODULES = frozenset(PROTECTED)
 MAX_CHANGES = 6
 MAX_FILE_CHARS = 60_000
 MAX_CONTEXT_CHARS = 100_000
@@ -181,7 +186,7 @@ Repository context follows:
     errors = []
     attempted = False
     for name, key, model in candidates:
-        if not _provider_available(name):
+        if not _provider_available(name, key=key, model=model):
             continue
         attempted = True
         try:
@@ -196,12 +201,12 @@ Repository context follows:
             _clear_provider_failure(name)
             return parsed
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            _record_provider_failure(name, type(exc).__name__, exc)
+            _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model)
             diagnostic = "".join(traceback.format_exception(type(exc), exc, exc.__traceback__))
             diagnostic = diagnostic.replace(key, "[REDACTED_PROVIDER_KEY]")
             print(
                 f"Self-maintenance provider {name} failed with {type(exc).__name__}; "
-                f"diagnostic follows (provider key redacted):\\n{diagnostic[-3000:]}",
+                f"diagnostic follows (provider key redacted):\n{diagnostic[-3000:]}",
                 flush=True,
             )
             errors.append(
@@ -218,7 +223,26 @@ Repository context follows:
 
 
 
-def _run(command: list[str], *, extra_env: dict | None = None, use_github_token: bool = False) -> str:
+_SAFE_GIT_FLAGS = (
+    "-c", "core.hooksPath=/dev/null",
+    "-c", "core.fsmonitor=false",
+    "-c", "core.pager=cat",
+    "-c", "diff.external=",
+)
+_REPO_ID_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_RISKY_GIT_CONFIG_PREFIXES = (
+    "filter.", "url.", "diff.", "http.", "core.fsmonitor", "core.hooksPath".lower(),
+    "core.attributesfile", "core.sshcommand", "core.pager", "remote.origin.pushurl",
+)
+
+
+def _run(
+    command: list[str], *, extra_env: dict | None = None,
+    use_github_token: bool = False, strip: bool = True,
+) -> str:
+    cmd = list(command)
+    if cmd and cmd[0] == "git":
+        cmd = ["git", *_SAFE_GIT_FLAGS, *cmd[1:]]
     child_env = os.environ.copy()
     # Generated tests are untrusted code. Never expose runtime credentials to
     # compilation/test subprocesses; publication adds only its narrowly scoped
@@ -235,13 +259,49 @@ def _run(command: list[str], *, extra_env: dict | None = None, use_github_token:
     if extra_env:
         child_env.update(extra_env)
     result = subprocess.run(
-        command, cwd=ROOT, text=True, capture_output=True, check=False,
+        cmd, cwd=ROOT, text=True, capture_output=True, check=False,
         env=child_env,
     )
     if result.returncode:
         detail = (result.stdout + "\n" + result.stderr)[-4000:]
-        raise MaintenanceError(f"Command failed ({command[0]}):\n{detail}")
-    return result.stdout.strip()
+        raise MaintenanceError(f"Command failed ({cmd[0]}):\n{detail}")
+    return result.stdout.strip() if strip else result.stdout
+
+
+def _git_dir() -> Path:
+    try:
+        raw = _run(["git", "rev-parse", "--git-dir"])
+        path = Path(raw)
+        return path if path.is_absolute() else (ROOT / path).resolve()
+    except MaintenanceError:
+        return ROOT / ".git"
+
+
+def _parse_porcelain_z(output: str) -> set[str]:
+    entries = output.split("\0")
+    paths: set[str] = set()
+    idx = 0
+    while idx < len(entries):
+        entry = entries[idx]
+        idx += 1
+        if not entry or len(entry) < 4:
+            continue
+        status = entry[:2]
+        path = entry[3:]
+        paths.add(path)
+        if status[0] in {"R", "C"} or status[1] in {"R", "C"}:
+            if idx < len(entries) and entries[idx]:
+                paths.add(entries[idx])
+            idx += 1
+    return paths
+
+
+def _sha256_file_if_exists(path: Path) -> str | None:
+    if path.is_symlink():
+        raise MaintenanceError(f"Git control file is a symlink: {path}")
+    if not path.exists():
+        return None
+    return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
 def _snapshot_changed_files(paths: list[str]) -> dict[str, tuple[str, int]]:
@@ -278,7 +338,7 @@ def _assert_snapshot_unchanged(snapshots: dict[str, tuple[str, int]]) -> None:
 
 
 def _metadata_path() -> Path:
-    return ROOT / ".git" / "hunter350-maintenance-proposal.json"
+    return _git_dir() / "hunter350-maintenance-proposal.json"
 
 
 def propose() -> int:
@@ -296,8 +356,9 @@ def propose() -> int:
     if len(changes) > MAX_CHANGES:
         raise MaintenanceError("Proposal exceeds the six-file change limit.")
 
-    changed = []
-    seen_paths = set()
+    # Validate every entry completely in memory before touching disk.
+    staged: list[tuple[str, Path, str]] = []
+    seen_paths: set[str] = set()
     for item in changes:
         if not isinstance(item, dict):
             raise MaintenanceError("Invalid change item.")
@@ -311,8 +372,24 @@ def propose() -> int:
         content = item.get("content")
         if not isinstance(content, str) or not content.strip() or len(content) > MAX_FILE_CHARS:
             raise MaintenanceError("File content is empty or exceeds the size limit.")
+        normalized = content.rstrip() + "\n"
+        if target.suffix == ".py":
+            import ast
+            try:
+                ast.parse(normalized)
+            except SyntaxError as exc:
+                raise MaintenanceError(f"Invalid Python syntax in {path_text}.") from exc
+        elif target.suffix == ".json":
+            try:
+                json.loads(normalized)
+            except json.JSONDecodeError as exc:
+                raise MaintenanceError(f"Invalid JSON in {path_text}.") from exc
+        staged.append((path_text, target, normalized))
+
+    changed = []
+    for path_text, target, normalized in staged:
         target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_text(content.rstrip() + "\n", encoding="utf-8")
+        target.write_text(normalized, encoding="utf-8")
         changed.append(path_text)
 
     _metadata_path().write_text(json.dumps({
@@ -323,8 +400,9 @@ def propose() -> int:
 
 
 def validate() -> int:
+    metadata_file = _metadata_path()
     try:
-        metadata = json.loads(_metadata_path().read_text(encoding="utf-8"))
+        metadata = json.loads(metadata_file.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
         raise MaintenanceError("No valid proposal metadata; generate a proposal first.") from None
     changed = metadata.get("changes")
@@ -332,7 +410,7 @@ def validate() -> int:
         raise MaintenanceError("Invalid proposal metadata.")
     if not changed:
         metadata["validated"] = True
-        _metadata_path().write_text(json.dumps(metadata), encoding="utf-8")
+        metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
         print("No proposed changes; validation is a no-op.")
         return 0
 
@@ -340,7 +418,18 @@ def validate() -> int:
     expected_branch = _run(["git", "branch", "--show-current"])
     if expected_branch != "main":
         raise MaintenanceError("Validation must run from main.")
-    expected_remote = "https://github.com/" + os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350") + ".git"
+    repository = os.getenv("GITHUB_REPOSITORY", "SatoshiNakamato/Hunter350").strip()
+    if not _REPO_ID_RE.fullmatch(repository):
+        raise MaintenanceError("Invalid GitHub repository identifier.")
+    expected_remote = "https://github.com/" + repository + ".git"
+    git_dir = _git_dir()
+    git_control_files = (
+        git_dir / "config",
+        git_dir / "info" / "attributes",
+        git_dir / "info" / "exclude",
+        metadata_file,
+    )
+    control_snapshots = {path: _sha256_file_if_exists(path) for path in git_control_files}
     # Generated tests are untrusted executable code. Fingerprint every file
     # before running them so a test cannot rewrite an approved source/test file
     # after the checks and smuggle the altered bytes into the published PR.
@@ -349,9 +438,12 @@ def validate() -> int:
     _run([sys.executable, "-m", "unittest", "discover", "-s", "tests", "-v"])
     _run(["git", "diff", "--check"])
     diff_status = _run(["git", "diff", "--name-status", "HEAD"]).splitlines()
-    if any(line.startswith(("D\\t", "R", "C", "T")) for line in diff_status):
+    if any(line.startswith(("D\t", "R", "C", "T")) for line in diff_status):
         raise MaintenanceError("Deletion, rename, copy, and file-type changes are forbidden.")
     _assert_snapshot_unchanged(expected_file_digests)
+    for path, expected_hash in control_snapshots.items():
+        if _sha256_file_if_exists(path) != expected_hash:
+            raise MaintenanceError(f"Generated tests changed control file {path.name}; refusing to publish.")
 
     if _run(["git", "rev-parse", "HEAD"]) != expected_head:
         raise MaintenanceError("Generated tests changed the checked-out Git commit; refusing to publish.")
@@ -361,22 +453,19 @@ def validate() -> int:
     if actual_remote != expected_remote:
         raise MaintenanceError("Generated tests changed the Git remote; refusing to publish.")
     local_config = _run(["git", "config", "--local", "--list"]).splitlines()
-    risky_keys = ("filter.", "url.", "core.fsmonitor", "core.hooksPath",
-                  "core.attributesFile", "core.sshCommand", "remote.origin.pushurl")
-    if any(line.split("=", 1)[0].lower().startswith(risky_keys) for line in local_config):
+    if any(line.split("=", 1)[0].lower().startswith(_RISKY_GIT_CONFIG_PREFIXES) for line in local_config):
         raise MaintenanceError("Generated tests changed Git execution/transport configuration; refusing to publish.")
-    info_attributes = ROOT / ".git" / "info" / "attributes"
+    info_attributes = git_dir / "info" / "attributes"
     if info_attributes.exists() and info_attributes.read_text(encoding="utf-8").strip():
         raise MaintenanceError("Generated tests changed Git info attributes; refusing to publish.")
     if (ROOT / ".gitattributes").exists():
         raise MaintenanceError("Generated tests created a Git attributes file; refusing to publish.")
-    status = _run(["git", "status", "--porcelain"])
-    actual_paths = {line[3:] for line in status.splitlines() if len(line) >= 4}
+    actual_paths = _parse_porcelain_z(_run(["git", "status", "--porcelain", "-z"], strip=False))
     if actual_paths != set(changed):
         raise MaintenanceError("Tests or generated code changed unexpected repository files; refusing to publish.")
 
     metadata["validated"] = True
-    _metadata_path().write_text(json.dumps(metadata), encoding="utf-8")
+    metadata_file.write_text(json.dumps(metadata), encoding="utf-8")
     print("Compilation, full unit tests, diff checks, and changed-file allowlist passed.")
     return 0
 
@@ -397,6 +486,10 @@ def publish() -> int:
     run_id = os.getenv("GITHUB_RUN_ID", "").strip()
     if not token or not repository or not run_id:
         raise MaintenanceError("Missing GitHub publication credentials/context.")
+    if not _REPO_ID_RE.fullmatch(repository):
+        raise MaintenanceError("Invalid GitHub repository identifier.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]+", run_id):
+        raise MaintenanceError("Invalid GitHub run identifier.")
 
     expected_remote = "https://github.com/" + repository + ".git"
     _run(["git", "remote", "set-url", "origin", expected_remote])
@@ -404,11 +497,9 @@ def publish() -> int:
     branch = f"bot/self-maintenance-{run_id}"
     _run(["git", "config", "user.name", "Hunter350 Maintenance Bot"])
     _run(["git", "config", "user.email", "41898282+github-actions[bot]@users.noreply.github.com"])
-    # Never execute repository hooks during publication; a test proposal may
-    # have attempted to plant hooks inside .git during its untrusted test run.
-    _run(["git", "-c", "core.hooksPath=/dev/null", "checkout", "-b", branch])
-    _run(["git", "-c", "core.hooksPath=/dev/null", "add", "--", *changed])
-    _run(["git", "-c", "core.hooksPath=/dev/null", "commit", "-m", "Hunter350: automated maintenance proposal"])
+    _run(["git", "checkout", "-b", branch])
+    _run(["git", "add", "--", *changed])
+    _run(["git", "commit", "-m", "Hunter350: automated maintenance proposal"])
 
     import base64
     auth = base64.b64encode(("x-access-token:" + token).encode("utf-8")).decode("ascii")
@@ -418,7 +509,7 @@ def publish() -> int:
         "GIT_CONFIG_VALUE_0": "AUTHORIZATION: basic " + auth,
     }
     _run([
-        "git", "-c", "core.hooksPath=/dev/null", "-c", "credential.helper=",
+        "git", "-c", "credential.helper=",
         "push", "--set-upstream", "origin", branch,
     ], extra_env=push_env)
 
@@ -431,7 +522,7 @@ def publish() -> int:
         "No automatic merge or HackerOne submission is performed. Review the diff before merging."
     )
     output = _run([
-        "gh", "pr", "create", "--repo", repository, "--base", "main",
+        "gh", "pr", "create", "--draft", "--repo", repository, "--base", "main",
         "--head", branch, "--title", "Hunter350 automated maintenance proposal",
         "--body", body,
     ], use_github_token=True)

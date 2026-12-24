@@ -33,14 +33,16 @@ _TIP_GUARDRAILS = (
 
 def _endpoint_fingerprint(url: str) -> str:
     try:
-        parsed = urlsplit(str(url or ""))
-        identity = "|".join((
-            parsed.scheme.lower(), (parsed.hostname or "").lower(),
-            str(parsed.port or ""), parsed.path or "/",
-        ))
+        parsed = urlsplit(str(url or "").strip())
+        scheme = parsed.scheme.lower()
+        host = (parsed.hostname or "").lower().rstrip(".")
+        port = parsed.port
     except (TypeError, ValueError):
-        identity = ""
-    return hashlib.sha256(identity.encode("utf-8")).hexdigest() if identity else ""
+        return ""
+    if scheme != "https" or not host or "@" in parsed.netloc:
+        return ""
+    identity = "|".join((scheme, host, str(port or ""), parsed.path or "/"))
+    return hashlib.sha256(identity.encode("utf-8")).hexdigest()
 
 
 def watch_scope_changes(memory, handle: str, *, fetch_scopes=None,
@@ -79,6 +81,7 @@ def watch_scope_changes(memory, handle: str, *, fetch_scopes=None,
                 "type": str(row.get("asset_type") or row.get("type") or "")[:40],
                 "instruction": str(row.get("instruction") or "")[:160],
             })
+        assets = assets[:500]
         if not assets:
             snapshots[handle] = {"checked_epoch": now, "assets": previous.get("assets") or [],
                                  "policy": str(program_policy)[:400], "updated_at": _stamp()}
@@ -239,14 +242,25 @@ def draft_tips_from_proven_findings(memory, handle: str, results: list[dict]) ->
         endpoint = str(result.get("endpoint") or result.get("url") or "").strip()
         if not kind or not endpoint:
             continue
-        host = (urlsplit(endpoint).hostname or "").lower()
+        try:
+            parsed = urlsplit(endpoint)
+            _ = parsed.port
+        except (TypeError, ValueError):
+            continue
+        if parsed.scheme.lower() != "https" or "@" in parsed.netloc:
+            continue
+        host = (parsed.hostname or "").lower().rstrip(".")
         if not host or (kind, host) in seen_hosts:
             continue
         seen_hosts.add((kind, host))
         tip_key = f"{kind}|{host}"[:130]
         if tip_key in emitted:
             continue
-        signals = [str(s)[:100] for s in (result.get("signals") or [])[:6] if str(s).strip()]
+        from .redaction import redact
+        raw_signals = result.get("signals")
+        signal_items = raw_signals if isinstance(raw_signals, (list, tuple)) else []
+        signals = [redact(str(s))[:100] for s in signal_items[:6] if str(s).strip()]
+        root_detail = redact(str(result.get("detail") or result.get("rationale") or "see evidence package"))[:600]
         tip = {
             "id": f"AUTO-{handle[:20].upper()}-{kind[:30].upper()}-"
                   + hashlib.sha256(tip_key.encode()).hexdigest()[:8].upper(),
@@ -255,8 +269,7 @@ def draft_tips_from_proven_findings(memory, handle: str, results: list[dict]) ->
             "classes": [kind],
             "technique": (
                 f"On @{handle}, the {kind} technique captured reproducible evidence at "
-                f"{host} (researcher-owned context). Root-cause detail: "
-                + str(result.get("detail") or result.get("rationale") or "see evidence package")[:600]
+                f"{host} (researcher-owned context). Root-cause detail: {root_detail}"
             ),
             "how_to_test": [
                 "Replay the same technique shape against a researcher-owned account or synthetic record first.",

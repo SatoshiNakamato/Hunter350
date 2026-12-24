@@ -47,23 +47,18 @@ def canonical_auth_class(name: str, classes: set[str] | frozenset[str] = AUTH_CL
     alias = _AUTH_CLASS_ALIASES.get(value)
     if alias and alias in classes:
         return alias
+    tokens = set(value.split("_"))
     for alias_key, alias_class in sorted(_AUTH_CLASS_ALIASES.items(), key=lambda i: len(i[0]), reverse=True):
-        if alias_key in value and alias_class in classes:
+        if re.search(rf"(?:^|_){re.escape(alias_key)}(?:_|$)", value) and alias_class in classes:
             return alias_class
     for canonical in sorted(classes, key=len, reverse=True):
-        if canonical in value:
+        if canonical in tokens or re.search(rf"(?:^|_){re.escape(canonical)}(?:_|$)", value):
             return canonical
     return ""
 
 
 def retained_auth_request_tasks(chain_rows=(), lead_rows=(), hint_pairs=()) -> list[dict]:
-    """Build canonical authorization task rows from retained research state.
-
-    Chain components, leads, and surface class hints survive upstream task-list
-    degradation (for example when selective-AI defers triage); each label is
-    canonicalized so account_request_summary recognizes the authorization
-    surface. Rows are deduplicated and restricted to https endpoints.
-    """
+    """Build canonical authorization task rows from retained research state."""
     request_tasks: list[dict] = []
     seen: set[tuple[str, str]] = set()
     candidate: list[tuple[str, str]] = []
@@ -78,7 +73,10 @@ def retained_auth_request_tasks(chain_rows=(), lead_rows=(), hint_pairs=()) -> l
     for hint, endpoint in hint_pairs or ():
         candidate.append((str(hint), str(endpoint)))
     for raw_class, endpoint in candidate:
-        parsed = urlsplit(endpoint)
+        try:
+            parsed = urlsplit(endpoint)
+        except ValueError:
+            continue
         if parsed.scheme != "https" or not parsed.netloc:
             continue
         auth_class = canonical_auth_class(raw_class)
@@ -93,8 +91,6 @@ def credential_env_names(program_handle: str) -> dict[str, str]:
     handle = re.sub(r"[^A-Z0-9]+", "_", raw_handle.upper()).strip("_")[:36].strip("_")
     if not handle:
         raise ValueError("A program handle is required.")
-    # Normalization alone collides (for example, "foo-bar" and "foo_bar").
-    # Bind every runtime secret namespace to the exact original program handle.
     suffix = hashlib.sha256(raw_handle.lower().encode("utf-8")).hexdigest()[:10].upper()
     prefix = "H350_ACCT_" + handle + "_" + suffix
     return {"account_a": prefix + "_A_TOKEN", "account_b": prefix + "_B_TOKEN",
@@ -103,7 +99,6 @@ def credential_env_names(program_handle: str) -> dict[str, str]:
 
 def account_credentials_status(program_handle: str) -> dict:
     names = credential_env_names(program_handle)
-    # Loading may migrate a complete runtime pair and remove its process-env copies.
     vault_a, vault_b = load_program_bearer_tokens(program_handle)
     values = {key: os.getenv(name, "").strip() for key, name in names.items()}
     resource_ready = all(values[key] for key in ("resource_id", "marker", "target_template"))
@@ -131,8 +126,6 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
     b = os.getenv(names["account_b"], "").strip()
     vault_key = os.getenv("HUNTER350_ACCOUNT_VAULT_KEY", "").strip()
 
-    # With a vault key configured, migrate a complete manual token pair into the
-    # persistent encrypted vault exactly once. Never mix partial env/vault pairs.
     if vault_key:
         try:
             from .account_vault import AccountVault
@@ -149,13 +142,10 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
                     os.environ.pop(names["account_a"], None)
                     os.environ.pop(names["account_b"], None)
                     return imported_a, imported_b
-            # A malformed key, partial vault record, or incomplete pair fails closed.
             return "", ""
         except Exception:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return "", ""
 
-    # Backward-compatible runtime-secret fallback when encrypted vault setup is
-    # not enabled. Never mix one environment token with one vault token.
     if a and b and a != b:
         return a, b
     if not a and not b:
@@ -168,17 +158,28 @@ def load_program_bearer_tokens(program_handle: str) -> tuple[str, str]:
 
 def signup_permission_status(program_policy: str, asset_instruction: str = "") -> str:
     """Only explicit permission for signup AND multiple accounts enables provisioning."""
-    text = re.sub(r"[*_#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
+    text = re.sub(r"[*_`#]", "", (str(program_policy or "") + " " + str(asset_instruction or "")).lower())
+    text = text.replace("\u2019", "'")
+    for pattern, repl in (
+        (r"\bdon't\b", "do not"),
+        (r"\bcan't\b", "cannot"),
+        (r"\bwon't\b", "will not"),
+        (r"\bmustn't\b", "must not"),
+        (r"\bshouldn't\b", "should not"),
+        (r"\bdisallowed\b", "not allowed"),
+        (r"\bimpermissible\b", "not permitted"),
+    ):
+        text = re.sub(pattern, repl, text)
     text = re.sub(r"\s+", " ", text)
     prohibited = (
-        r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|prohibited|forbidden)",
-        r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|prohibited|forbidden)",
+        r"(?:multiple|multiple test|duplicate) accounts? (?:are )?(?:not allowed|not permitted|prohibited|forbidden)",
+        r"(?:account )?(?:registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden)",
         r"one account per (?:person|researcher|user)",
         r"(?:no|do not|must not|cannot|may not|shall not|should not|never) (?:create|register|have|use) (?:multiple |two |2 |several |more than one |test |dummy |duplicate |separate |distinct )*accounts?",
         r"no account (?:creation|registration|sign.?up)",
         r"(?:account )?(?:creation|registration|sign.?up) (?:is )?(?:not allowed|not permitted|prohibited|forbidden|disabled)",
         r"(?:multiple|two|2) accounts? (?:are )?(?:not permitted|not allowed|prohibited|forbidden)",
-        r"(?:forbidden|prohibited|disallowed) to (?:create|register) (?:multiple |test |dummy )*accounts?",
+        r"(?:forbidden|prohibited|not allowed|not permitted) to (?:create|register) (?:multiple |test |dummy )*accounts?",
         r"(?:only|limited to) (?:one|1|a single) (?:test |dummy )?account",
         r"(?:maximum|max)(?:imum)?(?: of)?\s*(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
         r"(?:up to|no more than|limited to)\s+(?:one|1)\s+(?:researcher-owned |test |dummy )?accounts?",
@@ -194,7 +195,6 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
         r" (?:are |is |)(?:permitted|allowed|supported)",
         text,
     )
-    # Single explicit grants covering both signup and multiple accounts at once.
     combined = (
         re.search(
             r"(?:may|can|are allowed to|are permitted to|feel free to)"
@@ -218,13 +218,6 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
             text,
         )
     )
-    # Some programs authorize testing with researcher-owned accounts without
-    # spelling out "registration" or "multiple accounts". When the policy
-    # explicitly limits interaction to accounts the researcher owns (or the
-    # program grants), the operator's separate standing authorization supplies
-    # the bounded creation opt-in. The provisioning path still caps this at two
-    # accounts, requires consent, current in-scope REST endpoint validation,
-    # and never bypasses verification. Explicit prohibitions above always win.
     owned_account_use = re.search(
         r"only interact with accounts? you own"
         r"(?: or (?:accounts? )?(?:that are )?granted by (?:the )?program team)?",

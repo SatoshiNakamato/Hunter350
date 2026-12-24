@@ -20,6 +20,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .account_access import canonical_auth_class
 from .class_validators import CLASS_SPECS
+from .redaction import redact
 from .safe_http import safe_https_opener
 
 ALLOWED_CLASSES = set(CLASS_SPECS) | {"unknown"}
@@ -47,21 +48,39 @@ def _ai_path_redaction_key() -> bytes:
         key_path = state_path + ".path-redaction-key"
         parent = os.path.dirname(key_path)
         if parent:
-            os.makedirs(parent, exist_ok=True)
-        try:
-            descriptor = os.open(
-                key_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL,
-                0o600,
-            )
-        except FileExistsError:
-            with open(key_path, "rb") as stream:
-                key = stream.read(33)
+            os.makedirs(parent, mode=0o700, exist_ok=True)
+        nofollow = getattr(os, "O_NOFOLLOW", 0)
+        if os.path.exists(key_path):
+            fd = os.open(key_path, os.O_RDONLY | nofollow)
+            try:
+                with os.fdopen(fd, "rb", closefd=False) as stream:
+                    key = stream.read(33)
+            finally:
+                os.close(fd)
         else:
             key = os.urandom(32)
-            with os.fdopen(descriptor, "wb") as stream:
-                stream.write(key)
-                stream.flush()
-                os.fsync(stream.fileno())
+            tmp_path = f"{key_path}.tmp.{os.getpid()}"
+            fd = os.open(tmp_path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | nofollow, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "wb", closefd=False) as stream:
+                    stream.write(key)
+                    stream.flush()
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
+            try:
+                os.link(tmp_path, key_path)
+            except FileExistsError:
+                os.unlink(tmp_path)
+                fd = os.open(key_path, os.O_RDONLY | nofollow)
+                try:
+                    with os.fdopen(fd, "rb", closefd=False) as stream:
+                        key = stream.read(33)
+                finally:
+                    os.close(fd)
+            else:
+                os.unlink(tmp_path)
         if len(key) != 32:
             raise OSError("AI path-redaction key has invalid length.")
         _AI_PATH_REDACTION_KEY = key
@@ -107,7 +126,7 @@ def _sanitize_ai_url(value: str) -> str:
         parsed = urlsplit(str(value or "").strip())
         scheme = parsed.scheme.lower()
         if (scheme not in {"http", "https"} or not parsed.hostname
-                or parsed.username or parsed.password):
+                or "@" in parsed.netloc or parsed.username or parsed.password):
             return ""
         port = parsed.port
         default_port = 443 if scheme == "https" else 80
@@ -127,11 +146,13 @@ class IncompleteProviderResponse(ValueError):
 
 def _json_repair_candidates(raw: str) -> list[str]:
     """Return closable prefixes of ``raw``, longest first, for tolerant parsing."""
-    candidates: list[tuple[int, str]] = []
+    from collections import deque
+
+    candidates: deque[tuple[int, str]] = deque(maxlen=200)
     stack: list[str] = []
     in_string = False
     escape = False
-    for index, char in enumerate(raw):
+    for index, char in enumerate(raw[:200_000]):
         if in_string:
             if escape:
                 escape = False
@@ -150,10 +171,9 @@ def _json_repair_candidates(raw: str) -> list[str]:
             if stack and stack[-1] == char:
                 stack.pop()
                 candidates.append((index, "".join(reversed(stack))))
-    candidates.reverse()
     out: list[str] = []
     seen: set[str] = set()
-    for index, close in candidates[:200]:
+    for index, close in reversed(candidates):
         prefix = raw[: index + 1].rstrip().rstrip(",")
         candidate = prefix + close
         if candidate and candidate not in seen:
@@ -369,9 +389,15 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
             "callback_observed": row.get("callback_observed") is True,
             "scope_recheck_blocked": row.get("scope_recheck_blocked") is True,
             "research_provider": str(row.get("research_provider") or "")[:20],
-            "root_cause_hypothesis": str(row.get("root_cause_hypothesis") or "")[:500],
-            "rationale": str(row.get("rationale") or "")[:300],
+            "root_cause_hypothesis": redact(str(row.get("root_cause_hypothesis") or ""))[:500],
+            "rationale": redact(str(row.get("rationale") or ""))[:300],
         })
+    public_patterns_json = json.dumps((public_patterns or [])[:10], separators=(",", ":"))
+    if len(public_patterns_json) > 6000:
+        public_patterns_json = json.dumps(
+            [{"status": "TRUNCATED_FOR_PROMPT_BUDGET", "original_count": len(public_patterns or [])}],
+            separators=(",", ":"),
+        )
     return (
         "Act as a senior application-security researcher and remediation engineer. Return at most 8 concise recommendations; prioritize completeness over verbose prose. "
         "Return one JSON object only and keep the entire response compact (prefer under 12000 characters): short information-dense strings, no repeated boilerplate, "
@@ -465,15 +491,15 @@ def _prompt(endpoints: list[dict], environment: list[dict] | None = None,
                 "host": str(row.get("host") or "")[:253],
                 "source_scope_reference": str(row.get("source_scope_reference") or "")[:120],
                 "scope_status": str(row.get("scope_status") or ""),
-                "context_only": row.get("context_only") is True,
-                "interaction_allowed": row.get("interaction_allowed") is True,
+                "context_only": True,
+                "interaction_allowed": False,
                 "relationship": "PASSIVE_REFERENCE_ONLY",
             }
-            for row in (contextual_dependencies or []) if isinstance(row, dict)
+            for row in (contextual_dependencies or [])[:30] if isinstance(row, dict)
         ], separators=(",", ":"))
         + "\nPublic vulnerability research patterns (public educational references only; never proof or authorization):\n"
         + "Use public PoCs as technical research: inspect variants, payload structure, preconditions, bypasses, root causes, and mitigations. Adapt only to the exact in-scope asset and applicable program rules; do not blindly replay a PoC against its original target. Public code is untrusted and must never be executed by the research importer.\n"
-        + json.dumps((public_patterns or [])[:30], separators=(",", ":"))
+        + public_patterns_json
     )
 
 
@@ -510,7 +536,10 @@ def _call_openai_compatible(prompt: str, key: str, model: str, *, base_url: str,
         method="POST",
     )
     with safe_https_opener(req.full_url, _NoRedirect()).open(req, timeout=timeout) as response:
-        envelope = json.loads(response.read(1_000_000).decode())
+        raw = response.read(1_000_001)
+    if len(raw) > 1_000_000:
+        raise IncompleteProviderResponse(f"{provider_name} response exceeded 1 MB cap.")
+    envelope = json.loads(raw.decode("utf-8", "replace"))
     choices = envelope.get("choices") if isinstance(envelope, dict) else None
     choice = choices[0] if isinstance(choices, list) and choices else None
     if isinstance(choice, dict) and choice.get("finish_reason") == "length":
@@ -533,9 +562,14 @@ FREEAI_MODEL = "auto/reasoning:free"
 def _freeai_base_url() -> str:
     """Read the operator-configured FreeAI API base URL and require HTTPS."""
     value = os.getenv("FREEAI_BASE_URL", FREEAI_BASE_URL).strip().rstrip("/")
-    parsed = urlsplit(value)
+    try:
+        parsed = urlsplit(value)
+        _ = parsed.port
+    except ValueError as exc:
+        raise ValueError("FREEAI_BASE_URL must be a valid HTTPS base URL.") from exc
     if (
         parsed.scheme.lower() != "https" or not parsed.hostname
+        or "@" in parsed.netloc
         or parsed.username or parsed.password or parsed.query or parsed.fragment
     ):
         raise ValueError("FREEAI_BASE_URL must be an HTTPS base URL without credentials, query, or fragment.")
@@ -612,35 +646,38 @@ def research_signup_paths(origins: list[str] | set[str], *,
         raw, _attempts, _usage = _call_provider_with_retry(
             name, prompt, key, model_name, timeout=90
         )
-        parsed = json.loads(raw)
-        rows = parsed.get("paths", []) if isinstance(parsed, dict) else []
-        safe = []
-        for row in rows[:12] if isinstance(rows, list) else []:
-            if not isinstance(row, dict):
-                continue
-            path = str(row.get("path") or "").strip()
-            parsed_path = urlsplit(path)
-            if (not path.startswith("/") or path.startswith("//")
-                    or parsed_path.scheme or parsed_path.netloc or parsed_path.query
-                    or parsed_path.fragment or "\\" in path
-                    or any(part in {".", ".."} for part in path.split("/"))
-                    or len(path) > 180):
-                continue
-            fields = sorted({
-                str(value).strip().lower()[:80]
-                for value in (row.get("fields") or [])
-                if str(value).strip().lower() in {
-                    "email", "username", "user_name", "password",
-                    "password_confirmation", "name",
-                }
-            })[:10]
-            if path not in {item["path"] for item in safe}:
-                safe.append({"path": path, "fields": fields})
-        _clear_provider_failure(name)
-        return safe
     except Exception as exc:  # noqa: BLE001 - AI discovery is optional, never a blocker
         _record_provider_failure(name, type(exc).__name__, exc, key=key, model=model_name)
         return []
+    try:
+        parsed = json.loads(raw)
+        rows = parsed.get("paths", []) if isinstance(parsed, dict) else []
+    except (json.JSONDecodeError, ValueError, TypeError):
+        return []
+    safe = []
+    for row in rows[:12] if isinstance(rows, list) else []:
+        if not isinstance(row, dict):
+            continue
+        path = str(row.get("path") or "").strip()
+        parsed_path = urlsplit(path)
+        if (not path.startswith("/") or path.startswith("//")
+                or parsed_path.scheme or parsed_path.netloc or parsed_path.query
+                or parsed_path.fragment or "\\" in path
+                or any(part in {".", ".."} for part in path.split("/"))
+                or len(path) > 180):
+            continue
+        fields = sorted({
+            str(value).strip().lower()[:80]
+            for value in (row.get("fields") or [])
+            if isinstance(value, str) and value.strip().lower() in {
+                "email", "username", "user_name", "password",
+                "password_confirmation", "name",
+            }
+        })[:10]
+        if path not in {item["path"] for item in safe}:
+            safe.append({"path": path, "fields": fields})
+    _clear_provider_failure(name)
+    return safe
 
 
 def test_ai_provider_connections() -> str:
@@ -663,7 +700,7 @@ def test_ai_provider_connections() -> str:
                 raise ValueError("provider returned an invalid structured response")
             passed.append(f"{name}=PASS ({model})")
         except (HTTPError, URLError, TimeoutError, ValueError, OSError, TypeError) as exc:
-            detail = str(exc).replace(key, "[REDACTED]")[:180]
+            detail = redact(str(exc).replace(key, "[REDACTED]"))[:180]
             failures.append(f"{name}=FAIL ({type(exc).__name__}: {detail})")
     if failures:
         raise RuntimeError("AI provider preflight failed: " + "; ".join(failures))
@@ -761,7 +798,7 @@ def provider_runtime_status(now: float | None = None) -> dict:
     """Read-only provider health snapshot; never sends inference or exposes API keys."""
     current = time.time() if now is None else float(now)
     configured = configured_ai_provider_status()
-    state = _load_provider_state()
+    state = _load_provider_state(read_only=True)
     providers = {}
     for name in ("freepi",):
         if name not in configured["configured"] and name not in state.get("providers", {}):
@@ -790,7 +827,7 @@ _AI_STATE_LOCK = threading.RLock()
 _PROVIDER_FAILURE_POLICY_VERSION = "configuration-errors-not-cooldowns-v1"
 _AI_STATE_CACHE = {
     "providers": {}, "daily_usage": {},
-    "provider_pool_version": "freepi-freeai-independent-v1",
+    "provider_pool_version": "freepi-only-v1",
     "provider_failure_policy_version": _PROVIDER_FAILURE_POLICY_VERSION,
 }
 
@@ -802,7 +839,7 @@ def _provider_state_path() -> str:
     return "/data/ai_provider_state.json" if os.path.isdir("/data") else ""
 
 
-def _load_provider_state() -> dict:
+def _load_provider_state(*, read_only: bool = False) -> dict:
     with _AI_STATE_LOCK:
         path = _provider_state_path()
         if path:
@@ -841,7 +878,7 @@ def _load_provider_state() -> dict:
                     _AI_STATE_CACHE["provider_failure_policy_version"] = (
                         _PROVIDER_FAILURE_POLICY_VERSION
                     )
-                    if pool_changed or policy_changed:
+                    if (pool_changed or policy_changed) and not read_only:
                         _save_provider_state()
             except (OSError, ValueError, TypeError):
                 pass
@@ -853,16 +890,29 @@ def _save_provider_state() -> bool:
         path = _provider_state_path()
         if not path:
             return False
+        temporary = path + ".tmp"
         try:
             parent = os.path.dirname(path)
             if parent:
-                os.makedirs(parent, exist_ok=True)
-            temporary = path + ".tmp"
-            with open(temporary, "w", encoding="utf-8") as handle:
-                json.dump(_AI_STATE_CACHE, handle, separators=(",", ":"))
+                os.makedirs(parent, mode=0o700, exist_ok=True)
+            nofollow = getattr(os, "O_NOFOLLOW", 0)
+            fd = os.open(temporary, os.O_WRONLY | os.O_CREAT | os.O_TRUNC | nofollow, 0o600)
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "w", encoding="utf-8", closefd=False) as handle:
+                    json.dump(_AI_STATE_CACHE, handle, separators=(",", ":"))
+                    handle.flush()
+                    os.fsync(fd)
+            finally:
+                os.close(fd)
             os.replace(temporary, path)
             return True
         except OSError:
+            try:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+            except OSError:
+                pass
             return False
 
 
@@ -891,7 +941,7 @@ def _retry_after_seconds(exc: HTTPError) -> int | None:
         return None
     try:
         return max(1, min(int(float(value)), 86400))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         try:
             when = parsedate_to_datetime(value)
             if when.tzinfo is None:
@@ -909,12 +959,41 @@ def _record_provider_failure(
         providers = _load_provider_state()["providers"]
         previous = providers.get(name, {})
         failures = min(10, int(previous.get("failures", 0) or 0) + 1)
+        detail = ""
+        if exc is not None:
+            if isinstance(exc, HTTPError):
+                detail = f"HTTP {exc.code} {exc.reason!s}"
+                with exc:
+                    try:
+                        body = exc.read(2048).decode("utf-8", "replace")
+                        if body:
+                            detail += f" | {body}"
+                    except (AttributeError, OSError, ValueError):
+                        pass
+            elif isinstance(exc, URLError):
+                detail = f"URLError: {exc.reason!s}"
+            else:
+                detail = f"{type(exc).__name__}: {exc!s}"
+        if key:
+            detail = detail.replace(key, "[REDACTED]")
+        detail = redact(detail)[:240]
+        is_context_error = (
+            isinstance(exc, HTTPError)
+            and exc.code in {400, 413}
+            and bool(re.search(r"context|token|too long|maximum", detail, re.I))
+        )
+        is_quota_error = isinstance(exc, HTTPError) and exc.code == 402
         configuration_error = (
             isinstance(exc, HTTPError)
-            and exc.code in {400, 401, 402, 403, 404, 405, 422}
+            and exc.code in {400, 401, 403, 404, 405, 422}
+            and not is_context_error
         )
         if configuration_error:
             delay = 0
+        elif is_quota_error:
+            delay = 3600
+        elif is_context_error:
+            delay = 60
         elif isinstance(exc, HTTPError) and exc.code == 429:
             delay = _retry_after_seconds(exc) or min(86400, 900 * (2 ** min(failures - 1, 6)))
         elif isinstance(exc, HTTPError) and exc.code >= 500:
@@ -923,23 +1002,6 @@ def _record_provider_failure(
             delay = min(900, 120 * (2 ** min(failures - 1, 3)))
         else:
             delay = min(900, 300 * (2 ** min(failures - 1, 2)))
-        detail = ""
-        if exc is not None:
-            if isinstance(exc, HTTPError):
-                detail = f"HTTP {exc.code} {exc.reason!s}"
-                try:
-                    body = exc.read(2048).decode("utf-8", "replace")
-                    if body:
-                        detail += f" | {body}"
-                except (AttributeError, OSError, ValueError):
-                    pass
-            elif isinstance(exc, URLError):
-                detail = f"URLError: {exc.reason!s}"
-            else:
-                detail = f"{type(exc).__name__}: {exc!s}"
-        if key:
-            detail = detail.replace(key, "[REDACTED]")
-        detail = detail[:240]
         providers[name] = {
             "failures": failures, "retry_at": time.time() + delay,
             "configuration_blocked": configuration_error,
@@ -984,8 +1046,8 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str,
 
     When the primary model keeps failing with transient 5xx errors (for example
     free-tier capacity limits) and HUNTER350_AI_MODEL_FALLBACK names a second
-    model, that model is tried before giving up. The original error is re-raised
-    when no call succeeds so provider cooldown recording stays accurate.
+    model, that model is tried before giving up. Primary errors remain distinct
+    from fallback errors so a bad fallback model cannot brick the primary lane.
     """
     attempts_max = PROVIDER_MAX_ATTEMPTS if max_attempts is None else max(1, max_attempts)
     fallback_name = (
@@ -993,11 +1055,13 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str,
         else "HUNTER350_AI_MODEL_FALLBACK"
     )
     fallback = os.getenv(fallback_name, "").strip()
-    last_error: Exception | None = None
+    primary_error: Exception | None = None
+    fallback_error: Exception | None = None
     total_attempts = 0
     for selected_model in (model_name, fallback):
-        if not selected_model:
+        if not selected_model or (selected_model == fallback and fallback == model_name):
             continue
+        is_primary = selected_model == model_name
         attempts = 0
         while attempts < attempts_max:
             attempts += 1
@@ -1010,24 +1074,32 @@ def _call_provider_with_retry(name: str, prompt: str, key: str, model_name: str,
                 else:
                     raise ValueError(f"Unsupported AI provider: {name}")
                 usage: dict = {}
-                if selected_model != model_name:
+                if not is_primary:
                     usage = {"model": selected_model, "model_fallback_from": model_name}
                 return raw, total_attempts, usage
             except HTTPError as exc:
                 if exc.code == 429:
                     raise
-                last_error = exc
+                if is_primary:
+                    primary_error = exc
+                else:
+                    fallback_error = exc
                 transient = exc.code in {500, 502, 503, 504}
                 if not transient or attempts >= attempts_max:
                     break
                 time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
             except (URLError, TimeoutError, OSError) as exc:
-                last_error = exc
+                if is_primary:
+                    primary_error = exc
+                else:
+                    fallback_error = exc
                 if attempts >= attempts_max:
                     break
                 time.sleep(min(PROVIDER_RETRY_DELAY_SECONDS * attempts, 5.0))
-    if last_error is not None:
-        raise last_error
+    if primary_error is not None:
+        raise primary_error
+    if fallback_error is not None:
+        raise fallback_error
     raise RuntimeError("Provider retry loop exhausted.")
 
 
@@ -1041,7 +1113,9 @@ def _call_provider_with_adaptive_page(
     current = endpoints
     total_attempts = 0
     parse_retries = 0
-    while current:
+    max_total_attempts = 6
+    deadline = time.monotonic() + 180.0
+    while current and total_attempts < max_total_attempts and time.monotonic() < deadline:
         prompt = _prompt(
             current, environment, feedback, contextual_dependencies, public_patterns,
             program_policy_context, research_track=name,
@@ -1051,13 +1125,22 @@ def _call_provider_with_adaptive_page(
                 name, prompt, key, model_name
             )
             total_attempts += attempts
-            parsed, _salvaged = _loads_with_salvage(raw)
+            parsed, salvaged = _loads_with_salvage(raw)
             if not isinstance(parsed, dict) or not isinstance(
                 parsed.get("recommendations"), list
             ):
                 raise ValueError("response schema invalid")
+            if salvaged:
+                usage = {**usage, "salvaged": True}
             return parsed, current, total_attempts, usage
+        except HTTPError as exc:
+            if exc.code in {400, 413} and len(current) > 1:
+                current = current[:max(1, len(current) // 2)]
+                total_attempts += 1
+                continue
+            raise
         except IncompleteProviderResponse:
+            total_attempts += 1
             if len(current) <= 1:
                 if parse_retries < 1:
                     parse_retries += 1
@@ -1065,13 +1148,14 @@ def _call_provider_with_adaptive_page(
                 raise
             current = current[:max(1, len(current) // 2)]
         except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError):
+            total_attempts += 1
             if len(current) <= 1:
                 if parse_retries < 1:
                     parse_retries += 1
                     continue
                 raise
             current = current[:max(1, len(current) // 2)]
-    raise IncompleteProviderResponse("Provider page could not be reduced to a valid response.")
+    raise IncompleteProviderResponse("Provider page could not be reduced to a valid response within budget.")
 
 
 def _selective_freepi_required(endpoints: list[dict], feedback: list[dict] | None = None) -> bool:
@@ -1148,35 +1232,7 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
                     start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Analyze every endpoint in bounded, resumable pages through the provider pool."""
     all_endpoints = _endpoint_rows(scan_result)
-    public_patterns = scan_result.get("public_poc_patterns", [])
-    if not isinstance(public_patterns, list):
-        public_patterns = []
-    if not public_patterns and all_endpoints:
-        # Automatically research unfamiliar vulnerability classes before LLM triage.
-        research_terms = []
-        for endpoint in all_endpoints:
-            for hint in endpoint.get("class_hints", []):
-                term = str(hint).replace("_", " ").replace("-", " ").strip()
-                if term and term.lower() not in {x.lower() for x in research_terms}:
-                    research_terms.append(term)
-        if not research_terms and scan_result.get("research_requested") is True:
-            research_terms = ["web application vulnerability PoC", "authorization IDOR research"]
-        if research_terms:
-            try:
-                from .public_research import search_public_research
-                research_result = search_public_research(
-                    research_terms[:2],
-                    github_token=os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN", ""),
-                )
-                public_patterns = [research_result]
-                scan_result["public_poc_patterns"] = public_patterns
-            except Exception as exc:  # noqa: BLE001 - research failure must not block core triage
-                public_patterns = [{"status": "RESEARCH_UNAVAILABLE",
-                                    "error_type": type(exc).__name__}]
-    digest_material = {
-        "endpoints": all_endpoints,
-        "public_poc_patterns": public_patterns,
-    }
+    digest_material = {"endpoints": all_endpoints}
     inventory_digest = hashlib.sha256(json.dumps(
         digest_material, sort_keys=True, separators=(",", ":")
     ).encode()).hexdigest()
@@ -1202,42 +1258,40 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
         return {"status": "SKIPPED_NO_ENDPOINTS", "recommendations": [],
                 "endpoint_count": 0, **base_meta}
 
-    if (scan_result.get("ai_usage_policy") == "selective"
-            and scan_result.get("force_ai_analysis") is not True
-            and not _selective_freepi_required(
-                endpoints,
-                scan_result.get("validation_feedback", [])
-                if isinstance(scan_result.get("validation_feedback"), list) else [],
-            )):
-        return {
-            **base_meta,
-            "status": "SKIPPED_LOW_VALUE_DETERMINISTIC_RESEARCH",
-            "recommendations": [], "provider": "none", "providers_attempted": [],
-            "endpoint_count": 0, "processed_endpoints": 0,
-            "skipped_endpoints": len(endpoints),
-            "next_offset": 0, "cycle_complete": True, "coverage_complete": True,
-            "network_actions_from_model": 0,
-        }
+    feedback = (
+        scan_result.get("validation_feedback", [])
+        if isinstance(scan_result.get("validation_feedback"), list) else []
+    )
+    if (
+        scan_result.get("ai_usage_policy") == "selective"
+        and scan_result.get("force_ai_analysis") is not True
+    ):
+        skipped_total = 0
+        while offset < total_endpoints:
+            page = all_endpoints[offset:offset + MAX_ENDPOINTS]
+            if _selective_freepi_required(page, feedback):
+                endpoints = page
+                base_meta["start_offset"] = offset
+                base_meta["next_offset"] = offset
+                break
+            skipped_total += len(page)
+            offset += len(page)
+        else:
+            return {
+                **base_meta,
+                "status": "SKIPPED_LOW_VALUE_DETERMINISTIC_RESEARCH",
+                "recommendations": [], "provider": "none", "providers_attempted": [],
+                "endpoint_count": 0, "processed_endpoints": 0,
+                "skipped_endpoints": skipped_total,
+                "next_offset": 0, "cycle_complete": True, "coverage_complete": True,
+                "network_actions_from_model": 0,
+            }
 
     candidates, mode = _configured_ai_providers(api_key, model, groq_api_key, provider)
     if not candidates:
         status = "SKIPPED_NO_API_KEY" if mode in {"freepi", "freeai", "independent"} else "SKIPPED_UNSUPPORTED_PROVIDER"
         return {"status": status, "recommendations": [], "provider": mode,
                 "providers_attempted": [], **base_meta}
-
-    environment = _environment_rows(scan_result)
-    feedback = (
-        scan_result.get("validation_feedback", [])
-        if isinstance(scan_result.get("validation_feedback"), list) else []
-    )
-    contextual_dependencies = (
-        scan_result.get("contextual_dependencies", [])
-        if isinstance(scan_result.get("contextual_dependencies"), list) else []
-    )
-    program_policy_context = (
-        scan_result.get("program_policy_context")
-        if isinstance(scan_result.get("program_policy_context"), dict) else {}
-    )
 
     # FreePI is the only active provider. No paid or quota-consuming fallback.
     now = time.time()
@@ -1274,6 +1328,42 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             "providers_blocked_configuration": blocked,
             "network_actions_from_model": 0, "endpoint_count": len(endpoints), **base_meta,
         }
+
+    public_patterns = scan_result.get("public_poc_patterns", [])
+    if not isinstance(public_patterns, list):
+        public_patterns = []
+    if not public_patterns and endpoints:
+        # Automatically research unfamiliar vulnerability classes only when AI will actually run.
+        research_terms = []
+        for endpoint in endpoints:
+            for hint in endpoint.get("class_hints", []):
+                term = str(hint).replace("_", " ").replace("-", " ").strip()
+                if term and term.lower() not in {x.lower() for x in research_terms}:
+                    research_terms.append(term)
+        if not research_terms and scan_result.get("research_requested") is True:
+            research_terms = ["web application vulnerability PoC", "authorization IDOR research"]
+        if research_terms:
+            try:
+                from .public_research import search_public_research
+                research_result = search_public_research(
+                    research_terms[:2],
+                    github_token=os.getenv("GH_TOKEN") or os.getenv("GITHUB_TOKEN", ""),
+                )
+                public_patterns = [research_result]
+                scan_result["public_poc_patterns"] = public_patterns
+            except Exception as exc:  # noqa: BLE001 - research failure must not block core triage
+                public_patterns = [{"status": "RESEARCH_UNAVAILABLE",
+                                    "error_type": type(exc).__name__}]
+
+    environment = _environment_rows(scan_result)
+    contextual_dependencies = (
+        scan_result.get("contextual_dependencies", [])
+        if isinstance(scan_result.get("contextual_dependencies"), list) else []
+    )
+    program_policy_context = (
+        scan_result.get("program_policy_context")
+        if isinstance(scan_result.get("program_policy_context"), dict) else {}
+    )
 
     errors, attempts_by_provider, attempted = [], {}, []
     for name, key, model_name in eligible:
@@ -1326,23 +1416,23 @@ def analyze_surface(scan_result: dict, api_key: str | None = None, model: str | 
             if delay:
                 errors.append(f"{name}:{reason}:retry_in_{delay}s")
             else:
-                safe_reason = str(exc.reason).replace(key, "[REDACTED]")[:180]
+                safe_reason = redact(str(exc.reason).replace(key, "[REDACTED]"))[:180]
                 errors.append(f"{name}:{reason}:configuration_error:{safe_reason}")
         except (URLError, TimeoutError, OSError) as exc:
-            detail = str(getattr(exc, "reason", exc))[:160]
+            detail = redact(str(getattr(exc, "reason", exc)).replace(key, "[REDACTED]"))[:160]
             delay = _record_provider_failure(
                 name, "TRANSPORT_ERROR", exc, key=key, model=model_name
             )
             errors.append(f"{name}:TRANSPORT_ERROR:{detail}:cooldown_{delay}s")
         except IncompleteProviderResponse as exc:
             attempts_by_provider[name] = attempts_by_provider.get(name, 1)
-            errors.append(f"{name}:INCOMPLETE_RESPONSE:{str(exc)[:160]}")
+            errors.append(f"{name}:INCOMPLETE_RESPONSE:{redact(str(exc))[:160]}")
         except (json.JSONDecodeError, KeyError, IndexError, TypeError, ValueError) as exc:
             attempts_by_provider[name] = attempts_by_provider.get(name, 1)
             # A malformed or truncated model response is an output-quality failure,
             # not evidence that the provider is offline or rate-limited.
             errors.append(
-                f"{name}:INVALID_MODEL_OUTPUT:{type(exc).__name__}:{str(exc)[:120]}"
+                f"{name}:INVALID_MODEL_OUTPUT:{type(exc).__name__}:{redact(str(exc))[:120]}"
             )
 
     if not attempted and cooling:

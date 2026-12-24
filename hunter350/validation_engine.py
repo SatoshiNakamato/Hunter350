@@ -6,7 +6,11 @@ It never treats AI output as evidence or permission.
 from __future__ import annotations
 
 from .class_validators import CLASS_SPECS, coverage_catalog
-from .policy import asset_automation_policy_status, automation_policy_status
+from .policy import (
+    activity_policy_allows,
+    asset_automation_policy_status,
+    automation_policy_status,
+)
 from .scope import scope_asset_from_api, url_is_in_scope
 
 __all__ = ["asset_automation_policy_status", "automation_policy_status",
@@ -50,35 +54,12 @@ CLASS_REQUIREMENTS = {
 }
 
 AUTOMATED_ADAPTERS = {
-    "authorization": "owned_synthetic_authorization",
-    "authentication": "owned_synthetic_authorization",
-    "ssrf": "owned_callback_ssrf",
-    "injection": "sql_syntax_error_canary",
-    "xss": "isolated_browser_dom_canary",
-    "business_logic": "approved_class_fixture",
-    "file_handling": "approved_class_fixture",
-    "api_exposure": "owned_synthetic_authorization",
-    "open_redirect": "open_redirect_canary",
-    "cors": "cors_preflight",
-    "graphql": "graphql_read_only",
-    "template_injection": "template_expression_canary",
-    "idor": "owned_synthetic_authorization",
-    "sql_injection": "approved_class_fixture", "nosql_injection": "approved_class_fixture", "command_injection": "approved_class_fixture",
-    "dom_xss": "approved_class_fixture", "xxe": "approved_class_fixture",
-    "path_traversal": "approved_class_fixture", "csrf": "approved_class_fixture",
-    "oauth": "approved_class_fixture", "jwt": "approved_class_fixture",
-    "websocket": "approved_class_fixture", "race_condition": "approved_class_fixture",
-    "cache_poisoning": "approved_class_fixture", "request_smuggling": "approved_class_fixture",
-    "prototype_pollution": "approved_class_fixture", "deserialization": "approved_class_fixture",
-    "clickjacking": "approved_class_fixture", "privilege_escalation": "approved_class_fixture",
-    "information_disclosure": "approved_class_fixture", "http_host_header": "approved_class_fixture",
-    "cache_deception": "approved_class_fixture",
-    "ssrf_open_redirect_chain": "owned_ssrf_open_redirect_chain",
+    name: spec.adapter for name, spec in CLASS_SPECS.items()
 }
 
 
 def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
-    """Index observed routes by exact URL and exact structured-scope reference."""
+    """Index observed routes by exact URL (without query/fragment) and exact structured-scope reference."""
     known = {}
     for observation in scan_result.get("observations", []):
         if not isinstance(observation, dict):
@@ -88,7 +69,8 @@ def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
         for endpoint in manifest.get("endpoints", []):
             if not isinstance(endpoint, dict):
                 continue
-            url = str(endpoint.get("url") or "")
+            raw_url = str(endpoint.get("url") or "")
+            url = raw_url.split("?", 1)[0].split("#", 1)[0]
             if url.startswith("https://") and scope_ref:
                 row = known.setdefault((url, scope_ref), {
                     "scope_reference": scope_ref,
@@ -115,16 +97,19 @@ def _known_endpoints(scan_result: dict) -> dict[tuple[str, str], dict]:
 
 def build_validation_queue(program: dict, scan_result: dict,
                            ai_result: dict | None = None, *, max_tasks: int = 100) -> dict:
-    """Build all tasks, bound to an exact observed URL and scope reference."""
+    """Build tasks bounded by max_tasks, bound to an exact observed URL and scope reference."""
     known = _known_endpoints(scan_result)
     if not known:
         return {"status": "EMPTY", "tasks": [], "task_count": 0,
                 "task_inventory_complete": True}
+    cap = max(1, int(max_tasks))
+    truncated = False
     tasks, seen = [], set()
     for recommendation in (ai_result or {}).get("recommendations", []):
         if not isinstance(recommendation, dict):
             continue
-        endpoint = str(recommendation.get("endpoint") or "")
+        raw_endpoint = str(recommendation.get("endpoint") or "")
+        endpoint = raw_endpoint.split("?", 1)[0].split("#", 1)[0]
         scope_ref = str(recommendation.get("scope_reference") or "")
         if not scope_ref:
             matching_scopes = {known_key[1] for known_key in known if known_key[0] == endpoint}
@@ -137,9 +122,13 @@ def build_validation_queue(program: dict, scan_result: dict,
         key = (endpoint, scope_ref, kind)
         if key in seen:
             continue
+        if len(tasks) >= cap:
+            truncated = True
+            break
         seen.add(key)
         row = known[binding]
         severity = str(recommendation.get("severity") or "").strip().lower()
+        adapter = AUTOMATED_ADAPTERS.get(kind)
         tasks.append({
             "id": f"{kind}:{len(tasks)+1}",
             "program": str(program.get("handle") or ""),
@@ -163,8 +152,8 @@ def build_validation_queue(program: dict, scan_result: dict,
             "patch_example": str(recommendation.get("patch_example") or "")[:2500],
             "regression_tests": [str(x)[:500] for x in recommendation.get("regression_tests", [])[:8]],
             "safe_test_requirements": CLASS_REQUIREMENTS[kind],
-            "adapter": AUTOMATED_ADAPTERS[kind],
-            "status": "AUTOMATED_ADAPTER_AVAILABLE" if AUTOMATED_ADAPTERS[kind] else "OWNED_SANDBOX_FIXTURE_REQUIRED",
+            "adapter": adapter,
+            "status": "AUTOMATED_ADAPTER_AVAILABLE" if adapter else "OWNED_SANDBOX_FIXTURE_REQUIRED",
             "coverage_mode": CLASS_SPECS.get(kind).mode if kind in CLASS_SPECS else "unclassified",
             "evidence_contract": list(CLASS_SPECS[kind].evidence) if kind in CLASS_SPECS else [],
             "evidence_status": "NO_PROOF",
@@ -172,11 +161,16 @@ def build_validation_queue(program: dict, scan_result: dict,
         })
     # Route hints independently enqueue every in-scope route/class combination.
     for (endpoint, scope_ref), row in known.items():
+        if truncated:
+            break
         for raw_kind in row.get("class_hints", []):
             kind = str(raw_kind or "").strip().lower()
             key = (endpoint, scope_ref, kind)
             if kind not in CLASS_REQUIREMENTS or key in seen:
                 continue
+            if len(tasks) >= cap:
+                truncated = True
+                break
             seen.add(key)
             adapter = AUTOMATED_ADAPTERS.get(kind)
             tasks.append({
@@ -212,7 +206,7 @@ def build_validation_queue(program: dict, scan_result: dict,
         "status": "READY" if tasks else "EMPTY",
         "tasks": tasks,
         "task_count": len(tasks),
-        "task_inventory_complete": True,
+        "task_inventory_complete": not truncated,
         "note": "AI recommendations are hypotheses. Execution-time activity authorization is checked by the relevant adapter; approved fixture profiles use only researcher-owned fixtures and never substitute for production proof.",
         "class_coverage": coverage_catalog(str(program.get("handle") or "")),
     }
@@ -226,11 +220,15 @@ def validate_task_binding(task: dict, program: dict, raw_scopes: list[dict]) -> 
         return False
     if program.get("research_eligible") is not True:
         return False
+    policy = str(program.get("policy") or "")
+    if not activity_policy_allows(policy, activity="active_validation"):
+        return False
     target = str(task.get("endpoint") or "")
     for raw in raw_scopes:
         asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
         if (asset and asset.eligible_for_submission
                 and asset.scope_reference == str(task.get("scope_reference") or "")
+                and activity_policy_allows(policy, asset.instruction, activity="active_validation")
                 and url_is_in_scope(target, asset)):
             return True
     return False

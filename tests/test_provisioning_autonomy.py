@@ -112,7 +112,7 @@ class OptInTests(unittest.TestCase):
 class AutoFieldMapTests(unittest.TestCase):
     def setUp(self):
         self.program = {"handle": "sample-program", "research_eligible": True,
-                        "policy": "Account registration is allowed. Multiple test accounts are allowed."}
+                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
         self.endpoint = "https://admin.example.com/api/v1/users"
 
     def test_email_envs_build_computed_field_maps_for_the_adapter(self):
@@ -140,7 +140,7 @@ class AutoFieldMapTests(unittest.TestCase):
                  patch.object(registration.ExplicitRestJsonAdapter, "provision",
                               side_effect=fake_provision), \
                  patch("hunter350.registration._eligible_registration_assets",
-                       return_value=[object()]):
+                       return_value=[__import__("types").SimpleNamespace(instruction="")]):
                 result = registration.provision_configured_program_accounts(self.program)
         self.assertEqual(result["status"], "ACCOUNTS_READY")
         self.assertEqual(captured["A"]["field_map"]["email"], "$ENV:" + f"H350_REG_{SAMPLE}_A_EMAIL")
@@ -172,7 +172,7 @@ class AutoFieldMapTests(unittest.TestCase):
                  patch.object(registration.ExplicitRestJsonAdapter, "provision",
                               side_effect=fake_provision), \
                  patch("hunter350.registration._eligible_registration_assets",
-                       return_value=[object()]):
+                       return_value=[__import__("types").SimpleNamespace(instruction="")]):
                 result = registration.provision_configured_program_accounts(
                     self.program,
                     discovered={"endpoint": self.endpoint, "fields": ["email", "password"]})
