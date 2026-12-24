@@ -19,6 +19,7 @@ RUN --mount=type=cache,target=/go/pkg/mod,sharing=locked \
 FROM python:3.12-slim
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
+    MALLOC_ARENA_MAX=2 \
     HUNTER350_TIPS_DIR=/data/hunter350-tips \
     PYTHONUNBUFFERED=1 \
     HOME=/data \
