@@ -1,0 +1,82 @@
+"""Memory-pressure recovery must not recursively serialize the full state."""
+import builtins
+import unittest
+from unittest.mock import patch
+
+from hunter350 import autonomous
+
+
+class _MemoryStub:
+    def __init__(self, error):
+        self.error = error
+        self.retry_calls = 0
+        self.save_calls = 0
+
+    def record_failure(self, selected, error_type, *, base_delay_minutes, max_delay_minutes):
+        self.retry_calls += 1
+        assert self.error.__traceback__ is None
+        assert collect.called
+        return {
+            "failure_attempts": 2,
+            "retry_after_minutes": base_delay_minutes,
+            "retry_at": "test-only",
+        }
+
+    def save(self):
+        self.save_calls += 1
+        assert self.error.__traceback__ is None
+        assert collect.called
+
+
+class AutonomousMemoryRecoveryTests(unittest.TestCase):
+    def test_memory_error_traceback_is_released_before_retry_state_write(self):
+        try:
+            raise builtins.MemoryError("simulated research allocation failure")
+        except builtins.MemoryError as error:
+            memory = _MemoryStub(error)
+            with patch.object(autonomous.gc, "collect") as collect:
+                result = autonomous._schedule_memory_pressure_retry(
+                    memory, {"handle": "wickr"}, error
+                )
+
+        self.assertIsNone(error.__traceback__)
+        self.assertEqual(memory.retry_calls, 1)
+        self.assertEqual(memory.save_calls, 1)
+        self.assertEqual(result["retry_after_minutes"], 60)
+
+    def test_failed_snapshot_save_does_not_mask_memory_pressure_retry(self):
+        try:
+            raise builtins.MemoryError("simulated allocation failure")
+        except builtins.MemoryError as error:
+            class SaveFails(_MemoryStub):
+                def save(self):
+                    raise builtins.MemoryError("still low on memory")
+
+            memory = SaveFails(error)
+            with patch.object(autonomous.gc, "collect") as collect:
+                result = autonomous._schedule_memory_pressure_retry(
+                    memory, {"handle": "wickr"}, error
+                )
+
+        self.assertEqual(memory.retry_calls, 1)
+        self.assertEqual(result["retry_after_minutes"], 60)
+
+    def test_retry_marker_failure_falls_back_without_raising(self):
+        try:
+            raise builtins.MemoryError("simulated allocation failure")
+        except builtins.MemoryError as error:
+            class RetryFails:
+                def record_failure(self, *args, **kwargs):
+                    raise builtins.MemoryError("still low on memory")
+
+            with patch.object(autonomous.gc, "collect"):
+                result = autonomous._schedule_memory_pressure_retry(
+                    RetryFails(), {"handle": "wickr"}, error
+                )
+
+        self.assertEqual(result["retry_after_minutes"], 60)
+        self.assertEqual(result["failure_attempts"], 0)
+
+
+if __name__ == "__main__":
+    unittest.main()
