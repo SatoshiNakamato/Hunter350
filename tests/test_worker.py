@@ -11,6 +11,36 @@ from hunter350 import worker
 
 
 class WorkerLifecycleTests(unittest.TestCase):
+    def test_worker_lock_rejects_a_second_instance_and_releases_cleanly(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_path = str(Path(directory) / "worker.lock")
+            with patch.dict(os.environ, {"HUNTER350_WORKER_LOCK_PATH": lock_path}):
+                first = worker._acquire_worker_lock()
+                try:
+                    with self.assertRaises(BlockingIOError):
+                        worker._acquire_worker_lock()
+                finally:
+                    first.close()
+
+                second = worker._acquire_worker_lock()
+                second.close()
+
+    def test_worker_exits_before_startup_when_another_instance_holds_lock(self):
+        with tempfile.TemporaryDirectory() as directory:
+            lock_path = str(Path(directory) / "worker.lock")
+            with patch.dict(os.environ, {"HUNTER350_WORKER_LOCK_PATH": lock_path}):
+                held = worker._acquire_worker_lock()
+                try:
+                    with patch.object(worker, "_run_startup_checks") as startup:
+                        result = worker.run_worker(
+                            max_cycles=1,
+                            hunt_fn=lambda: self.fail("concurrent research must not start"),
+                        )
+                    self.assertEqual(result, 1)
+                    startup.assert_not_called()
+                finally:
+                    held.close()
+
     def test_startup_diagnostic_failure_does_not_skip_later_checks(self):
         calls = []
 

@@ -1,12 +1,14 @@
 """Long-running autonomous research worker with quota-aware backoff."""
 from __future__ import annotations
 
+import fcntl
 import hashlib
 import os
 import pathlib
 import re
 import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -24,6 +26,29 @@ from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
 from .upstream_tools import tool_status
+
+
+def _acquire_worker_lock():
+    """Hold an exclusive process lock so duplicate worker processes cannot overlap."""
+    configured_path = os.getenv("HUNTER350_WORKER_LOCK_PATH", "").strip()
+    if configured_path:
+        lock_path = Path(configured_path)
+    else:
+        data_root = Path("/data")
+        if data_root.is_dir() and os.access(data_root, os.W_OK):
+            lock_path = data_root / "worker.lock"
+        else:
+            lock_path = Path(tempfile.gettempdir()) / "hunter350-worker.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    try:
+        fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        os.ftruncate(descriptor, 0)
+        os.write(descriptor, f"{os.getpid()}".encode("ascii"))
+        return os.fdopen(descriptor, "a+")
+    except Exception:
+        os.close(descriptor)
+        raise
 
 
 def _runtime_build_identity() -> dict:
@@ -402,7 +427,16 @@ def run_worker(
     cycles = 0
     heartbeat_stop = threading.Event()
     heartbeat_thread = threading.Thread(target=_heartbeat_loop, args=(heartbeat_stop,), daemon=True)
+    worker_lock = None
     try:
+        try:
+            worker_lock = _acquire_worker_lock()
+        except BlockingIOError:
+            print("Worker lock is already held; refusing to start a concurrent worker instance.", flush=True)
+            return 1
+        except OSError as exc:
+            print(f"Worker lock unavailable: error_type={type(exc).__name__}; refusing concurrent execution.", flush=True)
+            return 1
         heartbeat_thread.start()
         identity = _runtime_build_identity()
         print(
@@ -411,7 +445,7 @@ def run_worker(
             f"python={identity['python']}.",
             flush=True,
         )
-        print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
+        print(f"Worker scheduler: interval_seconds={interval}; single_instance_lock=HELD; research_concurrency=1; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
         try:
             pressure = memory_snapshot()
             events = pressure.get("memory_events", {})
@@ -493,4 +527,6 @@ def run_worker(
             heartbeat_thread.join(timeout=2)
         for sig, handler in previous.items():
             signal.signal(sig, handler)
+        if worker_lock is not None:
+            worker_lock.close()
     return 0

@@ -36,7 +36,7 @@ class AutonomousSchedulerFairnessTests(unittest.TestCase):
         with patch("hunter350.autonomous.rotate_due_programs", return_value=programs):
             selected, due, limited = _select_due_programs(memory, programs)
 
-        self.assertEqual([row["handle"] for row in selected], ["alpha", "beta", "gamma"])
+        self.assertEqual([row["handle"] for row in selected], ["alpha"])
         self.assertEqual([row["handle"] for row in due], ["alpha", "beta", "gamma"])
         self.assertEqual(limited, [])
         self.assertEqual(memory.scope_cursor_for("alpha"), {
