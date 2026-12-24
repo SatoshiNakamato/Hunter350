@@ -40,7 +40,7 @@ from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .research_memory import MemoryError as ResearchMemoryError, ResearchMemory
-from .resource_guard import heavy_stage_deferred, memory_snapshot
+from .resource_guard import heavy_stage_deferred, memory_floor_mb, memory_snapshot
 from .validation_engine import build_validation_queue
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
@@ -75,7 +75,10 @@ def _schedule_memory_pressure_retry(memory, selected: dict, error: BaseException
     except Exception:  # noqa: BLE001 - even the small in-memory marker may fail
         return fallback
     try:
-        memory.save()
+        pressure = memory_snapshot()
+        available = pressure.get("available_mb")
+        if available is not None and available >= memory_floor_mb():
+            memory.save()
     except Exception:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
         pass
     return retry
