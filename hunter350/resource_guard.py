@@ -57,7 +57,7 @@ def _memory_stat(root: str) -> dict[str, int]:
                 parts = line.split()
                 if len(parts) == 2 and parts[0] in {
                     "anon", "file", "kernel", "slab", "shmem", "sock",
-                    "pagetables", "inactive_file", "slab_reclaimable",
+                    "pagetables", "active_file", "inactive_file", "slab_reclaimable",
                 }:
                     try:
                         values[parts[0]] = max(0, int(parts[1]))
@@ -105,8 +105,18 @@ def memory_snapshot() -> dict:
         "reclaimable_mb": reclaimable_bytes // (1024 * 1024),
         "memory_stat_mb": {
             key: value // (1024 * 1024) for key, value in stats.items()
-            if key in {"anon", "file", "kernel", "slab", "shmem", "sock", "pagetables"}
+            if key in {
+                "anon", "file", "kernel", "slab", "shmem", "sock", "pagetables",
+                "active_file", "inactive_file",
+            }
         },
+        # File cache is reported separately, never treated as guaranteed free
+        # memory. shmem/tmpfs is included in file accounting but is not ordinary
+        # reclaimable page cache, so expose it rather than subtracting it.
+        "file_cache_mb": stats.get("file", 0) // (1024 * 1024),
+        "active_file_mb": stats.get("active_file", 0) // (1024 * 1024),
+        "inactive_file_mb": stats.get("inactive_file", 0) // (1024 * 1024),
+        "shmem_mb": stats.get("shmem", 0) // (1024 * 1024),
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
         "memory_peak_mb": (
