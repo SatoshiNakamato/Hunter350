@@ -121,7 +121,7 @@ class ResourceGuardTests(unittest.TestCase):
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("memory=465MB(raw=480MB)", reason)
+        self.assertIn("memory=480MB(cache_adjusted=465MB)", reason)
 
     def test_missing_cgroup_current_does_not_subtract_or_use_host_headroom(self):
         # A known container limit with an unreadable current value must remain
@@ -155,9 +155,9 @@ class ResourceGuardTests(unittest.TestCase):
             other_deferred, _other = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertFalse(other_deferred)
 
-    def test_reclaimable_file_cache_restores_effective_cgroup_headroom(self):
-        # memory.current can reach memory.max because of inactive page cache.
-        # Credit only the conservative reclaimable portion for scheduling.
+    def test_reclaimable_file_cache_never_overrides_raw_emergency_reserve(self):
+        # Even fully inactive file cache is not a safe admission guarantee:
+        # the kernel may not reclaim it quickly enough for a heavy child process.
         self.cgroup.set_memory(current_mb=488, limit_mb=488)
         self.cgroup.set_reclaimable(inactive_file_mb=100, slab_reclaimable_mb=8)
         with patch.dict(os.environ, self._env(
@@ -165,7 +165,23 @@ class ResourceGuardTests(unittest.TestCase):
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
-        self.assertFalse(deferred, reason)
+        self.assertTrue(deferred)
+        self.assertIn("memory_available=0MB", reason)
+        self.assertIn("cache_adjusted=", reason)
+
+    def test_northflank_observed_headroom_defers_heavy_work(self):
+        # Reproduce the supplied production sample: 38 MB raw headroom,
+        # despite a much larger cache-adjusted estimate.
+        self.cgroup.set_memory(current_mb=450, limit_mb=488)
+        self.cgroup.set_reclaimable(inactive_file_mb=222, active_file_mb=174, file_mb=396, slab_reclaimable_mb=32)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertTrue(deferred)
+        self.assertIn("memory_available=38MB", reason)
+        self.assertIn("cache_adjusted=", reason)
 
     def test_shmem_is_not_credited_as_reclaimable_file_cache(self):
         self.cgroup.set_memory(current_mb=488, limit_mb=488)

@@ -14,8 +14,20 @@ class SafeExceptionDetailTests(unittest.TestCase):
         self.assertEqual(_safe_exception_detail(KeyError("secret value")), "missing_key_type=str")
         self.assertEqual(_safe_exception_detail(KeyError("x" * 200)), "missing_key_type=str")
 
+    def test_research_memory_error_reports_bounded_snapshot_diagnostics(self):
+        from hunter350.research_memory import MemoryError as ResearchMemoryError
+
+        error = ResearchMemoryError(
+            "Research memory recovery failed; primary=research.json[size=9000000; "
+            "reason=size_limit]; backup=research.json.bak[size=9100000; reason=size_limit]"
+        )
+        detail = _safe_exception_detail(error)
+        self.assertIn("research.json[size=9000000", detail)
+        self.assertIn("reason=size_limit", detail)
+        self.assertLessEqual(len(detail), 500)
+
     def test_other_exceptions_have_no_detail(self):
-        self.assertEqual(_safe_exception_detail(RuntimeError("failure")), "")
+        self.assertEqual(_safe_exception_detail(RuntimeError("failure with secret")), "")
 
 
 if __name__ == "__main__":

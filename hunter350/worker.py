@@ -126,7 +126,12 @@ def _exception_location(exc: Exception) -> str:
 
 
 def _safe_exception_detail(exc: Exception) -> str:
-    """Expose a missing mapping key when safe, without dumping arbitrary values."""
+    """Expose only bounded, non-sensitive recovery diagnostics and safe missing keys."""
+    if isinstance(exc, ResearchMemoryError):
+        # ResearchMemoryError contains only snapshot filenames, byte sizes, and
+        # parser/OS failure classes. Never emit arbitrary exception messages.
+        detail = re.sub(r"[^A-Za-z0-9_.:/=; \[\]-]", "?", str(exc))
+        return detail[:500]
     if not isinstance(exc, KeyError) or not exc.args:
         return ""
     key = exc.args[0]
