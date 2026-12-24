@@ -29,7 +29,7 @@ from .upstream_tools import tool_status
 
 def _acquire_worker_lock():
     """Hold an exclusive process lock so duplicate worker processes cannot overlap."""
-    lock_path = Path(os.getenv("HUNTER350_WORKER_LOCK_PATH", "/tmp/hunter350-worker.lock"))
+    lock_path = Path(os.getenv("HUNTER350_WORKER_LOCK_PATH", "/data/worker.lock"))
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
