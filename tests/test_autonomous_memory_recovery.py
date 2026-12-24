@@ -1,6 +1,8 @@
 """Memory-pressure recovery must not recursively serialize the full state."""
 import builtins
+import gc
 import unittest
+import weakref
 from unittest.mock import patch
 
 from hunter350 import autonomous
@@ -29,14 +31,25 @@ class _MemoryStub:
 
 
 class AutonomousMemoryRecoveryTests(unittest.TestCase):
-    def test_memory_error_traceback_is_released_before_retry_state_write(self):
-        try:
+    def test_memory_error_traceback_frames_are_released_before_retry_state_write(self):
+        class Payload:
+            pass
+
+        references = []
+
+        def fail_with_large_local():
+            payload = Payload()
+            references.append(weakref.ref(payload))
             raise builtins.MemoryError("simulated research allocation failure")
+
+        real_collect = gc.collect
+        try:
+            fail_with_large_local()
         except builtins.MemoryError as error:
             error_ref = error
             memory = _MemoryStub(error)
             with (
-                patch.object(autonomous.gc, "collect") as collect,
+                patch.object(autonomous.gc, "collect", side_effect=real_collect) as collect,
                 patch.object(autonomous, "memory_snapshot", return_value={"available_mb": 300}),
                 patch.object(autonomous, "memory_floor_mb", return_value=256),
             ):
@@ -46,6 +59,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
                 )
 
         self.assertIsNone(error_ref.__traceback__)
+        self.assertIsNone(references[0](), "failed-stage frame locals must be collectable")
         self.assertEqual(memory.retry_calls, 1)
         self.assertEqual(memory.save_calls, 1)
         self.assertEqual(result["retry_after_minutes"], 60)
