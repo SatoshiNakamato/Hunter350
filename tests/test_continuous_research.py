@@ -136,10 +136,10 @@ class ContinuousResearchTests(unittest.TestCase):
         programs = [{"handle": name} for name in ("a", "b", "c")]
         selected, due, _ = _select_due_programs(memory, programs)
         self.assertEqual([row["handle"] for row in due], ["b", "c", "a"])
-        self.assertEqual([row["handle"] for row in selected], ["b", "c", "a"])
+        self.assertEqual([row["handle"] for row in selected], ["b"])
         memory.cursor = "b"
         selected, _, _ = _select_due_programs(memory, programs)
-        self.assertEqual([row["handle"] for row in selected], ["c", "a", "b"])
+        self.assertEqual([row["handle"] for row in selected], ["c"])
 
     def test_queue_rotation_advances_past_attempted_programs(self):
         from hunter350.adaptive_research import rotate_due_programs
@@ -701,7 +701,7 @@ class ContinuousResearchTests(unittest.TestCase):
         self.assertEqual(_program_policy_status(eligible[1]), "POLICY_PERMISSION_UNCLEAR")
         self.assertEqual(_program_policy_status(eligible[2]), "POLICY_MISSING")
 
-    def test_queue_selection_processes_all_due_eligible_programs_without_legacy_cap(self):
+    def test_queue_selection_processes_one_due_program_per_cycle(self):
         from hunter350.autonomous import (
             _research_eligible_programs,
             _select_due_programs,
@@ -720,12 +720,9 @@ class ContinuousResearchTests(unittest.TestCase):
             eligible = _research_eligible_programs(programs)
             selected, due, rate_limited = _select_due_programs(memory, eligible)
             self.assertEqual(len(due), 15)
-            self.assertEqual(len(selected), 15)
+            self.assertEqual(len(selected), 1)
+            self.assertEqual(selected, due[:1])
             self.assertEqual(rate_limited, [])
-            self.assertEqual(
-                {row["handle"] for row in selected},
-                {row["handle"] for row in programs},
-            )
 
     def test_incomplete_scope_page_does_not_block_other_due_programs(self):
         from hunter350.autonomous import _select_due_programs
@@ -739,8 +736,7 @@ class ContinuousResearchTests(unittest.TestCase):
             memory.set_scope_cursor("first", "scope-digest", 20, 100, cycle_complete=False)
             selected, due, _ = _select_due_programs(memory, programs)
             self.assertEqual(len(due), 3)
-            self.assertEqual([row["handle"] for row in selected], [row["handle"] for row in due])
-            self.assertEqual({row["handle"] for row in selected}, {"first", "second", "third"})
+            self.assertEqual(selected, due[:1])
 
     def test_unclear_policy_program_is_not_skipped_before_research(self):
         from hunter350.autonomous import _research_eligible_programs
