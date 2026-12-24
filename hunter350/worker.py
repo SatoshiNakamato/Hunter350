@@ -436,7 +436,7 @@ def run_worker(
             f"python={identity['python']}.",
             flush=True,
         )
-        print(f"Worker scheduler: interval_seconds={interval}; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
+        print(f"Worker scheduler: interval_seconds={interval}; single_instance_lock=HELD; research_concurrency=1; heartbeat_path={os.getenv('HUNTER350_WORKER_HEARTBEAT', '/data/worker.heartbeat')}.", flush=True)
         try:
             pressure = memory_snapshot()
             events = pressure.get("memory_events", {})
