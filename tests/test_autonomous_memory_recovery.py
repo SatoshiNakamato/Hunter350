@@ -168,6 +168,46 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
         self.assertEqual(memory.save_calls, 1)
         self.assertEqual(result["status"], "RETRY_SCHEDULED")
 
+    def test_memory_failure_uses_extended_retry_after_research_frame_unwinds(self):
+        class Payload:
+            pass
+
+        references = []
+        captured_errors = []
+
+        def research_frame():
+            payload = Payload()
+            references.append(weakref.ref(payload))
+            try:
+                raise builtins.MemoryError("research allocation pressure")
+            except builtins.MemoryError as error:
+                captured_errors.append(error)
+                error_type, error_at = autonomous._release_exception_frames(error)
+                return {
+                    "status": "MEMORY_PRESSURE_PENDING",
+                    "error_type": error_type,
+                    "error_at": error_at,
+                    "target_requests": 0,
+                }
+
+        outcome = research_frame()
+        self.assertIsNone(references[0]())
+        memory = _MemoryStub(captured_errors[0])
+        real_collect = gc.collect
+        with (
+            patch.object(autonomous.gc, "collect", side_effect=real_collect) as collect,
+            patch.object(autonomous, "memory_snapshot", return_value={"available_mb": 300}),
+            patch.object(autonomous, "memory_floor_mb", return_value=256),
+        ):
+            memory.collect = collect
+            result = autonomous._persist_research_failure_after_unwind(
+                memory, {"handle": "wickr"}, outcome, 1
+            )
+
+        self.assertEqual(memory.retry_calls, 1)
+        self.assertEqual(memory.save_calls, 1)
+        self.assertEqual(result["status"], "MEMORY_PRESSURE_RETRY")
+
     def test_retry_marker_failure_falls_back_without_raising(self):
         try:
             raise builtins.MemoryError("simulated allocation failure")
