@@ -108,6 +108,17 @@ def _persist_research_failure_after_unwind(
     handle = str(selected.get("handle") or "")
     error_type = str(outcome.get("error_type") or "ResearchError")
     error_at = str(outcome.get("error_at") or "unknown")
+    if outcome.get("status") == "MEMORY_PRESSURE_PENDING":
+        retry = _schedule_memory_pressure_retry(
+            memory, selected, error_type, error_at
+        )
+        print(
+            f"Research memory pressure for @{handle}: {error_type}; error_at={error_at}; "
+            f"retry_in_minutes={retry['retry_after_minutes']}; "
+            "last durable checkpoint preserved; retry persistence gated by measured cgroup headroom.",
+            flush=True,
+        )
+        return {"status": "MEMORY_PRESSURE_RETRY", "target_requests": 0}
     try:
         retry = memory.record_failure(selected, error_type)
         memory.save()
