@@ -123,7 +123,8 @@ def _persist_research_failure_after_unwind(
         retry = memory.record_failure(selected, error_type)
         memory.save()
         print(
-            f"Research failed for @{handle}: {error_type}; error_at={error_at}; "
+            f"Research failed for @{handle} (sequence {sequence_number}): "
+            f"{error_type}; error_at={error_at}; "
             f"retry_in_minutes={retry['retry_after_minutes']}.",
             flush=True,
         )
@@ -2957,7 +2958,15 @@ def run_autonomous_hunt() -> int:
         "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
     }
-    memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
+    try:
+        memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
+    except (MemoryError, ResearchMemoryError) as exc:
+        error_type, error_at = _release_exception_frames(exc)
+        print(
+            f"Cycle summary persistence deferred after {error_type}; error_at={error_at}; "
+            "last durable research checkpoint remains intact; worker continues.",
+            flush=True,
+        )
     print(
         f"Single-program queue cycle complete: {len(selected_batch)}/{len(due)} due programs processed; "
         f"{summary['remaining_due']} remain for the next cycle."
