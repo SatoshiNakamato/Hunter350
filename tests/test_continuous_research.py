@@ -9,6 +9,14 @@ from hunter350.research_memory import ResearchMemory
 
 
 class ContinuousResearchTests(unittest.TestCase):
+    def test_low_resource_cycle_is_limited_to_one_program_and_one_scope_asset(self):
+        from hunter350.autonomous import (
+            MAX_PROGRAMS_PER_CYCLE,
+            MAX_SCOPE_ASSETS_PER_CYCLE,
+        )
+        self.assertEqual(MAX_PROGRAMS_PER_CYCLE, 1)
+        self.assertEqual(MAX_SCOPE_ASSETS_PER_CYCLE, 1)
+
     def test_throughput_settings_without_explicit_ceiling_accept_large_pages(self):
         import os
         from unittest.mock import patch
