@@ -19,6 +19,7 @@ from urllib.parse import urlsplit
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
 MAX_RESEARCH_STATE_BYTES = 8 * 1024 * 1024
+MAX_RECOVERABLE_RESEARCH_STATE_BYTES = 256 * 1024 * 1024
 MAX_NESTED_COLLECTION_ITEMS = 500
 STATE_COLLECTION_LIMITS = {
     "programs": 100, "findings": 2000, "leads": 2000, "checkpoints": 1000,
@@ -95,16 +96,95 @@ def _compact_run_value(value, *, key: str = "", depth: int = 0):
 
 
 def _read_bounded_state(path: Path):
-    """Read at most the configured ceiling plus one byte, even if the file grows."""
-    with path.open("rb") as stream:
-        payload = stream.read(MAX_RESEARCH_STATE_BYTES + 1)
-    if len(payload) > MAX_RESEARCH_STATE_BYTES:
-        raise MemoryError(
-            f"size_exceeds_limit; observed_at_least={len(payload)} bytes; "
-            f"limit={MAX_RESEARCH_STATE_BYTES} bytes"
-        )
-    return json.loads(payload.decode("utf-8"))
+    """Stream and compact a snapshot without materializing its full JSON document.
 
+    The 8 MiB limit remains the maximum *written* snapshot size. Recovery accepts
+    larger legacy snapshots up to a separate disk-input ceiling, retaining only
+    the newest configured entries while parsing each collection.
+    """
+    try:
+        size = path.stat().st_size
+    except OSError:
+        raise
+    if size > MAX_RECOVERABLE_RESEARCH_STATE_BYTES:
+        raise MemoryError(
+            f"recovery_input_exceeds_limit; observed={size} bytes; "
+            f"limit={MAX_RECOVERABLE_RESEARCH_STATE_BYTES} bytes"
+        )
+
+    try:
+        import ijson
+    except ImportError as exc:
+        raise MemoryError("Streaming research-state recovery dependency is unavailable.") from exc
+
+    stack = []
+    root = None
+
+    def attach(value):
+        nonlocal root
+        if not stack:
+            root = value
+            return
+        container, pending_key, limit = stack[-1]
+        if isinstance(container, dict):
+            if pending_key is None:
+                raise MemoryError("Research snapshot contains an unexpected object value.")
+            container[pending_key] = value
+            stack[-1][1] = None
+            if len(container) > limit:
+                container.pop(next(iter(container)))
+        else:
+            container.append(value)
+            if len(container) > limit:
+                del container[:len(container) - limit]
+
+    def child_limit():
+        if not stack:
+            return 256
+        parent, pending_key, _ = stack[-1]
+        if isinstance(parent, dict):
+            return STATE_COLLECTION_LIMITS.get(
+                str(pending_key), MAX_NESTED_COLLECTION_ITEMS
+            )
+        return MAX_NESTED_COLLECTION_ITEMS
+
+    try:
+        with path.open("rb") as stream:
+            for _, event, value in ijson.parse(stream, use_float=True):
+                if event == "start_map":
+                    value = {}
+                    limit = child_limit()
+                    attach(value)
+                    stack.append([value, None, limit])
+                elif event == "start_array":
+                    value = []
+                    limit = child_limit()
+                    attach(value)
+                    stack.append([value, None, limit])
+                elif event == "map_key":
+                    if not stack or not isinstance(stack[-1][0], dict):
+                        raise MemoryError("Research snapshot object structure is invalid.")
+                    stack[-1][1] = value
+                elif event in {"string", "number", "boolean", "null"}:
+                    attach(value)
+                elif event in {"end_map", "end_array"}:
+                    if not stack:
+                        raise MemoryError("Research snapshot nesting is invalid.")
+                    stack.pop()
+    except MemoryError:
+        raise
+    except Exception as exc:
+        raise json.JSONDecodeError(
+            f"Unable to stream research snapshot: {type(exc).__name__}", "", 0
+        ) from exc
+
+    if stack or not isinstance(root, dict):
+        raise MemoryError("Research snapshot root must be a complete JSON object.")
+    for row in root.get("runs", []):
+        if isinstance(row, dict):
+            details = _compact_run_value(row.get("details") or {})
+            row["details"] = details if isinstance(details, dict) else {}
+    return root
 
 def _state_file_diagnostic(path: Path, exc: Exception) -> str:
     """Describe a failed snapshot without exposing any persisted contents."""
@@ -197,8 +277,7 @@ class ResearchMemory:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
-        finally:
-            if os.path.exists(temporary):
+        finally:            if os.path.exists(temporary):
                 os.unlink(temporary)
         return len(rows)
 
@@ -397,7 +476,6 @@ class ResearchMemory:
             "data_mount_active": mount_active,
             "ready": ready,
         }
-
     def save(self):
         """Durably replace bounded state while retaining the previous valid snapshot."""
         _compact_state_collections(self.state)
@@ -597,8 +675,7 @@ class ResearchMemory:
             until = datetime.fromisoformat(value)
             if until.tzinfo is None:
                 until = until.replace(tzinfo=UTC)
-            remaining = int((until - datetime.now(UTC)).total_seconds())
-            return {
+            remaining = int((until - datetime.now(UTC)).total_seconds())            return {
                 "rate_limited": remaining > 0,
                 "retry_after_seconds": max(0, remaining),
                 "reason": reason,
@@ -797,8 +874,7 @@ class ResearchMemory:
                 "fixture" in str(result.get("proof_adapter") or "").lower()
                 or status.startswith("FIXTURE_")
             )
-            signals = result.get("signals")
-            signal_seen = bool(isinstance(signals, list) and signals)
+            signals = result.get("signals")            signal_seen = bool(isinstance(signals, list) and signals)
             signal_seen = signal_seen or any(result.get(field) is True for field in (
                 "marker_reflected", "database_error_signal", "arithmetic_result_observed",
                 "external_location", "typename_returned", "callback_observed",
@@ -997,8 +1073,7 @@ class ResearchMemory:
         root = self.state.setdefault("wildcard_inventory", {}).get(str(handle or "").strip(), {})
         if not isinstance(root, dict):
             return {}
-        result = {}
-        for scope_ref, hosts in root.items():
+        result = {}        for scope_ref, hosts in root.items():
             if not isinstance(hosts, list):
                 continue
             ordered = []
@@ -1197,8 +1272,7 @@ class ResearchMemory:
             }) if isinstance(raw_methods, list) else ["GET"]
             raw_parameters = task.get("query_parameter_names")
             parameters = sorted({
-                str(value).strip()[:80] for value in raw_parameters
-                if str(value).strip()
+                str(value).strip()[:80] for value in raw_parameters                if str(value).strip()
             })[:20] if isinstance(raw_parameters, list) else []
             parameter = str(task.get("parameter") or "").strip()[:80]
             if parameter and parameter not in parameters and len(parameters) < 20:
@@ -1397,8 +1471,7 @@ class ResearchMemory:
     def record_contextual_dependencies(self, handle: str, nodes: list[dict]) -> dict:
         """Persist passive-only dependency metadata; never promote it to an active asset."""
         program = str(handle or "").strip()[:120]
-        if not program:
-            raise MemoryError("Program handle is required for contextual dependencies.")
+        if not program:            raise MemoryError("Program handle is required for contextual dependencies.")
         root = self.state.setdefault("contextual_dependencies", {}).setdefault(program, {})
         recorded = 0
         for node in nodes or []:
@@ -1597,8 +1670,7 @@ class ResearchMemory:
         handle = str(handle or "").strip()[:120]
         if not handle:
             raise MemoryError("Program attempt handle is required.")
-        row = self.state["programs"].setdefault(handle, {})
-        row["last_attempted"] = _now()
+        row = self.state["programs"].setdefault(handle, {})        row["last_attempted"] = _now()
         self.save()
 
 
@@ -1797,8 +1869,7 @@ class ResearchMemory:
                                  str(lead.get("parameter") or "").lower()))
         key = hashlib.sha256(material.encode("utf-8")).hexdigest()
         now = _now()
-        row = self.state["leads"].get(key)
-        if row:
+        row = self.state["leads"].get(key)        if row:
             row["last_seen"] = now
             row["seen_count"] = int(row.get("seen_count", 1)) + 1
             parsed_target = urlsplit(target)
