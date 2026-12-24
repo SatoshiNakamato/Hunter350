@@ -5,6 +5,7 @@ Do not store credentials, response bodies, personal data, or private PoCs here.
 """
 from __future__ import annotations
 
+import builtins
 import hashlib
 import json
 import os
@@ -93,16 +94,25 @@ def _compact_run_value(value, *, key: str = "", depth: int = 0):
 
 
 def _read_bounded_state(path: Path):
-    """Reject unexpectedly large state files before allocating their decoded contents."""
+    """Read at most the configured ceiling plus one byte, even if the file grows."""
+    with path.open("rb") as stream:
+        payload = stream.read(MAX_RESEARCH_STATE_BYTES + 1)
+    if len(payload) > MAX_RESEARCH_STATE_BYTES:
+        raise MemoryError(
+            f"size_exceeds_limit; observed_at_least={len(payload)} bytes; "
+            f"limit={MAX_RESEARCH_STATE_BYTES} bytes"
+        )
+    return json.loads(payload.decode("utf-8"))
+
+
+def _state_file_diagnostic(path: Path, exc: Exception) -> str:
+    """Describe a failed snapshot without exposing any persisted contents."""
     try:
         size = path.stat().st_size
-    except OSError:
-        raise
-    if size > MAX_RESEARCH_STATE_BYTES:
-        raise MemoryError(
-            f"Research state file exceeds the {MAX_RESEARCH_STATE_BYTES // (1024 * 1024)} MiB safety ceiling."
-        )
-    return json.loads(path.read_text(encoding="utf-8"))
+    except OSError as stat_error:
+        size = f"unavailable:{type(stat_error).__name__}"
+    reason = "size_limit" if isinstance(exc, MemoryError) else type(exc).__name__
+    return f"{path.name}[size={size}; reason={reason}]"
 
 
 
@@ -263,13 +273,20 @@ class ResearchMemory:
         backup = self.path.with_suffix(self.path.suffix + ".bak")
         if not self.path.exists() and not backup.exists():
             return {"schema_version": 1, "programs": {}, "findings": {}, "leads": {}, "checkpoints": {}, "checkpoint_events": [], "scope_cursors": {}, "work_cursors": {}, "surface_cursors": {}, "wildcard_cursors": {}, "wildcard_inventory": {}, "ai_hypotheses": {}, "class_research_stats": {}, "application_context": {}, "completed_programs": {}, "program_queue_cursor": "", "runs": []}
+        primary_error = None
         try:
             state = _read_bounded_state(self.path)
-        except (OSError, UnicodeError, json.JSONDecodeError, MemoryError):
+        except (OSError, UnicodeError, json.JSONDecodeError, MemoryError, builtins.MemoryError) as exc:
+            primary_error = exc
             try:
                 state = _read_bounded_state(backup)
-            except (OSError, UnicodeError, json.JSONDecodeError, MemoryError) as backup_error:
-                raise MemoryError("Research memory and its recovery backup are unreadable or exceed the safety ceiling; refusing to overwrite either.") from backup_error
+            except (OSError, UnicodeError, json.JSONDecodeError, MemoryError, builtins.MemoryError) as backup_error:
+                primary_detail = _state_file_diagnostic(self.path, primary_error)
+                backup_detail = _state_file_diagnostic(backup, backup_error)
+                raise MemoryError(
+                    "Research memory recovery failed; both snapshots were preserved. "
+                    f"primary={primary_detail}; backup={backup_detail}"
+                ) from backup_error
             self._recovered_from_backup = True
         if (not isinstance(state, dict) or state.get("schema_version") != 1
                 or not isinstance(state.get("programs"), dict)
