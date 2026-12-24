@@ -102,10 +102,7 @@ def _read_bounded_state(path: Path):
     larger legacy snapshots up to a separate disk-input ceiling, retaining only
     the newest configured entries while parsing each collection.
     """
-    try:
-        size = path.stat().st_size
-    except OSError:
-        raise
+    size = path.stat().st_size
     if size > MAX_RECOVERABLE_RESEARCH_STATE_BYTES:
         raise MemoryError(
             f"recovery_input_exceeds_limit; observed={size} bytes; "
@@ -277,7 +274,8 @@ class ResearchMemory:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
-        finally:            if os.path.exists(temporary):
+        finally:
+            if os.path.exists(temporary):
                 os.unlink(temporary)
         return len(rows)
 
@@ -476,6 +474,7 @@ class ResearchMemory:
             "data_mount_active": mount_active,
             "ready": ready,
         }
+
     def save(self):
         """Durably replace bounded state while retaining the previous valid snapshot."""
         _compact_state_collections(self.state)
@@ -675,7 +674,8 @@ class ResearchMemory:
             until = datetime.fromisoformat(value)
             if until.tzinfo is None:
                 until = until.replace(tzinfo=UTC)
-            remaining = int((until - datetime.now(UTC)).total_seconds())            return {
+            remaining = int((until - datetime.now(UTC)).total_seconds())
+            return {
                 "rate_limited": remaining > 0,
                 "retry_after_seconds": max(0, remaining),
                 "reason": reason,
@@ -874,7 +874,8 @@ class ResearchMemory:
                 "fixture" in str(result.get("proof_adapter") or "").lower()
                 or status.startswith("FIXTURE_")
             )
-            signals = result.get("signals")            signal_seen = bool(isinstance(signals, list) and signals)
+            signals = result.get("signals")
+            signal_seen = bool(isinstance(signals, list) and signals)
             signal_seen = signal_seen or any(result.get(field) is True for field in (
                 "marker_reflected", "database_error_signal", "arithmetic_result_observed",
                 "external_location", "typename_returned", "callback_observed",
@@ -1073,7 +1074,8 @@ class ResearchMemory:
         root = self.state.setdefault("wildcard_inventory", {}).get(str(handle or "").strip(), {})
         if not isinstance(root, dict):
             return {}
-        result = {}        for scope_ref, hosts in root.items():
+        result = {}
+        for scope_ref, hosts in root.items():
             if not isinstance(hosts, list):
                 continue
             ordered = []
@@ -1272,7 +1274,8 @@ class ResearchMemory:
             }) if isinstance(raw_methods, list) else ["GET"]
             raw_parameters = task.get("query_parameter_names")
             parameters = sorted({
-                str(value).strip()[:80] for value in raw_parameters                if str(value).strip()
+                str(value).strip()[:80] for value in raw_parameters
+                if str(value).strip()
             })[:20] if isinstance(raw_parameters, list) else []
             parameter = str(task.get("parameter") or "").strip()[:80]
             if parameter and parameter not in parameters and len(parameters) < 20:
@@ -1471,7 +1474,8 @@ class ResearchMemory:
     def record_contextual_dependencies(self, handle: str, nodes: list[dict]) -> dict:
         """Persist passive-only dependency metadata; never promote it to an active asset."""
         program = str(handle or "").strip()[:120]
-        if not program:            raise MemoryError("Program handle is required for contextual dependencies.")
+        if not program:
+            raise MemoryError("Program handle is required for contextual dependencies.")
         root = self.state.setdefault("contextual_dependencies", {}).setdefault(program, {})
         recorded = 0
         for node in nodes or []:
@@ -1670,7 +1674,8 @@ class ResearchMemory:
         handle = str(handle or "").strip()[:120]
         if not handle:
             raise MemoryError("Program attempt handle is required.")
-        row = self.state["programs"].setdefault(handle, {})        row["last_attempted"] = _now()
+        row = self.state["programs"].setdefault(handle, {})
+        row["last_attempted"] = _now()
         self.save()
 
 
@@ -1869,7 +1874,8 @@ class ResearchMemory:
                                  str(lead.get("parameter") or "").lower()))
         key = hashlib.sha256(material.encode("utf-8")).hexdigest()
         now = _now()
-        row = self.state["leads"].get(key)        if row:
+        row = self.state["leads"].get(key)
+        if row:
             row["last_seen"] = now
             row["seen_count"] = int(row.get("seen_count", 1)) + 1
             parsed_target = urlsplit(target)
