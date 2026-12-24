@@ -289,6 +289,7 @@ class ResearchMemory:
                     f"primary={primary_detail}; backup={backup_detail}"
                 ) from backup_error
             self._recovered_from_backup = True
+
         def validate(candidate):
             state = candidate
             if (not isinstance(state, dict) or state.get("schema_version") != 1
