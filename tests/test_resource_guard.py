@@ -110,8 +110,8 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertEqual(snapshot["inactive_file_mb"], 90)
         self.assertEqual(snapshot["shmem_mb"], 7)
         self.assertEqual(snapshot["memory_stat_mb"]["active_file"], 300)
-        # Only inactive cache receives the conservative planning credit.
-        self.assertEqual(snapshot["reclaimable_mb"], 90)
+        # Shared memory/tmpfs is excluded from ordinary reclaimable page cache.
+        self.assertEqual(snapshot["reclaimable_mb"], 83)
 
     def test_reclaimable_cache_does_not_hide_anonymous_memory_pressure(self):
         self.cgroup.set_memory(current_mb=480, limit_mb=512)
@@ -155,18 +155,28 @@ class ResourceGuardTests(unittest.TestCase):
             other_deferred, _other = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertFalse(other_deferred)
 
-    def test_raw_cgroup_headroom_defers_even_when_reclaimable_cache_looks_available(self):
-        # Match the production failure shape: cgroup usage is at its 488 MB
-        # limit, while cache discounting makes effective headroom look safe.
+    def test_reclaimable_file_cache_restores_effective_cgroup_headroom(self):
+        # memory.current can reach memory.max because of inactive page cache.
+        # Credit only the conservative reclaimable portion for scheduling.
         self.cgroup.set_memory(current_mb=488, limit_mb=488)
         self.cgroup.set_reclaimable(inactive_file_mb=100, slab_reclaimable_mb=8)
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
-            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=128,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertFalse(deferred, reason)
+
+    def test_shmem_is_not_credited_as_reclaimable_file_cache(self):
+        self.cgroup.set_memory(current_mb=488, limit_mb=488)
+        self.cgroup.set_reclaimable(inactive_file_mb=100, shmem_mb=100)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("memory_available=0MB<floor=128MB", reason)
+        self.assertIn("memory_available=0MB<floor=64MB", reason)
 
     def test_low_free_memory_defers_even_below_the_ceiling(self):
         self.cgroup.set_memory(current_mb=470, limit_mb=512)
