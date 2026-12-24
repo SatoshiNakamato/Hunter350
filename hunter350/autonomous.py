@@ -1002,7 +1002,7 @@ def _research_program(memory: ResearchMemory, selected: dict, sequence_number: i
         else:
             scan_result = scan_program(
                 selected,
-                max_assets=_positive_int("HUNTER350_MAX_ASSETS", 100, 1),
+                max_assets=MAX_SCOPE_ASSETS_PER_CYCLE,
                 delay=delay,
                 asset_offset=int(asset_cursor.get("next_offset", 0) or 0),
                 asset_cursor_digest=str(asset_cursor.get("scope_digest") or ""),
@@ -2683,11 +2683,17 @@ def _queue_completed_program_notifications(memory: ResearchMemory) -> int:
     return queued
 
 
-def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
-    """Select every due program in the persisted rotating order.
+MAX_PROGRAMS_PER_CYCLE = 1
+MAX_SCOPE_ASSETS_PER_CYCLE = 1
 
-    Incomplete scope/AI cursors are per-program state, not a queue priority.
-    Retaining one program's cursor must never let it monopolize every cycle.
+
+def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[list[dict], list[dict], list[str]]:
+    """Select one due program per cycle in persisted rotating order.
+
+    The complete due list is retained for diagnostics, but only its first
+    entry is processed. The queue cursor advances after each attempt so every
+    due program receives a turn without accumulating multiple inventories,
+    AI results, browser sessions, and validation plans in RAM.
     """
     ranked = memory.rank_programs(programs)
     rotated = rotate_due_programs(ranked, memory.program_queue_cursor())
@@ -2699,13 +2705,10 @@ def _select_due_programs(memory: ResearchMemory, programs: list[dict]) -> tuple[
         row for row in rotated
         if not memory.program_rate_limited(str(row.get("handle") or ""))
     ]
-    # Each selected program persists its own scope and phase cursors. Processing
-    # the full rotated due set preserves resumability without starvation.
-    return due, due, rate_limited
-
+    return due[:MAX_PROGRAMS_PER_CYCLE], due, rate_limited
 
 def run_autonomous_hunt() -> int:
-    """Process every due program in discovery order; no per-target plans are required."""
+    """Process one due program and one scoped asset per cycle; cursors resume remaining work."""
     memory = ResearchMemory()
     storage = memory.storage_status()
     print(
@@ -2844,14 +2847,14 @@ def run_autonomous_hunt() -> int:
         "completion_scope_rechecks_deferred": completion_recheck_deferred,
         "due_programs": len(due),
         "processed_this_cycle": len(selected_batch), "remaining_due": max(0, len(due) - len(selected_batch)),
-        "program_batch_limit": None, "outcomes": [row["status"] for row in outcomes],
+        "program_batch_limit": MAX_PROGRAMS_PER_CYCLE,\n        "scope_asset_batch_limit": MAX_SCOPE_ASSETS_PER_CYCLE,\n        "outcomes": [row["status"] for row in outcomes],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
         "hackerone_submissions": 0,
     }
     memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
     print(
-        f"Sequential queue cycle complete: {len(selected_batch)}/{len(due)} due programs processed; "
+        f"Single-program queue cycle complete: {len(selected_batch)}/{len(due)} due programs processed; "
         f"{summary['remaining_due']} remain for the next cycle."
     )
     return 0
