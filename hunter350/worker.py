@@ -130,7 +130,7 @@ def _safe_exception_detail(exc: Exception) -> str:
     if isinstance(exc, ResearchMemoryError):
         # ResearchMemoryError contains only snapshot filenames, byte sizes, and
         # parser/OS failure classes. Never emit arbitrary exception messages.
-        detail = re.sub(r"[^A-Za-z0-9_.:/=; -]", "?", str(exc))
+        detail = re.sub(r"[^A-Za-z0-9_.:/=; \[\]-]", "?", str(exc))
         return detail[:500]
     if not isinstance(exc, KeyError) or not exc.args:
         return ""
