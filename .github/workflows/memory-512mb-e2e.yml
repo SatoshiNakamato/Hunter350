@@ -32,8 +32,7 @@ jobs:
             --memory-swap=512m \
             --cpus=0.2 \
             --pids-limit=128 \
-            --mount "type=bind,src=$PWD/hunter350,dst=/validation/hunter350,readonly" \
-            --mount "type=bind,src=$PWD/tests,dst=/validation/tests,readonly" \
+            --mount "type=bind,src=$PWD,dst=/validation,readonly" \
             --workdir /validation \
             --entrypoint /bin/sh \
             hunter350:memory-e2e \
