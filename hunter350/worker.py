@@ -8,6 +8,7 @@ import pathlib
 import re
 import signal
 import sys
+import tempfile
 import threading
 import time
 from collections.abc import Callable
@@ -29,7 +30,15 @@ from .upstream_tools import tool_status
 
 def _acquire_worker_lock():
     """Hold an exclusive process lock so duplicate worker processes cannot overlap."""
-    lock_path = Path(os.getenv("HUNTER350_WORKER_LOCK_PATH", "/data/worker.lock"))
+    configured_path = os.getenv("HUNTER350_WORKER_LOCK_PATH", "").strip()
+    if configured_path:
+        lock_path = Path(configured_path)
+    else:
+        data_root = Path("/data")
+        if data_root.is_dir() and os.access(data_root, os.W_OK):
+            lock_path = data_root / "worker.lock"
+        else:
+            lock_path = Path(tempfile.gettempdir()) / "hunter350-worker.lock"
     lock_path.parent.mkdir(parents=True, exist_ok=True)
     descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
     try:
