@@ -16,7 +16,7 @@ from urllib.parse import urlsplit
 
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
-MAX_RESEARCH_STATE_BYTES = 32 * 1024 * 1024
+MAX_RESEARCH_STATE_BYTES = 8 * 1024 * 1024
 MAX_NESTED_COLLECTION_ITEMS = 500
 STATE_COLLECTION_LIMITS = {
     "programs": 100, "findings": 2000, "leads": 2000, "checkpoints": 1000,
@@ -361,7 +361,7 @@ class ResearchMemory:
                 stream.flush()
                 os.fsync(stream.fileno())
             if os.path.getsize(tmp) > MAX_RESEARCH_STATE_BYTES:
-                raise MemoryError("Compacted research state exceeds the 32 MiB safety ceiling; refusing to replace the last valid snapshot.")
+                raise MemoryError("Compacted research state exceeds the 8 MiB safety ceiling; refusing to replace the last valid snapshot.")
 
             # Never rotate a corrupt primary over the known-good backup during recovery.
             if self.path.exists() and not self._recovered_from_backup:
