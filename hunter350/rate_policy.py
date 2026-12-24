@@ -1,8 +1,8 @@
 """Parse and apply program-published request pacing rules."""
 from __future__ import annotations
 
-import re
 from decimal import Decimal, InvalidOperation, ROUND_CEILING, ROUND_FLOOR
+import re
 
 _RATE_PATTERN = re.compile(
     r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
