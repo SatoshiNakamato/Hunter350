@@ -49,6 +49,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
         self.assertEqual(memory.retry_calls, 1)
         self.assertEqual(memory.save_calls, 1)
         self.assertEqual(result["retry_after_minutes"], 60)
+        self.assertTrue(result["error_at"].endswith(".py:" + result["error_at"].split(":")[-1]))
 
     def test_failed_snapshot_save_does_not_mask_memory_pressure_retry(self):
         try:
@@ -106,6 +107,7 @@ class AutonomousMemoryRecoveryTests(unittest.TestCase):
 
         self.assertEqual(result["retry_after_minutes"], 60)
         self.assertEqual(result["failure_attempts"], 0)
+        self.assertIn("test_autonomous_memory_recovery.py:", result["error_at"])
 
 
 if __name__ == "__main__":
