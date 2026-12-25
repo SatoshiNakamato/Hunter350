@@ -39,8 +39,12 @@ from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligen
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .resource_guard import (heavy_stage_deferred, memory_floor_mb, memory_snapshot,
-                             serialized_memory_stage)
+from .resource_guard import (
+    heavy_stage_deferred,
+    memory_floor_mb,
+    memory_snapshot,
+    serialized_memory_stage,
+)
 from .validation_engine import build_validation_queue
 
 # Surface discovery shares the same one-at-a-time memory budget as other services.
