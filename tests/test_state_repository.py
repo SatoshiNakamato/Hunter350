@@ -82,6 +82,14 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                 encryption_key=Fernet.generate_key().decode(),
             )
 
+    def test_transport_rejects_non_github_and_non_https_urls(self):
+        with self.assertRaisesRegex(StateRepositoryError, "non-GitHub or non-HTTPS"):
+            self.store._url_transport("GET", "http://evil.example/repos/a/b", {}, None)
+        with self.assertRaisesRegex(StateRepositoryError, "non-GitHub or non-HTTPS"):
+            self.store._url_transport(
+                "GET", "https://evil.example/repos/a/b", {}, None
+            )
+
     def test_empty_and_oversized_snapshots_are_rejected(self):
         with self.assertRaises(ValueError):
             self.store.save(b"")
