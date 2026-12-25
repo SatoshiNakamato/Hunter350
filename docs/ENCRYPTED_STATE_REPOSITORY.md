@@ -12,7 +12,7 @@ change worker persistence paths, upload `/data`, or perform a Northflank cutover
   account-vault key, stored only as a runtime secret.
 - Branch defaults to `main`.
 
-The adapter encrypts bytes before sending requests and currently caps each snapshot at 900 KiB because it uses GitHub's Contents API for reads. Larger runtime state needs a chunked Git-object implementation before it can be migrated. Immutable ciphertext objects
+The adapter encrypts bytes before sending requests and currently caps each snapshot at 700 KiB because it uses GitHub's Contents API for reads. Larger runtime state needs a chunked Git-object implementation before it can be migrated. Immutable ciphertext objects
 are stored under `state/objects/`; a versioned manifest points to the latest
 object. Manifest updates use the prior blob SHA and fail closed on conflicts.
 An unreferenced ciphertext object after a failed manifest update is harmless.
