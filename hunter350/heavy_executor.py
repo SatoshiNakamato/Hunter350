@@ -89,7 +89,9 @@ def poll_nuclei_job(request_id):
     if run.get("conclusion")!="success": return {"status":"FAILED","request_id":request_id,"run_id":int(run["id"]),"conclusion":str(run.get("conclusion") or "")[:40]}
     arts=_api("GET",f"/repos/{REPO}/actions/runs/{int(run['id'])}/artifacts?per_page=30",token).get("artifacts",[])
     art=next((a for a in arts if a.get("name")==PREFIX+request_id and not a.get("expired")),None)
-    if art is None: return {"status":"RESULT_NOT_READY","request_id":request_id,"run_id":int(run["id"])}
+    if art is None:
+        expired=any(a.get("name")==PREFIX+request_id and a.get("expired") for a in arts)
+        return {"status":"EXPIRED" if expired else "RESULT_NOT_READY","request_id":request_id,"run_id":int(run["id"])}
     archive=_api("GET",f"/repos/{REPO}/actions/artifacts/{int(art['id'])}/zip",token,binary=True)
     try:
         with zipfile.ZipFile(io.BytesIO(archive)) as z:
