@@ -68,7 +68,15 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str],
     with tempfile.TemporaryDirectory(prefix="hunter350-state-export-") as temp:
         stable_research = Path(temp) / "research.json"
         with research.open("rb") as source, stable_research.open("wb") as target:
-            shutil.copyfileobj(source, target, length=CHUNK_BYTES)
+            remaining = MAX_SNAPSHOT_BYTES + 1
+            while remaining:
+                chunk = source.read(min(CHUNK_BYTES, remaining))
+                if not chunk:
+                    break
+                target.write(chunk)
+                remaining -= len(chunk)
+            if remaining == 0 and source.read(1):
+                raise StateMigrationError("Research snapshot exceeds the migration byte limit.")
             target.flush()
             os.fsync(target.fileno())
         research_entry = _stage_file(stable_research, "research-state")
@@ -79,7 +87,7 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str],
             if source_path.exists():
                 stable_db = Path(temp) / "knowledge.sqlite3"
                 try:
-                    with sqlite3.connect(f"file:{source_path.resolve()}?mode=ro", uri=True) as source_db:
+                    with sqlite3.connect(source_path.resolve().as_uri() + "?mode=ro", uri=True) as source_db:
                         with sqlite3.connect(stable_db) as target_db:
                             source_db.backup(target_db, pages=256)
                     entries.append(_stage_file(stable_db, "knowledge-ledger"))
