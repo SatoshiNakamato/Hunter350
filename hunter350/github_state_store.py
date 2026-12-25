@@ -69,7 +69,7 @@ def _request(method: str, path: str, token: str, payload: dict | None = None) ->
         },
     )
     try:
-        with urllib.request.urlopen(request, timeout=30) as response:
+        with urllib.request.urlopen(request, timeout=30) as response:  # nosec B310: fixed api.github.com HTTPS origin; repository/path are validated.
             raw = response.read(MAX_RESPONSE_BYTES + 1)
             if len(raw) > MAX_RESPONSE_BYTES:
                 raise GitHubStateStoreError("GitHub storage response exceeded byte limit.")
