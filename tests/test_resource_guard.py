@@ -1,7 +1,9 @@
 """Resource guard: defer heavy stages under container memory/CPU pressure."""
 import os
+import io
 import tempfile
 import unittest
+from contextlib import redirect_stdout
 from pathlib import Path
 from unittest.mock import patch
 
@@ -312,6 +314,49 @@ class ResourceGuardTests(unittest.TestCase):
                   side_effect=lambda: real_time() + 31):
             deferred, _reason = resource_guard.heavy_stage_deferred("nuclei")
         self.assertFalse(deferred)
+
+    def test_serialized_stage_logs_memory_delta_and_returns_result(self):
+        samples = [
+            {"current_mb": 120, "memory_peak_mb": 150, "limit_mb": 512, "available_mb": 392},
+            {"current_mb": 180, "memory_peak_mb": 190, "limit_mb": 512, "available_mb": 332},
+        ]
+        calls = []
+
+        @resource_guard.serialized_memory_stage("unit_test_service")
+        def service(value):
+            calls.append(value)
+            return value * 2
+
+        output = io.StringIO()
+        with patch("hunter350.resource_guard.memory_snapshot", side_effect=samples), \\
+             patch("hunter350.resource_guard.release_process_memory") as reclaim, \\
+             patch("hunter350.resource_guard.process_memory_top", return_value=[{"name": "python", "rss_mb": 90}]), \\
+             redirect_stdout(output):
+            result = service(21)
+        self.assertEqual(result, 42)
+        self.assertEqual(calls, [21])
+        reclaim.assert_called_once_with()
+        self.assertIn("Memory stage [unit_test_service]", output.getvalue())
+        self.assertIn("delta=60MB", output.getvalue())
+
+    def test_serialized_stage_propagates_errors_after_recording_memory(self):
+        samples = [
+            {"current_mb": 100, "memory_peak_mb": 100, "limit_mb": 512, "available_mb": 412},
+            {"current_mb": 110, "memory_peak_mb": 110, "limit_mb": 512, "available_mb": 402},
+        ]
+
+        @resource_guard.serialized_memory_stage("failing_service")
+        def service():
+            raise ValueError("expected test failure")
+
+        output = io.StringIO()
+        with patch("hunter350.resource_guard.memory_snapshot", side_effect=samples), \\
+             patch("hunter350.resource_guard.release_process_memory"), \\
+             patch("hunter350.resource_guard.process_memory_top", return_value=[]), \\
+             redirect_stdout(output):
+            with self.assertRaisesRegex(ValueError, "expected test failure"):
+                service()
+        self.assertIn("error=ValueError", output.getvalue())
 
 
 if __name__ == "__main__":
