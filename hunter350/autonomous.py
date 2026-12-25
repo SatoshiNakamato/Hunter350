@@ -1038,6 +1038,13 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                 target_digest=target_digest, scan_digest=scan_digest,
                 max_targets=max_targets, attempt=retry_attempt,
             )
+            if not request_id:
+                return {
+                    "status": "GITHUB_HEAVY_SLOT_BUSY", "results": [],
+                    "checks_run": 0, "candidate_endpoints": len(targets),
+                    "processed_endpoints": 0, "next_offset": start_offset,
+                    "cycle_complete": False, "coverage_complete": False,
+                }
             memory.set_work_cursor(
                 handle, "nuclei_validation", scan_digest, start_offset,
                 len(targets), cycle_complete=False,
