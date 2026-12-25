@@ -20,7 +20,7 @@ class HeavyExecutorTests(TestCase):
         self.addCleanup(self.env.stop)
 
     def test_dispatch_failure_is_fail_closed(self):
-        with unittest.mock.patch.object(heavy,"_api",side_effect=heavy.HeavyExecutorError("offline")):
+        with mock.patch.object(heavy,"_api",side_effect=heavy.HeavyExecutorError("offline")):
             with self.assertRaises(heavy.HeavyExecutorError):
                 heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],start_offset=0,target_digest="a",scan_digest="b")
 
@@ -30,14 +30,14 @@ class HeavyExecutorTests(TestCase):
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,"w") as z: z.writestr("result.enc",Fernet(self.key).encrypt(json.dumps(payload).encode()))
         run={"id":1,"display_title":f"Heavy Nuclei {rid}","status":"completed","conclusion":"success"}
-        with unittest.mock.patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
+        with mock.patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
             result=heavy.poll_nuclei_job(rid)
         self.assertEqual(result["status"],"COMPLETED")
 
     def test_interrupted_job_remains_pending(self):
         rid = "c" * 32
         run={"id":3,"display_title":f"Heavy Nuclei {rid}","status":"in_progress","conclusion":None}
-        with unittest.mock.patch.object(heavy,"_api",return_value={"workflow_runs":[run]}):
+        with mock.patch.object(heavy,"_api",return_value={"workflow_runs":[run]}):
             result=heavy.poll_nuclei_job(rid)
         self.assertEqual(result["status"],"RUNNING")
 
@@ -55,7 +55,7 @@ class HeavyExecutorTests(TestCase):
     def test_duplicate_dispatch_reuses_existing_run(self):
         rid=__import__("hashlib").sha256(b"wickr|digest|0|0").hexdigest()[:32]
         existing={"display_title":f"Heavy Nuclei {rid}","status":"in_progress"}
-        with unittest.mock.patch.object(heavy,"_api",return_value={"workflow_runs":[existing]}) as api:
+        with mock.patch.object(heavy,"_api",return_value={"workflow_runs":[existing]}) as api:
             result=heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],
                 start_offset=0,target_digest="target",scan_digest="digest")
         self.assertEqual(result,rid)
@@ -66,7 +66,7 @@ class HeavyExecutorTests(TestCase):
         buf = io.BytesIO()
         with zipfile.ZipFile(buf,"w") as z: z.writestr("result.enc",b"bad-ciphertext")
         run={"id":1,"display_title":f"Heavy Nuclei {rid}","status":"completed","conclusion":"success"}
-        with unittest.mock.patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
+        with mock.patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
             with self.assertRaises(heavy.HeavyExecutorError): heavy.poll_nuclei_job(rid)
 
     def test_duplicate_identifier_rejected(self):
