@@ -86,7 +86,7 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             self.store.save(b"")
         with self.assertRaises(ValueError):
-            self.store.save(b"x" * (32 * 1024 * 1024 + 1))
+            self.store.save(b"x" * (900 * 1024 + 1))
 
 
 if __name__ == "__main__":
