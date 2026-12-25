@@ -185,7 +185,17 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Nuclei is opt-in and requires its binary to be present in the image."""
+    """Enable remote Nuclei when the encrypted GitHub executor is configured.
+
+    Northflank never needs the Nuclei binary: local execution remains explicitly
+    opt-in and is used only when the remote credentials are absent.
+    """
+    remote_ready = bool(
+        os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
+        and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()
+    )
+    if remote_ready:
+        return True
     enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
         "1", "true", "yes", "on",
     }
@@ -909,6 +919,14 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     interactsh = _nuclei_stage("interactsh_configuration", owned_interactsh_url)
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
+    policy_fingerprint = hashlib.sha256(
+        (str(program.get("policy") or "") + "|"
+         + str(program.get("research_eligible") is True)).encode("utf-8")
+    ).hexdigest()
+    # Keep the established cursor digest stable across this policy-metadata
+    # addition. Current policy is re-fetched before work is dispatched and again
+    # by the remote executor; changing the digest here would invalidate every
+    # recent completed cursor even when its target/template/scope inventory is unchanged.
     scan_digest = hashlib.sha256(
         (target_digest + "|" + str(template_state.get("digest") or "")
          + "|" + str(scope_state.get("digest") or "") + "|" + oast_fingerprint).encode("utf-8")
@@ -944,6 +962,154 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     start_offset = (
         int(cursor.get("next_offset", 0) or 0) if cursor_matches and not cursor_complete else 0
     )
+
+    # Offload heavy Nuclei work to GitHub Actions. Northflank only dispatches,
+    # polls and commits verified results into its existing durable cursor.
+    if (os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
+            and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()):
+        from .heavy_executor import (
+            HeavyExecutorError,
+            dispatch_nuclei_job,
+            poll_nuclei_job,
+        )
+        saved_state = cursor.get("cursor_state", {}) if cursor_matches else {}
+        saved_state = saved_state if isinstance(saved_state, dict) else {}
+        pending_id = str(saved_state.get("remote_job_id") or "")
+        retry_attempt = max(0, min(int(saved_state.get("remote_retry_attempt", 0) or 0), 1000000))
+        try:
+            retry_after = float(saved_state.get("remote_retry_after_epoch", 0) or 0)
+        except (TypeError, ValueError):
+            retry_after = 0
+        if not pending_id and retry_after > time.time():
+            return {
+                "status": "GITHUB_JOB_RETRY_BACKOFF", "results": [],
+                "checks_run": 0, "candidate_endpoints": len(targets),
+                "processed_endpoints": 0, "next_offset": start_offset,
+                "cycle_complete": False, "coverage_complete": False,
+                "retry_after_seconds": int(retry_after - time.time()),
+            }
+        if pending_id:
+            try:
+                remote = poll_nuclei_job(pending_id)
+            except HeavyExecutorError as exc:
+                print(f"Remote Nuclei result retrieval deferred: {type(exc).__name__}.", flush=True)
+                return {
+                    "status": "GITHUB_JOB_RETRIEVAL_DEFERRED", "results": [],
+                    "checks_run": 0, "candidate_endpoints": len(targets),
+                    "processed_endpoints": 0, "next_offset": start_offset,
+                    "cycle_complete": False, "coverage_complete": False,
+                }
+            if remote.get("status") in {"QUEUED", "RUNNING", "RESULT_NOT_READY"}:
+                return {
+                    "status": "GITHUB_JOB_" + str(remote.get("status")),
+                    "results": [], "checks_run": 0,
+                    "candidate_endpoints": len(targets), "processed_endpoints": 0,
+                    "next_offset": start_offset, "cycle_complete": False,
+                    "coverage_complete": False,
+                    "remote_job_id": pending_id,
+                }
+            if remote.get("status") in {"FAILED", "EXPIRED"}:
+                memory.set_work_cursor(
+                    handle, "nuclei_validation", scan_digest, start_offset,
+                    len(targets), cycle_complete=False,
+                    cursor_state={
+                        "remote_retry_attempt": retry_attempt + 1,
+                        "remote_retry_after_epoch": time.time() + min(3600, 60 * (2 ** min(retry_attempt, 6))),
+                        "remote_last_status": str(remote.get("status") or "FAILED")[:40],
+                    },
+                )
+                return {
+                    "status": "GITHUB_JOB_FAILED_RETRY_SCHEDULED", "results": [],
+                    "checks_run": 0, "candidate_endpoints": len(targets),
+                    "processed_endpoints": 0, "next_offset": start_offset,
+                    "cycle_complete": False, "coverage_complete": False,
+                }
+            result_package = remote.get("result", {})
+            if result_package.get("scan_digest") != scan_digest:
+                return {
+                    "status": "GITHUB_RESULT_DIGEST_MISMATCH", "results": [],
+                    "checks_run": 0, "candidate_endpoints": len(targets),
+                    "processed_endpoints": 0, "next_offset": start_offset,
+                    "cycle_complete": False, "coverage_complete": False,
+                }
+            outcome = result_package.get("outcome")
+            if not isinstance(outcome, dict):
+                return {
+                    "status": "GITHUB_RESULT_INVALID", "results": [],
+                    "checks_run": 0, "candidate_endpoints": len(targets),
+                    "processed_endpoints": 0, "next_offset": start_offset,
+                    "cycle_complete": False, "coverage_complete": False,
+                }
+            policy_blocked = outcome.get("status") in {
+                "BLOCKED_POLICY", "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+            }
+            memory.set_work_cursor(
+                handle, "nuclei_validation", scan_digest,
+                int(outcome.get("next_offset", start_offset) or start_offset),
+                int(outcome.get("candidate_endpoints", len(targets)) or len(targets)),
+                cycle_complete=(outcome.get("coverage_complete") is True or policy_blocked),
+                cursor_state={
+                    "target_inventory_digest": target_digest,
+                    "template_digest": str(result_package.get("template_digest") or ""),
+                    "scope_digest": str(scope_state.get("digest") or ""),
+                    "policy_digest": policy_fingerprint,
+                    "template_fingerprint_status": "REMOTE_FINGERPRINTED" if result_package.get("template_digest") else "REMOTE_FINGERPRINT_UNAVAILABLE",
+                    "oast_configuration_digest": oast_fingerprint,
+                    "status": str(outcome.get("status") or "")[:80],
+                    "remote_job_id": "",
+                    "remote_retry_attempt": retry_attempt + 1,
+                },
+            )
+            return outcome
+        try:
+            request_id = dispatch_nuclei_job(
+                handle, targets, start_offset=start_offset,
+                target_digest=target_digest, scan_digest=scan_digest,
+                max_targets=max_targets, attempt=retry_attempt,
+            )
+            if not request_id:
+                return {
+                    "status": "GITHUB_HEAVY_SLOT_BUSY", "results": [],
+                    "checks_run": 0, "candidate_endpoints": len(targets),
+                    "processed_endpoints": 0, "next_offset": start_offset,
+                    "cycle_complete": False, "coverage_complete": False,
+                }
+            memory.set_work_cursor(
+                handle, "nuclei_validation", scan_digest, start_offset,
+                len(targets), cycle_complete=False,
+                cursor_state={
+                    "remote_job_id": request_id,
+                    "remote_retry_attempt": retry_attempt,
+                    "remote_status": "DISPATCHED",
+                    "target_inventory_digest": target_digest,
+                    "template_digest": str(template_state.get("digest") or ""),
+                    "scope_digest": str(scope_state.get("digest") or ""),
+                },
+            )
+            return {
+                "status": "GITHUB_JOB_DISPATCHED", "results": [],
+                "checks_run": 0, "candidate_endpoints": len(targets),
+                "processed_endpoints": 0, "next_offset": start_offset,
+                "cycle_complete": False, "coverage_complete": False,
+                "remote_job_id": request_id,
+            }
+        except HeavyExecutorError as exc:
+            print(f"Remote Nuclei dispatch deferred: {type(exc).__name__}.", flush=True)
+            memory.set_work_cursor(
+                handle, "nuclei_validation", scan_digest, start_offset,
+                len(targets), cycle_complete=False,
+                cursor_state={
+                    "remote_retry_attempt": retry_attempt + 1,
+                    "remote_retry_after_epoch": time.time() + min(3600, 60 * (2 ** min(retry_attempt, 6))),
+                    "remote_last_status": "DISPATCH_FAILED",
+                },
+            )
+            return {
+                "status": "GITHUB_JOB_DISPATCH_FAILED", "results": [],
+                "checks_run": 0, "candidate_endpoints": len(targets),
+                "processed_endpoints": 0, "next_offset": start_offset,
+                "cycle_complete": False, "coverage_complete": False,
+            }
     outcome = _nuclei_stage("batch_execution", lambda: run_nuclei_batch(
         program, targets, start_offset=start_offset,
         cursor_digest=target_digest, max_targets=max_targets,
