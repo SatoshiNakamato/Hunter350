@@ -49,7 +49,9 @@ def main() -> None:
                       help="Print a read-only dashboard of persistent research state")
     mode.add_argument("--ops-alert", action="store_true",
                       help="Email an operational failure notice from GitHub Actions")
-    mode.add_argument("--heavy-executor", metavar="JSON_PATH",\n                      help="Execute one bounded GitHub Actions Nuclei request and write only an encrypted result")\n    mode.add_argument("--report", metavar="JSON_PATH",
+    mode.add_argument("--heavy-executor", metavar="JSON_PATH",
+                      help="Execute one bounded GitHub Actions Nuclei request and write only an encrypted result")
+    mode.add_argument("--report", metavar="JSON_PATH",
                       help="Validate a detailed finding/chain JSON file and email it; never submits it")
     parser.add_argument("--scan-assets", type=int, default=12, help="Maximum scoped URLs to observe in one run (1–20)")
     args = parser.parse_args()
