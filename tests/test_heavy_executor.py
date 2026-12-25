@@ -5,6 +5,7 @@ import os
 import tempfile
 import unittest
 import zipfile
+
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
