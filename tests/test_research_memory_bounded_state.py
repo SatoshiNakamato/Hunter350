@@ -149,5 +149,44 @@ class BoundedResearchMemoryTests(unittest.TestCase):
             self.assertEqual(backup.stat().st_size, backup_size)
 
 
+    def test_streaming_reader_rejects_oversized_scalar_without_modifying_snapshot(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            path.write_text(
+                '{"schema_version":1,"programs":{},"findings":{},'
+                '"runs":[],"oversized":"' + ("x" * (research_memory.MAX_RECOVERY_SCALAR_CHARS + 1)) + '"}',
+                encoding="utf-8",
+            )
+            original = path.read_bytes()
+            with self.assertRaisesRegex(research_memory.MemoryError, "oversized string"):
+                ResearchMemory(str(path))
+            self.assertEqual(path.read_bytes(), original)
+
+    def test_streaming_reader_rejects_excessive_nesting(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            depth = research_memory.MAX_RECOVERY_JSON_DEPTH + 1
+            path.write_text(
+                '{"schema_version":1,"programs":{},"findings":{},"runs":[],"extra":'
+                + ("[" * depth) + "0" + ("]" * depth) + "}",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(research_memory.MemoryError, "nesting depth"):
+                ResearchMemory(str(path))
+
+    def test_streaming_reader_rejects_excessive_event_count(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "research.json"
+            values = ",".join("0" for _ in range(research_memory.MAX_RECOVERY_JSON_EVENTS // 2))
+            path.write_text(
+                '{"schema_version":1,"programs":{},"findings":{},"runs":[],"extra":['
+                + values + "]}",
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(research_memory.MemoryError, "event budget"):
+                ResearchMemory(str(path))
+
+
+
 if __name__ == "__main__":
     unittest.main()
