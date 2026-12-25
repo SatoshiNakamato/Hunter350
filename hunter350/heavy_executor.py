@@ -49,7 +49,10 @@ def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,
         if not url.startswith(("https://","http://")) or not scope or len(url)>2048 or len(scope)>256:
             raise HeavyExecutorError("Invalid scoped target record.")
         clean.append({"url":url,"scope_reference":scope})
-    request_id=uuid.uuid4().hex
+    request_id=hashlib.sha256(f"{handle}|{scan_digest}|{int(start_offset)}".encode()).hexdigest()[:32]
+    existing=_api("GET",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30",token).get("workflow_runs",[])
+    if any(row.get("display_title")==f"Heavy Nuclei {request_id}" for row in existing):
+        return request_id
     request={"schema":1,"request_id":request_id,"handle":handle,"targets":clean,
         "start_offset":max(0,int(start_offset)),"target_digest":str(target_digest)[:64],
         "scan_digest":str(scan_digest)[:64],"max_targets":max(1,min(int(max_targets),MAX_TARGETS)),
