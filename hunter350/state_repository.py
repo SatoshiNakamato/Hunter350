@@ -7,6 +7,7 @@ import json
 import os
 import re
 import urllib.error
+import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
@@ -57,8 +58,14 @@ class GitHubEncryptedStateStore:
         self._manifest_path = "state/manifest.json"
 
     def _url_transport(self, method: str, url: str, headers: dict, body: bytes | None):
+        parsed = urllib.parse.urlsplit(url)
+        if (parsed.scheme != "https" or parsed.hostname != "api.github.com"
+                or parsed.username is not None or parsed.password is not None
+                or parsed.port not in (None, 443) or not parsed.path.startswith("/repos/")):
+            raise StateRepositoryError("Refusing a non-GitHub or non-HTTPS state repository URL.")
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
+            # nosec B310: the exact HTTPS GitHub API origin is allowlisted above.
             with urllib.request.urlopen(request, timeout=20) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as exc:
