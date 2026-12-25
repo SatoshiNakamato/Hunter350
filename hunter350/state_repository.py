@@ -1,6 +1,13 @@
 """Opt-in encrypted immutable snapshots in a private GitHub repository."""
 from __future__ import annotations
-import base64, hashlib, json, os, re, urllib.error, urllib.request
+
+import base64
+import hashlib
+import json
+import os
+import re
+import urllib.error
+import urllib.request
 from dataclasses import dataclass
 from typing import Callable
 
@@ -8,8 +15,10 @@ _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
 
+
 class StateRepositoryError(RuntimeError):
     """Raised when remote state cannot be safely read or written."""
+
 
 @dataclass(frozen=True)
 class SnapshotInfo:
@@ -18,8 +27,10 @@ class SnapshotInfo:
     plaintext_bytes: int
     generation: int
 
+
 class GitHubEncryptedStateStore:
     """Encrypt snapshots locally; store immutable ciphertext and a versioned manifest."""
+
     def __init__(self, *, repository: str | None = None, token: str | None = None,
                  encryption_key: str | None = None, branch: str = "main",
                  transport: Callable | None = None):
@@ -53,10 +64,12 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("State repository network request failed.") from exc
 
     def _request(self, method: str, path: str, payload: dict | None = None):
-        headers = {"Accept":"application/vnd.github+json",
-                   "Authorization":"Bearer " + self.token,
-                   "X-GitHub-Api-Version":"2022-11-28",
-                   "User-Agent":"Hunter350-encrypted-state"}
+        headers = {
+            "Accept": "application/vnd.github+json",
+            "Authorization": "Bearer " + self.token,
+            "X-GitHub-Api-Version": "2022-11-28",
+            "User-Agent": "Hunter350-encrypted-state",
+        }
         body = None
         if payload is not None:
             headers["Content-Type"] = "application/json"
@@ -92,8 +105,10 @@ class GitHubEncryptedStateStore:
         digest = hashlib.sha256(ciphertext).hexdigest()
         object_path = "state/objects/" + digest + ".fernet"
         self._request("PUT", object_path, {
-            "message":"Store encrypted state object " + digest[:16],
-            "content":base64.b64encode(ciphertext).decode("ascii"), "branch":self.branch})
+            "message": "Store encrypted state object " + digest[:16],
+            "content": base64.b64encode(ciphertext).decode("ascii"),
+            "branch": self.branch,
+        })
         current = self._read_file(self._manifest_path)
         previous_sha = current[1] if current else None
         generation = 0
@@ -105,15 +120,24 @@ class GitHubEncryptedStateStore:
                     raise ValueError("generation")
             except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
                 raise StateRepositoryError("Existing state manifest is invalid; refusing to overwrite it.") from exc
-        manifest = {"schema_version":1, "generation":generation+1, "object":object_path,
-                    "ciphertext_sha256":digest, "plaintext_bytes":len(snapshot)}
-        payload = {"message":"Advance encrypted state manifest to generation " + str(generation+1),
-                   "content":base64.b64encode(json.dumps(manifest,sort_keys=True,separators=(",",":")).encode()).decode(),
-                   "branch":self.branch}
+        manifest = {
+            "schema_version": 1,
+            "generation": generation + 1,
+            "object": object_path,
+            "ciphertext_sha256": digest,
+            "plaintext_bytes": len(snapshot),
+        }
+        payload = {
+            "message": "Advance encrypted state manifest to generation " + str(generation + 1),
+            "content": base64.b64encode(
+                json.dumps(manifest, sort_keys=True, separators=(",", ":")).encode()
+            ).decode(),
+            "branch": self.branch,
+        }
         if previous_sha:
             payload["sha"] = previous_sha
         self._request("PUT", self._manifest_path, payload)
-        return SnapshotInfo(digest, digest, len(snapshot), generation+1)
+        return SnapshotInfo(digest, digest, len(snapshot), generation + 1)
 
     def load(self):
         """Load and authenticate the snapshot referenced by the current manifest."""
@@ -129,7 +153,7 @@ class GitHubEncryptedStateStore:
         except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise StateRepositoryError("State manifest is invalid.") from exc
         if (manifest.get("schema_version") != 1 or generation < 1
-                or not re.fullmatch(r"state/objects/[0-9a-f]{64}\.fernet", object_path)
+                or not re.fullmatch(r"state/objects/[0-9a-f]{64}\\.fernet", object_path)
                 or not re.fullmatch(r"[0-9a-f]{64}", digest)
                 or object_path != "state/objects/" + digest + ".fernet"
                 or not 0 < size <= _MAX_SNAPSHOT_BYTES):
