@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
+_MAX_SNAPSHOT_BYTES = 900 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
 
 
