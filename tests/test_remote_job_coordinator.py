@@ -4,8 +4,8 @@ import unittest
 from unittest import mock
 
 from hunter350 import remote_job_coordinator as queue
-from hunter350.job_protocol import JobManifest
 from hunter350.github_state_store import StoredObject
+from hunter350.job_protocol import JobManifest
 
 
 class RemoteJobCoordinatorTests(unittest.TestCase):
