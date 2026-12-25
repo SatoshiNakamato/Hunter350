@@ -3,7 +3,6 @@ from __future__ import annotations
 
 import copy
 import time
-import uuid
 from typing import Any
 
 from . import github_state_store
