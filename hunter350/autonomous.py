@@ -1003,14 +1003,14 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                     "coverage_complete": False,
                     "remote_job_id": pending_id,
                 }
-            if remote.get("status") == "FAILED":
+            if remote.get("status") in {"FAILED", "EXPIRED"}:
                 memory.set_work_cursor(
                     handle, "nuclei_validation", scan_digest, start_offset,
                     len(targets), cycle_complete=False,
                     cursor_state={
                         "remote_retry_attempt": retry_attempt + 1,
                         "remote_retry_after_epoch": time.time() + min(3600, 60 * (2 ** min(retry_attempt, 6))),
-                        "remote_last_status": "FAILED",
+                        "remote_last_status": str(remote.get("status") or "FAILED")[:40],
                     },
                 )
                 return {
