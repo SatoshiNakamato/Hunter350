@@ -12,7 +12,7 @@ from collections.abc import Callable
 from dataclasses import dataclass
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-_MAX_SNAPSHOT_BYTES = 900 * 1024
+_MAX_SNAPSHOT_BYTES = 700 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
 
 
@@ -102,6 +102,8 @@ class GitHubEncryptedStateStore:
         if len(snapshot) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("Snapshot exceeds the configured size limit.")
         ciphertext = self._fernet.encrypt(snapshot)
+        if len(ciphertext) > 900 * 1024:
+            raise ValueError("Encrypted snapshot exceeds the GitHub Contents API read limit.")
         digest = hashlib.sha256(ciphertext).hexdigest()
         object_path = "state/objects/" + digest + ".fernet"
         self._request("PUT", object_path, {
