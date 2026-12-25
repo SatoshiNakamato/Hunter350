@@ -38,7 +38,7 @@ def _api(method,path,token,payload=None,binary=False):
     except (urllib.error.URLError,TimeoutError,OSError) as exc:
         raise HeavyExecutorError(f"GitHub API connection failed ({type(exc).__name__}).") from None
 
-def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,max_targets=MAX_TARGETS):
+def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,max_targets=MAX_TARGETS,attempt=0):
     token,_=_credentials()
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",str(handle or "")): raise HeavyExecutorError("Invalid program handle.")
     if not isinstance(targets,list) or len(targets)>200: raise HeavyExecutorError("Target inventory exceeds dispatch bound.")
@@ -49,13 +49,13 @@ def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,
         if not url.startswith(("https://","http://")) or not scope or len(url)>2048 or len(scope)>256:
             raise HeavyExecutorError("Invalid scoped target record.")
         clean.append({"url":url,"scope_reference":scope})
-    request_id=hashlib.sha256(f"{handle}|{scan_digest}|{int(start_offset)}".encode()).hexdigest()[:32]
+    request_id=hashlib.sha256(f"{handle}|{scan_digest}|{int(start_offset)}|{max(0,int(attempt))}".encode()).hexdigest()[:32]
     existing=_api("GET",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30",token).get("workflow_runs",[])
     if any(row.get("display_title")==f"Heavy Nuclei {request_id}" for row in existing):
         return request_id
     request={"schema":1,"request_id":request_id,"handle":handle,"targets":clean,
         "start_offset":max(0,int(start_offset)),"target_digest":str(target_digest)[:64],
-        "scan_digest":str(scan_digest)[:64],"max_targets":max(1,min(int(max_targets),MAX_TARGETS)),
+        "scan_digest":str(scan_digest)[:64],"max_targets":max(1,min(int(max_targets),MAX_TARGETS)), "attempt":max(0,int(attempt)),
         "created_at":int(time.time())}
     encoded=base64.urlsafe_b64encode(json.dumps(request,separators=(",",":"),sort_keys=True).encode()).decode()
     if len(encoded)>MAX_REQUEST_BYTES: raise HeavyExecutorError("Dispatch payload exceeds safe size limit.")
