@@ -311,7 +311,12 @@ class ResearchMemory:
         for path in self._pending_knowledge_files():
             try:
                 with path.open("r", encoding="utf-8") as stream:
-                    for line in stream:
+                    while True:
+                        line = stream.readline(MAX_KNOWLEDGE_EVENT_LINE_BYTES + 1)
+                        if not line:
+                            break
+                        if len(line) > MAX_KNOWLEDGE_EVENT_LINE_BYTES:
+                            raise MemoryError("Durable research knowledge event exceeds the line-size limit.")
                         if line.strip():
                             count += 1
             except OSError as exc:
