@@ -176,6 +176,8 @@ def compare_and_swap_manifest(manifest: dict[str, Any], *, expected_blob_sha: st
     """Write encrypted manifest only against the exact revision previously read."""
     if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
         raise GitHubStateStoreError("Manifest must be a version-1 object.")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,60}", name or ""):
+        raise GitHubStateStoreError("Invalid manifest name.")
     raw = json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode("utf-8")
     if len(raw) > 256_000:
         raise GitHubStateStoreError("Manifest exceeds byte limit.")
@@ -190,6 +192,8 @@ def compare_and_swap_manifest(manifest: dict[str, Any], *, expected_blob_sha: st
     if current_sha != expected_blob_sha:
         raise ManifestConflict("Manifest head changed; reload and merge before writing.")
     ciphertext = cipher.encrypt(raw)
+    if len(ciphertext) > MAX_CIPHERTEXT_BYTES:
+        raise GitHubStateStoreError("Encrypted manifest exceeds byte limit.")
     payload = {
         "message": "update encrypted Hunter350 state manifest",
         "content": base64.b64encode(ciphertext).decode("ascii"),
