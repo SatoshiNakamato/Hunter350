@@ -39,8 +39,12 @@ from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligen
 from .policy import automation_policy_status
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .resource_guard import heavy_stage_deferred, memory_floor_mb, memory_snapshot
+from .resource_guard import (heavy_stage_deferred, memory_floor_mb, memory_snapshot,
+                             serialized_memory_stage)
 from .validation_engine import build_validation_queue
+
+# Surface discovery shares the same one-at-a-time memory budget as other services.
+scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 
 _PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
 _PROGRAM_DISCOVERY_CACHE_AT = 0.0
@@ -536,6 +540,7 @@ def _knowledge_feedback(program: dict, inventory: dict) -> list[dict]:
 
 
 
+@serialized_memory_stage("ai_provider_analysis")
 def _run_resumable_ai_provider_analysis(memory: research_memory.ResearchMemory, program: dict,
                                          inventory: dict, *, phase: str,
                                          provider: str) -> dict:
@@ -584,6 +589,7 @@ def _run_resumable_ai_provider_analysis(memory: research_memory.ResearchMemory, 
     return outcome
 
 
+@serialized_memory_stage("ai_analysis")
 def _run_resumable_ai_analysis(memory: research_memory.ResearchMemory, program: dict,
                                 inventory: dict, *, phase: str = "ai_triage") -> dict:
     """Run all autonomous AI research through the single FreePI provider."""
@@ -697,6 +703,7 @@ def _run_resumable_ai_analysis(memory: research_memory.ResearchMemory, program: 
     }
 
 
+@serialized_memory_stage("live_validation")
 def _run_resumable_live_checks(memory: research_memory.ResearchMemory, program: dict, inventory: dict,
                                   *, phase: str, max_checks: int, delay: float) -> dict:
     """Resume live validation while isolating server backoffs to the affected origin/asset."""
@@ -882,6 +889,7 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
     return sorted(targets, key=lambda row: (row["scope_reference"], row["url"]))
 
 
+@serialized_memory_stage("nuclei")
 def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
@@ -957,6 +965,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     return outcome
 
 
+@serialized_memory_stage("ssrf_chain_validation")
 def _run_resumable_ssrf_checks(memory: research_memory.ResearchMemory, program: dict,
                                   scan_result: dict, redirector_results: list[dict],
                                   *, max_checks: int, delay: float) -> dict:
@@ -1035,6 +1044,7 @@ def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, pr
     return outcome
 
 
+@serialized_memory_stage("browser_recon")
 def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program: dict,
                                    scan_result: dict, *, max_pages: int,
                                    phase: str = "browser_recon") -> dict:
