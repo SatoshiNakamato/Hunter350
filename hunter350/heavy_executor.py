@@ -22,6 +22,7 @@ PREFIX = "hunter350-heavy-"
 MAX_TARGETS = 5
 MAX_REQUEST_BYTES = 48000
 
+
 class HeavyExecutorError(RuntimeError):
     """Safe heavy-executor boundary error."""
 
@@ -115,7 +116,10 @@ def execute_nuclei_request(request_path):
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",handle) or not isinstance(targets,list) or len(targets)>200:
         raise HeavyExecutorError("Program or target inventory is invalid.")
     from .hackerone import fetch_program_details
-    from .nuclei_runner import nuclei_template_fingerprint,run_nuclei_batch
+    from .nuclei_runner import (
+        nuclei_template_fingerprint,
+        run_nuclei_batch,
+    )
     from .policy import activity_policy_allows
     program=fetch_program_details(handle)
     template_digest=""
