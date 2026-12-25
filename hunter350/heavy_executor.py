@@ -1,6 +1,15 @@
 """Encrypted, bounded GitHub Actions offload for Nuclei."""
 from __future__ import annotations
-import base64, hashlib, io, json, os, re, time, urllib.error, urllib.request, uuid, zipfile
+import base64
+import hashlib
+import io
+import json
+import os
+import re
+import time
+import urllib.error
+import urllib.request
+import zipfile
 from pathlib import Path
 from cryptography.fernet import Fernet, InvalidToken
 
