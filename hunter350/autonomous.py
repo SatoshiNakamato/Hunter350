@@ -971,6 +971,18 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
         saved_state = saved_state if isinstance(saved_state, dict) else {}
         pending_id = str(saved_state.get("remote_job_id") or "")
         retry_attempt = max(0, min(int(saved_state.get("remote_retry_attempt", 0) or 0), 1000000))
+        try:
+            retry_after = float(saved_state.get("remote_retry_after_epoch", 0) or 0)
+        except (TypeError, ValueError):
+            retry_after = 0
+        if not pending_id and retry_after > time.time():
+            return {
+                "status": "GITHUB_JOB_RETRY_BACKOFF", "results": [],
+                "checks_run": 0, "candidate_endpoints": len(targets),
+                "processed_endpoints": 0, "next_offset": start_offset,
+                "cycle_complete": False, "coverage_complete": False,
+                "retry_after_seconds": int(retry_after - time.time()),
+            }
         if pending_id:
             try:
                 remote = poll_nuclei_job(pending_id)
@@ -995,8 +1007,11 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                 memory.set_work_cursor(
                     handle, "nuclei_validation", scan_digest, start_offset,
                     len(targets), cycle_complete=False,
-                    cursor_state={"remote_retry_attempt": retry_attempt + 1,
-                                  "remote_last_status": "FAILED"},
+                    cursor_state={
+                        "remote_retry_attempt": retry_attempt + 1,
+                        "remote_retry_after_epoch": time.time() + min(3600, 60 * (2 ** min(retry_attempt, 6))),
+                        "remote_last_status": "FAILED",
+                    },
                 )
                 return {
                     "status": "GITHUB_JOB_FAILED_RETRY_SCHEDULED", "results": [],
@@ -1075,6 +1090,15 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
             }
         except HeavyExecutorError as exc:
             print(f"Remote Nuclei dispatch deferred: {type(exc).__name__}.", flush=True)
+            memory.set_work_cursor(
+                handle, "nuclei_validation", scan_digest, start_offset,
+                len(targets), cycle_complete=False,
+                cursor_state={
+                    "remote_retry_attempt": retry_attempt + 1,
+                    "remote_retry_after_epoch": time.time() + min(3600, 60 * (2 ** min(retry_attempt, 6))),
+                    "remote_last_status": "DISPATCH_FAILED",
+                },
+            )
             return {
                 "status": "GITHUB_JOB_DISPATCH_FAILED", "results": [],
                 "checks_run": 0, "candidate_endpoints": len(targets),
