@@ -3,19 +3,19 @@ import io
 import json
 import os
 import tempfile
-import unittest
-import unittest.mock
 import zipfile
+
+from unittest import TestCase, main, mock
 
 from cryptography.fernet import Fernet
 
 from hunter350 import heavy_executor as heavy
 from hunter350.research_memory import ResearchMemory
 
-class HeavyExecutorTests(unittest.TestCase):
+class HeavyExecutorTests(TestCase):
     def setUp(self):
         self.key = Fernet.generate_key()
-        self.env = unittest.mock.patch.dict(os.environ,{"HUNTER350_GITHUB_TOKEN":"test-token","HUNTER350_HEAVY_RESULT_KEY":self.key.decode()})
+        self.env = mock.patch.dict(os.environ,{"HUNTER350_GITHUB_TOKEN":"test-token","HUNTER350_HEAVY_RESULT_KEY":self.key.decode()})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -78,4 +78,4 @@ class HeavyExecutorTests(unittest.TestCase):
             heavy.dispatch_nuclei_job("wickr",rows,start_offset=0,target_digest="a",scan_digest="b")
 
 if __name__ == "__main__":
-    unittest.main()
+    main()
