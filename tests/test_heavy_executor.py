@@ -6,14 +6,16 @@ import tempfile
 import unittest
 import zipfile
 from unittest.mock import patch
+
 from cryptography.fernet import Fernet
+
 from hunter350 import heavy_executor as heavy
 from hunter350.research_memory import ResearchMemory
 
 class HeavyExecutorTests(unittest.TestCase):
     def setUp(self):
-        self.key=Fernet.generate_key()
-        self.env=patch.dict(os.environ,{"HUNTER350_GITHUB_TOKEN":"test-token","HUNTER350_HEAVY_RESULT_KEY":self.key.decode()})
+        self.key = Fernet.generate_key()
+        self.env = patch.dict(os.environ,{"HUNTER350_GITHUB_TOKEN":"test-token","HUNTER350_HEAVY_RESULT_KEY":self.key.decode()})
         self.env.start()
         self.addCleanup(self.env.stop)
 
@@ -23,7 +25,7 @@ class HeavyExecutorTests(unittest.TestCase):
                 heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],start_offset=0,target_digest="a",scan_digest="b")
 
     def test_result_decrypts_and_matches_request(self):
-        rid="a"*32
+        rid = "a" * 32
         payload={"schema":1,"request_id":rid,"outcome":{"status":"OK"}}
         buf=io.BytesIO()
         with zipfile.ZipFile(buf,"w") as z: z.writestr("result.enc",Fernet(self.key).encrypt(json.dumps(payload).encode()))
@@ -33,7 +35,7 @@ class HeavyExecutorTests(unittest.TestCase):
         self.assertEqual(result["status"],"COMPLETED")
 
     def test_interrupted_job_remains_pending(self):
-        rid="c"*32
+        rid = "c" * 32
         run={"id":3,"display_title":f"Heavy Nuclei {rid}","status":"in_progress","conclusion":None}
         with patch.object(heavy,"_api",return_value={"workflow_runs":[run]}):
             result=heavy.poll_nuclei_job(rid)
@@ -60,7 +62,7 @@ class HeavyExecutorTests(unittest.TestCase):
         self.assertEqual(api.call_count,1)
 
     def test_invalid_ciphertext_rejected(self):
-        rid="b"*32; buf=io.BytesIO()
+        rid = "b" * 32\n        buf = io.BytesIO()
         with zipfile.ZipFile(buf,"w") as z: z.writestr("result.enc",b"bad-ciphertext")
         run={"id":1,"display_title":f"Heavy Nuclei {rid}","status":"completed","conclusion":"success"}
         with patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
@@ -74,4 +76,4 @@ class HeavyExecutorTests(unittest.TestCase):
         with self.assertRaises(heavy.HeavyExecutorError):
             heavy.dispatch_nuclei_job("wickr",rows,start_offset=0,target_digest="a",scan_digest="b")
 
-if __name__=="__main__": unittest.main()
+if __name__ == "__main__":\n    unittest.main()
