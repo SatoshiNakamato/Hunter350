@@ -361,6 +361,30 @@
         "send endpoint accepts a push bound to another identity's token"
       ],
       "guardrails": "Synthetic inert tokens only (never real FCM/APNs credentials); both identities researcher-owned; no third-party device or token ever targeted; read-only enumeration; a single binding attempt reverted immediately; witnessed delivery only on the researcher's own device; stop at evidence."
+    },
+    {
+      "id": "TIP-025-http-request-smuggling-desync",
+      "title": "HTTP request smuggling: investigate parser disagreement without desynchronizing shared traffic",
+      "category": "http-request-smuggling",
+      "classes": [
+        "http_request_smuggling",
+        "request_smuggling",
+        "http_desync",
+        "http_protocol"
+      ],
+      "technique": "A CDN, reverse proxy, load balancer, and origin can disagree about request boundaries or message framing. That parser disagreement is a desynchronization hypothesis, not proof of impact. Prioritize documented front-end/back-end protocol combinations and observable framing inconsistencies; never infer exploitability from a timing anomaly alone.",
+      "how_to_test": [
+        "Complete the PortSwigger Web Security Academy request-smuggling labs first; use an isolated lab or a researcher-owned local fixture for active parser-differential experiments.",
+        "On authorized programs, begin with passive architecture clues from in-scope hostnames, response headers, redirects, and published infrastructure information. Re-check the current program policy and exact asset scope before any active request.",
+        "Do not send ambiguous or competing message-framing requests to shared production infrastructure. If the program explicitly authorizes active testing, use its approved safe methodology and a researcher-controlled endpoint or isolated connection where no other user's request can be affected.",
+        "Record only a minimal, reproducible parser-disagreement signal. Stop before queue poisoning, credential capture, cross-user request impact, or any exploit chain; do not attempt to access or alter another user's traffic.",
+        "Treat CDN/proxy/backend differences, internal redirects, and backend API routing as research leads only. Revisit previously reviewed assets only when new architecture evidence or a changed deployment justifies it."
+      ],
+      "impact_signals": [
+        "independent, repeatable evidence that two components parse the same researcher-generated request differently in an isolated authorized fixture",
+        "a program-approved reproduction that demonstrates a security boundary failure without involving another user's request"
+      ],
+      "guardrails": "Authorized scope and written program permission are mandatory. Prefer PortSwigger labs and owned fixtures. No production desynchronization, queue poisoning, request theft, credential capture, cross-user impact, or exploit payloads. Stop at the first safe proof signal; never submit automatically."
     }
   ]
 }
