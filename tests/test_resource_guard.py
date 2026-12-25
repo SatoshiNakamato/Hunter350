@@ -1,6 +1,6 @@
 """Resource guard: defer heavy stages under container memory/CPU pressure."""
-import os
 import io
+import os
 import tempfile
 import unittest
 from contextlib import redirect_stdout
