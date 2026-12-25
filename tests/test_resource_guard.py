@@ -328,10 +328,12 @@ class ResourceGuardTests(unittest.TestCase):
             return value * 2
 
         output = io.StringIO()
-        with patch("hunter350.resource_guard.memory_snapshot", side_effect=samples), \\
-             patch("hunter350.resource_guard.release_process_memory") as reclaim, \\
-             patch("hunter350.resource_guard.process_memory_top", return_value=[{"name": "python", "rss_mb": 90}]), \\
-             redirect_stdout(output):
+        with (
+            patch("hunter350.resource_guard.memory_snapshot", side_effect=samples),
+            patch("hunter350.resource_guard.release_process_memory") as reclaim,
+            patch("hunter350.resource_guard.process_memory_top", return_value=[{"name": "python", "rss_mb": 90}]),
+            redirect_stdout(output),
+        ):
             result = service(21)
         self.assertEqual(result, 42)
         self.assertEqual(calls, [21])
@@ -350,10 +352,12 @@ class ResourceGuardTests(unittest.TestCase):
             raise ValueError("expected test failure")
 
         output = io.StringIO()
-        with patch("hunter350.resource_guard.memory_snapshot", side_effect=samples), \\
-             patch("hunter350.resource_guard.release_process_memory"), \\
-             patch("hunter350.resource_guard.process_memory_top", return_value=[]), \\
-             redirect_stdout(output):
+        with (
+            patch("hunter350.resource_guard.memory_snapshot", side_effect=samples),
+            patch("hunter350.resource_guard.release_process_memory"),
+            patch("hunter350.resource_guard.process_memory_top", return_value=[]),
+            redirect_stdout(output),
+        ):
             with self.assertRaisesRegex(ValueError, "expected test failure"):
                 service()
         self.assertIn("error=ValueError", output.getvalue())
