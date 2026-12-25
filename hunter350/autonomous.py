@@ -919,9 +919,14 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     interactsh = _nuclei_stage("interactsh_configuration", owned_interactsh_url)
     interactsh_token = os.getenv("HUNTER350_NUCLEI_INTERACTSH_TOKEN", "").strip()
     oast_fingerprint = hashlib.sha256((interactsh + "|" + interactsh_token).encode()).hexdigest()
+    policy_fingerprint = hashlib.sha256(
+        (str(program.get("policy") or "") + "|"
+         + str(program.get("research_eligible") is True)).encode("utf-8")
+    ).hexdigest()
     scan_digest = hashlib.sha256(
         (target_digest + "|" + str(template_state.get("digest") or "")
-         + "|" + str(scope_state.get("digest") or "") + "|" + oast_fingerprint).encode("utf-8")
+         + "|" + str(scope_state.get("digest") or "") + "|" + policy_fingerprint
+         + "|" + oast_fingerprint).encode("utf-8")
     ).hexdigest()
     cursor = _nuclei_stage(
         "persistent_cursor_read", lambda: memory.work_cursor_for(handle, "nuclei_validation")
@@ -1015,23 +1020,26 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                     "processed_endpoints": 0, "next_offset": start_offset,
                     "cycle_complete": False, "coverage_complete": False,
                 }
-            if outcome.get("status") not in {"BLOCKED_POLICY", "PROGRAM_NOT_RESEARCH_ELIGIBLE"}:
-                memory.set_work_cursor(
-                    handle, "nuclei_validation", scan_digest,
-                    int(outcome.get("next_offset", start_offset) or start_offset),
-                    int(outcome.get("candidate_endpoints", len(targets)) or len(targets)),
-                    cycle_complete=outcome.get("coverage_complete") is True,
-                    cursor_state={
-                        "target_inventory_digest": target_digest,
-                        "template_digest": str(result_package.get("template_digest") or ""),
-                        "scope_digest": str(scope_state.get("digest") or ""),
-                        "template_fingerprint_status": "REMOTE_FINGERPRINTED" if result_package.get("template_digest") else "REMOTE_FINGERPRINT_UNAVAILABLE",
-                        "oast_configuration_digest": oast_fingerprint,
-                        "status": str(outcome.get("status") or "")[:80],
-                        "remote_job_id": "",
-                        "remote_retry_attempt": retry_attempt + 1,
-                    },
-                )
+            policy_blocked = outcome.get("status") in {
+                "BLOCKED_POLICY", "PROGRAM_NOT_RESEARCH_ELIGIBLE",
+            }
+            memory.set_work_cursor(
+                handle, "nuclei_validation", scan_digest,
+                int(outcome.get("next_offset", start_offset) or start_offset),
+                int(outcome.get("candidate_endpoints", len(targets)) or len(targets)),
+                cycle_complete=(outcome.get("coverage_complete") is True or policy_blocked),
+                cursor_state={
+                    "target_inventory_digest": target_digest,
+                    "template_digest": str(result_package.get("template_digest") or ""),
+                    "scope_digest": str(scope_state.get("digest") or ""),
+                    "policy_digest": policy_fingerprint,
+                    "template_fingerprint_status": "REMOTE_FINGERPRINTED" if result_package.get("template_digest") else "REMOTE_FINGERPRINT_UNAVAILABLE",
+                    "oast_configuration_digest": oast_fingerprint,
+                    "status": str(outcome.get("status") or "")[:80],
+                    "remote_job_id": "",
+                    "remote_retry_attempt": retry_attempt + 1,
+                },
+            )
             return outcome
         try:
             request_id = dispatch_nuclei_job(
