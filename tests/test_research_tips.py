@@ -55,7 +55,7 @@ class LoaderTests(unittest.TestCase):
             (root / "a.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
             (root / "b.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
             with patch("hunter350.research_tips.TIPS_DIR", root):
-                self.assertEqual(len(load_research_tips()), 18)
+                self.assertEqual(len(load_research_tips()), 19)
 
     def test_corrupt_or_invalid_files_fail_closed_but_do_not_block(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -66,7 +66,7 @@ class LoaderTests(unittest.TestCase):
             (root / "good.json").write_text(json.dumps(COMMITTED), encoding="utf-8")
             with patch("hunter350.research_tips.TIPS_DIR", root):
                 tips = load_research_tips()
-        self.assertEqual(len(tips), 18)  # only the valid, guarded tips survive
+        self.assertEqual(len(tips), 19)  # only the valid, guarded tips survive
 
     def test_class_filtering_prefers_overlapping_tips(self):
         graphql = tips_for_classes(["graphql"], limit=3)
