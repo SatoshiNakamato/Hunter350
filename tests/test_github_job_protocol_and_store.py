@@ -69,7 +69,7 @@ class GitHubStateStoreTests(unittest.TestCase):
     def setUp(self):
         self.key = Fernet.generate_key()
         self.environment = mock.patch.dict(os.environ, {
-            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_STATE_GITHUB_TOKEN": "test-state-token",
             "HUNTER350_STATE_REPOSITORY": "SatoshiNakamato/Hunter350-state",
             "HUNTER350_HEAVY_RESULT_KEY": self.key.decode(),
         })
