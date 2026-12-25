@@ -4,13 +4,13 @@ import json
 import os
 import tempfile
 import zipfile
-
 from unittest import TestCase, main, mock
 
 from cryptography.fernet import Fernet
 
 from hunter350 import heavy_executor as heavy
 from hunter350.research_memory import ResearchMemory
+
 
 class HeavyExecutorTests(TestCase):
     def setUp(self):
