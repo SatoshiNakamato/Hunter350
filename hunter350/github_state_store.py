@@ -124,15 +124,16 @@ def put_object(payload: bytes, *, namespace: str = "objects") -> StoredObject:
     try:
         _request("PUT", api_path, token, request_payload)
     except ManifestConflict:
-        # Immutable collision/retry: accept only an exact ciphertext match.
-        existing, _ = _read_ciphertext(repository, path, token)
-        try:
-            clear = cipher.decrypt(existing)
-        except InvalidToken:
-            raise GitHubStateStoreError("Existing immutable object failed authentication.") from None
-        if hashlib.sha256(clear).hexdigest() != object_id or clear != payload:
-            raise GitHubStateStoreError("Immutable object identity collision.")
-    return StoredObject(object_id, path, len(ciphertext))
+        # An existing path is acceptable only when its authenticated content matches.
+        pass
+    existing, _ = _read_ciphertext(repository, path, token)
+    try:
+        clear = cipher.decrypt(existing)
+    except InvalidToken:
+        raise GitHubStateStoreError("Stored immutable object failed authentication.") from None
+    if hashlib.sha256(clear).hexdigest() != object_id or clear != payload:
+        raise GitHubStateStoreError("Stored immutable object failed read-back verification.")
+    return StoredObject(object_id, path, len(existing))
 
 
 def get_object(object_id: str, *, namespace: str = "objects") -> bytes:
@@ -204,4 +205,13 @@ def compare_and_swap_manifest(manifest: dict[str, Any], *, expected_blob_sha: st
     new_sha = result.get("content", {}).get("sha")
     if not isinstance(new_sha, str) or not new_sha:
         raise GitHubStateStoreError("GitHub did not confirm the manifest revision.")
+    stored, verified_sha = _read_ciphertext(repository, path, token)
+    if verified_sha != new_sha:
+        raise GitHubStateStoreError("Manifest read-back revision did not match the write.")
+    try:
+        verified = cipher.decrypt(stored)
+    except InvalidToken:
+        raise GitHubStateStoreError("Manifest read-back authentication failed.") from None
+    if verified != raw:
+        raise GitHubStateStoreError("Manifest read-back content did not match the write.")
     return new_sha
