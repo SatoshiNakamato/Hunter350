@@ -15,7 +15,9 @@ from __future__ import annotations
 import ctypes
 import gc
 import os
+import threading
 import time
+from functools import wraps
 
 
 def _cgroup_root() -> str:
@@ -363,3 +365,48 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     reason = ";".join(reasons)
     _COOLDOWNS[stage] = (now + cooldown_seconds(), reason)
     return True, reason
+
+
+_STAGE_LOCK = threading.RLock()
+
+
+def serialized_memory_stage(name: str):
+    """Run one memory-heavy service at a time and attribute its RSS/cgroup delta.
+
+    The worker is normally single-threaded, but the lock also prevents future
+    threaded callers from overlapping browser, AI, or validator stages. The
+    before/after samples identify which stage retains or allocates memory.
+    """
+    stage = str(name or "unknown")[:64]
+
+    def decorate(function):
+        @wraps(function)
+        def measured(*args, **kwargs):
+            with _STAGE_LOCK:
+                before = memory_snapshot()
+                started = time.monotonic()
+                error_type = "none"
+                try:
+                    return function(*args, **kwargs)
+                except BaseException as exc:
+                    error_type = type(exc).__name__
+                    raise
+                finally:
+                    release_process_memory()
+                    after = memory_snapshot()
+                    before_mb = before.get("current_mb")
+                    after_mb = after.get("current_mb")
+                    delta = (after_mb - before_mb
+                             if isinstance(before_mb, int) and isinstance(after_mb, int)
+                             else "unknown")
+                    print(
+                        f"Memory stage [{stage}]: elapsed={time.monotonic() - started:.1f}s; "
+                        f"cgroup_before={before_mb}MB; cgroup_after={after_mb}MB; "
+                        f"delta={delta}MB; peak={after.get('memory_peak_mb')}MB; "
+                        f"limit={after.get('limit_mb')}MB; "
+                        f"available={after.get('available_mb')}MB; "
+                        f"process_rss_top={process_memory_top(4)}; error={error_type}.",
+                        flush=True,
+                    )
+        return measured
+    return decorate
