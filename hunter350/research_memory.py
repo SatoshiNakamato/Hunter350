@@ -19,7 +19,11 @@ from urllib.parse import urlsplit
 DEFAULT_PATH = ".hunter350-state/research.json"
 MAX_CHECKPOINT_EVENTS = 1000
 MAX_RESEARCH_STATE_BYTES = 8 * 1024 * 1024
-MAX_RECOVERABLE_RESEARCH_STATE_BYTES = 256 * 1024 * 1024
+MAX_RECOVERABLE_RESEARCH_STATE_BYTES = 32 * 1024 * 1024
+MAX_RECOVERY_JSON_DEPTH = 32
+MAX_RECOVERY_JSON_EVENTS = 1_000_000
+MAX_RECOVERY_SCALAR_CHARS = 1_048_576
+MAX_KNOWLEDGE_EVENT_LINE_BYTES = 1_048_576
 MAX_NESTED_COLLECTION_ITEMS = 500
 STATE_COLLECTION_LIMITS = {
     "programs": 100, "findings": 2000, "leads": 2000, "checkpoints": 1000,
@@ -116,6 +120,7 @@ def _read_bounded_state(path: Path):
 
     stack = []
     root = None
+    event_count = 0
 
     def attach(value):
         nonlocal root
@@ -148,6 +153,13 @@ def _read_bounded_state(path: Path):
     try:
         with path.open("rb") as stream:
             for _, event, value in ijson.parse(stream, use_float=True):
+                event_count += 1
+                if event_count > MAX_RECOVERY_JSON_EVENTS:
+                    raise MemoryError("Research snapshot exceeds the recovery event budget.")
+                if event in {"string", "map_key"} and len(value) > MAX_RECOVERY_SCALAR_CHARS:
+                    raise MemoryError("Research snapshot contains an oversized string or object key.")
+                if event in {"start_map", "start_array"} and len(stack) >= MAX_RECOVERY_JSON_DEPTH:
+                    raise MemoryError("Research snapshot exceeds the maximum recovery nesting depth.")
                 if event == "start_map":
                     value = {}
                     limit = child_limit()
@@ -317,9 +329,11 @@ class ResearchMemory:
                     while True:
                         batch = []
                         for _ in range(max(1, min(int(batch_size), 1000))):
-                            line = stream.readline()
+                            line = stream.readline(MAX_KNOWLEDGE_EVENT_LINE_BYTES + 1)
                             if not line:
                                 break
+                            if len(line) > MAX_KNOWLEDGE_EVENT_LINE_BYTES:
+                                raise MemoryError("Durable research knowledge event exceeds the line-size limit.")
                             if not line.strip():
                                 continue
                             row = json.loads(line)
