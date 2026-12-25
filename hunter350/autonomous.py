@@ -967,7 +967,11 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     # polls and commits verified results into its existing durable cursor.
     if (os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
             and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()):
-        from .heavy_executor import HeavyExecutorError, dispatch_nuclei_job, poll_nuclei_job
+        from .heavy_executor import (
+            HeavyExecutorError,
+            dispatch_nuclei_job,
+            poll_nuclei_job,
+        )
         saved_state = cursor.get("cursor_state", {}) if cursor_matches else {}
         saved_state = saved_state if isinstance(saved_state, dict) else {}
         pending_id = str(saved_state.get("remote_job_id") or "")
