@@ -86,9 +86,13 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str],
             if source_path.exists():
                 stable_db = Path(temp) / "knowledge.sqlite3"
                 try:
-                    with sqlite3.connect(source_path.resolve().as_uri() + "?mode=ro", uri=True) as source_db:
-                        with sqlite3.connect(stable_db) as target_db:
-                            source_db.backup(target_db, pages=256)
+                    source_db = sqlite3.connect(source_path.resolve().as_uri() + "?mode=ro", uri=True)
+                    target_db = sqlite3.connect(stable_db)
+                    try:
+                        source_db.backup(target_db, pages=256)
+                    finally:
+                        target_db.close()
+                        source_db.close()
                     entries.append(_stage_file(stable_db, "knowledge-ledger"))
                 except sqlite3.Error as exc:
                     raise StateMigrationError(
