@@ -65,8 +65,7 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("Refusing a non-GitHub or non-HTTPS state repository URL.")
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         try:
-            # nosec B310: the exact HTTPS GitHub API origin is allowlisted above.
-            with urllib.request.urlopen(request, timeout=20) as response:
+            with urllib.request.urlopen(request, timeout=20) as response:  # nosec B310
                 return response.status, response.read()
         except urllib.error.HTTPError as exc:
             return exc.code, exc.read()
