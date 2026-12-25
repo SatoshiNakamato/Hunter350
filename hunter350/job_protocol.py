@@ -59,7 +59,7 @@ class JobManifest:
     output_limit_bytes: int = 2_000_000
     schema_version: int = SCHEMA_VERSION
 
-    def validate(self) -> "JobManifest":
+    def validate(self) -> JobManifest:
         if self.schema_version != SCHEMA_VERSION:
             raise JobProtocolError("unsupported schema version")
         _bounded_text(self.job_id, "job_id", 64, pattern=_ID)
@@ -106,7 +106,7 @@ class JobManifest:
         return json.dumps(self.to_dict(), separators=(",", ":"), sort_keys=True).encode("utf-8")
 
     @classmethod
-    def from_bytes(cls, raw: bytes) -> "JobManifest":
+    def from_bytes(cls, raw: bytes) -> JobManifest:
         if not isinstance(raw, bytes) or len(raw) > MAX_MANIFEST_BYTES:
             raise JobProtocolError("manifest payload exceeds byte limit")
         try:
