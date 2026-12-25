@@ -8,8 +8,8 @@ import os
 import re
 import urllib.error
 import urllib.request
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Callable
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024
@@ -153,7 +153,7 @@ class GitHubEncryptedStateStore:
         except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise StateRepositoryError("State manifest is invalid.") from exc
         if (manifest.get("schema_version") != 1 or generation < 1
-                or not re.fullmatch(r"state/objects/[0-9a-f]{64}\\.fernet", object_path)
+                or not re.fullmatch(r"state/objects/[0-9a-f]{64}\.fernet", object_path)
                 or not re.fullmatch(r"[0-9a-f]{64}", digest)
                 or object_path != "state/objects/" + digest + ".fernet"
                 or not 0 < size <= _MAX_SNAPSHOT_BYTES):
