@@ -116,12 +116,19 @@ class GitHubStateStoreTests(unittest.TestCase):
 
     def test_manifest_write_returns_confirmed_blob_sha(self):
         manifest = {"schema_version": 1, "sequence": 4}
-        with mock.patch.object(store, "_read_ciphertext", return_value=(b"cipher", "current")) as read, \
-             mock.patch.object(store, "_request", return_value={"content": {"sha": "next"}}) as request:
+        encrypted = Fernet(self.key).encrypt(
+            json.dumps(manifest, separators=(",", ":"), sort_keys=True).encode()
+        )
+        with mock.patch.object(
+            store, "_read_ciphertext",
+            side_effect=[(b"old-cipher", "current"), (encrypted, "next")],
+        ) as read, mock.patch.object(
+            store, "_request", return_value={"content": {"sha": "next"}}
+        ) as request:
             result = store.compare_and_swap_manifest(manifest, expected_blob_sha="current")
         self.assertEqual(result, "next")
         self.assertEqual(request.call_args.args[0], "PUT")
-        self.assertEqual(read.call_count, 1)
+        self.assertEqual(read.call_count, 2)
 
     def test_oversized_objects_are_rejected_before_network(self):
         with mock.patch.object(store, "_request") as request:
