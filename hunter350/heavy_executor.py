@@ -1,0 +1,112 @@
+"""Encrypted, bounded GitHub Actions offload for Nuclei."""
+from __future__ import annotations
+import base64, hashlib, io, json, os, re, time, urllib.error, urllib.request, uuid, zipfile
+from pathlib import Path
+from cryptography.fernet import Fernet, InvalidToken
+
+API="https://api.github.com"
+REPO="SatoshiNakamato/Hunter350"
+WORKFLOW="heavy-nuclei.yml"
+PREFIX="hunter350-heavy-"
+MAX_TARGETS=5
+MAX_REQUEST_BYTES=48000
+
+class HeavyExecutorError(RuntimeError):
+    """Safe heavy-executor boundary error."""
+
+def _credentials():
+    token=os.getenv("HUNTER350_GITHUB_TOKEN","").strip()
+    key=os.getenv("HUNTER350_HEAVY_RESULT_KEY","").strip().encode()
+    if not token or not key:
+        raise HeavyExecutorError("GitHub heavy executor credentials are not configured.")
+    try: Fernet(key)
+    except (ValueError,TypeError): raise HeavyExecutorError("Heavy result encryption key is invalid.") from None
+    return token,key
+
+def _api(method,path,token,payload=None,binary=False):
+    body=json.dumps(payload).encode() if payload is not None else None
+    req=urllib.request.Request(API+path,data=body,method=method,headers={
+        "Accept":"application/vnd.github+json","Authorization":f"Bearer {token}",
+        "X-GitHub-Api-Version":"2022-11-28",
+        **({"Content-Type":"application/json"} if body is not None else {})})
+    try:
+        with urllib.request.urlopen(req,timeout=30) as response:
+            data=response.read()
+            return data if binary else (json.loads(data) if data else {})
+    except urllib.error.HTTPError as exc:
+        raise HeavyExecutorError(f"GitHub API request failed (HTTP {exc.code}).") from None
+    except (urllib.error.URLError,TimeoutError,OSError) as exc:
+        raise HeavyExecutorError(f"GitHub API connection failed ({type(exc).__name__}).") from None
+
+def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,max_targets=MAX_TARGETS):
+    token,_=_credentials()
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",str(handle or "")): raise HeavyExecutorError("Invalid program handle.")
+    if not isinstance(targets,list) or len(targets)>200: raise HeavyExecutorError("Target inventory exceeds dispatch bound.")
+    clean=[]
+    for row in targets:
+        if not isinstance(row,dict): raise HeavyExecutorError("Malformed target inventory.")
+        url,scope=str(row.get("url") or ""),str(row.get("scope_reference") or "")
+        if not url.startswith(("https://","http://")) or not scope or len(url)>2048 or len(scope)>256:
+            raise HeavyExecutorError("Invalid scoped target record.")
+        clean.append({"url":url,"scope_reference":scope})
+    request_id=uuid.uuid4().hex
+    request={"schema":1,"request_id":request_id,"handle":handle,"targets":clean,
+        "start_offset":max(0,int(start_offset)),"target_digest":str(target_digest)[:64],
+        "scan_digest":str(scan_digest)[:64],"max_targets":max(1,min(int(max_targets),MAX_TARGETS)),
+        "created_at":int(time.time())}
+    encoded=base64.urlsafe_b64encode(json.dumps(request,separators=(",",":"),sort_keys=True).encode()).decode()
+    if len(encoded)>MAX_REQUEST_BYTES: raise HeavyExecutorError("Dispatch payload exceeds safe size limit.")
+    _api("POST",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/dispatches",token,
+         {"ref":"main","inputs":{"request_id":request_id,"request_b64":encoded}})
+    return request_id
+
+def poll_nuclei_job(request_id):
+    if not re.fullmatch(r"[0-9a-f]{32}",str(request_id or "")): raise HeavyExecutorError("Invalid heavy-job identifier.")
+    token,key=_credentials()
+    runs=_api("GET",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30",token).get("workflow_runs",[])
+    title=f"Heavy Nuclei {request_id}"
+    run=next((r for r in runs if r.get("display_title")==title),None)
+    if run is None: return {"status":"QUEUED","request_id":request_id}
+    if run.get("status")!="completed": return {"status":"RUNNING","request_id":request_id,"run_id":int(run["id"])}
+    if run.get("conclusion")!="success": return {"status":"FAILED","request_id":request_id,"run_id":int(run["id"]),"conclusion":str(run.get("conclusion") or "")[:40]}
+    arts=_api("GET",f"/repos/{REPO}/actions/runs/{int(run['id'])}/artifacts?per_page=30",token).get("artifacts",[])
+    art=next((a for a in arts if a.get("name")==PREFIX+request_id and not a.get("expired")),None)
+    if art is None: return {"status":"RESULT_NOT_READY","request_id":request_id,"run_id":int(run["id"])}
+    archive=_api("GET",f"/repos/{REPO}/actions/artifacts/{int(art['id'])}/zip",token,binary=True)
+    try:
+        with zipfile.ZipFile(io.BytesIO(archive)) as z:
+            if z.namelist().count("result.enc")!=1: raise HeavyExecutorError("Encrypted result artifact is malformed.")
+            clear=Fernet(key).decrypt(z.read("result.enc"))
+        result=json.loads(clear)
+    except (InvalidToken,ValueError,KeyError,zipfile.BadZipFile):
+        raise HeavyExecutorError("Encrypted result verification failed.") from None
+    if not isinstance(result,dict) or result.get("request_id")!=request_id or result.get("schema")!=1:
+        raise HeavyExecutorError("Decrypted result identity does not match job.")
+    return {"status":"COMPLETED","request_id":request_id,"run_id":int(run["id"]),"result":result}
+
+def execute_nuclei_request(request_path):
+    request=json.loads(Path(request_path).read_text(encoding="utf-8"))
+    if not isinstance(request,dict) or request.get("schema")!=1 or not re.fullmatch(r"[0-9a-f]{32}",str(request.get("request_id") or "")):
+        raise HeavyExecutorError("Heavy-job request is invalid.")
+    handle=str(request.get("handle") or "")
+    targets=request.get("targets")
+    if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",handle) or not isinstance(targets,list) or len(targets)>200:
+        raise HeavyExecutorError("Program or target inventory is invalid.")
+    from .hackerone import fetch_program_details
+    from .nuclei_runner import nuclei_template_fingerprint,run_nuclei_batch
+    from .policy import activity_policy_allows
+    program=fetch_program_details(handle)
+    if program.get("handle")!=handle or program.get("research_eligible") is not True or not activity_policy_allows(str(program.get("policy") or ""),activity="active_validation"):
+        outcome={"status":"BLOCKED_POLICY","results":[],"checks_run":0,"candidate_endpoints":len(targets),"processed_endpoints":0,"next_offset":int(request.get("start_offset") or 0),"coverage_complete":False}
+    else:
+        os.environ["HUNTER350_NUCLEI_ENABLED"]="true"
+        outcome=run_nuclei_batch(program,targets,start_offset=int(request.get("start_offset") or 0),
+            cursor_digest=str(request.get("target_digest") or ""),
+            max_targets=max(1,min(int(request.get("max_targets") or MAX_TARGETS),MAX_TARGETS)),
+            template_fingerprint=nuclei_template_fingerprint())
+    _,key=_credentials()
+    result={"schema":1,"request_id":request["request_id"],"handle":handle,
+            "scan_digest":str(request.get("scan_digest") or ""),"outcome":outcome}
+    Path("result.enc").write_bytes(Fernet(key).encrypt(json.dumps(result,separators=(",",":"),sort_keys=True).encode()))
+    print("Heavy Nuclei job finished; encrypted result package created.",flush=True)
+    return 0

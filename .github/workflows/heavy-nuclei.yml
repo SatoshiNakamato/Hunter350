@@ -1,0 +1,68 @@
+name: Hunter350 heavy Nuclei executor
+on:
+  workflow_dispatch:
+    inputs:
+      request_id:
+        description: Idempotent heavy-job identifier
+        required: true
+        type: string
+      request_b64:
+        description: Bounded base64 JSON request from Northflank
+        required: true
+        type: string
+run-name: Heavy Nuclei ${{ inputs.request_id }}
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: hunter350-heavy-nuclei-global
+  cancel-in-progress: false
+jobs:
+  nuclei:
+    name: Scope-rechecked Nuclei scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install project dependencies
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install -r requirements.txt
+      - name: Install pinned Nuclei
+        run: |
+          go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.4.10
+          echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
+      - name: Materialize bounded request
+        env:
+          REQUEST_B64: ${{ inputs.request_b64 }}
+        run: |
+          python - <<'PY'
+          import base64, os
+          from pathlib import Path
+          raw = base64.urlsafe_b64decode(os.environ["REQUEST_B64"].encode())
+          if len(raw) > 36000:
+              raise SystemExit("request too large")
+          Path("heavy-request.json").write_bytes(raw)
+          PY
+      - name: Execute policy- and scope-rechecked scan
+        env:
+          HUNTER350_HEAVY_RESULT_KEY: ${{ secrets.HUNTER350_HEAVY_RESULT_KEY }}
+          HUNTER350_NUCLEI_ENABLED: "true"
+          HUNTER350_NUCLEI_CONCURRENCY: "1"
+          HUNTER350_NUCLEI_BULK_SIZE: "1"
+          HUNTER350_NUCLEI_RETRIES: "1"
+          HUNTER350_NUCLEI_RATE_LIMIT: "5"
+          HUNTER350_NUCLEI_REQUEST_TIMEOUT: "8"
+          HUNTER350_NUCLEI_PROCESS_TIMEOUT: "4800"
+          HOME: ${{ runner.temp }}
+        run: python -m hunter350 --heavy-executor heavy-request.json
+      - name: Upload encrypted result only
+        uses: actions/upload-artifact@v4
+        with:
+          name: hunter350-heavy-${{ inputs.request_id }}
+          path: result.enc
+          if-no-files-found: error
+          retention-days: 1
