@@ -117,7 +117,7 @@ def stage_local_state_snapshot(research_path: str | os.PathLike[str],
         "schema_version": 1,
         "sequence": sequence,
         "latest": latest,
-        "history": (history + [latest])[-8:],
+        "history": ([*history, latest])[-8:],
     }
     revision = github_state_store.compare_and_swap_manifest(
         updated, expected_blob_sha=current_sha, name=manifest_name
