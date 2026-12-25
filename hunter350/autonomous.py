@@ -923,10 +923,13 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
         (str(program.get("policy") or "") + "|"
          + str(program.get("research_eligible") is True)).encode("utf-8")
     ).hexdigest()
+    # Keep the established cursor digest stable across this policy-metadata
+    # addition. Current policy is re-fetched before work is dispatched and again
+    # by the remote executor; changing the digest here would invalidate every
+    # recent completed cursor even when its target/template/scope inventory is unchanged.
     scan_digest = hashlib.sha256(
         (target_digest + "|" + str(template_state.get("digest") or "")
-         + "|" + str(scope_state.get("digest") or "") + "|" + policy_fingerprint
-         + "|" + oast_fingerprint).encode("utf-8")
+         + "|" + str(scope_state.get("digest") or "") + "|" + oast_fingerprint).encode("utf-8")
     ).hexdigest()
     cursor = _nuclei_stage(
         "persistent_cursor_read", lambda: memory.work_cursor_for(handle, "nuclei_validation")
@@ -964,9 +967,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     # polls and commits verified results into its existing durable cursor.
     if (os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
             and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()):
-        from .heavy_executor import (
-            HeavyExecutorError, dispatch_nuclei_job, poll_nuclei_job,
-        )
+        from .heavy_executor import HeavyExecutorError, dispatch_nuclei_job, poll_nuclei_job
         saved_state = cursor.get("cursor_state", {}) if cursor_matches else {}
         saved_state = saved_state if isinstance(saved_state, dict) else {}
         pending_id = str(saved_state.get("remote_job_id") or "")
