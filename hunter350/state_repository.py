@@ -39,7 +39,10 @@ class GitHubEncryptedStateStore:
         key = encryption_key if encryption_key is not None else os.getenv("HUNTER350_STATE_ENCRYPTION_KEY", "")
         self.branch = branch
         self._transport = transport or self._url_transport
-        if not _REPO_RE.fullmatch(self.repository):
+        repo_parts = self.repository.split("/")
+        if (not _REPO_RE.fullmatch(self.repository) or len(repo_parts) != 2
+                or any(part in {"", ".", ".."} for part in repo_parts)
+                or any(part.startswith(".") or part.endswith(".") for part in repo_parts)):
             raise StateRepositoryError("A valid owner/repository state target is required.")
         if not self.token.strip():
             raise StateRepositoryError("HUNTER350_STATE_GITHUB_TOKEN is not configured.")
