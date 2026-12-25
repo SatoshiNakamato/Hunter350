@@ -58,10 +58,13 @@ def enqueue(manifest: JobManifest) -> dict:
             return {"status": "DUPLICATE", "job": copy.deepcopy(existing)}
         if len(rows) >= MAX_QUEUE_ITEMS:
             raise JobQueueError("Remote job queue is full.")
+        stored_manifest = github_state_store.put_object(
+            manifest.to_bytes(), namespace="job-manifests"
+        )
         row = {
             "job_id": manifest.job_id,
             "idempotency_key": manifest.idempotency_key,
-            "manifest": manifest.to_dict(),
+            "manifest_object_id": stored_manifest.object_id,
             "state": "PENDING",
             "attempt": manifest.attempt,
             "created_epoch": time.time(),
