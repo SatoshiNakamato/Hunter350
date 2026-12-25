@@ -104,17 +104,20 @@ def execute_nuclei_request(request_path):
     from .nuclei_runner import nuclei_template_fingerprint,run_nuclei_batch
     from .policy import activity_policy_allows
     program=fetch_program_details(handle)
+    template_digest=""
     if program.get("handle")!=handle or program.get("research_eligible") is not True or not activity_policy_allows(str(program.get("policy") or ""),activity="active_validation"):
         outcome={"status":"BLOCKED_POLICY","results":[],"checks_run":0,"candidate_endpoints":len(targets),"processed_endpoints":0,"next_offset":int(request.get("start_offset") or 0),"coverage_complete":False}
     else:
         os.environ["HUNTER350_NUCLEI_ENABLED"]="true"
+        template_state=nuclei_template_fingerprint()
+        template_digest=str(template_state.get("digest") or "")
         outcome=run_nuclei_batch(program,targets,start_offset=int(request.get("start_offset") or 0),
             cursor_digest=str(request.get("target_digest") or ""),
             max_targets=max(1,min(int(request.get("max_targets") or MAX_TARGETS),MAX_TARGETS)),
-            template_fingerprint=nuclei_template_fingerprint())
+            template_fingerprint=template_state)
     _,key=_credentials()
     result={"schema":1,"request_id":request["request_id"],"handle":handle,
-            "scan_digest":str(request.get("scan_digest") or ""),"outcome":outcome}
+            "scan_digest":str(request.get("scan_digest") or ""),"template_digest":template_digest,"outcome":outcome}
     Path("result.enc").write_bytes(Fernet(key).encrypt(json.dumps(result,separators=(",",":"),sort_keys=True).encode()))
     print("Heavy Nuclei job finished; encrypted result package created.",flush=True)
     return 0
