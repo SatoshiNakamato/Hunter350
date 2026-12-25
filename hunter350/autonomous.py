@@ -965,7 +965,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
         saved_state = cursor.get("cursor_state", {}) if cursor_matches else {}
         saved_state = saved_state if isinstance(saved_state, dict) else {}
         pending_id = str(saved_state.get("remote_job_id") or "")
-        retry_attempt = max(0, min(int(saved_state.get("remote_retry_attempt", 0) or 0), 20))
+        retry_attempt = max(0, min(int(saved_state.get("remote_retry_attempt", 0) or 0), 1000000))
         if pending_id:
             try:
                 remote = poll_nuclei_job(pending_id)
@@ -990,7 +990,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                 memory.set_work_cursor(
                     handle, "nuclei_validation", scan_digest, start_offset,
                     len(targets), cycle_complete=False,
-                    cursor_state={"remote_retry_attempt": min(retry_attempt + 1, 20),
+                    cursor_state={"remote_retry_attempt": retry_attempt + 1,
                                   "remote_last_status": "FAILED"},
                 )
                 return {
@@ -1029,6 +1029,7 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                         "oast_configuration_digest": oast_fingerprint,
                         "status": str(outcome.get("status") or "")[:80],
                         "remote_job_id": "",
+                        "remote_retry_attempt": retry_attempt + 1,
                     },
                 )
             return outcome
