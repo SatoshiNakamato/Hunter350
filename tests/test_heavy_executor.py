@@ -62,7 +62,8 @@ class HeavyExecutorTests(unittest.TestCase):
         self.assertEqual(api.call_count,1)
 
     def test_invalid_ciphertext_rejected(self):
-        rid = "b" * 32\n        buf = io.BytesIO()
+        rid = "b" * 32
+        buf = io.BytesIO()
         with zipfile.ZipFile(buf,"w") as z: z.writestr("result.enc",b"bad-ciphertext")
         run={"id":1,"display_title":f"Heavy Nuclei {rid}","status":"completed","conclusion":"success"}
         with patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
@@ -76,4 +77,5 @@ class HeavyExecutorTests(unittest.TestCase):
         with self.assertRaises(heavy.HeavyExecutorError):
             heavy.dispatch_nuclei_job("wickr",rows,start_offset=0,target_digest="a",scan_digest="b")
 
-if __name__ == "__main__":\n    unittest.main()
+if __name__ == "__main__":
+    unittest.main()
