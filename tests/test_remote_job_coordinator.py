@@ -5,6 +5,7 @@ from unittest import mock
 
 from hunter350 import remote_job_coordinator as queue
 from hunter350.job_protocol import JobManifest
+from hunter350.github_state_store import StoredObject
 
 
 class RemoteJobCoordinatorTests(unittest.TestCase):
@@ -33,6 +34,12 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
         self.cas_patch.start()
         self.addCleanup(self.read_patch.stop)
         self.addCleanup(self.cas_patch.stop)
+        self.object_patch = mock.patch.object(
+            queue.github_state_store, "put_object",
+            return_value=StoredObject("9" * 64, "job-manifests/99/object.enc", 256),
+        )
+        self.object_patch.start()
+        self.addCleanup(self.object_patch.stop)
 
     def make_job(self, letter="a"):
         return JobManifest(
@@ -53,6 +60,9 @@ class RemoteJobCoordinatorTests(unittest.TestCase):
         self.assertEqual(first["status"], "ENQUEUED")
         self.assertEqual(second["status"], "DUPLICATE")
         self.assertEqual(len(self.state["manifest"]["jobs"]), 1)
+        row = self.state["manifest"]["jobs"][0]
+        self.assertEqual(row["manifest_object_id"], "9" * 64)
+        self.assertNotIn("manifest", row)
 
     def test_only_one_unexpired_lease_can_be_claimed(self):
         queue.enqueue(self.make_job())
