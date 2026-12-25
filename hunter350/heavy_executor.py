@@ -112,7 +112,7 @@ def execute_nuclei_request(request_path):
         template_state=nuclei_template_fingerprint()
         template_digest=str(template_state.get("digest") or "")
         outcome=run_nuclei_batch(program,targets,start_offset=int(request.get("start_offset") or 0),
-            cursor_digest=str(request.get("target_digest") or ""),
+            # run_nuclei_batch re-filters the current scope inventory. Its own safe-target\n            # count is authoritative for pagination, so do not compare it with the\n            # pre-filter candidate digest supplied by Northflank.\n            cursor_digest="",
             max_targets=max(1,min(int(request.get("max_targets") or MAX_TARGETS),MAX_TARGETS)),
             template_fingerprint=template_state)
     _,key=_credentials()
