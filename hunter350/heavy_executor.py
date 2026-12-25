@@ -1,5 +1,6 @@
 """Encrypted, bounded GitHub Actions offload for Nuclei."""
 from __future__ import annotations
+
 import base64
 import hashlib
 import io
@@ -11,14 +12,15 @@ import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
+
 from cryptography.fernet import Fernet, InvalidToken
 
-API="https://api.github.com"
-REPO="SatoshiNakamato/Hunter350"
-WORKFLOW="heavy-nuclei.yml"
-PREFIX="hunter350-heavy-"
-MAX_TARGETS=5
-MAX_REQUEST_BYTES=48000
+API = "https://api.github.com"
+REPO = "SatoshiNakamato/Hunter350"
+WORKFLOW = "heavy-nuclei.yml"
+PREFIX = "hunter350-heavy-"
+MAX_TARGETS = 5
+MAX_REQUEST_BYTES = 48000
 
 class HeavyExecutorError(RuntimeError):
     """Safe heavy-executor boundary error."""
