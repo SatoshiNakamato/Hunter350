@@ -4,8 +4,8 @@ import json
 import os
 import tempfile
 import unittest
-from unittest import mock
 import zipfile
+from unittest import mock
 
 from cryptography.fernet import Fernet
 
