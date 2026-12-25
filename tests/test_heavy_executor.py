@@ -1,8 +1,9 @@
 """Tests for encrypted GitHub heavy-job handoff."""
-import io, json, os, unittest, zipfile
+import io, json, os, tempfile, unittest, zipfile
 from unittest.mock import patch
 from cryptography.fernet import Fernet
 from hunter350 import heavy_executor as heavy
+from hunter350.research_memory import ResearchMemory
 
 class HeavyExecutorTests(unittest.TestCase):
     def setUp(self):
@@ -25,6 +26,33 @@ class HeavyExecutorTests(unittest.TestCase):
         with patch.object(heavy,"_api",side_effect=[{"workflow_runs":[run]},{"artifacts":[{"id":2,"name":heavy.PREFIX+rid,"expired":False}]},buf.getvalue()]):
             result=heavy.poll_nuclei_job(rid)
         self.assertEqual(result["status"],"COMPLETED")
+
+    def test_interrupted_job_remains_pending(self):
+        rid="c"*32
+        run={"id":3,"display_title":f"Heavy Nuclei {rid}","status":"in_progress","conclusion":None}
+        with patch.object(heavy,"_api",return_value={"workflow_runs":[run]}):
+            result=heavy.poll_nuclei_job(rid)
+        self.assertEqual(result["status"],"RUNNING")
+
+    def test_cursor_survives_worker_restart(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path=os.path.join(folder,"research.json")
+            memory=ResearchMemory(path)
+            memory.set_work_cursor("wickr","nuclei_validation","d"*64,0,4,
+                cycle_complete=False,cursor_state={"remote_job_id":"e"*32,"remote_status":"DISPATCHED"})
+            recovered=ResearchMemory(path)
+            cursor=recovered.work_cursor_for("wickr","nuclei_validation","d"*64)
+            self.assertEqual(cursor["cursor_state"]["remote_job_id"],"e"*32)
+            self.assertFalse(cursor["cycle_complete"])
+
+    def test_duplicate_dispatch_reuses_existing_run(self):
+        rid=__import__("hashlib").sha256(b"wickr|digest|0|0").hexdigest()[:32]
+        existing={"display_title":f"Heavy Nuclei {rid}","status":"in_progress"}
+        with patch.object(heavy,"_api",return_value={"workflow_runs":[existing]}) as api:
+            result=heavy.dispatch_nuclei_job("wickr",[{"url":"https://www.wickr.com","scope_reference":"asset"}],
+                start_offset=0,target_digest="target",scan_digest="digest")
+        self.assertEqual(result,rid)
+        self.assertEqual(api.call_count,1)
 
     def test_invalid_ciphertext_rejected(self):
         rid="b"*32; buf=io.BytesIO()
