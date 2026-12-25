@@ -1,5 +1,10 @@
 """Tests for encrypted GitHub heavy-job handoff."""
-import io, json, os, tempfile, unittest, zipfile
+import io
+import json
+import os
+import tempfile
+import unittest
+import zipfile
 from unittest.mock import patch
 from cryptography.fernet import Fernet
 from hunter350 import heavy_executor as heavy
