@@ -15,8 +15,8 @@ from __future__ import annotations
 import ctypes
 import gc
 import os
-import time
 import threading
+import time
 from functools import wraps
 
 
