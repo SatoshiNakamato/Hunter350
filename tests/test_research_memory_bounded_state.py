@@ -177,7 +177,7 @@ class BoundedResearchMemoryTests(unittest.TestCase):
     def test_streaming_reader_rejects_excessive_event_count(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "research.json"
-            values = ",".join("0" for _ in range(research_memory.MAX_RECOVERY_JSON_EVENTS // 2))
+            values = ",".join("0" for _ in range(research_memory.MAX_RECOVERY_JSON_EVENTS + 10))
             path.write_text(
                 '{"schema_version":1,"programs":{},"findings":{},"runs":[],"extra":['
                 + values + "]}",
