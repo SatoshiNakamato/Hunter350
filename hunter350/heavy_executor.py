@@ -53,6 +53,11 @@ def dispatch_nuclei_job(handle,targets,*,start_offset,target_digest,scan_digest,
     existing=_api("GET",f"/repos/{REPO}/actions/workflows/{WORKFLOW}/runs?event=workflow_dispatch&per_page=30",token).get("workflow_runs",[])
     if any(row.get("display_title")==f"Heavy Nuclei {request_id}" for row in existing):
         return request_id
+    # GitHub concurrency groups keep one running and one pending run. Avoid
+    # dispatching another request while either slot is occupied, so a newer
+    # pending workflow cannot replace an earlier queued scan.
+    if any(row.get("status") in {"queued", "in_progress"} for row in existing):
+        return ""
     request={"schema":1,"request_id":request_id,"handle":handle,"targets":clean,
         "start_offset":max(0,int(start_offset)),"target_digest":str(target_digest)[:64],
         "scan_digest":str(scan_digest)[:64],"max_targets":max(1,min(int(max_targets),MAX_TARGETS)), "attempt":max(0,int(attempt)),
