@@ -20,9 +20,9 @@ from cryptography.fernet import Fernet, InvalidToken
 
 API = "https://api.github.com"
 SOURCE_REPOSITORY = "SatoshiNakamato/Hunter350"
-MAX_PLAINTEXT_BYTES = 3_000_000
-MAX_CIPHERTEXT_BYTES = 4_200_000
-MAX_RESPONSE_BYTES = 5_500_000
+MAX_PLAINTEXT_BYTES = 512_000
+MAX_CIPHERTEXT_BYTES = 750_000
+MAX_RESPONSE_BYTES = 1_000_000
 _OBJECT_ID = re.compile(r"^[a-f0-9]{64}$")
 _REPOSITORY = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 
