@@ -43,11 +43,11 @@ class StoredObject:
 
 
 def _configuration() -> tuple[str, str, Fernet]:
-    token = os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
+    token = os.getenv("HUNTER350_STATE_GITHUB_TOKEN", "").strip()
     repository = os.getenv("HUNTER350_STATE_REPOSITORY", "").strip()
     key = os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip().encode("ascii", "ignore")
     if not token or not repository or not key:
-        raise GitHubStateStoreError("GitHub durable storage is not configured.")
+        raise GitHubStateStoreError("GitHub durable storage is not configured; set a state-repository-scoped token.")
     if not _REPOSITORY.fullmatch(repository) or repository.lower() == SOURCE_REPOSITORY.lower():
         raise GitHubStateStoreError("Durable storage must use a separate private repository.")
     try:
