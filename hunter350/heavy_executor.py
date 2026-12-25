@@ -42,8 +42,7 @@ def _api(method,path,token,payload=None,binary=False):
         "X-GitHub-Api-Version":"2022-11-28",
         **({"Content-Type":"application/json"} if body is not None else {})})
     try:
-        # nosec B310: API hostname is fixed; all path IDs are validated or sourced from GitHub.
-        with urllib.request.urlopen(req,timeout=30) as response:
+        with urllib.request.urlopen(req, timeout=30) as response:  # nosec B310: fixed GitHub API hostname; path IDs are validated or sourced from GitHub.
             data=response.read()
             return data if binary else (json.loads(data) if data else {})
     except urllib.error.HTTPError as exc:
