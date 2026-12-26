@@ -512,7 +512,10 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 "inventory_digest": inventory_digest, "next_offset": 0,
                 "redirector_candidates": len(redirectors)}
     try:
+        try:
         offset = max(0, int(start_offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
     except (TypeError, ValueError):
         offset = 0
     if cursor_digest and cursor_digest != inventory_digest:
@@ -792,6 +795,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "SKIPPED_UNSAFE_STATE_CHANGE",
                         "BLOCKED_MIXED_CREDENTIAL_SCOPE",
                         "BLOCKED_MIXED_CREDENTIAL_SCOPE",
             "SKIPPED_UNSAFE_STATE_CHANGE",
@@ -1216,7 +1220,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                        for h in endpoint["class_hints"])):
             if permitted(endpoint):
                 if requests + 4 <= request_limit:
+                    wait_for_request_slot()
                     auth_result = _run_owned_auth_fixture(program, endpoint)
+                    last_request_at = time.monotonic()
                 else:
                     auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
                                    "proof_status": "NOT_PROVEN"}
