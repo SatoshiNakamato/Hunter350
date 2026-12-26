@@ -918,6 +918,13 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
     return sorted(targets, key=lambda row: (row["scope_reference"], row["url"]))
 
 
+def nuclei_template_fingerprint():
+    """Load the optional Nuclei adapter only when its stage is explicitly run."""
+    from .nuclei_runner import nuclei_template_fingerprint as fingerprint
+
+    return fingerprint()
+
+
 @serialized_memory_stage("nuclei")
 def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
@@ -926,7 +933,6 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     # The gate in _research_program() calls this function only after explicit opt-in.
     from .nuclei_runner import (
         nuclei_scope_fingerprint,
-        nuclei_template_fingerprint,
         owned_interactsh_url,
         run_nuclei_batch,
     )
