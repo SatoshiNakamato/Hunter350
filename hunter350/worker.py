@@ -24,6 +24,7 @@ from .browser import browser_runtime_healthcheck
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
+from .hackerone import HackerOneError
 from .research_memory import MemoryError as ResearchMemoryError
 from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
 from .upstream_tools import tool_status
@@ -127,6 +128,11 @@ def _exception_location(exc: Exception) -> str:
 
 def _safe_exception_detail(exc: Exception) -> str:
     """Expose only bounded, non-sensitive recovery diagnostics and safe missing keys."""
+    if isinstance(exc, HackerOneError):
+        code = getattr(exc, "diagnostic_code", "")
+        if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,48}", code):
+            return f"diagnostic={code}"
+        return "diagnostic=public_lookup_failed"
     if isinstance(exc, ResearchMemoryError):
         # ResearchMemoryError contains only snapshot filenames, byte sizes, and
         # parser/OS failure classes. Never emit arbitrary exception messages.
