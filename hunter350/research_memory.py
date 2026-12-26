@@ -35,6 +35,7 @@ STATE_COLLECTION_LIMITS = {
     "ai_pending": 500,
 }
 MAX_RUNS = 50
+_REMOTE_SYNC_LAST_MONOTONIC = 0.0
 _RUN_DETAIL_DROP_KEYS = {
     "chain_validation_plans", "approved_fixture_validation", "tasks", "task_hypotheses",
     "hypotheses", "ai_hypotheses", "recommendations", "chain_candidates",
@@ -225,7 +226,12 @@ class ResearchMemory:
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
+        self._remote_state_store = None
+        self._restore_remote_if_local_missing()
         self.state = self._load()
+        # Migrate the existing Northflank research snapshot on first startup;
+        # the local volume remains authoritative and is never deleted.
+        self._sync_remote_snapshot()
         # Move legacy in-memory backlog to an independently durable, bounded-read
         # spool before any further research can append to the state snapshot.
         legacy_pending = self.state.get("knowledge_sync_pending", [])
@@ -233,6 +239,123 @@ class ResearchMemory:
             self._queue_knowledge_events(legacy_pending)
             self.state["knowledge_sync_pending"] = []
             self.save()
+
+    def _remote_store(self):
+        """Build the optional encrypted private-repository adapter once per worker."""
+        if self._remote_state_store is not None:
+            return self._remote_state_store
+        enabled = os.getenv("HUNTER350_STATE_SYNC_ENABLED", "true").strip().lower()
+        if enabled in {"0", "false", "no", "off"}:
+            return None
+        names = (
+            "HUNTER350_STATE_REPOSITORY",
+            "HUNTER350_STATE_GITHUB_TOKEN",
+            "HUNTER350_STATE_ENCRYPTION_KEY",
+        )
+        configured = [bool(os.getenv(name, "").strip()) for name in names]
+        if not any(configured):
+            return None
+        if not all(configured):
+            raise MemoryError("Encrypted research-memory sync is partially configured; refusing an ambiguous state setup.")
+        from .state_repository import GitHubEncryptedStateStore
+        self._remote_state_store = GitHubEncryptedStateStore()
+        return self._remote_state_store
+
+    def _restore_remote_if_local_missing(self) -> None:
+        """Restore only into an absent local path; never overwrite an existing volume."""
+        backup = self.path.with_suffix(self.path.suffix + ".bak")
+        if self.path.exists() or backup.exists():
+            return
+        store = self._remote_store()
+        if store is None:
+            return
+        try:
+            from .research_state_sync import decode_remote_snapshot
+            loaded = store.load()
+            if loaded is None:
+                return
+            compressed, _ = loaded
+            raw = decode_remote_snapshot(store, compressed)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(
+                prefix="research-restore-", suffix=".tmp", dir=str(self.path.parent)
+            )
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(temporary, self.path)
+                directory_fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+                print(
+                    f"Encrypted research-memory restore verified; source=private repository; bytes={len(raw)}; local Northflank state created only because no local snapshot existed.",
+                    flush=True,
+                )
+            except FileExistsError:
+                pass
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        except Exception as exc:  # noqa: BLE001 - remote restore must fail closed
+            raise MemoryError(
+                "Local research memory is absent and encrypted remote restore failed; "
+                f"worker startup stopped ({type(exc).__name__})."
+            ) from None
+
+    def _sync_remote_snapshot(self) -> None:
+        """Back up the durable local snapshot with process-wide retry throttling."""
+        global _REMOTE_SYNC_LAST_MONOTONIC
+        import time
+
+        now = time.monotonic()
+        try:
+            interval = int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))
+        except (TypeError, ValueError):
+            interval = 900
+        interval = max(60, min(3600, interval))
+        if _REMOTE_SYNC_LAST_MONOTONIC and now - _REMOTE_SYNC_LAST_MONOTONIC < interval:
+            return
+        try:
+            store = self._remote_store()
+        except Exception as exc:  # noqa: BLE001 - remote config errors must not block local persistence
+            _REMOTE_SYNC_LAST_MONOTONIC = now
+            print(
+                "Encrypted research-memory backup unavailable; local Northflank state remains safe "
+                f"({type(exc).__name__}).",
+                flush=True,
+            )
+            return
+        if store is None:
+            return
+        try:
+            from .research_state_sync import save_remote_snapshot
+            source_path = self.path
+            source_label = "primary"
+            if not source_path.is_file():
+                backup_path = self.path.with_suffix(self.path.suffix + ".bak")
+                if backup_path.is_file():
+                    source_path = backup_path
+                    source_label = "backup"
+            raw = source_path.read_bytes()
+            # Throttle failed remote attempts too; the next worker cycle must not
+            # hammer the Contents API when GitHub is unavailable or rejects a write.
+            _REMOTE_SYNC_LAST_MONOTONIC = now
+            info = save_remote_snapshot(store, raw)
+            print(
+                "Encrypted research-memory backup verified; "
+                f"source=Northflank/{source_label}; bytes={len(raw)}; manifest_generation={getattr(info, 'generation', 'unknown')}; local state remains authoritative.",
+                flush=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - local persistence remains authoritative
+            print(
+                "Encrypted research-memory backup deferred; local Northflank state remains safe "
+                f"({type(exc).__name__}).",
+                flush=True,
+            )
 
     def _queue_knowledge_events(self, events: list[dict]) -> int:
         """Atomically persist one validation batch outside the growing JSON state.
@@ -509,6 +632,8 @@ class ResearchMemory:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
+            # Northflank remains the live source of truth. Publish only after local durability.
+            self._sync_remote_snapshot()
         finally:
             for temporary in (tmp, backup_tmp):
                 if temporary and os.path.exists(temporary):

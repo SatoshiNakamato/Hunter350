@@ -5,6 +5,7 @@ import unittest
 
 from cryptography.fernet import Fernet
 
+from hunter350.research_state_sync import decode_remote_snapshot, save_remote_snapshot
 from hunter350.state_repository import GitHubEncryptedStateStore, StateRepositoryError
 
 
@@ -182,6 +183,40 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store._publish_immutable_object(
                 object_path, b"wrong", info.ciphertext_sha256
             )
+
+    def test_chunk_objects_round_trip_and_are_idempotent(self):
+        payload = b"synthetic encrypted chunk"
+        first = self.store.put_object(payload)
+        object_count = len(self.fake.files)
+        second = self.store.put_object(payload)
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.fake.files), object_count)
+        self.assertEqual(self.store.get_object(first), payload)
+
+    def test_chunked_research_snapshot_round_trips_through_github_adapter(self):
+        import hashlib
+
+        entropy = b"".join(
+            hashlib.sha256(str(index).encode()).digest()
+            for index in range(30000)
+        )
+        snapshot = b'{"research":"' + entropy.hex().encode() + b'"}'
+        save_remote_snapshot(self.store, snapshot)
+        loaded, _ = self.store.load()
+        self.assertEqual(decode_remote_snapshot(self.store, loaded), snapshot)
+
+    def test_chunk_object_tampering_is_rejected(self):
+        object_id = self.store.put_object(b"synthetic chunk")
+        path = "state/objects/" + object_id + ".fernet"
+        self.fake.files[path] = (b"tampered", self.fake.files[path][1])
+        with self.assertRaisesRegex(StateRepositoryError, "authentication"):
+            self.store.get_object(object_id)
+
+    def test_chunk_object_size_and_identifier_are_bounded(self):
+        with self.assertRaisesRegex(ValueError, "512 KiB"):
+            self.store.put_object(b"x" * (512 * 1024 + 1))
+        with self.assertRaisesRegex(StateRepositoryError, "identifier"):
+            self.store.get_object("../invalid")
 
     def test_invalid_repository_is_rejected(self):
         with self.assertRaisesRegex(StateRepositoryError, "owner/repository"):

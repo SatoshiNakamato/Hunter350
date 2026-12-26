@@ -1,42 +1,29 @@
-# Encrypted GitHub state adapter (staged; not enabled)
+# Encrypted GitHub research-memory backup
 
-This change adds an opt-in adapter and synthetic tests only. It does not
-change worker persistence paths, upload `/data`, or perform a Northflank cutover.
+The worker integrates `ResearchMemory` with the private state repository as an encrypted, versioned backup. Northflank `/data/research.json` remains the live source of truth. The worker backs up the existing local snapshot on startup and after subsequent local saves. A remote backup failure never rolls back or blocks a successful local save.
 
-## Configuration for a future migration rehearsal
+## Runtime configuration
 
 - `HUNTER350_STATE_REPOSITORY=SatoshiNakamato/Hunter350-state`
-- `HUNTER350_STATE_GITHUB_TOKEN`: fine-grained token restricted to the private
-  state repository with **Contents: read and write** only.
-- `HUNTER350_STATE_ENCRYPTION_KEY`: a dedicated Fernet key, distinct from the
-  account-vault key, stored only as a runtime secret.
-- Branch defaults to `main`.
+- `HUNTER350_STATE_GITHUB_TOKEN`: fine-grained token restricted to the private state repository with **Contents: read and write** only.
+- `HUNTER350_STATE_ENCRYPTION_KEY`: dedicated Fernet key, distinct from the account-vault key, stored only as a runtime secret.
+- `HUNTER350_STATE_SYNC_ENABLED=false`: optional explicit kill switch. Sync is enabled when the three required settings are present.
+- `HUNTER350_STATE_SYNC_INTERVAL_SECONDS`: optional backup interval, clamped to 60–3600 seconds (default 900).
 
-The adapter first verifies through GitHub's repository metadata API that the
-configured destination is the exact expected **private** repository. It fails
-closed for public repositories or repository-name mismatches. It encrypts bytes
-before sending requests and currently caps each snapshot at 700 KiB because it
-uses GitHub's Contents API for reads. Larger runtime state needs a chunked
-Git-object implementation before it can be migrated.
+The adapter verifies the destination repository metadata and requires the exact configured repository to be private. Payloads are compressed, split into at most 512 KiB chunks, encrypted before upload, and stored as immutable plaintext-content-addressed objects. A small encrypted manifest references the chunks. Each chunk is read back and authenticated; the manifest uses the prior Git blob SHA to reject stale updates. Identical chunk writes are idempotent.
 
-Immutable ciphertext objects are stored under `state/objects/`; a versioned
-manifest points to the latest object. Existing content-addressed objects are
-read back and hash-verified rather than overwritten. Re-saving the exact current
-plaintext is idempotent and does not advance the manifest generation. Manifest
-updates use the prior blob SHA and fail closed on conflicts. An unreferenced
-ciphertext object after a failed manifest update is harmless.
+## Restore and failure behavior
 
-## Mandatory safety limits
+- On startup, remote restore is attempted **only if both** the local primary snapshot and its `.bak` are absent.
+- Restore is written to a temporary file, fsynced, and linked into place without replacing a concurrently-created local file.
+- If local state is absent but a configured remote restore fails, startup fails closed rather than silently creating an empty memory and overwriting the only backup.
+- If local state exists, it remains authoritative. Remote backup errors are logged and deferred; local persistence succeeds independently.
+- The remote snapshot is capped at the same 8 MiB written-state ceiling as `ResearchMemory`. Decompression is bounded and validates chunk IDs, lengths, hashes, zlib completion, and trailing data.
 
-- Create consistent SQLite snapshots with SQLite's backup API; never upload a
-  live database file directly.
-- Never include credentials, tokens, keys, cookies, SMTP material, or plaintext
-  logs in a snapshot.
-- Back up the encryption key separately. Losing it makes snapshots unrecoverable.
-- Git history retains old encrypted blobs; deleting paths does not erase history.
-- This adapter is not integrated with ResearchMemory, knowledge SQLite, AI
-  provider state, account vault, or email outbox. The worker does not call it;
-  configured environment secrets alone do not activate remote persistence.
-  Keep `/data` as the only live source of truth.
-- Before production cutover, add restore drills, concurrency tests, retention
-  policy, GitHub object-size validation, and a synthetic migration rehearsal.
+## Scope and security boundary
+
+This integration backs up **only** the privacy-minimal `research.json` memory snapshot. It does not migrate the SQLite knowledge database, event spool, account vault, SMTP outbox, browser profiles, provider state, or temporary work files. Those remain on Northflank `/data` and require separate migration designs if ever requested.
+
+Never upload credentials, tokens, encryption keys, cookies, SMTP material, plaintext logs, or private PoC evidence. The encryption key must be backed up separately and securely; losing it makes remote snapshots unrecoverable. Git history retains old encrypted objects even after paths are deleted.
+
+This is encrypted backup/restore integration, not a switch to GitHub as the live writable database. Northflank remains authoritative; no local file is deleted or replaced by a remote snapshot when local state exists.

@@ -12,6 +12,8 @@ import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from cryptography.fernet import InvalidToken
+
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_SNAPSHOT_BYTES = 700 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
@@ -208,6 +210,58 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("Decrypted state size does not match the manifest.")
         info = SnapshotInfo(digest, digest, size, manifest["generation"])
         return plaintext, info
+
+    def put_object(self, payload: bytes) -> str:
+        """Publish one bounded immutable encrypted chunk, idempotent by plaintext hash."""
+        if not isinstance(payload, bytes) or not payload or len(payload) > 512 * 1024:
+            raise ValueError("State object must be non-empty and no larger than 512 KiB.")
+        self._ensure_private_repository()
+        object_id = hashlib.sha256(payload).hexdigest()
+        path = "state/objects/" + object_id + ".fernet"
+        existing = self._read_file(path)
+        if existing is not None:
+            try:
+                clear = self._fernet.decrypt(existing[0])
+            except InvalidToken:
+                raise StateRepositoryError("Existing encrypted state object authentication failed.") from None
+            if clear != payload:
+                raise StateRepositoryError("Existing immutable state object failed its content-address check.")
+            return object_id
+        ciphertext = self._fernet.encrypt(payload)
+        digest = hashlib.sha256(ciphertext).hexdigest()
+        try:
+            self._publish_immutable_object(path, ciphertext, digest)
+        except StateRepositoryError:
+            # A concurrent writer may have encrypted the same plaintext with a
+            # different Fernet nonce. Accept only an authenticated equal payload.
+            raced = self._read_file(path)
+            if raced is None:
+                raise
+            try:
+                clear = self._fernet.decrypt(raced[0])
+            except InvalidToken:
+                raise StateRepositoryError("Concurrent encrypted state object failed authentication.") from None
+            if clear != payload:
+                raise StateRepositoryError("Concurrent immutable state object content did not match.") from None
+        return object_id
+
+    def get_object(self, object_id: str) -> bytes:
+        """Fetch and authenticate one immutable encrypted chunk."""
+        if not isinstance(object_id, str) or not re.fullmatch(r"[0-9a-f]{64}", object_id):
+            raise StateRepositoryError("Invalid encrypted state object identifier.")
+        self._ensure_private_repository()
+        path = "state/objects/" + object_id + ".fernet"
+        stored = self._read_file(path)
+        if stored is None:
+            raise StateRepositoryError("Encrypted state object is missing.")
+        try:
+            plaintext = self._fernet.decrypt(stored[0])
+        except InvalidToken:
+            raise StateRepositoryError("Encrypted state object authentication failed.") from None
+        if (not plaintext or len(plaintext) > 512 * 1024
+                or hashlib.sha256(plaintext).hexdigest() != object_id):
+            raise StateRepositoryError("Decrypted state object integrity check failed.")
+        return plaintext
 
     def save(self, snapshot: bytes) -> SnapshotInfo:
         """Encrypt and publish an immutable object, then advance the manifest."""
