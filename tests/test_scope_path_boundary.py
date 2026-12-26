@@ -168,6 +168,37 @@ class ScopePathBoundaryTests(unittest.TestCase):
         self.assertEqual(result["scope_coverage"]["scope_inventory_gaps"][0]["reason"],
                          "UNSCANNABLE_SCOPE_ASSET")
 
+    def test_wildcard_scope_rejects_public_suffix_and_malformed_roots(self):
+        for identifier in ("*.com", "*.co.uk", "*.github.io", "*.example.com:443", "*.example.com/path"):
+            with self.subTest(identifier=identifier):
+                self.assertIsNone(engine.scope_asset_from_api({
+                    "id": "wildcard",
+                    "attributes": {
+                        "asset_type": "WILDCARD",
+                        "asset_identifier": identifier,
+                        "eligible_for_submission": True,
+                        "eligible_for_bounty": True,
+                        "reference": "wildcard-ref",
+                    },
+                }, "sample-program"))
+        valid = engine.scope_asset_from_api({
+            "id": "valid-wildcard",
+            "attributes": {
+                "asset_type": "WILDCARD",
+                "asset_identifier": "*.example.com",
+                "eligible_for_submission": True,
+                "eligible_for_bounty": True,
+                "reference": "valid-wildcard-ref",
+            },
+        }, "sample-program")
+        self.assertIsNotNone(valid)
+        invalid_manual = ScopedAsset(
+            identifier="*.com", asset_type="WILDCARD",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="high", scope_reference="bad-wildcard",
+            program_handle="sample-program",
+        )
+        self.assertFalse(url_is_in_scope("https://shop.com/", invalid_manual))
     def test_wildcard_scope_normalizes_idn_and_rejects_suffix_confusion(self):
         asset = ScopedAsset(
             identifier="*.xn--bcher-kva.de", asset_type="WILDCARD",
