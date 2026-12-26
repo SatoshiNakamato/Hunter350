@@ -113,14 +113,17 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
             patch.object(
                 hackerone,
                 "fetch_program_details",
-                side_effect=hackerone.HackerOneError("temporary failure"),
+                side_effect=hackerone.HackerOneError(
+                    "temporary failure", diagnostic_code="http_503"
+                ),
             ),
         ):
             with self.assertRaisesRegex(
                 hackerone.HackerOneError,
-                "Unable to retrieve any configured public HackerOne programs",
-            ):
+                r"wickr\[http_503\]",
+            ) as caught:
                 hackerone.discover_programs()
+        self.assertEqual(caught.exception.diagnostic_code, "all_programs_unavailable")
 
     def test_private_or_closed_program_is_not_research_eligible(self):
         private = hackerone._program(
