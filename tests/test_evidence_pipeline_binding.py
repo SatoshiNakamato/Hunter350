@@ -11,11 +11,53 @@ from hunter350.evidence_pipeline import (
     _endpoint_identity,
     _record_validated_evidence,
     process_live_evidence_results,
+    process_evidence_package,
 )
 from hunter350.evidence_provenance import verify_provenance
 
 
 class EvidencePipelineBindingTests(unittest.TestCase):
+    def test_imported_evidence_package_cannot_email_out_of_scope_target(self):
+        class Memory:
+            def record_finding(self, _finding):
+                self.fail("out-of-scope package must not enter finding memory")
+            def record_run(self, _event, _details):
+                return None
+        package = {
+            "program": "sample-program", "target": "https://evil.example/api/item",
+            "scope_reference": "scope-a", "validator": "ssrf",
+            "proof_adapter": "owned_callback_ssrf.v1",
+            "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+            "evidence": {"scope_confirmed": True, "policy_allows_test": True},
+        }
+        scope = {"id": "scope-a", "attributes": {
+            "asset_type": "DOMAIN", "asset_identifier": "app.example",
+            "eligible_for_submission": True, "eligible_for_bounty": False,
+            "instruction": "", "max_severity": "critical", "reference": "scope-a",
+        }}
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "package.json"
+            path.write_text(json.dumps({"packages": [package]}), encoding="utf-8")
+            with patch("hunter350.evidence_pipeline.ResearchMemory", return_value=Memory()), \
+                 patch("hunter350.evidence_pipeline.fetch_program_details", return_value={
+                     "handle": "sample-program", "policy": "Automated security testing is permitted.",
+                     "research_eligible": True, "url": "https://example.test/program",
+                 }), \
+                 patch("hunter350.evidence_pipeline.fetch_structured_scopes", return_value=[scope]), \
+                 patch("hunter350.evidence_pipeline.validate_evidence_package",
+                       return_value=SimpleNamespace(reportable=True, status="REPORTABLE")), \
+                 patch("hunter350.evidence_pipeline.send_detailed_report") as send:
+                self.assertEqual(process_evidence_package(str(path)), 0)
+        send.assert_not_called()
+
+    def test_imported_evidence_package_requires_registered_proof_origin(self):
+        package = {
+            "program": "sample-program", "target": "https://app.example/api/item",
+            "scope_reference": "scope-a", "validator": "ssrf",
+            "proof_adapter": "unregistered.v1", "proof_origin": "RESEARCHER_OWNED_CALLBACK",
+        }
+        from hunter350.evidence_pipeline import _manual_package_authorization
+        self.assertEqual(_manual_package_authorization(package), (False, "UNTRUSTED_PROOF_ADAPTER_ORIGIN"))
     def test_endpoint_identity_ignores_query_but_binds_http_scheme_origin_port_and_path(self):
         self.assertEqual(
             _endpoint_identity("https://app.example/api/item?id=one"),
