@@ -98,7 +98,7 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
         raise ProgramLibraryError("Manual policy file is missing or unreadable.") from exc
     if not policy:
         raise ProgramLibraryError("Manual policy file is empty; refusing to authorize research.")
-    if re.search(r"\\buser[- ]agent\\b", policy, re.IGNORECASE) and not request_user_agent.strip():
+    if re.search(r"\buser[- ]agent\b", policy, re.IGNORECASE) and not request_user_agent.strip():
         raise ProgramLibraryError("Program policy requires a User-Agent, but program.json does not configure one.")
     raw_scope = _read_json(_safe_child(directory, scope_name))
     if not isinstance(raw_scope, list) or not raw_scope or len(raw_scope) > MAX_SCOPE_ROWS:
