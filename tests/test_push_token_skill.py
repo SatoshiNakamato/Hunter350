@@ -59,32 +59,25 @@ class BoundaryProbeTests(unittest.TestCase):
             result = av.run_autonomous_live_checks(program, scan, max_checks=6, delay=0)
         return captured, result.get("results", [])
 
-    def test_anonymous_registration_acceptance_is_a_lead_not_proof(self):
+    def test_state_changing_push_registration_is_skipped_without_verified_rollback(self):
         captured, results = self._run(201, json.dumps(
             {"device_id": "d1", "user_id": "u-9"}))
-        rows = [r for r in results if r.get("check") == "PUSH_TOKEN_REGISTRATION_BOUNDARY"]
-        self.assertTrue(rows)
-        row = rows[0]
-        self.assertTrue(row["anonymous_registration_accepted"])
-        self.assertIn("ANONYMOUS_DEVICE_REGISTRATION_ACCEPTED", row["signals"])
-        self.assertIn("RESPONSE_EXPOSES_IDENTITY_BINDING_FIELDS", row["signals"])
-        self.assertIn("user_id", row["binding_fields_observed"])
+        row = next(r for r in results
+                   if r.get("check") == "PUSH_TOKEN_REGISTRATION_BOUNDARY")
+        self.assertEqual(row["status"], "SKIPPED_UNSAFE_STATE_CHANGE")
         self.assertEqual(row["proof_status"], "NOT_PROVEN")
         self.assertFalse(row["credentials_sent"])
         self.assertFalse(row["real_push_sent"])
         self.assertFalse(row["third_party_device_touched"])
-        self.assertEqual(captured["method"], "POST")
-        self.assertNotIn("Authorization", captured["headers"])
-        body = json.loads(captured["body"])
-        self.assertTrue(body["device_token"].startswith("H350-SYNTH-"))
+        self.assertEqual(captured, {})
 
-    def test_rejection_yields_no_signals(self):
-        _, results = self._run(401, '{"error":"unauthorized"}')
+    def test_push_registration_is_not_attempted_even_when_a_rejection_fixture_is_configured(self):
+        captured, results = self._run(401, '{"error":"unauthorized"}')
         row = next(r for r in results
                    if r.get("check") == "PUSH_TOKEN_REGISTRATION_BOUNDARY")
-        self.assertFalse(row["anonymous_registration_accepted"])
-        self.assertEqual(row["signals"], [])
-        self.assertEqual(row["status"], "NOT_OBSERVED")
+        self.assertEqual(row["status"], "SKIPPED_UNSAFE_STATE_CHANGE")
+        self.assertEqual(row["proof_status"], "NOT_PROVEN")
+        self.assertEqual(captured, {})
 
 
 class TipEntryTests(unittest.TestCase):
