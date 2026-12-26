@@ -27,6 +27,11 @@ class _NoRedirect(HTTPRedirectHandler):
 class HackerOneError(RuntimeError):
     """Safe, bounded error from public HackerOne program retrieval."""
 
+    def __init__(self, message: str, diagnostic_code: str = "public_lookup_failed"):
+        super().__init__(message)
+        # Codes are fixed internal labels; never retain response bodies or headers.
+        self.diagnostic_code = diagnostic_code
+
 
 # Keep this selection to fields confirmed on the anonymous public Team schema.
 # Guessing extra fields makes GraphQL reject the entire operation.
@@ -84,7 +89,8 @@ def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
             ) as response:
                 if response.status != 200:
                     raise HackerOneError(
-                        f"HackerOne public GraphQL returned HTTP {response.status}."
+                        f"HackerOne public GraphQL returned HTTP {response.status}.",
+                        diagnostic_code=f"http_{response.status}",
                     )
                 raw = response.read(2_000_000).decode("utf-8")
             break
@@ -95,32 +101,52 @@ def _graphql(query: str, variables: dict, timeout: int = 20) -> dict:
                 time.sleep(min(attempt + 1, 2))
                 continue
             raise HackerOneError(
-                f"HackerOne public GraphQL returned HTTP {exc.code}."
+                f"HackerOne public GraphQL returned HTTP {exc.code}.",
+                diagnostic_code=f"http_{exc.code}",
             ) from exc
         except (URLError, TimeoutError) as exc:
             if attempt < 2:
                 time.sleep(min(attempt + 1, 2))
                 continue
             raise HackerOneError(
-                f"HackerOne public GraphQL unavailable ({type(exc).__name__})."
+                f"HackerOne public GraphQL unavailable ({type(exc).__name__}).",
+                diagnostic_code=(
+                    "timeout" if isinstance(exc, TimeoutError) else "network_error"
+                ),
             ) from exc
         except (json.JSONDecodeError, UnicodeError) as exc:
             raise HackerOneError(
-                f"HackerOne public GraphQL returned invalid data ({type(exc).__name__})."
+                f"HackerOne public GraphQL returned invalid data ({type(exc).__name__}).",
+                diagnostic_code="invalid_response",
             ) from exc
     if raw is None:
-        raise HackerOneError("HackerOne public GraphQL request did not complete.")
+        raise HackerOneError(
+            "HackerOne public GraphQL request did not complete.",
+            diagnostic_code="request_incomplete",
+        )
     try:
         payload = json.loads(raw)
     except json.JSONDecodeError as exc:
-        raise HackerOneError("HackerOne public GraphQL returned invalid JSON.") from exc
+        raise HackerOneError(
+            "HackerOne public GraphQL returned invalid JSON.",
+            diagnostic_code="invalid_json",
+        ) from exc
     if not isinstance(payload, dict):
-        raise HackerOneError("HackerOne public GraphQL returned a non-object response.")
+        raise HackerOneError(
+            "HackerOne public GraphQL returned a non-object response.",
+            diagnostic_code="malformed_response",
+        )
     if payload.get("errors"):
-        raise HackerOneError("HackerOne public GraphQL rejected the query.")
+        raise HackerOneError(
+            "HackerOne public GraphQL rejected the query.",
+            diagnostic_code="graphql_rejected",
+        )
     data = payload.get("data")
     if not isinstance(data, dict):
-        raise HackerOneError("HackerOne public GraphQL response has no data object.")
+        raise HackerOneError(
+            "HackerOne public GraphQL response has no data object.",
+            diagnostic_code="missing_data",
+        )
     return data
 
 
@@ -217,17 +243,21 @@ def discover_programs(
     for handle in handles:
         try:
             program = fetch_program_details(handle)
-        except HackerOneError:
+        except HackerOneError as exc:
+            # Keep per-seed failures actionable without retaining remote response text.
             # A transient failure for one public seed must not starve the others.
             # Never substitute cached policy/scope for a failed current retrieval.
-            failures.append(handle)
+            failures.append((handle, exc.diagnostic_code))
             continue
         programs[program["handle"].casefold()] = program
     if handles and not programs:
-        failed = ", ".join(failures)
+        failed = ", ".join(
+            f"{handle}[{code}]" for handle, code in failures
+        )
         raise HackerOneError(
             "Unable to retrieve any configured public HackerOne programs "
-            f"(failed: {failed})."
+            f"(failed: {failed}).",
+            diagnostic_code="all_programs_unavailable",
         )
     return sorted(programs.values(), key=lambda row: row["handle"].casefold())
 
