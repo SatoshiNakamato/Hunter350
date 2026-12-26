@@ -47,6 +47,12 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
                     "Automated security testing is permitted.", instruction,
                     activity="active_validation",
                 ))
+    def test_policy_parser_does_not_misread_negated_prohibitions_or_approvals(self):
+        self.assertEqual(automation_policy_status("Automated testing is not prohibited."), "POLICY_PERMISSION_UNCLEAR")
+        self.assertEqual(automation_policy_status("No prior approval is required for automated testing."), "POLICY_PERMISSION_UNCLEAR")
+        self.assertEqual(automation_policy_status("Prior approval is not required before active testing."), "POLICY_PERMISSION_UNCLEAR")
+        self.assertEqual(automation_policy_status("Automated testing requires prior approval."), "PRIOR_APPROVAL_REQUIRED")
+        self.assertEqual(automation_policy_status("Approval required before automated testing."), "PRIOR_APPROVAL_REQUIRED")
     def test_scanner_only_qualifiers_narrow_broad_permission(self):
         policies = (
             "Automated security testing is permitted. Automated scanning only.",
