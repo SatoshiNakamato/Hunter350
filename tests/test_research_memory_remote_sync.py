@@ -1,4 +1,5 @@
-"""Tests for bounded encrypted research-memory backup and restore."""
+"""Tests for bounded, chunked encrypted research-memory backup and restore."""
+import hashlib
 import json
 import os
 import tempfile
@@ -9,85 +10,152 @@ from hunter350 import research_state_sync
 from hunter350.research_memory import ResearchMemory
 
 
+class FakeStateStore:
+    def __init__(self, manifest=None):
+        self.objects = {}
+        self.manifest = manifest
+
+    def put_object(self, payload):
+        object_id = hashlib.sha256(payload).hexdigest()
+        self.objects.setdefault(object_id, payload)
+        return object_id
+
+    def get_object(self, object_id):
+        return self.objects[object_id]
+
+    def save(self, payload):
+        self.manifest = payload
+        return object()
+
+    def load(self):
+        return (self.manifest, object()) if self.manifest is not None else None
+
+
 class RemoteResearchMemorySyncTests(unittest.TestCase):
-    def test_compressed_snapshot_round_trip(self):
-        raw = json.dumps({"schema_version": 1, "programs": {"wickr": {}}, "findings": {}, "runs": []}).encode()
-        self.assertEqual(
-            research_state_sync.decode_remote_snapshot(
-                research_state_sync.encode_remote_snapshot(raw)
-            ),
-            raw,
-        )
+    def test_chunked_snapshot_round_trip_and_idempotent_objects(self):
+        raw = json.dumps({
+            "schema_version": 1, "programs": {"wickr": {"history": "x" * 900000}},
+            "findings": {}, "runs": []
+        }).encode()
+        store = FakeStateStore()
+        research_state_sync.save_remote_snapshot(store, raw)
+        first_objects = dict(store.objects)
+        restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
+        self.assertEqual(restored, raw)
+        research_state_sync.save_remote_snapshot(store, raw)
+        self.assertEqual(store.objects, first_objects)
 
     def test_rejects_bad_magic_truncated_and_trailing_data(self):
         with self.assertRaises(research_state_sync.RemoteSnapshotError):
-            research_state_sync.decode_remote_snapshot(b"not-a-snapshot")
+            research_state_sync.decode_remote_snapshot(FakeStateStore(), b"not-a-snapshot")
         encoded = research_state_sync.encode_remote_snapshot(b'{"state":true}')
         with self.assertRaises(research_state_sync.RemoteSnapshotError):
-            research_state_sync.decode_remote_snapshot(encoded[:-2])
+            research_state_sync.decode_remote_snapshot(FakeStateStore(), encoded[:-2])
         with self.assertRaises(research_state_sync.RemoteSnapshotError):
-            research_state_sync.decode_remote_snapshot(encoded + b"trailing")
+            research_state_sync.decode_remote_snapshot(FakeStateStore(), encoded + b"trailing")
 
     def test_rejects_oversized_uncompressed_input(self):
         with mock.patch.object(research_state_sync, "MAX_REMOTE_RESTORE_BYTES", 32):
             with self.assertRaises(research_state_sync.RemoteSnapshotError):
                 research_state_sync.encode_remote_snapshot(b"x" * 33)
 
+    def test_rejects_corrupt_or_missing_chunk(self):
+        store = FakeStateStore()
+        research_state_sync.save_remote_snapshot(store, b'{"schema_version":1}')
+        descriptor = json.loads(store.manifest[len(b"H350C1\0"):])
+        store.objects[descriptor["chunks"][0]] = b"tampered"
+        with self.assertRaises(research_state_sync.RemoteSnapshotError):
+            research_state_sync.decode_remote_snapshot(store, store.manifest)
+
     def test_restores_only_when_local_state_and_backup_are_absent(self):
         raw = json.dumps({
             "schema_version": 1, "programs": {}, "findings": {}, "runs": []
         }).encode()
-        compressed = research_state_sync.encode_remote_snapshot(raw)
+        store = FakeStateStore()
+        research_state_sync.save_remote_snapshot(store, raw)
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {
                  "HUNTER350_STATE_REPOSITORY": "owner/private-state",
                  "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
                  "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
              }), \
-             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore") as store_type:
-            store_type.return_value.load.return_value = (compressed, object())
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store):
             path = os.path.join(directory, "research.json")
             memory = ResearchMemory(path)
             self.assertEqual(memory.state["schema_version"], 1)
             self.assertTrue(os.path.isfile(path))
-            self.assertEqual(open(path, "rb").read(), raw)
-            store_type.return_value.load.assert_called_once()
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), raw)
 
     def test_existing_local_state_is_never_replaced_by_remote(self):
         local = json.dumps({
             "schema_version": 1, "programs": {"local": {}}, "findings": {}, "runs": []
         }).encode()
-        remote = research_state_sync.encode_remote_snapshot(json.dumps({
-            "schema_version": 1, "programs": {"remote": {}}, "findings": {}, "runs": []
-        }).encode())
+        store = FakeStateStore()
+        research_state_sync.save_remote_snapshot(store, b'{"schema_version":1,"programs":{"remote":{}},"findings":{},"runs":[]}')
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {
                  "HUNTER350_STATE_REPOSITORY": "owner/private-state",
                  "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
                  "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
              }), \
-             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore") as store_type:
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store):
             path = os.path.join(directory, "research.json")
             with open(path, "wb") as stream:
                 stream.write(local)
-            store_type.return_value.load.return_value = (remote, object())
             memory = ResearchMemory(path)
             self.assertIn("local", memory.state["programs"])
-            store_type.return_value.load.assert_not_called()
+            self.assertNotIn("remote", memory.state["programs"])
 
     def test_remote_restore_failure_fails_closed_without_creating_empty_state(self):
+        store = FakeStateStore()
+        store.load = mock.Mock(side_effect=OSError("offline"))
         with tempfile.TemporaryDirectory() as directory, \
              mock.patch.dict(os.environ, {
                  "HUNTER350_STATE_REPOSITORY": "owner/private-state",
                  "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
                  "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
              }), \
-             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore") as store_type:
-            store_type.return_value.load.side_effect = OSError("offline")
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store):
             path = os.path.join(directory, "research.json")
             with self.assertRaisesRegex(MemoryError, "remote restore failed"):
                 ResearchMemory(path)
             self.assertFalse(os.path.exists(path))
+
+    def test_worker_save_publishes_remote_after_local_commit(self):
+        store = FakeStateStore()
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+                 "HUNTER350_STATE_SYNC_INTERVAL_SECONDS": "60",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store):
+            path = os.path.join(directory, "research.json")
+            memory = ResearchMemory(path)
+            memory.state["programs"]["test"] = {"progress": "persisted"}
+            memory.save()
+            self.assertTrue(os.path.isfile(path))
+            restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
+            self.assertIn(b'"test"', restored)
+
+    def test_remote_write_failure_does_not_undo_local_persistence(self):
+        store = FakeStateStore()
+        store.save = mock.Mock(side_effect=OSError("offline"))
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store):
+            path = os.path.join(directory, "research.json")
+            memory = ResearchMemory(path)
+            memory.state["programs"]["local"] = {}
+            memory.save()
+            self.assertTrue(os.path.isfile(path))
+            self.assertIn(b'"local"', open(path, "rb").read())
 
 
 if __name__ == "__main__":
