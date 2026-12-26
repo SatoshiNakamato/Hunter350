@@ -92,6 +92,22 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
             self.store.save(b"replacement-must-not-overwrite")
         self.assertEqual(self.fake.files, files_before)
 
+    def test_load_rejects_unapproved_manifest_metadata_fields(self):
+        invalid = {
+            "schema_version": 1,
+            "generation": 1,
+            "object": "state/objects/" + ("a" * 64) + ".fernet",
+            "ciphertext_sha256": "a" * 64,
+            "plaintext_bytes": 10,
+            "email": "must-not-be-stored@example.invalid",
+        }
+        self.fake.files["state/manifest.json"] = (
+            json.dumps(invalid).encode(),
+            "manifest-invalid",
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "manifest failed validation"):
+            self.store.load()
+
     def test_load_rejects_non_integer_manifest_generation(self):
         invalid = {
             "schema_version": 1,
