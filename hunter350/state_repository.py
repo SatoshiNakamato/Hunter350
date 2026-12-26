@@ -89,7 +89,7 @@ class GitHubEncryptedStateStore:
             with exc:
                 raw = exc.read(_MAX_RESPONSE_BYTES + 1)
                 if len(raw) > _MAX_RESPONSE_BYTES:
-                    raise StateRepositoryError("State repository error response exceeded the configured size limit.")
+                    raise StateRepositoryError("State repository error response exceeded the configured size limit.") from exc
                 return exc.code, raw
         except (OSError, TimeoutError) as exc:
             raise StateRepositoryError("State repository network request failed.") from exc
