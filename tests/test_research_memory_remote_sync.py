@@ -33,8 +33,9 @@ class FakeStateStore:
 
 class RemoteResearchMemorySyncTests(unittest.TestCase):
     def test_chunked_snapshot_round_trip_and_idempotent_objects(self):
+        entropy = b"".join(hashlib.sha256(str(index).encode()).digest() for index in range(30000))
         raw = json.dumps({
-            "schema_version": 1, "programs": {"wickr": {"history": "x" * 900000}},
+            "schema_version": 1, "programs": {"wickr": {"history": entropy.hex()}},
             "findings": {}, "runs": []
         }).encode()
         store = FakeStateStore()
