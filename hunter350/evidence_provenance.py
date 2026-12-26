@@ -158,17 +158,24 @@ def record_evidence_event(
         if isinstance(value, str) and _SENSITIVE_VALUE.search(value):
             raise ProvenanceError("Credential-bearing or query-string chronology values are not accepted.")
         safe_details[key_text] = value if not isinstance(value, str) else value[:500]
-    manifest.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_CREAT | os.O_APPEND | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    flags = (os.O_CREAT | os.O_APPEND | os.O_RDWR
+             | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
     fd = os.open(manifest, flags, 0o600)
     try:
         metadata = os.fstat(fd)
-        if not stat.S_ISREG(metadata.st_mode):
-            raise ProvenanceError("Provenance ledger must be a regular file.")
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise ProvenanceError("Provenance ledger must be a single-link regular file.")
+        if metadata.st_size > _MAX_LEDGER_BYTES:
+            raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
         os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
         with os.fdopen(os.dup(fd), "rb") as reader:
-            existing = reader.read().splitlines()
+            existing_bytes = reader.read(_MAX_LEDGER_BYTES + 1)
+        if len(existing_bytes) > _MAX_LEDGER_BYTES:
+            raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
+        existing = existing_bytes.splitlines()
+        if len(existing) >= _MAX_LEDGER_EVENTS:
+            raise ProvenanceError("Provenance ledger reached its event count limit.")
         previous = _ledger_tip(existing)
         for raw in existing:
             prior_event = json.loads(raw)
