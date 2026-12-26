@@ -781,7 +781,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "reportable_findings": 0, "coverage_complete": False, "results": inventory_skips,
                 "candidate_endpoints": inventory_endpoint_count, "safe_candidate_endpoints": 0,
                 "skipped_method_endpoints": len(inventory_skips),
-                "processed_endpoints": 0, "deferred_endpoints": inventory_endpoint_count,
+                "processed_endpoints": 0, "deferred_endpoints": 0,
                 "next_offset": 0, "inventory_digest": "",
                 "inventory_truncated": inventory_truncated,
                 "cycle_complete": inventory_endpoint_count > 0 and not inventory_truncated}
