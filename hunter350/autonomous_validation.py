@@ -403,6 +403,12 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 "error_type": type(exc).__name__}
 
     from .rate_policy import request_delay_seconds
+    try:
+        configured_rate = max(1, int(os.getenv(
+            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+        )))
+    except (TypeError, ValueError):
+        configured_rate = 10
     observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
     if not isinstance(observations, list):
         observations = []
@@ -542,7 +548,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         processed += 1
         policy_pause = request_delay_seconds(
             str(program.get("policy") or ""), fetcher_asset.instruction,
-            max(1, int(os.getenv("HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")))),
+            configured_rate,
         )
         time.sleep(max(MIN_DELAY, float(delay), policy_pause))
 
