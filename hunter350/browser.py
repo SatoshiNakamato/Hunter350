@@ -23,6 +23,7 @@ from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
+from .wickr_policy import is_wickr_host, pace_wickr_request, wickr_user_agent
 
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
@@ -673,11 +674,25 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         route.abort()
                         return
                     allowed_requests += 1
+                    if is_wickr_host(parsed.hostname):
+                        try:
+                            # Chromium bypasses urllib, so enforce the same
+                            # per-host ceiling and exact HackerOne User-Agent here.
+                            pace_wickr_request(parsed.hostname)
+                            headers = dict(request.headers)
+                            headers["user-agent"] = wickr_user_agent()
+                        except Exception:
+                            page_state["wickr_policy_blocked"] = True
+                            blocked_requests += 1
+                            route.abort()
+                            return
+                    else:
+                        headers = None
                     if request.resource_type in {"xhr", "fetch"}:
                         item = _candidate(request.url, "browser_" + request.resource_type, method, allowed_assets)
                         if item:
                             page_requests.append(item)
-                    route.continue_()
+                    route.continue_(headers=headers) if headers else route.continue_()
 
                 page.route("**/*", route_request)
                 page.on("console", lambda msg, errors=console_errors: errors.append(
@@ -692,6 +707,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     if page_state["authorization_revoked"]:
                         page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                              "authorization_revoked": True})
+                        break
+                    if page_state.get("wickr_policy_blocked"):
+                        page_results.append({"url": seed, "status": "BLOCKED_WICKR_REQUEST_POLICY"})
                         break
                     status_code = response.status if response else None
                     if status_code in {429, 503}:
