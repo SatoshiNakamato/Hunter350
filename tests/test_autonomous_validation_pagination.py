@@ -486,7 +486,17 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 "url": "http://example.com/read", "declared_methods": ["GET"],
             }]},
         }]}
+        domain_asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
         patches = list(self._patches())
+        patches[0] = patch("hunter350.autonomous_validation._current_assets",
+                           return_value=[domain_asset])
+        patches[2] = patch("hunter350.autonomous_validation._current_assets",
+                           return_value=[domain_asset])
         with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
         self.assertEqual(result["checks_run"], 0)
