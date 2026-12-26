@@ -7,7 +7,8 @@ import zlib
 
 MAX_REMOTE_RESTORE_BYTES = 8 * 1024 * 1024
 CHUNK_BYTES = 512 * 1024
-MAX_CHUNKS = (MAX_REMOTE_RESTORE_BYTES + CHUNK_BYTES - 1) // CHUNK_BYTES
+MAX_COMPRESSED_BYTES = MAX_REMOTE_RESTORE_BYTES + 64 * 1024
+MAX_CHUNKS = (MAX_COMPRESSED_BYTES + CHUNK_BYTES - 1) // CHUNK_BYTES
 _MAGIC = b"H350Z1\0"
 _CHUNK_MAGIC = b"H350C1\0"
 
@@ -36,7 +37,7 @@ def decode_remote_snapshot(store, payload: bytes) -> bytes:
                 or type(descriptor["raw_bytes"]) is not int
                 or not 0 < descriptor["raw_bytes"] <= MAX_REMOTE_RESTORE_BYTES
                 or type(descriptor["compressed_bytes"]) is not int
-                or not 0 < descriptor["compressed_bytes"] <= MAX_REMOTE_RESTORE_BYTES + 1024
+                or not 0 < descriptor["compressed_bytes"] <= MAX_COMPRESSED_BYTES
                 or not isinstance(descriptor["compressed_sha256"], str)
                 or len(descriptor["compressed_sha256"]) != 64
                 or any(c not in "0123456789abcdef" for c in descriptor["compressed_sha256"])
@@ -78,6 +79,8 @@ def save_remote_snapshot(store, raw: bytes):
     """Store compressed research memory as immutable encrypted chunks plus a manifest."""
     envelope = encode_remote_snapshot(raw)
     compressed = envelope[len(_MAGIC):]
+    if len(compressed) > MAX_COMPRESSED_BYTES:
+        raise RemoteSnapshotError("Compressed research snapshot exceeds the remote byte limit.")
     chunks = [
         store.put_object(compressed[offset:offset + CHUNK_BYTES])
         for offset in range(0, len(compressed), CHUNK_BYTES)
