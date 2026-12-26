@@ -302,7 +302,7 @@ def _program_request_delay(program: dict) -> float:
     delays = []
     for instruction in instructions:
         count, duration = effective_rate_limit(policy_text, instruction, configured_rate)
-        match = re.fullmatch(r"(\\d+)(s|m|h)", str(duration).strip().lower())
+        match = re.fullmatch(r"(\d+)(s|m|h)", str(duration).strip().lower())
         if not match:
             interval_seconds = 1
         else:
