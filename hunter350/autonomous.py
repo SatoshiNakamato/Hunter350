@@ -1726,7 +1726,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "processed_endpoints": 0, "cycle_complete": True,
                 "coverage_complete": False,
             }
-            print("Nuclei validation: disabled by configuration; stage skipped.", flush=True)
+            print("Nuclei validation: hard-disabled in this production release; stage skipped.", flush=True)
         if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],
