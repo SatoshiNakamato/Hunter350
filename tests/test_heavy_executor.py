@@ -13,6 +13,14 @@ from hunter350.research_memory import ResearchMemory
 
 
 class HeavyExecutorTests(TestCase):
+    def test_remote_executor_refuses_when_nuclei_is_disabled(self):
+        with (
+            mock.patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "false"}),
+            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
+        ):
+            with self.assertRaisesRegex(heavy.HeavyExecutorError, "disabled by configuration"):
+                heavy.execute_nuclei_request("untrusted-request.json")
+
     def setUp(self):
         self.key = Fernet.generate_key()
         self.env = mock.patch.dict(os.environ,{"HUNTER350_GITHUB_TOKEN":"test-token","HUNTER350_HEAVY_RESULT_KEY":self.key.decode()})
