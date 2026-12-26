@@ -138,8 +138,9 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
             status, response_headers = response.status, response.headers
             payload = response.read(MAX_BODY + 1)
     except HTTPError as exc:
-        status, response_headers = exc.code, exc.headers
-        payload = exc.read(MAX_BODY + 1)
+        with exc:
+            status, response_headers = exc.code, exc.headers
+            payload = exc.read(MAX_BODY + 1)
     except (URLError, TimeoutError, OSError) as exc:
         return {"status": None, "error": type(exc).__name__, "body_bytes": 0}
     if len(payload) > MAX_BODY:
