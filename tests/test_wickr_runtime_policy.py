@@ -16,6 +16,7 @@ from hunter350.wickr_policy import (
     wickr_baseline_ready,
     wickr_host_is_denied,
     wickr_user_agent,
+    wickr_test_identity_has_h1_marker,
 )
 
 
@@ -94,6 +95,13 @@ class WickrRuntimePolicyTests(unittest.TestCase):
         with patch("hunter350.wickr_policy.time.sleep") as sleep:
             pace_wickr_request("example.com")
         sleep.assert_not_called()
+
+    def test_wickr_test_identity_must_begin_or_end_with_h1(self):
+        self.assertTrue(wickr_test_identity_has_h1_marker("H1research@example.test", email=True))
+        self.assertTrue(wickr_test_identity_has_h1_marker("researchH1@example.test", email=True))
+        self.assertFalse(wickr_test_identity_has_h1_marker("research@example.test", email=True))
+        self.assertTrue(wickr_test_identity_has_h1_marker("H1-device-name"))
+        self.assertFalse(wickr_test_identity_has_h1_marker("device-name"))
 
 
 if __name__ == "__main__":
