@@ -692,11 +692,16 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     complete_empty_inventory = (
         bool(manifests) and not malformed_inventory and all(
             manifest.get("inventory_truncated") is False
+            and manifest.get("pagination_complete", True) is True
+            and manifest.get("cycle_complete", True) is True
             and isinstance(manifest.get("endpoints"), list)
             and not manifest.get("endpoints") for manifest in manifests
         )
     )
-    no_scope_targets = observations_field_valid and not observations and str((scan_result or {}).get("status") or "").upper() == "COMPLETED"
+    no_scope_targets = (
+        observations_field_valid and not observations and not pagination_incomplete
+        and str((scan_result or {}).get("status") or "").upper() == "COMPLETED"
+    )
     if not has_inventory:
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
                 "reportable_findings": 0, "coverage_complete": complete_empty_inventory or no_scope_targets,
@@ -718,7 +723,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     )
     inventory_truncated = (
         malformed_inventory or inventory_endpoint_count > 1000
-        or any(manifest.get("inventory_truncated") is True for manifest in manifests)
+        or any(
+            manifest.get("inventory_truncated") is True
+            or manifest.get("pagination_complete") is False
+            or manifest.get("cycle_complete") is False
+            or manifest.get("has_more") is True or bool(manifest.get("next_cursor"))
+            for manifest in manifests
+        )
     )
     all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
