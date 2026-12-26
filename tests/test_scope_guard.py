@@ -267,14 +267,14 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             self.assertFalse(guard(force=True))
             self.assertTrue(guard.reason.startswith("AUTHORIZATION_REFRESH_"))
 
-    def test_hackerone_api_refresh_failure_exposes_safe_configuration_detail(self):
+    def test_manual_library_refresh_failure_exposes_safe_configuration_detail(self):
         guard = ScopeAuthorizationGuard(
             self.program, self.asset, "https://example.com/api/v1",
             required_permission="SCOPE_ONLY",
         )
         with patch("hunter350.program_library.fetch_program_details", return_value=self.program), \
              patch("hunter350.program_library.fetch_structured_scopes",
-                   side_effect=ProgramLibraryError("Manual policy or scope file unavailable: set HACKERONE_USERNAME")):
+                   side_effect=ProgramLibraryError("Manual policy or scope file unavailable: check program folder policy and scope files")):
             self.assertFalse(guard(force=True))
             self.assertIn("Manual policy or scope file unavailable", guard.reason)
 
