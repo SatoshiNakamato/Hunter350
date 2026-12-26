@@ -64,8 +64,6 @@ class WickrRuntimePolicyTests(unittest.TestCase):
             self.assertFalse(url_is_in_scope("https://admin.wickr.com/", asset))
 
     def test_admin_requires_fresh_live_eligible_structured_scope(self):
-        from hunter350.hackerone import fetch_program_details
-
         clear_scope_guard_cache()
         asset = scope_asset_from_api(
             {"id": "admin-scope", "attributes": {
