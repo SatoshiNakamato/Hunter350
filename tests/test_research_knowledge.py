@@ -160,6 +160,18 @@ class ResearchKnowledgeTests(unittest.TestCase):
         )
         self.assertFalse(duplicate["inserted"])
 
+    def test_builtin_account_deletion_lifecycle_methodology_is_seeded_unverified(self):
+        self.store.initialize()
+        self.store.initialize()
+        found = self.store.search(
+            "old session cookies API tokens re-registration invitations shared links",
+            vulnerability_class="account_lifecycle",
+        )
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["trust_tier"], "unverified")
+        self.assertIn("disposable accounts", found[0]["body"])
+        self.assertIn("explicit operator opt-in", found[0]["body"])
+        self.assertNotIn("password", found[0]["body"].lower())
     def test_false_positive_and_anomaly_records_are_retrievable(self):
         self.store.record_false_positive(
             "cors", "wildcard origin without credentials",
