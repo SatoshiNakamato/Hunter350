@@ -33,6 +33,17 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(vault.tokens("sample-program"), ("secret-token-a", "secret-token-b"))
             self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
 
+    def test_oversized_vault_update_does_not_replace_existing_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            vault = AccountVault(path=path, key=Fernet.generate_key().decode())
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            with self.assertRaisesRegex(AccountVaultError, "size limit"):
+                vault.put("sample-program", "A", {
+                    "status": "CREATED", "access_token": "replacement",
+                    "metadata": "x" * (700 * 1024),
+                })
+            self.assertEqual(vault.tokens("sample-program")[0], "token-a")
     def test_vault_enforces_hard_cap_of_two_accounts_per_program(self):
         with tempfile.TemporaryDirectory() as directory:
             vault = AccountVault(path=str(Path(directory) / "vault.bin"),
