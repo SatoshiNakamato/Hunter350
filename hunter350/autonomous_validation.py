@@ -670,10 +670,20 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         item.get("surface_manifest") for item in valid_observations
         if isinstance(item.get("surface_manifest"), dict)
     ]
+    pagination_incomplete = (
+        isinstance(scan_result, dict) and (scan_result.get("inventory_truncated") is True
+        or scan_result.get("pagination_complete") is False
+        or scan_result.get("cycle_complete") is False
+        or scan_result.get("has_more") is True or bool(scan_result.get("next_cursor")))
+    )
     malformed_inventory = (
         not observations_field_valid or len(valid_observations) != len(observations)
         or any(not isinstance(item.get("surface_manifest"), dict) for item in valid_observations)
         or any(not isinstance(manifest.get("endpoints"), list) for manifest in manifests)
+        or any(not _endpoint_inventory_entry_valid(endpoint)
+               for manifest in manifests if isinstance(manifest.get("endpoints"), list)
+               for endpoint in manifest.get("endpoints", []))
+        or pagination_incomplete
     )
     has_inventory = any(
         isinstance(manifest.get("endpoints"), list) and bool(manifest.get("endpoints"))
