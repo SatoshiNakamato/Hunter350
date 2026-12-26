@@ -97,6 +97,16 @@ class ProgramLibraryTests(unittest.TestCase):
             with self.assertRaises(ProgramLibraryError):
                 load_program("demo", Path(root))
 
+    def test_policy_requiring_user_agent_fails_closed_when_not_configured(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root, policy="Include this User-Agent format in applicable requests.")
+            manifest_path = folder / "program.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["request_user_agent"] = ""
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+            with self.assertRaisesRegex(ProgramLibraryError, "requires a User-Agent"):
+                load_program("demo", Path(root))
+
     def test_request_user_agent_rejects_header_control_characters(self):
         with tempfile.TemporaryDirectory() as root:
             folder = self._program(root)
