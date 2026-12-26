@@ -42,6 +42,7 @@ from .resource_guard import (
     heavy_stage_deferred,
     memory_floor_mb,
     memory_snapshot,
+    raw_memory_floor_mb,
     serialized_memory_stage,
 )
 from .validation_engine import build_validation_queue
@@ -98,8 +99,16 @@ def _schedule_memory_pressure_retry(
         return fallback
     try:
         pressure = memory_snapshot()
-        available = pressure.get("available_mb")
-        if available is not None and available >= memory_floor_mb():
+        raw_available = pressure.get("available_mb")
+        effective_available = pressure.get("effective_available_mb")
+        if effective_available is None:
+            effective_available = raw_available
+        if (
+            effective_available is not None
+            and effective_available >= memory_floor_mb()
+            and raw_available is not None
+            and raw_available >= raw_memory_floor_mb()
+        ):
             memory.save()
     except Exception:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
         pass
