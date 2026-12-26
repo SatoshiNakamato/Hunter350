@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -238,13 +239,18 @@ class ExplicitRestJsonAdapter:
 
     def provision(self, *, program_handle: str, account_label: str,
                   endpoint: str, policy_status: str, signup_permission: str,
+                  program_policy: str, asset_instruction: str = "",
                   multiple_accounts_allowed: bool, consent: bool,
                   scope_check: Callable[[str], bool], timeout: int = 10,
                   idempotency_key: str = "",
                   field_map: dict | None = None,
                   sibling_map: dict | None = None) -> RegistrationResult:
-        if policy_status != "AUTOMATION_ALLOWED":
-            raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
+        from .policy import activity_policy_allows
+        if (policy_status != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+                or not activity_policy_allows(
+                    program_policy, asset_instruction, activity="account_creation",
+                )):
+            raise RegistrationBlocked("Current program policy does not explicitly allow this account-creation action.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
             raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
         if multiple_accounts_allowed is not True or consent is not True:
@@ -427,7 +433,7 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 
 
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
-    from .account_access import signup_permission_resolved
+    from .policy import activity_policy_allows
     from .program_library import fetch_structured_scopes
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
@@ -436,7 +442,7 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
         if not asset or not asset.eligible_for_submission:
             continue
 
-        if signup_permission_resolved(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        if not activity_policy_allows(policy, str(asset.instruction or ""), activity="account_creation"):
             continue
         if url_is_in_scope(endpoint, asset):
             assets.append(asset)
