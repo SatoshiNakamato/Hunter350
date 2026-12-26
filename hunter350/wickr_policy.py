@@ -128,6 +128,18 @@ def wickr_user_agent() -> str:
     return f"wickrvrpresearcher_{username}"
 
 
+def effective_scanner_rate(handle: object, requested_rate: int) -> int:
+    """Clamp scanner concurrency to the published per-asset Wickr ceiling."""
+    rate = max(1, int(requested_rate))
+    if not is_wickr_handle(handle):
+        return rate
+    baseline = get_wickr_policy_baseline()
+    ceiling = int(
+        baseline["policy"]["scanner_rate_limit"]["max_requests_per_second_per_asset"]
+    )
+    return min(rate, ceiling)
+
+
 def pace_wickr_request(host: object) -> None:
     """Enforce the captured maximum of five requests/second per Wickr hostname."""
     value = str(host or "").strip().rstrip(".").casefold()
