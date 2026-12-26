@@ -122,9 +122,11 @@ def record_evidence_event(
     if not root.is_dir():
         raise ProvenanceError("Evidence root must be a directory.")
     manifest_input = Path(manifest_path)
-    if manifest_input.is_symlink():
-        raise ProvenanceError("Symbolic-link provenance ledgers are not accepted.")
-    manifest = manifest_input.resolve()
+    if manifest_input.is_symlink() or not manifest_input.name or manifest_input.name in {".", ".."}:
+        raise ProvenanceError("Symbolic-link or invalid provenance ledger paths are not accepted.")
+    manifest_parent = manifest_input.parent.resolve()
+    manifest_parent.mkdir(parents=True, exist_ok=True)
+    manifest = manifest_parent / manifest_input.name
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Keep the provenance ledger outside the evidence root.")
     kind = str(event_type or "").strip().upper()
@@ -134,6 +136,8 @@ def record_evidence_event(
         raise ProvenanceError("Event details must be an object.")
     artifacts = []
     for value in files:
+        if len(artifacts) >= _MAX_ARTIFACTS_PER_EVENT:
+            raise ProvenanceError("Evidence event exceeds its artifact count limit.")
         path, relative = _safe_artifact(root, value)
         digest, size, metadata = _digest_file(path)
         artifacts.append({
