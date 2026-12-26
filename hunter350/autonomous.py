@@ -185,13 +185,13 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Require explicit opt-in before either local or remote Nuclei execution.
+    """Honor an explicit disable switch; Nuclei is enabled by default.
 
-    Remote credentials provide transport capability, never authorization to run
-    the scanner. The production default remains disabled even when GitHub
-    offload credentials are present.
+    Remote credentials provide transport capability, never authorization to
+    run the scanner. Live execution still requires the worker's current
+    HackerOne policy and scope gates.
     """
-    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
+    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() in {
         "1", "true", "yes", "on",
     }
     if not enabled:
