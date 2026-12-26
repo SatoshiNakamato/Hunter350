@@ -1,0 +1,29 @@
+[
+  {
+    "asset_type": "URL",
+    "asset_identifier": "admin.wickr.com",
+    "reference": "wickr-admin",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Only this exact published host is authorized. No sibling hosts or inferred API hosts. Use researcher-owned test accounts and data only; no post-exploitation, destructive, disruptive, or denial-of-service activity.",
+    "max_severity": "critical"
+  },
+  {
+    "asset_type": "URL",
+    "asset_identifier": "www.wickr.com",
+    "reference": "wickr-www",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": false,
+    "instruction": "Published in scope but explicitly not bounty eligible. Only this exact host is authorized. No sibling hosts or inferred API hosts. Use researcher-owned test accounts and data only; no post-exploitation, destructive, disruptive, or denial-of-service activity.",
+    "max_severity": "critical"
+  },
+  {
+    "asset_type": "URL",
+    "asset_identifier": "support.wickr.com",
+    "reference": "wickr-support-out-of-scope",
+    "eligible_for_submission": false,
+    "eligible_for_bounty": false,
+    "instruction": "Explicitly out of scope. Never request, crawl, resolve for targeting, or otherwise interact with this host.",
+    "max_severity": "none"
+  }
+]
