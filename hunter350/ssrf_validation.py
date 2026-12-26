@@ -15,7 +15,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-from .hackerone import fetch_program_details, fetch_structured_scopes
+from .program_library import fetch_program_details, fetch_structured_scopes
 from .policy import activity_policy_allows
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -220,7 +220,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     package = {"packages": [{
         "title": title, "program": program["handle"], "target": safe_target,
         "scope_reference": plan["scope_reference"],
-        "program_policy_url": f"https://hackerone.com/{program['handle']}",
+        "program_policy_url": f"{program.get('url') or 'programs/' + program['handle']}",
         "scope_snapshot_at": datetime.now(UTC).isoformat(),
         "root_cause": "server-side-request-forgery", "validator": ("ssrf_open_redirect_chain" if redirector_template else "ssrf"), "impact_type": "ssrf",
         "root_cause_explanation": (
@@ -366,7 +366,7 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
             process_evidence_package(handle.name)
     label = "SSRF redirect chain" if redirector_template else "SSRF"
     print(f"{label} validation: " + ("CALLBACK_CONFIRMED" if verified else "NOT_CONFIRMED")
-          + "; two bounded target GETs; no HackerOne submission.")
+          + "; two bounded target GETs; no external submission.")
     if return_evidence:
         return {"proof_status": "EVIDENCE_CAPTURED" if qualification.reportable else "NOT_PROVEN",
                 "evidence_package": package["packages"][0],
