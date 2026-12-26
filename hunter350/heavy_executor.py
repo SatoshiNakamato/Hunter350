@@ -112,10 +112,6 @@ def poll_nuclei_job(request_id):
     return {"status":"COMPLETED","request_id":request_id,"run_id":int(run["id"]),"result":result}
 
 def execute_nuclei_request(request_path):
-    if os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() not in {
-        "1", "true", "yes", "on",
-    }:
-        raise HeavyExecutorError("HackerOne integration is disabled by configuration.")
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() not in {
         "1", "true", "yes", "on",
     }:
