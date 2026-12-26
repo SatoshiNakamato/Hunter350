@@ -10,8 +10,8 @@ from unittest.mock import patch
 from hunter350.evidence_pipeline import (
     _endpoint_identity,
     _record_validated_evidence,
-    process_live_evidence_results,
     process_evidence_package,
+    process_live_evidence_results,
 )
 from hunter350.evidence_provenance import verify_provenance
 
