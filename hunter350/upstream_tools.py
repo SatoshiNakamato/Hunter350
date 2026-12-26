@@ -16,7 +16,7 @@ import time
 from pathlib import Path
 from urllib.parse import urlsplit
 
-from .safe_http import resolve_public_https_target
+from .safe_http import resolve_public_https_target, user_agent_for_url
 from .scope import ScopedAsset, url_is_in_scope
 
 TOOL_VERSIONS = {
@@ -222,7 +222,6 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
     """Probe exact-scope URLs using ProjectDiscovery's per-target pinned-IP input."""
 
     rate = max(1, min(int(rate), 10))
-    headers = []
     targets = sorted({u for u in urls if isinstance(u, str) and url_is_in_scope(u, asset)})
     if not targets:
         return {"status": "NO_IN_SCOPE_TARGETS", "results": []}
@@ -243,6 +242,8 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
     if not pinned_rows:
         return {"status": "BLOCKED_UNSAFE_OR_UNRESOLVED_DNS", "results": [],
                 "rejected_dns_targets": rejected_dns}
+    user_agent = user_agent_for_url(targets[0], "Hunter350/4.0 (scope-bound HTTP inventory)")
+    headers = ["-H", f"User-Agent: {user_agent}"]
     with tempfile.TemporaryDirectory(prefix="hunter350-httpx-") as temp:
         source = Path(temp) / "targets.jsonl"
         source.write_text("\n".join(pinned_rows) + "\n", encoding="utf-8")
@@ -354,7 +355,8 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
         if parsed_scope.path not in {"", "/"}:
             return {"status": "SKIPPED_PATH_SCOPED_REDIRECT_BOUNDARY", "endpoints": []}
     rate = max(1, min(int(rate), 10))
-    headers = []
+    user_agent = user_agent_for_url(start_url, "Hunter350/4.0 (scope-bound endpoint inventory)")
+    headers = ["-H", f"User-Agent: {user_agent}"]
     scope_regex = _katana_scope_regex(asset)
     raw = _run("katana", ["-u", start_url, "-d", "2", "-jc", "-jsonl",
         "-silent", "-fs", "fqdn", "-cs", scope_regex, "-e", "private-ips", *headers,
