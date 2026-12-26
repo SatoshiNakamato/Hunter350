@@ -580,6 +580,8 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 if not isinstance(headers, dict):
                     return False
                 for key, value in headers.items():
+                    if str(key).lower() == "user-agent":
+                        return False
                     if str(key).lower() in {"host", ":authority"} and not _is_target_bound_host(value):
                         return False
             body = request.get("body")
@@ -614,6 +616,8 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     return False
                 for raw in raw_values:
                     if not isinstance(raw, str):
+                        return False
+                    if re.search(r"(?im)^\\s*user-agent\\s*:", raw):
                         return False
                     lines = raw.splitlines()
                     request_lines = []
