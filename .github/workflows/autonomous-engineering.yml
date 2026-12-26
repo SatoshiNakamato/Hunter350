@@ -7,10 +7,6 @@ on:
         description: Engineering task or gap to investigate (blank = highest-impact repository gap)
         required: false
         type: string
-  issues:
-    types: [labeled]
-  schedule:
-    - cron: "17 4 * * *"
 
 permissions:
   contents: write
