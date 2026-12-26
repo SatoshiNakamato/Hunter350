@@ -731,10 +731,51 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             for manifest in manifests
         )
     )
+    inventory_skips = []
+    for observation in valid_observations:
+        manifest = observation.get("surface_manifest")
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("endpoints"), list):
+            continue
+        observed_scope_ref = str(observation.get("scope_reference") or "")
+        for endpoint in manifest.get("endpoints", []):
+            if not isinstance(endpoint, dict):
+                continue
+            url = str(endpoint.get("url") or "").strip()
+            try:
+                parsed = urlsplit(url)
+                port = parsed.port
+            except (TypeError, ValueError):
+                continue
+            scheme = parsed.scheme.lower()
+            if (scheme not in {"https", "http"} or not parsed.hostname
+                    or "@" in parsed.netloc or parsed.username or parsed.password
+                    or port not in (None, 443 if scheme == "https" else 80)):
+                continue
+            safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
+            matches = [asset for asset in assets if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
+            if not matches:
+                continue
+            asset = max(matches, key=lambda item: len(str(item.identifier)))
+            methods = {str(method).strip().upper() for method in endpoint.get("declared_methods", []) if str(method).strip()}
+            unsupported_methods = sorted(method for method in methods if method not in {"GET", "HEAD", "OPTIONS"})
+            if scheme != "https":
+                skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
+                skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
+            elif unsupported_methods:
+                skip_status = "SKIPPED_UNSAFE_METHODS"
+                skip_reason = "Non-read-only methods require a separately authorized researcher-owned fixture workflow; they were not sent."
+            else:
+                continue
+            inventory_skips.append({
+                "url": safe_url, "scope_reference": str(asset.scope_reference),
+                "check": "UNTESTED_METHOD_BOUNDARY", "status": skip_status,
+                "methods_not_run": unsupported_methods, "reason": skip_reason,
+                "proof_status": "NOT_PROVEN",
+            })
     all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
         return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": [],
-                "reportable_findings": 0, "coverage_complete": False,
+                "reportable_findings": 0, "coverage_complete": False, "results": inventory_skips,
                 "candidate_endpoints": inventory_endpoint_count,
                 "processed_endpoints": 0, "deferred_endpoints": inventory_endpoint_count,
                 "next_offset": 0, "inventory_digest": "",
@@ -755,7 +796,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     else:
         offset = 0
     endpoints = all_endpoints[offset:offset + limit]
-    results, requests = [], 0
+    results, requests = list(inventory_skips), 0
     processed_endpoints = 0
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.
@@ -1320,6 +1361,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
             "BLOCKED_MIXED_CREDENTIAL_SCOPE", "SKIPPED_UNSAFE_STATE_CHANGE",
+            "SKIPPED_UNSAFE_METHODS", "SKIPPED_UNSUPPORTED_SCHEME",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
