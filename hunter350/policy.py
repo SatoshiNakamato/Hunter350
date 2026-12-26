@@ -10,8 +10,8 @@ PROHIBITED = (
     r"automation.{0,60}(?:is )?(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:do|must|may|should) not (?:use|run|perform|conduct|employ) automated (?:scanners?|tools?|scanning|testing)",
     r"(?:don't|do not) (?:use|run|perform|conduct) automated (?:scanners?|tools?|scanning|testing)",
-    r"\\bmanual(?:ly)?\\s+(?:security )?testing\\s+only\\b",
-    r"\\bmanual\\s+validation\\s+only\\b",
+    r"\bmanual(?:ly)?\s+(?:security )?testing\s+only\b",
+    r"\bmanual\s+validation\s+only\b",
 )
 PRIOR_APPROVAL = (
     r"prior (?:written )?approval.{0,120}(?:automated|security testing|scanning|active|intrusive)",
@@ -135,10 +135,10 @@ def activity_policy_allows(
         normalized_instruction = re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
         scanner_only = any(
             re.search(pattern, normalized_policy + " " + normalized_instruction)
-            for pattern in (*SCANNER_ONLY_RESTRICTIONS, *SCANNER_LIMIT_PERMISSION)
+            for pattern in SCANNER_ONLY_RESTRICTIONS
         )
         return (
-            status in {"POLICY_PERMISSION_UNCLEAR", "AUTOMATED_SCANNING_ALLOWED"}
+            status == "POLICY_PERMISSION_UNCLEAR"
             and not scanner_only
             and _operator_autonomous_testing_granted()
         )
@@ -159,10 +159,12 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     if program_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
         return program_status
 
-    # Asset-level active/passive restrictions narrow a broader program grant.
+    # Explicit scanner-only wording narrows a broader program grant. A numeric
+    # rate ceiling alone is a pacing rule, not an active-testing prohibition.
     if (any(re.search(pattern, normalized_asset) for pattern in SCANNER_ONLY_RESTRICTIONS)
-            or any(re.search(pattern, normalized_asset) for pattern in SCANNER_LIMIT_PERMISSION)
-            or asset_status == "AUTOMATED_SCANNING_ALLOWED"):
+            or any(re.search(pattern, normalized_asset) for pattern in SCANNING_PERMISSION)):
+        return "AUTOMATED_SCANNING_ALLOWED"
+    if asset_status == "AUTOMATED_SCANNING_ALLOWED" and program_status != "AUTOMATION_ALLOWED":
         return asset_status
 
     # An asset note cannot grant broader permission than the program policy.
