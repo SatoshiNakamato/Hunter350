@@ -557,9 +557,11 @@ def run_worker(
                 discovery_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                quota_limited = _is_quota_limited(exc)
-                state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 discovery_failed = isinstance(exc, HackerOneError)
+                # Public discovery rate limits use the short discovery retry
+                # window, not the much longer AI/provider quota cooldown.
+                quota_limited = _is_quota_limited(exc) and not discovery_failed
+                state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
