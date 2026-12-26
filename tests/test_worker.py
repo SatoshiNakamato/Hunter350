@@ -431,6 +431,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"', source)
         self.assertIn('chown -h 10001:10001 /data', source)
         self.assertIn('chown -hR 10001:10001 /data', source)
+        self.assertIn('for worker_file in /data/worker.heartbeat /data/worker.lock; do', source)
         self.assertIn('if [ -L \"$runtime_dir\" ]', source)
         self.assertIn('\"${VAULT_PATH}.recovery.lock\" \"${VAULT_PATH}.lock\"', source)
         self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
