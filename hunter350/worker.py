@@ -314,7 +314,8 @@ def _startup_browser_healthcheck() -> bool:
     browser_ready = status == "READY"
     if status == "READY":
         print(
-            f"Browser runtime: status=READY; chromium_executable={result.get('browser_executable', 'available')}; "
+            f"Browser runtime: status=READY; "
+            f"chromium_executable={result.get('browser_executable', 'available')}; "
             f"sandbox_requested={result.get('sandbox_requested') is True}; "
             f"startup_launch_probe={result.get('startup_navigation_probe', 'DEFERRED_TO_GUARDED_RESEARCH')}; "
             "scoped_navigation=POLICY_GATED; "
