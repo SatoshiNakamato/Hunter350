@@ -671,7 +671,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
             if (_has_auth_fixture_hint(endpoint) and permitted(endpoint)):
-                if requests + 4 <= request_limit:
+                if requests + 6 <= request_limit:
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                 else:
                     auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
@@ -681,8 +681,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE",
                     }:
-                        requests += 4
+                        requests += 6
                 else:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
                                     "status": "SKIPPED_NO_OWNED_FIXTURE",
@@ -1206,6 +1207,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "BLOCKED_SCANNER_POLICY_OR_SCOPE",
             "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
+            "BLOCKED_MIXED_CREDENTIAL_SCOPE",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
