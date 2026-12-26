@@ -6,7 +6,10 @@ are never promoted to findings without reproducible impact evidence.
 """
 from __future__ import annotations
 
+import ast
 import hashlib
+import math
+import operator
 import json
 import os
 import re
@@ -50,6 +53,41 @@ REDIRECT_PARAMS = {"next", "url", "uri", "redirect", "redirect_uri", "return", "
 SSRF_PARAMS = {"url", "uri", "feed", "image", "proxy", "fetch", "callback", "webhook", "dest", "target", "path"}
 AUTH_FIXTURE_HINTS = {"authorization", "authentication", "api_exposure", "idor", "graphql_or_api"}
 
+
+def _expected_inert_expression_result(expression: str) -> str:
+    """Evaluate only the reviewed integer arithmetic grammar used by inert SSTI canaries."""
+    value = str(expression or "")
+    if not value.startswith("{{") or not value.endswith("}}"):
+        return ""
+    try:
+        tree = ast.parse(value[2:-2].strip(), mode="eval").body
+    except (SyntaxError, ValueError):
+        return ""
+    operations = {
+        ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
+        ast.Div: operator.truediv, ast.Mod: operator.mod,
+    }
+    def evaluate(node):
+        if isinstance(node, ast.Constant) and type(node.value) is int and abs(node.value) <= 1000:
+            return node.value
+        if isinstance(node, ast.BinOp) and type(node.op) in operations:
+            left, right = evaluate(node.left), evaluate(node.right)
+            if left is None or right is None or right == 0:
+                return None
+            try:
+                result = operations[type(node.op)](left, right)
+            except (ArithmeticError, OverflowError):
+                return None
+            if not isinstance(result, (int, float)) or not math.isfinite(result) or abs(result) > 1_000_000:
+                return None
+            return result
+        return None
+    result = evaluate(tree)
+    if result is None:
+        return ""
+    if isinstance(result, float) and result.is_integer():
+        return str(int(result))
+    return format(result, ".8g")
 
 def _has_auth_fixture_hint(endpoint: dict) -> bool:
     hints = endpoint.get("class_hints", [])
@@ -1022,7 +1060,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 expression = safe_payload_marker("ssti-arithmetic-marker", "{{7*7}}")
-                expected = "49" if expression == "{{7*7}}" else "512647"
+                expected = _expected_inert_expression_result(expression)
                 parsed = urlsplit(url)
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: expression}), ""))
@@ -1036,7 +1074,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                     "retry_after_seconds": retry_after_seconds})
                     break
                 body = observed.pop("body", "")
-                evaluated = expected in body and expression not in body
+                evaluated = bool(expected) and expected in body and expression not in body
                 results.append({
                     "url": url, "scope_reference": endpoint["scope_reference"],
                     "check": "TEMPLATE_EXPRESSION_CANARY", "parameter": param,
