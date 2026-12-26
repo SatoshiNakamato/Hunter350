@@ -6,7 +6,6 @@ from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit, urlunsplit
 
 
-
 class ScopeError(ValueError):
     pass
 
