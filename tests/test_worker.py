@@ -384,10 +384,15 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(len(identity["source_sha256"]), 64)
         self.assertTrue({
             "scope.py", "scope_guard.py", "nuclei_runner.py",
-            "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
+            "autonomous_validation.py", "browser.py", "upstream_tools.py",
+            "rate_policy.py", "safe_http.py", "registration.py",
+            "registration_discovery.py", "account_access.py", "ssrf_validation.py",
+            "account_vault.py", "resource_guard.py",
+            "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py",
+            "evidence_provenance.py",
         }.issubset(set(seen)))
 
-    def test_nuclei_stage_is_hard_disabled_even_with_explicit_opt_in(self):
+    def test_nuclei_stage_requires_explicit_opt_in_and_executor(self):
         from hunter350.autonomous import _nuclei_stage_enabled
 
         with patch.dict(os.environ, {}, clear=True):
@@ -397,6 +402,12 @@ class WorkerLifecycleTests(unittest.TestCase):
                 os.environ, {"HUNTER350_NUCLEI_ENABLED": value}, clear=True
             ):
                 self.assertFalse(_nuclei_stage_enabled())
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_HEAVY_RESULT_KEY": "test-result-key",
+        }, clear=True):
+            self.assertTrue(_nuclei_stage_enabled())
 
     def test_docker_image_defaults_nuclei_off_without_bundling_local_binary(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
