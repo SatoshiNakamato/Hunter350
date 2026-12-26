@@ -631,6 +631,16 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
+    target_asset = max(eligible_assets, key=lambda item: len(item.identifier))
+    from .rate_policy import request_delay_seconds
+    try:
+        configured_rate = max(1, int(os.getenv(
+            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+        )))
+    except (TypeError, ValueError):
+        configured_rate = 10
+    provision_delay = request_delay_seconds(policy, target_asset.instruction, configured_rate)
+    last_provision_request_at = 0.0
 
     from .account_vault import ACCOUNT_LABELS, MAX_RESEARCHER_TEST_ACCOUNTS
     if len(ACCOUNT_LABELS) != MAX_RESEARCHER_TEST_ACCOUNTS or set(ACCOUNT_LABELS) != {"A", "B"}:
@@ -672,10 +682,15 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             "idempotency_key": idempotency_key,
         })
         try:
+            if last_provision_request_at:
+                wait_for = provision_delay - (time.monotonic() - last_provision_request_at)
+                if wait_for > 0:
+                    time.sleep(wait_for)
             result = adapter.provision(
                 program_handle=handle, account_label=label, endpoint=endpoint,
-                policy_status="AUTOMATION_ALLOWED",
+                policy_status="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
                 signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                program_policy=policy, asset_instruction=target_asset.instruction,
                 multiple_accounts_allowed=True, consent=True,
                 scope_check=lambda candidate: (
                     candidate == endpoint
@@ -685,6 +700,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
                 field_map=computed_maps.get(label),
                 sibling_map=computed_maps.get("B" if label == "A" else "A"),
             )
+            last_provision_request_at = time.monotonic()
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,
