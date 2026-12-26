@@ -260,7 +260,6 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         return None
     from urllib.parse import quote
 
-    from .account_access import credential_env_names, load_program_bearer_tokens
     from .validation import run_validation_plan_data
     token_names = credential_env_names(str(program.get("handle") or ""))
     account_a, account_b = load_program_bearer_tokens(str(program.get("handle") or ""))
@@ -301,7 +300,6 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             return {"status": "AUTH_VALIDATOR_ERROR_" + type(exc).__name__, "proof_status": "NOT_PROVEN"}
 
-    from .account_access import credential_env_names
     owner_name = credential_env_names(str(program.get("handle") or ""))["owner"]
     owner_token_env = (
         owner_name if use_program_scope else "H350_OWNER_TOKEN"
