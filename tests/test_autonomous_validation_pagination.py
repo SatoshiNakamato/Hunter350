@@ -190,7 +190,7 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(request.call_args.kwargs.get("method"), "OPTIONS")
         self.assertEqual(result["status"], "NO_SAFE_METHOD_ENDPOINTS")
         self.assertTrue(any(
-            row.get("status") == "NO_SAFE_METHOD_ADVERTISED"
+            row.get("status") == "ACCESS_DENIED"
             and row.get("http_status") == 403
             for row in result["results"]
         ))
