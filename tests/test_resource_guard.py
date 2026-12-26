@@ -137,6 +137,9 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertIsNone(snapshot["current_mb"])
         self.assertEqual(snapshot["limit_mb"], 512)
         self.assertIsNone(snapshot["available_mb"])
+        deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertTrue(deferred)
+        self.assertIn("cgroup_current_unavailable", reason)
 
     def test_high_memory_usage_defers_the_stage_with_a_cooldown(self):
         self.cgroup.set_memory(current_mb=505, limit_mb=512)
