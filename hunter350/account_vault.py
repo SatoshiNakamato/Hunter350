@@ -269,6 +269,7 @@ class AccountVault:
                 os.fsync(stream.fileno())
             os.replace(temporary, self.path)
             os.chmod(self.path, 0o600)
+            self._sync_parent_directory()
         finally:
             try:
                 if os.path.exists(temporary):
