@@ -186,10 +186,10 @@ def _is_quota_limited(exc: Exception) -> bool:
     ))
 
 
-def _discovery_backoff(previous: int) -> int:
+def _program_library_backoff(previous: int) -> int:
     """Back off repeated manual program-library failures without a hot loop."""
     try:
-        configured = int(os.getenv("HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS", "900"))
+        configured = int(os.getenv("HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS", "900"))
     except (TypeError, ValueError):
         configured = 900
     maximum = max(60, min(configured, 3600))
@@ -484,7 +484,7 @@ def run_worker(
     stop = threading.Event()
     quota_delay = 0
     state_recovery_delay = 0
-    discovery_delay = 0
+    program_library_delay = 0
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
@@ -551,7 +551,7 @@ def run_worker(
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             state_recovery_failed = False
-            discovery_failed = False
+            program_library_failed = False
             try:
                 result = hunt_fn()
                 state_recovery_delay = 0
