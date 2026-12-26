@@ -4,6 +4,7 @@ from __future__ import annotations
 import unittest
 
 from hunter350.worker import _safe_exception_detail
+from hunter350.hackerone import HackerOneError
 
 
 class SafeExceptionDetailTests(unittest.TestCase):
@@ -25,6 +26,20 @@ class SafeExceptionDetailTests(unittest.TestCase):
         self.assertIn("research.json[size=9000000", detail)
         self.assertIn("reason=size_limit", detail)
         self.assertLessEqual(len(detail), 500)
+
+    def test_hackerone_error_exposes_only_safe_diagnostic_code(self):
+        error = HackerOneError(
+            "remote response contained secret data", diagnostic_code="http_429"
+        )
+        self.assertEqual(_safe_exception_detail(error), "diagnostic=http_429")
+
+    def test_hackerone_error_rejects_untrusted_diagnostic_text(self):
+        error = HackerOneError(
+            "remote response contained secret data", diagnostic_code="token=secret"
+        )
+        self.assertEqual(
+            _safe_exception_detail(error), "diagnostic=public_lookup_failed"
+        )
 
     def test_other_exceptions_have_no_detail(self):
         self.assertEqual(_safe_exception_detail(RuntimeError("failure with secret")), "")
