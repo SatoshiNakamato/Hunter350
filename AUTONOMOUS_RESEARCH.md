@@ -2,10 +2,10 @@
 
 ## Autonomous program queue
 
-1. Discover public HackerOne programs with open submissions and bounty offers.
+1. Load enabled operator-supplied program folders from `programs/<program_id>/`.
 2. Rank eligible programs using persistent attempt history: never-attempted programs first, then the oldest attempted programs. Policy skips and interrupted attempts are recorded before processing, so they advance the queue across worker restarts.
-3. Keep every eligible program in the fair rotating queue. A clean result is retained as research history only; it never suppresses or delays another research pass. Scope pagination resumes until every currently eligible in-scope asset has been inventoried, and retained leads remain available for later correlation and chain research. Transient failures record retry metadata, while each new attempt re-discovers current policy and structured scope.
-4. Re-fetch current structured scope and enforce submission/bounty eligibility plus asset-specific restrictions.
+3. Keep every eligible program in the fair rotating queue. A clean result is retained as research history only; it never suppresses or delays another research pass. Scope pagination resumes until every currently eligible in-scope asset has been inventoried, and retained leads remain available for later correlation and chain research. Transient failures record retry metadata, while each new attempt re-reads the local policy and structured scope files.
+4. Re-read the manually supplied policy and structured scope files before target-facing work; enforce asset eligibility and asset-specific restrictions.
 5. Require explicit program-level automated-testing permission for active validation. Scanner-rate limits alone authorize reconnaissance only. An asset instruction can narrow, never broaden, program permission.
 6. Perform bounded reconnaissance, map same-origin HTML, JavaScript and OpenAPI routes, identify form methods and file-upload surfaces, and extract privacy-minimal static JavaScript signals.
 7. Run a restricted command-line toolkit inside the worker container for DNS and TLS metadata, using fixed `dig` and `openssl s_client` commands with no shell and no AI-generated commands.
@@ -13,7 +13,7 @@
 9. Send sanitized inventory, browser-discovered endpoints and redacted code indicators to the FreePI provider for vulnerability hypotheses and remediation guidance. Legacy provider names (Groq, Gemini, Lebrel) are safely redirected to FreePI.
 10. Automatically dispatch supported bounded validators; no per-program validation-plan JSON or HUNTER350_VALIDATION_BATCH_JSON is used or required.
 11. Revalidate evidence independently. Only findings that pass scope, policy, reproducibility, researcher-controlled-data, class-proof and demonstrated-impact gates can generate a PoC email.
-12. Record `NO_REPORTABLE_FINDING` only as a current research disposition, never as a permanent or time-based exclusion. Continue the fair queue while retaining all unresolved leads and chain hypotheses for further research. The status means no finding was proven by that pass, not that the platform is bug-free. Hunter350 never submits reports to HackerOne.
+12. Record `NO_REPORTABLE_FINDING` only as a current research disposition, never as a permanent or time-based exclusion. Continue the fair queue while retaining all unresolved leads and chain hypotheses for further research. The status means no finding was proven by that pass, not that the platform is bug-free. Hunter350 has no bounty-platform integration and never submits reports automatically.
 
 ## Automated validation coverage
 
@@ -60,7 +60,7 @@ AI output is untrusted hypothesis data. It cannot authorize targets, choose arbi
 Required repository/service variables:
 - HUNTER350_RESEARCH_STATE=/data/research.json for the Northflank worker with /data mounted.
 - SMTP: SMTP_HOST, SMTP_PORT, SMTP_USER, SMTP_APP_PASSWORD.
-- No HackerOne credentials are required: programs are read through HackerOne's unauthenticated public GraphQL interface.
+- No bounty-platform credentials or API integrations are used. Program inputs are stored under `programs/<program_id>/` as `program.json`, `policy.md`, and `scope.json`.
 
 Runtime throughput and recovery settings (all work cursors are resumable; per-cycle page sizes are not permanent coverage ceilings):
 - `HUNTER350_WORKER_INTERVAL_SECONDS` controls the idle interval between cycles (default 60 seconds; bounded to 30–300 seconds).
@@ -88,7 +88,7 @@ There is no HUNTER350_VALIDATION_BATCH_JSON setting and no per-program validatio
 
 Only impact-validated PoCs are emailed to Ineed2pnaga@gmail.com. Email includes root cause, demonstrated impact, reproduction steps, remediation, regression-test guidance, and redacted evidence. Hypotheses and posture observations are not emailed as validated findings. Possible duplicate fingerprints are flagged for review, not automatically discarded.
 
-No HackerOne submission endpoint or automatic submission action exists. The researcher reviews and submits reports manually.
+No bounty-platform submission endpoint or automatic submission action exists. The researcher reviews and submits reports manually.
 
 ## Verification
 
