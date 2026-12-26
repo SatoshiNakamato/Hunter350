@@ -1,8 +1,8 @@
 # Hunter-350
 
-Hunter350 processes explicitly configured public HackerOne programs through persistent fair scheduling, reads current policy and structured scope without HackerOne account credentials, performs continuous, resumable reconnaissance and iterative vulnerability validation, and emails evidence-backed PoCs for manual review.
+Hunter350 processes operator-supplied program folders through persistent fair scheduling, reads the policy and structured scope files you provide, performs continuous, resumable reconnaissance and iterative vulnerability validation, and emails evidence-backed PoCs for manual review.
 
-It never submits reports to HackerOne.
+It does not integrate with or submit reports to any bounty platform.
 
 ## Research philosophy
 
@@ -86,7 +86,7 @@ Required:
 - HUNTER350_RESEARCH_STATE=/data/research.json for Northflank persistent storage
 
 Optional:
-- Add one canonical public HackerOne program URL per line to `config/hackerone_program_urls.txt` to seed targeted discovery (Wickr is preconfigured and active; Stripchat and Shopify are included but commented out as paused — uncomment to re-enable). The worker reads each public program's current policy and paginated structured scope through HackerOne's unauthenticated public GraphQL interface. No HackerOne username, personal API token, cookie, or account session is required or used. Private programs are not supported by this public-only path. A URL seed is discovery input, not authorization: current public program state, policy, exact structured scope, asset eligibility, and asset-level restrictions must still pass the worker's fail-closed checks.
+- Add one folder per program under `programs/<program_id>/`. Each folder contains `program.json`, `policy.md`, and `scope.json`. Copy the complete current guidelines into `policy.md`, list only explicitly authorized assets in `scope.json`, record source URLs and review dates in `program.json`, then set `enabled=true`. The worker reads these files locally and makes no bounty-platform discovery or policy API calls. Missing, empty, malformed, or ambiguous policy/scope data blocks research.
 - All currently due, policy-eligible programs are processed each worker cycle; there is no program-count batch ceiling. Per-program asset, endpoint, browser, Nuclei and chain cursors resume unfinished pages.
 - Scope pagination cursor is persistent; eligible concrete in-scope assets are inventoried without a fixed total-asset ceiling.
 - Wildcard discovery uses persistent Cert Spotter CT pagination. Set HUNTER350_CERTSPOTTER_API_KEY (or CERTSPOTTER_API_KEY) to authenticate and raise the provider's unauthenticated query limits; the key is read from the runtime environment and never stored in research memory. Without a key, the provider's unauthenticated query allowance applies.
@@ -101,7 +101,7 @@ Optional:
 
 
 
-Target-application account provisioning is attempted only through an explicitly configured same-origin REST registration endpoint when the current HackerOne program policy explicitly permits signup and multiple test accounts and the researcher has enabled/consented to that program-specific adapter. Credentials are stored in the encrypted vault. If permission is unclear, a form needs verification, or the adapter is not configured, the worker emails the required secret names for manual handoff and continues unauthenticated research. Hunter350 never creates HackerOne accounts or bypasses CAPTCHA, email verification, MFA, or KYC.
+Target-application account provisioning is attempted only through an explicitly configured same-origin REST registration endpoint when the manually supplied program policy explicitly permits signup and multiple test accounts and the researcher has enabled/consented to that program-specific adapter. Credentials are stored in the encrypted vault. If permission is unclear, a form needs verification, or the adapter is not configured, the worker emails the required secret names for manual handoff and continues unauthenticated research. Hunter350 never creates bounty-platform accounts or bypasses CAPTCHA, email verification, MFA, or KYC.
 
 Optional approved fixture conformance service:
 - `HUNTER350_APPROVED_FIXTURES=https://YOUR-FIXTURE-SERVICE-DOMAIN` (single HTTPS origin; no JSON required)
