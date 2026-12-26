@@ -53,6 +53,7 @@ class BoundaryProbeTests(unittest.TestCase):
         with patch("hunter350.autonomous_validation._current_assets",
                    return_value=[asset]), \
              patch("hunter350.autonomous_validation._request", side_effect=fake_request), \
+             patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}), \
              patch("hunter350.autonomous_validation.time.sleep"), \
              patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
                    side_effect=lambda *args, **kwargs: (lambda force=False: True)):
