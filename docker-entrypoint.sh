@@ -42,7 +42,7 @@ if [ -f "$VAULT_PATH" ] && [ ! -L "$VAULT_PATH" ]; then
     chown 10001:10001 "$VAULT_PATH"
     chmod 0600 "$VAULT_PATH"
 fi
-for private_file in "${VAULT_PATH}.recovery-"*; do
+for private_file in "${VAULT_PATH}.recovery-"* "${VAULT_PATH}.recovery.lock" "${VAULT_PATH}.lock"; do
     if [ -f "$private_file" ] && [ ! -L "$private_file" ]; then
         chown 10001:10001 "$private_file"
         chmod 0600 "$private_file"
