@@ -1,7 +1,7 @@
 # Manual program library
 
 Add one folder per program. The worker reads only this folder; it does not
-connect to HackerOne or any other bounty platform.
+connect to any bounty platform.
 
 Copy the program's current policy/guidelines verbatim into `policy.md`.
 List only explicitly authorized assets in `scope.json`. Use one folder per
