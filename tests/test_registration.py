@@ -226,6 +226,52 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         self.assertTrue(payload["username"].startswith("h350-a-"))
         self.assertGreaterEqual(len(payload["password"]), 32)
 
+    def test_wickr_generated_username_uses_h1_prefix(self):
+        prefix = _program_env_handle("wickr")
+        env = {f"H350_REG_{prefix}_ENABLED": "true"}
+        endpoint = "https://admin.wickr.com/api/register"
+        with patch("hunter350.registration.safe_https_opener") as opener:
+            class FakeResponse:
+                status = 201
+                def __enter__(self): return self
+                def __exit__(self, *args): return False
+                def read(self, size): return json.dumps({"access_token": "generated-token"}).encode()
+            opener.return_value.open.return_value = FakeResponse()
+            with patch.dict(os.environ, env, clear=False):
+                result = self._call(
+                    program_handle="wickr", endpoint=endpoint,
+                    scope_check=lambda url: url == endpoint,
+                )
+        self.assertEqual(result.status, "CREATED_EPHEMERAL")
+        payload = json.loads(opener.return_value.open.call_args.args[0].data.decode())
+        self.assertTrue(payload["username"].startswith("H1-"))
+
+    def test_wickr_rejects_email_without_h1_marker_before_network(self):
+        prefix = _program_env_handle("wickr")
+        endpoint = "https://admin.wickr.com/api/register"
+        env = {
+            f"H350_REG_{prefix}_ENABLED": "true",
+            f"H350_REG_{prefix}_A_CONFIRMED": "true",
+            f"H350_REG_{prefix}_A_FIELDS_JSON": json.dumps({
+                "email": f"$ENV:H350_REG_{prefix}_A_EMAIL",
+                "password": "$GENERATE:PASSWORD",
+            }),
+            f"H350_REG_{prefix}_B_FIELDS_JSON": json.dumps({
+                "email": f"$ENV:H350_REG_{prefix}_B_EMAIL",
+                "password": "$GENERATE:PASSWORD",
+            }),
+            f"H350_REG_{prefix}_A_EMAIL": "researcher@example.test",
+            f"H350_REG_{prefix}_B_EMAIL": "H1other@example.test",
+        }
+        with patch("hunter350.registration.safe_https_opener") as opener, \
+             patch.dict(os.environ, env, clear=False):
+            with self.assertRaisesRegex(RegistrationBlocked, "must begin or end with H1"):
+                self._call(
+                    program_handle="wickr", endpoint=endpoint,
+                    scope_check=lambda url: url == endpoint,
+                )
+        opener.assert_not_called()
+
     def test_unique_usernames_and_passwords_can_be_generated_without_email(self):
         env = {
             f"H350_REG_{SAMPLE_PREFIX}_ENABLED": "true",

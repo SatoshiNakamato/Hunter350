@@ -23,6 +23,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
+from .wickr_policy import is_wickr_handle, wickr_test_identity_has_h1_marker
 
 
 class RegistrationBlocked(RuntimeError):
@@ -254,6 +255,7 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
         if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
+        wickr_program = is_wickr_handle(program_handle)
         handle = _program_env_handle(program_handle)
         if not handle or account_label not in {"A", "B"}:
             raise RegistrationBlocked("Invalid program or account label.")
@@ -310,7 +312,11 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
         payload = {}
         generated_password = secrets.token_urlsafe(32)
-        generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
+        generated_username = (
+            f"H1-h350-{account_label.lower()}-{secrets.token_hex(8)}"
+            if wickr_program
+            else f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
+        )
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
@@ -332,6 +338,26 @@ class ExplicitRestJsonAdapter:
                 payload[field_name] = value
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
+        if wickr_program:
+            # Wickr requires test identities to begin or end with H1.
+            # For email addresses, validate the local part rather than the domain.
+            for field_name, value in payload.items():
+                normalized_field = field_name.casefold().replace("-", "_")
+                if "email" in normalized_field:
+                    valid_identity = wickr_test_identity_has_h1_marker(value, email=True)
+                    identity_label = "email local parts"
+                elif normalized_field in {
+                    "username", "user_name", "network_name", "device_name",
+                    "hostname", "host_name",
+                }:
+                    valid_identity = wickr_test_identity_has_h1_marker(value)
+                    identity_label = "network/account names"
+                else:
+                    continue
+                if not valid_identity:
+                    raise RegistrationBlocked(
+                        f"Wickr test-account {identity_label} must begin or end with H1."
+                    )
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
