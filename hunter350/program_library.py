@@ -14,6 +14,9 @@ from .scope import scope_asset_from_api
 
 DEFAULT_PROGRAMS_DIR = Path(__file__).resolve().parent.parent / "programs"
 _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\\Z")
+MAX_POLICY_BYTES = 1_048_576
+MAX_SCOPE_BYTES = 4_194_304
+MAX_SCOPE_ROWS = 10_000
 
 
 class ProgramLibraryError(ValueError):
@@ -34,8 +37,18 @@ class ProgramLibraryError(ValueError):
         )
 
 
-def _read_json(path: Path) -> dict | list:
+def _safe_child(directory: Path, filename: str) -> Path:
+    path = directory / filename
+    resolved = path.resolve()
+    if resolved.parent != directory.resolve() or not resolved.is_file():
+        raise ProgramLibraryError(f"{filename} must be a regular file inside its program folder.")
+    return resolved
+
+
+def _read_json(path: Path, max_bytes: int = MAX_SCOPE_BYTES) -> dict | list:
     try:
+        if path.stat().st_size > max_bytes:
+            raise ProgramLibraryError(f"{path.name} exceeds the configured size limit.")
         value = json.loads(path.read_text(encoding="utf-8"))
     except (OSError, UnicodeError, json.JSONDecodeError) as exc:
         raise ProgramLibraryError(f"Cannot read {path.name}: {type(exc).__name__}") from exc
@@ -73,15 +86,19 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
     if policy_name != "policy.md" or scope_name != "scope.json":
         raise ProgramLibraryError("Policy and scope files must use the standard filenames.")
     try:
-        policy = (directory / policy_name).read_text(encoding="utf-8").strip()
+        policy_path = _safe_child(directory, policy_name)
+        if policy_path.stat().st_size > MAX_POLICY_BYTES:
+            raise ProgramLibraryError("Manual policy file exceeds the configured size limit.")
+        policy = policy_path.read_text(encoding="utf-8").strip()
     except (OSError, UnicodeError) as exc:
         raise ProgramLibraryError("Manual policy file is missing or unreadable.") from exc
     if not policy:
         raise ProgramLibraryError("Manual policy file is empty; refusing to authorize research.")
-    raw_scope = _read_json(directory / scope_name)
-    if not isinstance(raw_scope, list) or not raw_scope:
+    raw_scope = _read_json(_safe_child(directory, scope_name))
+    if not isinstance(raw_scope, list) or not raw_scope or len(raw_scope) > MAX_SCOPE_ROWS:
         raise ProgramLibraryError("scope.json must contain a non-empty array.")
     seen = set()
+    seen_assets = set()
     normalized_scope = []
     for index, row in enumerate(raw_scope):
         if not isinstance(row, dict):
@@ -93,6 +110,10 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
                 or not reference or reference in seen):
             raise ProgramLibraryError(f"Scope entry {index} has invalid or duplicate fields.")
         seen.add(reference)
+        asset_key = (asset_type, identifier.casefold())
+        if asset_key in seen_assets:
+            raise ProgramLibraryError(f"Scope entry {index} duplicates an existing asset.")
+        seen_assets.add(asset_key)
         if not isinstance(row.get("eligible_for_submission"), bool):
             raise ProgramLibraryError(f"Scope entry {index} must explicitly set eligible_for_submission.")
         if not isinstance(row.get("eligible_for_bounty", False), bool):
