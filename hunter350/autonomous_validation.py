@@ -8,9 +8,9 @@ from __future__ import annotations
 
 import ast
 import hashlib
+import json
 import math
 import operator
-import json
 import os
 import re
 import secrets
@@ -191,7 +191,8 @@ def _retry_after_seconds(response: dict, default: int = 60) -> int:
 def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     rows, seen = [], set()
     observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
-    if not isinstance(observations, list):
+    observations_field_valid = isinstance(observations, list)
+    if not observations_field_valid:
         return rows
     bounded_limit = max(1, min(int(limit), 1000))
     for observation in observations:
