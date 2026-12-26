@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest.mock import patch
 
-from hunter350.rate_policy import effective_rate_limit, policy_rate_limit
+from hunter350.rate_policy import effective_rate_limit, policy_rate_limit, request_delay_seconds
 
 
 class RatePolicyTests(unittest.TestCase):
@@ -57,6 +57,10 @@ class RatePolicyTests(unittest.TestCase):
         with patch.dict(os.environ, {"HUNTER350_REQUEST_DELAY": "0.1", "HUNTER350_REQUEST_RATE_LIMIT": "10"}):
             self.assertEqual(_program_request_delay(program), 3600.0)
 
+    def test_shared_request_spacing_preserves_fractional_and_hourly_limits(self):
+        self.assertAlmostEqual(request_delay_seconds("Maximum 5 requests per second", "", 10), 0.2)
+        self.assertEqual(request_delay_seconds("1 request per minute", "", 10), 60.0)
+        self.assertEqual(request_delay_seconds("1 request per hour", "", 10), 3600.0)
     def test_asset_instruction_can_only_tighten_program_rate(self):
         self.assertEqual(
             effective_rate_limit("Maximum 5 requests per second", "Maximum 1 request per minute", 10),
