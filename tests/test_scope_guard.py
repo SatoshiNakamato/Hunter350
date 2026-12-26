@@ -93,6 +93,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
             patch("hunter350.program_library.fetch_program_details",
                   return_value=dict(self.program, policy="manual testing only")) as details,
             patch("hunter350.program_library.fetch_structured_scopes") as scopes,
+                    patch("hunter350.registration.operator_authorization", return_value=None),
             patch("hunter350.scope_guard.automation_policy_status",
                   return_value="AUTOMATION_PROHIBITED"),
         ):
