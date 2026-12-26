@@ -310,7 +310,11 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
         payload = {}
         generated_password = secrets.token_urlsafe(32)
-        generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
+        generated_username = (
+            f"H1-h350-{account_label.lower()}-{secrets.token_hex(8)}"
+            if handle.casefold() == "wickr"
+            else f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
+        )
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
@@ -332,6 +336,17 @@ class ExplicitRestJsonAdapter:
                 payload[field_name] = value
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
+        if handle.casefold() == "wickr":
+            # Wickr requires test identities to begin or end with H1.
+            # For email addresses, validate the local part rather than the domain.
+            for field_name, value in payload.items():
+                if "email" not in field_name.casefold():
+                    continue
+                local_part = str(value).split("@", 1)[0].casefold()
+                if not (local_part.startswith("h1") or local_part.endswith("h1")):
+                    raise RegistrationBlocked(
+                        "Wickr test-account email local parts must begin or end with H1."
+                    )
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
             "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
