@@ -31,7 +31,7 @@ from .lead_research import followup_scan_result, lead_chain_tasks
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
 from .program_library import fetch_structured_scopes, load_programs
-from .rate_policy import policy_rate_limit
+from .rate_policy import effective_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
     heavy_stage_deferred,
@@ -282,7 +282,7 @@ def _discover_program_inventory() -> list[dict]:
 
 
 def _program_request_delay(program: dict) -> float:
-    """Derive target pacing from the program's published limit, not a hidden fixed cap."""
+    """Apply the strictest program or per-asset request ceiling."""
     configured_rate = _positive_int(
         "HUNTER350_REQUEST_RATE_LIMIT",
         _positive_int("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1),
@@ -294,10 +294,21 @@ def _program_request_delay(program: dict) -> float:
             program.get("policy") if isinstance(program.get("policy"), str) else "",
         ) if value
     )
-    rate, interval = policy_rate_limit(policy_text, configured_rate)
-    match = re.fullmatch(r"(\d+)(s|m)", str(interval).strip().lower())
-    interval_seconds = int(match.group(1)) * (60 if match.group(2) == "m" else 1) if match else 1
-    policy_delay = max(0.1, interval_seconds / max(1, int(rate)))
+    instructions = [
+        str((row.get("attributes") or {}).get("instruction") or "")
+        for row in (program.get("_scope") or [])
+        if isinstance(row, dict) and isinstance(row.get("attributes"), dict)
+    ] or [""]
+    delays = []
+    for instruction in instructions:
+        count, duration = effective_rate_limit(policy_text, instruction, configured_rate)
+        match = re.fullmatch(r"(\\d+)(s|m|h)", str(duration).strip().lower())
+        if not match:
+            interval_seconds = 1
+        else:
+            interval_seconds = int(match.group(1)) * {"s": 1, "m": 60, "h": 3600}[match.group(2)]
+        delays.append(interval_seconds / max(1, int(count)))
+    policy_delay = max(0.1, max(delays, default=0.1))
     operator_delay = _bounded_float("HUNTER350_REQUEST_DELAY", 0.1, 0.1, 60.0)
     return max(policy_delay, operator_delay)
 
