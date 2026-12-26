@@ -273,7 +273,8 @@ def discover_programs(
     if handles and not programs:
         failed = ";".join(f"{handle}:{code}" for handle, code in failures)
         raise HackerOneError(
-            "Unable to retrieve any configured public HackerOne programs.",
+            "Unable to retrieve any configured public HackerOne programs "
+            f"(failed: {failed}).",
             diagnostic_code="all_programs_unavailable",
             diagnostic_detail=failed,
         )
