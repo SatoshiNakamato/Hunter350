@@ -13,7 +13,7 @@ from pathlib import Path
 from .scope import scope_asset_from_api
 
 DEFAULT_PROGRAMS_DIR = Path(__file__).resolve().parent.parent / "programs"
-_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\\Z")
+_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\Z")
 MAX_POLICY_BYTES = 1_048_576
 MAX_SCOPE_BYTES = 4_194_304
 MAX_SCOPE_ROWS = 10_000
