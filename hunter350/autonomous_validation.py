@@ -781,7 +781,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             auth_result = None
             if (_has_auth_fixture_hint(endpoint) and can_get and permitted(endpoint)):
                 if requests + 6 <= request_limit:
+                    wait_for_request_slot()
                     auth_result = _run_owned_auth_fixture(program, endpoint)
+                    last_request_at = time.monotonic()
                 else:
                     auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
                                    "proof_status": "NOT_PROVEN"}
@@ -790,6 +792,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE",
                         "BLOCKED_MIXED_CREDENTIAL_SCOPE",
             "SKIPPED_UNSAFE_STATE_CHANGE",
                     }:
@@ -814,7 +817,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
         if can_head and requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
-            head = _request(url, method="HEAD", timeout=6)
+            head = paced_request(url, method="HEAD", timeout=6)
             requests += 1
             retry_after_seconds = _retry_after_seconds(head)
             if retry_after_seconds:
@@ -853,13 +856,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "response_truncated": head.get("body_truncated") is True,
                 "proof_status": "NOT_PROVEN",
             })
-            time.sleep(pause)
 
         # Wordlist paths get a bounded, unauthenticated GET as well as HEAD.
         # The response body is discarded; redirects are never followed.
         if (can_get and endpoint.get("wordlist_candidate") is True and requests < request_limit
                 and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")):
-            discovered = _request(
+            discovered = paced_request(
                 url, method="GET", timeout=8,
                 headers={"Range": "bytes=0-4095", "Cache-Control": "no-store"},
             )
@@ -894,7 +896,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # reserved invalid host values. Redirects are never followed and no
         # password-reset action is triggered. This is a lead, not proof.
         if can_head and requests < request_limit and permitted(endpoint):
-            host_probe = _request(url, method="HEAD", timeout=6, headers={
+            host_probe = paced_request(url, method="HEAD", timeout=6, headers={
                 "Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
                 "X-Forwarded-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
                 "X-Original-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
@@ -922,7 +924,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "proof_status": "NOT_PROVEN", "redirects_followed": False,
                 "password_reset_triggered": False, "credentials_sent": False,
             })
-            time.sleep(pause)
 
         # 0c. Cache-deception suffix differential for routes whose path is
         # explicitly account/private-looking. HEAD only, no cookies or body, and
@@ -935,7 +936,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             parsed_private = urlsplit(url)
             suffix_path = parsed_private.path.rstrip("/") + ".css"
             suffix_url = urlunsplit((parsed_private.scheme, parsed_private.netloc, suffix_path, "", ""))
-            suffix_probe = _request(suffix_url, method="HEAD", timeout=6, headers={
+            suffix_probe = paced_request(suffix_url, method="HEAD", timeout=6, headers={
                 "Cache-Control": "no-store", "Pragma": "no-cache",
                 "X-Hunter350-Canary": secrets.token_hex(8),
             })
@@ -980,7 +981,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
         if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
-            cors = probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
+            cors = paced_probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
             requests += 1
             retry_after_seconds = _retry_after_seconds(cors)
             if retry_after_seconds:
@@ -1016,7 +1017,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             parsed = urlsplit(url)
             query = urlencode({param: marker})
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path, query, ""))
-            observed = _request(test_url)
+            observed = paced_request(test_url)
             requests += 1
             retry_after_seconds = _retry_after_seconds(observed)
             if retry_after_seconds:
@@ -1037,7 +1038,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "proof_status": "NOT_PROVEN",
                 "note": "No browser execution was attempted; reflection is not XSS proof.",
             })
-            time.sleep(pause)
         if rate_limited:
             break
 
@@ -1052,7 +1052,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 marker = safe_payload_marker("sql-input-error-observation", "H350-SQL-CANARY") + "-" + secrets.token_hex(6)
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: marker + "'"}), ""))
-                observed = _request(test_url)
+                observed = paced_request(test_url)
                 requests += 1
                 retry_after_seconds = _retry_after_seconds(observed)
                 if retry_after_seconds:
@@ -1075,8 +1075,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "proof_status": "NOT_PROVEN", "data_extracted": False,
                     "note": "Single quote canary only; no boolean/time-based extraction or mutation.",
                 })
-                time.sleep(pause)
-        if rate_limited:
+            if rate_limited:
             break
 
         # 2c. Server-side template arithmetic canary. One inert expression is
@@ -1090,7 +1089,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 parsed = urlsplit(url)
                 test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                        urlencode({param: expression}), ""))
-                observed = _request(test_url)
+                observed = paced_request(test_url)
                 requests += 1
                 retry_after_seconds = _retry_after_seconds(observed)
                 if retry_after_seconds:
@@ -1111,8 +1110,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "proof_status": "NOT_PROVEN",
                     "note": "Inert arithmetic only; no server objects, files, environment, or commands accessed.",
                 })
-                time.sleep(pause)
-        if rate_limited:
+            if rate_limited:
             break
 
         # 3. Redirect parameter check. Prefer a unique researcher-owned callback
@@ -1142,7 +1140,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             parsed = urlsplit(url)
             test_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path,
                                    urlencode({param: destination}), ""))
-            observed = _request(test_url)
+            observed = paced_request(test_url)
             requests += 1
             retry_after_seconds = _retry_after_seconds(observed)
             if retry_after_seconds:
@@ -1180,7 +1178,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if owned_destination else ""
                 ),
             })
-            time.sleep(pause)
         if rate_limited:
             break
 
@@ -1188,7 +1185,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         path = urlsplit(url).path.lower()
         if ("graphql" in path or path.endswith("/gql")) and can_post and requests < request_limit and permitted(endpoint):
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
-            observed = _request(url, method="POST", body=payload,
+            observed = paced_request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
             requests += 1
             retry_after_seconds = _retry_after_seconds(observed)
@@ -1211,7 +1208,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "typename_returned": bool(typename), "status": "READ_ONLY_QUERY_RESPONDED" if typename else "NOT_OBSERVED",
                 "proof_status": "NOT_PROVEN", "mutation_sent": False, "introspection_sent": False,
             })
-            time.sleep(pause)
 
         # 5. Researcher-owned authorization fixture. No fixture is created, guessed,
         # or requested from the target; configured synthetic fixture is reused.
@@ -1238,7 +1234,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "proof_status": "NOT_PROVEN",
                     })
 
-        time.sleep(pause)
         # If the request budget was reached while this endpoint was being
         # processed, leave its cursor in place so the next worker cycle retries it
         # with a fresh per-pass budget. This may repeat safe reads, never skip them.
