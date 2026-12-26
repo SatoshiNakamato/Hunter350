@@ -971,6 +971,8 @@ http:
                 result = run_nuclei_batch(self.program, self.targets, max_targets=1)
                 command = runner.call_args.args[0]
 
+        self.assertIn("-H", command)
+        self.assertTrue(any(value.startswith("User-Agent: ") for value in command))
         self.assertIn("-dast", command)
         self.assertNotIn("-fuzz-aggression", command)
         self.assertIn("-disable-redirects", command)
