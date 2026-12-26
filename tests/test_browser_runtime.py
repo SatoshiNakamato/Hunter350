@@ -39,34 +39,7 @@ class BrowserRuntimeTests(unittest.TestCase):
         options.assert_called_once_with(resolver_rules="MAP example.com 203.0.113.10")
         playwright.chromium.launch.assert_called_once_with(chromium_sandbox=True)
 
-    def test_startup_preflight_checks_executable_without_launching_chromium(self):
-        import os
-        import tempfile
-
-        with tempfile.NamedTemporaryFile() as executable:
-            os.chmod(executable.name, 0o700)
-            chromium = SimpleNamespace(
-                executable_path=executable.name,
-                launch=MagicMock(side_effect=AssertionError("startup must not launch Chromium")),
-            )
-            playwright = SimpleNamespace(chromium=chromium)
-            sync_api = SimpleNamespace(sync_playwright=lambda: nullcontext(playwright))
-            with patch.dict(sys.modules, {
-                "playwright": SimpleNamespace(sync_api=sync_api),
-                "playwright.sync_api": sync_api,
-            }):
-                result = browser_runtime_preflight()
-
-        self.assertEqual(result["status"], "READY")
-        self.assertEqual(
-            result["startup_navigation_probe"],
-            "DEFERRED_TO_GUARDED_RESEARCH",
-        )
-        self.assertTrue(result["browser_executable_exists"])
-        self.assertTrue(result["browser_executable_executable"])
-        chromium.launch.assert_not_called()
-
-    def test_startup_preflight_accepts_revision_matched_headless_shell(self):
+    def test_startup_preflight_checks_headless_shell_without_launching_chromium(self):
         import os
         import tempfile
         from pathlib import Path
@@ -84,7 +57,7 @@ class BrowserRuntimeTests(unittest.TestCase):
 
             chromium = SimpleNamespace(
                 executable_path=str(full_browser),
-                launch=MagicMock(side_effect=AssertionError("preflight must not launch")),
+                launch=MagicMock(side_effect=AssertionError("preflight must not launch Chromium")),
             )
             playwright = SimpleNamespace(chromium=chromium)
             sync_api = SimpleNamespace(sync_playwright=lambda: nullcontext(playwright))
@@ -97,24 +70,39 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertEqual(result["status"], "READY")
         self.assertEqual(result["browser_executable"], str(headless_shell))
         self.assertEqual(result["browser_executable_mode"], "headless-shell")
+        self.assertEqual(
+            result["startup_navigation_probe"],
+            "DEFERRED_TO_GUARDED_RESEARCH",
+        )
+        self.assertTrue(result["browser_executable_exists"])
         self.assertTrue(result["browser_executable_executable"])
         chromium.launch.assert_not_called()
 
-    def test_startup_preflight_reports_missing_executable_without_launch(self):
-        chromium = SimpleNamespace(
-            executable_path="/missing/chromium",
-            launch=MagicMock(side_effect=AssertionError("must not launch")),
-        )
-        playwright = SimpleNamespace(chromium=chromium)
-        sync_api = SimpleNamespace(sync_playwright=lambda: nullcontext(playwright))
-        with patch.dict(sys.modules, {
-            "playwright": SimpleNamespace(sync_api=sync_api),
-            "playwright.sync_api": sync_api,
-        }), patch("hunter350.browser.os.path.isfile", return_value=False):
-            result = browser_runtime_preflight()
+    def test_startup_preflight_rejects_full_chromium_without_headless_shell(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            full_browser = Path(directory) / "chromium-1194" / "chrome-linux" / "chrome"
+            full_browser.parent.mkdir(parents=True)
+            full_browser.write_text("full browser only", encoding="utf-8")
+            os.chmod(full_browser, 0o700)
+            chromium = SimpleNamespace(
+                executable_path=str(full_browser),
+                launch=MagicMock(side_effect=AssertionError("must not launch")),
+            )
+            playwright = SimpleNamespace(chromium=chromium)
+            sync_api = SimpleNamespace(sync_playwright=lambda: nullcontext(playwright))
+            with patch.dict(sys.modules, {
+                "playwright": SimpleNamespace(sync_api=sync_api),
+                "playwright.sync_api": sync_api,
+            }):
+                result = browser_runtime_preflight()
 
         self.assertEqual(result["status"], "BROWSER_EXECUTABLE_UNAVAILABLE")
         self.assertFalse(result["browser_executable_exists"])
+        self.assertFalse(result["browser_executable_executable"])
         chromium.launch.assert_not_called()
 
     def test_healthcheck_performs_local_navigation_probe_without_external_network(self):
