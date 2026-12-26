@@ -451,15 +451,15 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
 
 def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
     try:
-        from .account_access import signup_permission_status
+        from .policy import activity_policy_allows
         from .program_library import fetch_program_details
         from .scope_guard import ScopeAuthorizationGuard
 
         current_program = fetch_program_details(program_handle)
         current_policy = str(current_program.get("policy") or "")
-        if (current_program.get("research_eligible") is not True
-                or signup_permission_status(current_policy)
-                   != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"):
+        if current_program.get("research_eligible") is not True:
+            return False
+        if not activity_policy_allows(current_policy, activity="account_creation"):
             return False
         assets = _eligible_registration_assets(program_handle, current_policy, endpoint)
         return any(
