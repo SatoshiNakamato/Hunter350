@@ -83,6 +83,35 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertNotIn("secret123", repr(rows))
         self.assertNotIn("user%40example.com", repr(rows))
 
+    def test_safe_endpoint_inventory_is_deterministically_sorted(self):
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://example.com/z", "declared_methods": ["GET"]},
+                {"url": "https://example.com/a", "declared_methods": ["GET"]},
+            ]},
+        }]}
+        rows = _safe_endpoints(scan, [self.asset], 10)
+        self.assertEqual([row["url"] for row in rows], ["https://example.com/a", "https://example.com/z"])
+
+    def test_safe_endpoint_inventory_rejects_userinfo_and_invalid_ports(self):
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://user@example.com/api", "declared_methods": ["GET"]},
+                {"url": "https://example.com:99999/api", "declared_methods": ["GET"]},
+            ]},
+        }]}
+        self.assertEqual(_safe_endpoints(scan, [self.asset], 10), [])
+
+    def test_malformed_inventory_is_not_reported_as_complete_empty(self):
+        result = run_autonomous_live_checks(
+            self.program, {"status": "COMPLETED", "observations": [{"surface_manifest": "bad"}]},
+            max_checks=1, delay=0,
+        )
+        self.assertFalse(result["coverage_complete"])
+        self.assertFalse(result["cycle_complete"])
+        self.assertTrue(result["inventory_truncated"])
     def test_unknown_or_missing_methods_are_not_assumed_to_be_get(self):
         for methods in (None, [], ["TRACE"], ["POST"]):
             with self.subTest(methods=methods):
