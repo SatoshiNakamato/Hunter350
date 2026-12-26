@@ -14,7 +14,7 @@ from typing import Any
 from .chain_fixture_adapter import chain_fixture_readiness
 from .class_validators import CLASS_SPECS, coverage_catalog
 from .live_proof_registry import live_adapter_catalog, live_chain_edge_adapter_catalog
-from .nuclei_runner import owned_interactsh_url
+from .nuclei_runner import _nuclei_enabled, owned_interactsh_url
 from .research_resources import count_wordlist_entries
 
 
@@ -68,7 +68,7 @@ def build_capability_snapshot() -> dict[str, Any]:
         "HUNTER350_NUCLEI_TEMPLATE_DIR",
         os.getenv("NUCLEI_TEMPLATES_DIR", str(nuclei_home / "nuclei-templates")),
     ))
-    nuclei_enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() == "true"
+    nuclei_enabled = _nuclei_enabled()
     return {
         "schema_version": 1,
         "active_discovery": {
