@@ -17,7 +17,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .policy import activity_policy_allows
 from .program_library import fetch_program_details, fetch_structured_scopes
-from .safe_http import safe_https_opener
+from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .validation import ValidationError, _asset_allows_automation
@@ -52,7 +52,7 @@ class RateLimitedError(ValidationError):
 def _get(url: str, json_expected: bool = False, authorization_check=None) -> tuple[int, bytes]:
     if callable(authorization_check) and not authorization_check():
         raise ValidationError("Current authorization was revoked; request stopped.")
-    req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
+    req = Request(url, method="GET", headers={"User-Agent": user_agent_for_url(url, "Hunter-350/2.2 (owned SSRF callback)"), "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
     try:
         with safe_https_opener(url, _NoRedirect()).open(req, timeout=8) as response:
             status, body = response.status, response.read(MAX_RESPONSE + 1)
