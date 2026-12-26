@@ -340,23 +340,16 @@ class WorkerLifecycleTests(unittest.TestCase):
             "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
         }.issubset(set(seen)))
 
-    def test_nuclei_stage_is_paused_by_default_and_requires_explicit_opt_in(self):
+    def test_nuclei_stage_is_hard_disabled_even_with_explicit_opt_in(self):
         from hunter350.autonomous import _nuclei_stage_enabled
 
         with patch.dict(os.environ, {}, clear=True):
             self.assertFalse(_nuclei_stage_enabled())
-        with patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "false"}, clear=True):
-            self.assertFalse(_nuclei_stage_enabled())
-        with (
-            patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True),
-            patch("hunter350.autonomous.shutil.which", return_value=None),
-        ):
-            self.assertFalse(_nuclei_stage_enabled())
-        with (
-            patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True),
-            patch("hunter350.autonomous.shutil.which", return_value="/usr/local/bin/nuclei"),
-        ):
-            self.assertTrue(_nuclei_stage_enabled())
+        for value in ("false", "true", "1", "yes", "on"):
+            with self.subTest(value=value), patch.dict(
+                os.environ, {"HUNTER350_NUCLEI_ENABLED": value}, clear=True
+            ):
+                self.assertFalse(_nuclei_stage_enabled())
 
     def test_docker_image_defaults_nuclei_off_without_bundling_local_binary(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
