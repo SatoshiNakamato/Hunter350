@@ -555,13 +555,13 @@ def run_worker(
             try:
                 result = hunt_fn()
                 state_recovery_delay = 0
-                discovery_delay = 0
+                program_library_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                discovery_failed = isinstance(exc, ProgramLibraryError)
-                # Public discovery rate limits use the short discovery retry
+                program_library_failed = isinstance(exc, ProgramLibraryError)
+                # Manual program-library failures use the short discovery retry
                 # window, not the much longer AI/provider quota cooldown.
-                quota_limited = _is_quota_limited(exc) and not discovery_failed
+                quota_limited = _is_quota_limited(exc) and not program_library_failed
                 state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
@@ -607,11 +607,11 @@ def run_worker(
                     "worker remains running; no state snapshot was overwritten.",
                     flush=True,
                 )
-            elif discovery_failed:
-                discovery_delay = _discovery_backoff(discovery_delay)
-                wait_for = discovery_delay
+            elif program_library_failed:
+                program_library_delay = _program_library_backoff(program_library_delay)
+                wait_for = program_library_delay
                 print(
-                    f"{AGENT_NAME} public program discovery unavailable; "
+                    f"{AGENT_NAME} manual program library unavailable; "
                     f"retry_in_seconds={wait_for}; worker remains running; "
                     "no stale policy or scope was substituted.",
                     flush=True,
@@ -619,7 +619,7 @@ def run_worker(
             else:
                 quota_delay = 0
                 state_recovery_delay = 0
-                discovery_delay = 0
+                program_library_delay = 0
                 wait_for = interval
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
