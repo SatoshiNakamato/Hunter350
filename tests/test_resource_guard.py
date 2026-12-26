@@ -265,6 +265,7 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=0,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=0,
             HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
         )):
             self.cgroup.set_memory(current_mb=511, limit_mb=512)
