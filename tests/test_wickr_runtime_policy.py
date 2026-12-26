@@ -63,6 +63,51 @@ class WickrRuntimePolicyTests(unittest.TestCase):
         with patch("hunter350.scope.wickr_baseline_ready", return_value=False):
             self.assertFalse(url_is_in_scope("https://admin.wickr.com/", asset))
 
+    def test_admin_requires_fresh_live_eligible_structured_scope(self):
+        from hunter350.hackerone import fetch_program_details
+
+        clear_scope_guard_cache()
+        asset = scope_asset_from_api(
+            {"id": "admin-scope", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "admin.wickr.com",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "reference": "admin-scope",
+            }}, "wickr",
+        )
+        program = {
+            "handle": "wickr", "research_eligible": True,
+            "policy": "Automated testing is permitted",
+        }
+        live_row = {
+            "id": "admin-scope", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "admin.wickr.com",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "reference": "admin-scope",
+            },
+        }
+        guard = ScopeAuthorizationGuard(
+            {"handle": "wickr", "research_eligible": True},
+            asset, "https://admin.wickr.com/",
+        )
+        with patch("hunter350.hackerone.fetch_program_details", return_value=program), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[live_row]):
+            self.assertTrue(guard(force=True))
+        clear_scope_guard_cache()
+
+        guard = ScopeAuthorizationGuard(
+            {"handle": "wickr", "research_eligible": True},
+            asset, "https://admin.wickr.com/",
+        )
+        ineligible_row = {
+            "id": "admin-scope", "attributes": {
+                **live_row["attributes"], "eligible_for_submission": False,
+            },
+        }
+        with patch("hunter350.hackerone.fetch_program_details", return_value=program), \
+             patch("hunter350.hackerone.fetch_structured_scopes", return_value=[ineligible_row]):
+            self.assertFalse(guard(force=True))
+        clear_scope_guard_cache()
+
     def test_scope_guard_checks_baseline_before_live_hackerone_refresh(self):
         from hunter350 import wickr_policy
 
