@@ -142,7 +142,7 @@ class AutoFieldMapTests(unittest.TestCase):
                  patch.object(registration.ExplicitRestJsonAdapter, "provision",
                               side_effect=fake_provision), \
                  patch("hunter350.registration._eligible_registration_assets",
-                       return_value=[SimpleNamespace(identifier="admin.example.com")]):
+                       return_value=[SimpleNamespace(identifier="admin.example.com", instruction="")]):
                 result = registration.provision_configured_program_accounts(self.program)
         self.assertEqual(result["status"], "ACCOUNTS_READY")
         self.assertEqual(captured["A"]["field_map"]["email"], "$ENV:" + f"H350_REG_{SAMPLE}_A_EMAIL")
@@ -174,7 +174,7 @@ class AutoFieldMapTests(unittest.TestCase):
                  patch.object(registration.ExplicitRestJsonAdapter, "provision",
                               side_effect=fake_provision), \
                  patch("hunter350.registration._eligible_registration_assets",
-                       return_value=[SimpleNamespace(identifier="admin.example.com")]):
+                       return_value=[SimpleNamespace(identifier="admin.example.com", instruction="")]):
                 result = registration.provision_configured_program_accounts(
                     self.program,
                     discovered={"endpoint": self.endpoint, "fields": ["email", "password"]})
