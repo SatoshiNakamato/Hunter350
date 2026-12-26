@@ -23,7 +23,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .class_validators import coverage_catalog
 from .engine import probe_cors
-from .hackerone import fetch_structured_scopes
+from .program_library import fetch_structured_scopes
 from .research_resources import safe_payload_marker
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -168,7 +168,7 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             normalized_methods = {str(method).upper() for method in methods}
             if not normalized_methods.intersection({"GET", "HEAD"}):
                 continue
-            # HackerOne scope references can change when a program edits/recreates
+            # Manual scope references can change when a program edits/recreates
             # an asset. Rebind only when the exact URL is covered by a currently
             # submission-eligible structured asset; never trust the stale reference.
             asset = next((a for a in assets if a.scope_reference == scope_ref
