@@ -61,7 +61,7 @@ jobs:
           HOME: ${{ runner.temp }}
         run: python -m hunter350 --heavy-executor heavy-request.json
       - name: Upload encrypted result only
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: hunter350-heavy-${{ inputs.request_id }}
           path: result.enc
