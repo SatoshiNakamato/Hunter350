@@ -18,9 +18,7 @@ from urllib.parse import urlsplit
 
 from .safe_http import resolve_public_https_target
 from .scope import ScopedAsset, url_is_in_scope
-from .wickr_policy import (
-    effective_scanner_rate, is_wickr_handle, wickr_user_agent,
-)
+from .wickr_policy import effective_scanner_rate, is_wickr_handle, wickr_user_agent
 
 TOOL_VERSIONS = {
     "katana": "1.9.0",
