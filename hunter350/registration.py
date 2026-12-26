@@ -338,7 +338,7 @@ class ExplicitRestJsonAdapter:
                 payload[field_name] = value
             else:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
-        if handle.casefold() == "wickr":
+        if wickr_program:
             # Wickr requires test identities to begin or end with H1.
             # For email addresses, validate the local part rather than the domain.
             for field_name, value in payload.items():
