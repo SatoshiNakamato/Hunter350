@@ -84,7 +84,13 @@ def _prior_approval_required(text: str) -> bool:
 
 
 def _has_scanner_only_restriction(text: str) -> bool:
-    normalized = _strip_negated_prohibition_phrases(text)
+    normalized = str(text or "").lower()
+    for contraction, expanded in (("isn't", "is not"), ("aren't", "are not"),
+                                  ("doesn't", "does not"), ("don't", "do not"),
+                                  ("mustn't", "must not"), ("shouldn't", "should not"),
+                                  ("can't", "cannot"), ("won't", "will not")):
+        normalized = normalized.replace(contraction, expanded)
+    normalized = _strip_negated_prohibition_phrases(normalized)
     normalized = _strip_negated_approval_phrases(normalized)
     return any(re.search(pattern, normalized) for pattern in SCANNER_ONLY_RESTRICTIONS)
 
