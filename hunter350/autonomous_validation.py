@@ -801,43 +801,37 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # resource fixture that substitutes a real test identifier.
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
-            if (_has_auth_fixture_hint(endpoint) and can_get and permitted(endpoint)):
-                if requests + 6 <= request_limit:
+            if _has_auth_fixture_hint(endpoint) and can_get:
+                if not active_allowed:
+                    auth_result = {"status": "BLOCKED_SCANNER_POLICY_OR_SCOPE", "proof_status": "NOT_PROVEN"}
+                elif requests + 4 <= request_limit:
                     wait_for_request_slot()
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                     last_request_at = time.monotonic()
                 else:
                     request_budget_hit = True
-                    auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
-                                   "proof_status": "NOT_PROVEN"}
+                    auth_result = {"status": "SKIPPED_REQUEST_BUDGET", "proof_status": "NOT_PROVEN"}
                 if auth_result:
                     results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
-                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "SKIPPED_UNSAFE_STATE_CHANGE",
-                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "SKIPPED_UNSAFE_STATE_CHANGE",
-                        "BLOCKED_MIXED_CREDENTIAL_SCOPE",
-                        "BLOCKED_MIXED_CREDENTIAL_SCOPE",
-            "SKIPPED_UNSAFE_STATE_CHANGE",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
                     }:
-                        requests += 6
-                else:
-                    results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION",
-                                    "status": "SKIPPED_NO_OWNED_FIXTURE",
-                                    "proof_status": "NOT_PROVEN"})
+                        requests += 4
+            else:
+                auth_result = {"status": "SKIPPED_NO_OWNED_FIXTURE", "proof_status": "NOT_PROVEN"}
+                results.append({"url": url, "check": "OWNED_SYNTHETIC_AUTHORIZATION", **auth_result})
             results.append({
                 "url": url, "check": "OPENAPI_PATH_TEMPLATE",
                 "status": auth_result["status"] if auth_result else "SKIPPED_NO_OWNED_FIXTURE",
                 "proof_status": "NOT_PROVEN",
                 "note": "Literal path placeholders are never requested as concrete target URLs.",
             })
-            if budget_available():
-                processed_endpoints += 1
-            else:
+            if request_budget_hit:
                 break
+            processed_endpoints += 1
             continue
-
         # 0. Passive HTTP security posture: one HEAD request only. This helps
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
