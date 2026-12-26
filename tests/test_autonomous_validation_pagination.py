@@ -470,11 +470,11 @@ class LiveValidationPaginationTests(unittest.TestCase):
             }]},
         }]}
         patches = list(self._patches())
-        with patch("hunter350.autonomous_validation.REQUESTS_PER_ENDPOINT_BUDGET", 12), \
+        with patch("hunter350.autonomous_validation.REQUESTS_PER_ENDPOINT_BUDGET", 10), \
              patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
-        self.assertEqual(result["request_budget"], 12)
-        self.assertEqual(result["checks_run"], 12)
+        self.assertEqual(result["request_budget"], 10)
+        self.assertEqual(result["checks_run"], 10)
         self.assertTrue(result["request_budget_exhausted"])
         self.assertFalse(result["coverage_complete"])
     def test_truncated_http_response_cannot_count_as_complete(self):
