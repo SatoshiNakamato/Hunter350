@@ -796,6 +796,15 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             results.append({"url": url, "status": "BLOCKED_SCANNER_POLICY_OR_SCOPE"})
             break
 
+        active_allowed = permitted(endpoint)
+        if not active_allowed:
+            results.append({
+                "url": url, "check": "ACTIVE_VALIDATION_POLICY_GATE",
+                "status": "BLOCKED_SCANNER_POLICY_OR_SCOPE",
+                "required_permission": "AUTOMATION_ALLOWED",
+                "proof_status": "NOT_PROVEN",
+            })
+
         # OpenAPI path templates are inventory, not literal request paths. They
         # can be exercised only through a configured researcher-owned synthetic
         # resource fixture that substitutes a real test identifier.
