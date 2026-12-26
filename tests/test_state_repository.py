@@ -2,8 +2,8 @@
 import base64
 import io
 import json
-import urllib.error
 import unittest
+import urllib.error
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
