@@ -35,6 +35,7 @@ STATE_COLLECTION_LIMITS = {
     "ai_pending": 500,
 }
 MAX_RUNS = 50
+_REMOTE_SYNC_LAST_MONOTONIC = 0.0
 _RUN_DETAIL_DROP_KEYS = {
     "chain_validation_plans", "approved_fixture_validation", "tasks", "task_hypotheses",
     "hypotheses", "ai_hypotheses", "recommendations", "chain_candidates",
@@ -226,7 +227,6 @@ class ResearchMemory:
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
         self._remote_state_store = None
-        self._remote_last_sync = 0.0
         self._restore_remote_if_local_missing()
         self.state = self._load()
         # Migrate the existing Northflank research snapshot on first startup;
@@ -322,13 +322,14 @@ class ResearchMemory:
         except (TypeError, ValueError):
             interval = 900
         interval = max(60, min(3600, interval))
-        if self._remote_last_sync and now - self._remote_last_sync < interval:
+        global _REMOTE_SYNC_LAST_MONOTONIC
+        if _REMOTE_SYNC_LAST_MONOTONIC and now - _REMOTE_SYNC_LAST_MONOTONIC < interval:
             return
         try:
             from .research_state_sync import save_remote_snapshot
             raw = self.path.read_bytes()
             save_remote_snapshot(store, raw)
-            self._remote_last_sync = now
+            _REMOTE_SYNC_LAST_MONOTONIC = now
         except Exception as exc:  # noqa: BLE001 - local persistence remains authoritative
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
