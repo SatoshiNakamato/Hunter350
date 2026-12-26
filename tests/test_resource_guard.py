@@ -330,10 +330,10 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, self._env()):
             resource_guard.heavy_stage_deferred("nuclei")
         self.cgroup.set_memory(current_mb=120, limit_mb=512)
-        real_time = resource_guard.time.time
+        real_time = resource_guard.time.monotonic
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_COOLDOWN_SECONDS=30,
-        )), patch("hunter350.resource_guard.time.time",
+        )), patch("hunter350.resource_guard.time.monotonic",
                   side_effect=lambda: real_time() + 31):
             deferred, _reason = resource_guard.heavy_stage_deferred("nuclei")
         self.assertFalse(deferred)
