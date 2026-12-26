@@ -238,7 +238,7 @@ def signup_permission_resolved(program_policy: str, asset_instruction: str = "")
     """Return only permission established by the current program/asset policy.
 
     Operator authorization controls whether Hunter350 may attempt provisioning;
-    it cannot grant permission on behalf of a HackerOne program. Unclear policy
+    it cannot grant permission on behalf of a manually supplied program. Unclear policy
     therefore remains unclear and published prohibitions always remain binding.
     """
     return signup_permission_status(program_policy, asset_instruction)
