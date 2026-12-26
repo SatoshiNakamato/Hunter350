@@ -31,9 +31,11 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
         self.assertEqual(
             automation_policy_status(policy), "AUTOMATED_SCANNING_ALLOWED",
         )
-        self.assertTrue(activity_policy_allows(policy, activity="scanner"))
-        self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
-        self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+        from unittest.mock import patch
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            self.assertTrue(activity_policy_allows(policy, activity="scanner"))
+            self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
 
     def test_operator_autonomy_grant_allows_non_destructive_scoped_automation(self):
         from unittest.mock import patch
@@ -97,13 +99,15 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
                 False, False, False, False,
             ),
         }
-        for policy, expected in matrix.items():
-            with self.subTest(policy=policy):
-                actual = tuple(
-                    activity_policy_allows(policy, activity=activity)
-                    for activity in activities
-                )
-                self.assertEqual(actual, expected)
+        from unittest.mock import patch
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            for policy, expected in matrix.items():
+                with self.subTest(policy=policy):
+                    actual = tuple(
+                        activity_policy_allows(policy, activity=activity)
+                        for activity in activities
+                    )
+                    self.assertEqual(actual, expected)
 
     def test_asset_instruction_can_narrow_but_never_broaden_program_permission(self):
         self.assertFalse(activity_policy_allows(
