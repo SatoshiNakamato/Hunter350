@@ -184,6 +184,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             memory.save()
             self.assertTrue(os.path.isfile(path))
             self.assertIn(b'"local"', open(path, "rb").read())
+            self.assertEqual(store.save.call_count, 1)
 
 
 if __name__ == "__main__":
