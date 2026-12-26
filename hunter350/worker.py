@@ -65,7 +65,7 @@ def _runtime_build_identity() -> dict:
         "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
         "research_memory.py", "research_knowledge.py", "ai_analysis.py",
         "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
-        "terminal.py", "wickr_policy.py",
+        "terminal.py", "program_library.py",
     ):
         path = Path(__file__).with_name(filename)
         digest.update(filename.encode("utf-8"))
@@ -132,7 +132,7 @@ def _safe_exception_detail(exc: Exception) -> str:
     if isinstance(exc, ProgramLibraryError):
         code = getattr(exc, "diagnostic_code", "")
         if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,48}", code):
-            code = "public_lookup_failed"
+            code = "manual_library_error"
         detail = getattr(exc, "diagnostic_detail", "")
         if isinstance(detail, str) and re.fullmatch(
             r"[A-Za-z0-9_.:,;-]{1,240}", detail
