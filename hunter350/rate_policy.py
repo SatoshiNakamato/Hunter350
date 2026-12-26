@@ -12,6 +12,12 @@ def policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
     or safety checks.
     """
     text = re.sub(r"\s+", " ", str(policy or "").lower())
+    number_words = {
+        "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+        "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+    }
+    for word, digit in number_words.items():
+        text = re.sub(rf"\b{word}\b", digit, text)
     pattern = re.compile(
         r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
         r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
