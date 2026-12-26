@@ -403,12 +403,28 @@ class SeedCandidateTests(unittest.TestCase):
             memory.record_registration_candidates("sample-program", [
                 {"endpoint": "https://seed.example.com/signup", "fields": ["email"]}])
             account_request = {"origins": ["seed.example.com"]}
+            program = {
+                "handle": "sample-program",
+                "research_eligible": True,
+                "policy": "Automated scanning is permitted.",
+                "_scope": [{
+                    "id": "seed-domain",
+                    "attributes": {
+                        "asset_type": "DOMAIN",
+                        "asset_identifier": "seed.example.com",
+                        "eligible_for_submission": True,
+                        "eligible_for_bounty": False,
+                        "reference": "seed-scope",
+                        "instruction": "",
+                    },
+                }],
+            }
             opener = _FakeOpener(lambda url, method: _FakeResponse(200))
             patcher = patch("hunter350.registration_discovery.safe_https_opener",
                             return_value=opener)
             with patcher, patch.dict(os.environ, {"H350_DISCOVERY_MAX_REQUESTS": "96"}):
                 result = _discover_registration_configuration(
-                    "sample-program", account_request, memory)
+                    "sample-program", account_request, memory, program=program)
         self.assertEqual(result["status"], "DISCOVERED")
         self.assertEqual(result["endpoint"], "https://seed.example.com/signup")
 
