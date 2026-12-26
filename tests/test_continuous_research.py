@@ -47,7 +47,7 @@ class ContinuousResearchTests(unittest.TestCase):
         }):
             self.assertAlmostEqual(_program_request_delay({}), 2.0)
 
-    def test_program_discovery_cache_avoids_one_second_hackerone_polling_and_expires(self):
+    def test_program_discovery_cache_avoids_one_second_manual_program_library_polling_and_expires(self):
         import os
         from unittest.mock import patch
 
