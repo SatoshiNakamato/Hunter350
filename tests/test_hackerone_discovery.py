@@ -124,6 +124,7 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
             ) as caught:
                 hackerone.discover_programs()
         self.assertEqual(caught.exception.diagnostic_code, "all_programs_unavailable")
+        self.assertEqual(caught.exception.diagnostic_detail, "wickr[http_503]")
 
     def test_private_or_closed_program_is_not_research_eligible(self):
         private = hackerone._program(
