@@ -730,23 +730,30 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     request = route.request
                     method = request.method.upper()
                     parsed = urlsplit(request.url)
-                    safe = (method in {"GET", "HEAD", "OPTIONS"} and parsed.scheme in {"https", "http"}
-                            and parsed.hostname and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
-                            and not parsed.username and not parsed.password
-                            and parsed.hostname.lower().rstrip(".") in pinned_hosts
-                            and _pace_scoped_request(request.url, allowed_assets))
-                    if not safe or memory_state["exceeded"]:
+                    safe_origin = (
+                        method in {"GET", "HEAD", "OPTIONS"}
+                        and parsed.scheme in {"https", "http"}
+                        and parsed.hostname
+                        and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
+                        and not parsed.username and not parsed.password
+                        and parsed.hostname.lower().rstrip(".") in pinned_hosts
+                    )
+                    if not safe_origin or memory_state["exceeded"]:
+                        blocked_requests += 1
+                        route.abort()
+                        return
+                    # Images, media and fonts are not needed for endpoint discovery;
+                    # reject them before pacing because no request will be sent.
+                    if request.resource_type in {"image", "media", "font"}:
+                        blocked_requests += 1
+                        route.abort()
+                        return
+                    if not _pace_scoped_request(request.url, allowed_assets):
                         blocked_requests += 1
                         route.abort()
                         return
                     memory_state["safe_requests"] += 1
                     if _browser_memory_pressure(memory_state):
-                        blocked_requests += 1
-                        route.abort()
-                        return
-                    # Images, media and fonts are not needed for endpoint discovery;
-                    # dropping them bounds Chromium cache and decoded-resource memory.
-                    if request.resource_type in {"image", "media", "font"}:
                         blocked_requests += 1
                         route.abort()
                         return
