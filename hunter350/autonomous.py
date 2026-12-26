@@ -2110,7 +2110,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
-                               "hackerone_submissions": 0}
+                               "external_submissions": 0}
         memory.record_checkpoint(handle, "EVIDENCE_GATE_COMPLETED", {
             "validated_packages": int(evidence_report.get("validated", 0) or 0),
             "pending_packages": int(evidence_report.get("pending", 0) or 0),
@@ -2122,7 +2122,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             f"fixture_only_withheld={evidence_report.get('fixture_only_withheld', 0)}; "
             f"email_sent={evidence_report.get('email_sent') is True}; "
             f"delivery_error={evidence_report.get('error_type', 'none')}; "
-            f"hackerone_submissions=0.",
+            f"external_submissions=0.",
             flush=True,
         )
         for observation in combined_live_results:
@@ -2459,19 +2459,19 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         chain_evidence_report = (
             _process_chain_component_evidence(chain_component_results, selected)
             if chain_component_results else
-            {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
+            {"validated": 0, "pending": 0, "email_sent": False, "external_submissions": 0}
         )
     except Exception as chain_evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         chain_evidence_report = {
             "validated": 0, "pending": 0, "email_sent": False,
-            "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
+            "error_type": type(chain_evidence_exc).__name__, "external_submissions": 0,
         }
     print(
         f"Chain evidence hand-off @{handle}: validated={chain_evidence_report.get('validated', 0)}; "
         f"pending={chain_evidence_report.get('pending', 0)}; "
         f"email_sent={chain_evidence_report.get('email_sent') is True}; "
         f"delivery_error={chain_evidence_report.get('error_type', 'none')}; "
-        "hackerone_submissions=0.",
+        "external_submissions=0.",
         flush=True,
     )
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
@@ -2751,7 +2751,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         "new_leads_retained_this_cycle": retained_lead_count,
         "chain_test_execution": "Components are revalidated; dependency edges are assessed only from explicit artifact-backed proof. No AI-generated chain claim is promoted.",
         "chain_edge_status": chain_edge_assessment.get("status"),
-        "hackerone_submissions": 0,
+        "external_submissions": 0,
     })
     print(
         f"Processed program {sequence_number}/{discovered_count} @{handle}; "
@@ -3065,7 +3065,7 @@ def run_autonomous_hunt() -> int:
             "completed_programs": completed_program_count,
             "completion_scope_rechecks_deferred": completion_recheck_deferred,
             "rate_limited_programs": len(rate_limited_handles),
-            "target_requests": 0, "hackerone_submissions": 0,
+            "target_requests": 0, "external_submissions": 0,
         })
         if waiting_status == "ALL_CONFIGURED_PROGRAMS_COMPLETED":
             print(
@@ -3134,7 +3134,7 @@ def run_autonomous_hunt() -> int:
         "outcomes": [row["status"] for row in outcomes],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
-        "hackerone_submissions": 0,
+        "external_submissions": 0,
     }
     try:
         memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)
