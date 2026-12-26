@@ -429,7 +429,11 @@ class KnowledgeStore:
         try:
             rows = connection.execute("""
                 SELECT DISTINCT endpoint_fingerprint FROM test_ledger
-                WHERE program=? AND channel=? AND outcome IN ('evidence_captured','signal','no_signal')
+                WHERE program=? AND channel=?
+                  AND (
+                    outcome IN ('evidence_captured','signal','no_signal')
+                    OR (channel='fixture' AND outcome='hypothesis')
+                  )
                   AND endpoint_fingerprint<>''
             """, (_clean(program, 160), channel)).fetchall()
             return {str(row["endpoint_fingerprint"]) for row in rows if row["endpoint_fingerprint"]}
