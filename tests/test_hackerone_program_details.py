@@ -113,10 +113,23 @@ class HackerOnePublicProgramDetailsTests(unittest.TestCase):
             patch("hunter350.hackerone.safe_https_opener", return_value=opener),
             patch("hunter350.hackerone.time.sleep") as sleep,
         ):
-            with self.assertRaisesRegex(HackerOneError, "HTTP 403"):
+            with self.assertRaisesRegex(HackerOneError, "HTTP 403") as caught:
                 hackerone._graphql("query", {"handle": "sample-program"})
+        self.assertEqual(caught.exception.diagnostic_code, "http_403")
         self.assertEqual(opener.open.call_count, 1)
         sleep.assert_not_called()
+
+
+    def test_graphql_rejection_uses_safe_diagnostic_without_remote_text(self):
+        with patch("hunter350.hackerone.safe_https_opener") as opener_factory:
+            response = MagicMock()
+            response.status = 200
+            response.read.return_value = b'{"errors":[{"message":"secret response text"}]}'
+            opener_factory.return_value.open.return_value = nullcontext(response)
+            with self.assertRaises(HackerOneError) as caught:
+                hackerone._graphql("query", {"handle": "sample-program"})
+        self.assertEqual(caught.exception.diagnostic_code, "graphql_rejected")
+        self.assertNotIn("secret response text", str(caught.exception))
 
     def test_invalid_handle_is_rejected_before_graphql_request(self):
         with patch("hunter350.hackerone._graphql") as graphql:
