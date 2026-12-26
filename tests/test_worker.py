@@ -323,6 +323,52 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(reclaim.call_count, 2)
 
+    def test_worker_lock_refuses_symlink_without_modifying_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.txt"
+            target.write_text("preserve", encoding="utf-8")
+            link = Path(directory) / "worker.lock"
+            link.symlink_to(target)
+            with patch.dict("os.environ", {"HUNTER350_WORKER_LOCK_PATH": str(link)}):
+                with self.assertRaises(OSError):
+                    worker._acquire_worker_lock()
+            self.assertEqual(target.read_text(encoding="utf-8"), "preserve")
+
+    def test_stalled_main_thread_does_not_refresh_worker_heartbeat(self):
+        class StopAfterWait:
+            stopped = False
+            def is_set(self):
+                return self.stopped
+            def wait(self, _seconds):
+                self.stopped = True
+                return True
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            stop = StopAfterWait()
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
+                 patch.object(worker, "_MAIN_PROGRESS", time.monotonic() - 1000), \
+                 patch.object(worker, "_heartbeat_max_stall_seconds", return_value=300), \
+                 patch.object(worker, "_log_cgroup_memory_snapshot"):
+                worker._heartbeat_loop(stop)
+            self.assertFalse(heartbeat.exists())
+
+    def test_healthy_main_thread_refreshes_worker_heartbeat(self):
+        class StopAfterWait:
+            stopped = False
+            def is_set(self):
+                return self.stopped
+            def wait(self, _seconds):
+                self.stopped = True
+                return True
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            stop = StopAfterWait()
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
+                 patch.object(worker, "_MAIN_PROGRESS", time.monotonic()), \
+                 patch.object(worker, "_heartbeat_max_stall_seconds", return_value=300), \
+                 patch.object(worker, "_log_cgroup_memory_snapshot"):
+                worker._heartbeat_loop(stop)
+            self.assertTrue(heartbeat.exists())
     def test_runtime_identity_covers_security_critical_modules(self):
         seen = []
         original = Path.read_bytes
