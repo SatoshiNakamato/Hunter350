@@ -9,10 +9,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
-from .program_library import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
+from .program_library import fetch_program_details, fetch_structured_scopes
 from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
