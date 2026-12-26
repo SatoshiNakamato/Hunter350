@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350 import worker
-from hunter350.hackerone import HackerOneError
+from hunter350.program_library import ProgramLibraryError
 
 
 class WorkerLifecycleTests(unittest.TestCase):
@@ -194,7 +194,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         def hunt():
             calls.append("cycle")
             if len(calls) <= 2:
-                raise HackerOneError(
+                raise ProgramLibraryError(
                     "public program discovery unavailable",
                     diagnostic_code="all_programs_unavailable",
                     diagnostic_detail="wickr:http_503",
@@ -227,7 +227,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         def hunt():
             calls.append("cycle")
             if len(calls) == 1:
-                raise HackerOneError(
+                raise ProgramLibraryError(
                     "Unable to retrieve configured public programs (failed: wickr:http_429).",
                     diagnostic_code="all_programs_unavailable",
                     diagnostic_detail="wickr:http_429",
@@ -252,8 +252,8 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(waits, [60])
 
-    def test_hackerone_exception_detail_contains_only_fixed_codes(self):
-        error = HackerOneError(
+    def test_program_library_exception_detail_contains_only_fixed_codes(self):
+        error = ProgramLibraryError(
             "public discovery failed",
             diagnostic_code="http_503",
             diagnostic_detail="wickr:http_503",
