@@ -387,7 +387,8 @@ class WorkerLifecycleTests(unittest.TestCase):
             "autonomous_validation.py", "browser.py", "upstream_tools.py",
             "rate_policy.py", "safe_http.py", "registration.py",
             "registration_discovery.py", "account_access.py", "ssrf_validation.py",
-            "account_vault.py", "resource_guard.py",
+            "account_vault.py", "resource_guard.py", "capability_audit.py",
+            "chain_executor.py", "class_proof_contracts.py", "reporting.py", "self_evolution.py",
             "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py",
             "evidence_provenance.py",
         }.issubset(set(seen)))
