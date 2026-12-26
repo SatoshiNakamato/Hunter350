@@ -10,6 +10,26 @@ from hunter350.policy import (
 
 
 class ScannerOnlyPolicyTests(unittest.TestCase):
+    def test_policy_parser_catches_common_prohibition_phrasings(self):
+        for policy in (
+            "No automated scanners.",
+            "Manual testing only.",
+            "Don't run automated scanners.",
+            "Automation is prohibited.",
+        ):
+            with self.subTest(policy=policy):
+                self.assertEqual(automation_policy_status(policy), "AUTOMATION_PROHIBITED")
+
+    def test_asset_active_testing_restriction_overrides_broad_program_permission(self):
+        for instruction in (
+            "Active testing is not allowed on this asset.",
+            "Prior written approval is required before intrusive testing.",
+        ):
+            with self.subTest(instruction=instruction):
+                self.assertFalse(activity_policy_allows(
+                    "Automated security testing is permitted.", instruction,
+                    activity="active_validation",
+                ))
     def test_scanner_only_qualifiers_narrow_broad_permission(self):
         policies = (
             "Automated security testing is permitted. Automated scanning only.",
