@@ -242,6 +242,29 @@ class KnowledgeStore:
             except sqlite3.OperationalError:
                 # LIKE search remains available on SQLite builds without FTS5.
                 pass
+            lifecycle_title = "Authorized researcher-owned account deletion lifecycle validation"
+            lifecycle_body = (
+                "Use only disposable accounts created and controlled by the researcher or explicitly granted by the program. "
+                "Before any deletion, re-check current program policy and exact in-scope account/API assets; deletion and re-registration are state-changing and must not run unless the program explicitly permits them. "
+                "Record only synthetic markers and minimal metadata for resources, memberships, invitations, shared links, and files created by the researcher. "
+                "Delete only the disposable researcher-owned test account through the supported product flow; never use administrative bypasses or target another person's account. "
+                "After deletion, verify old session cookies and API tokens are rejected using read-only requests, and verify the deleted account no longer accesses its own synthetic resources or memberships. "
+                "If policy permits re-registration, reuse only the researcher's own email and verify that old data, roles, team memberships, invitations, shared links, and files are not improperly restored or inherited. "
+                "If the researcher controls the OAuth/SSO identity provider, verify sign-in does not unexpectedly resurrect deleted application state. "
+                "Capture status codes, marker-presence booleans, timestamps, and hashes; do not retain credentials or raw response bodies. "
+                "Stop on unexpected access to third-party data, service impact, account lockout, or any behavior outside the approved test boundary. "
+                "Deletion is not reversible by default: do not automate it or proceed without explicit operator opt-in, a cleanup plan, and current policy authorization. "
+                "This is a test methodology, not evidence or proof of a vulnerability."
+            )
+            lifecycle_digest = hashlib.sha256(
+                (lifecycle_title + "\\n" + lifecycle_body).encode("utf-8")
+            ).hexdigest()
+            connection.execute("""
+                INSERT OR IGNORE INTO knowledge_documents
+                (kind,title,body,vulnerability_class,program,source_url,source_revision,
+                 content_sha256,trust_tier,created_at)
+                VALUES('reference',?,?, 'account_lifecycle', '', '', 'hunter350-methodology-v1', ?, 'unverified', ?)
+            """, (lifecycle_title, lifecycle_body, lifecycle_digest, _now()))
             connection.commit()
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Research knowledge schema could not be initialized.") from exc
