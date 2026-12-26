@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .class_proof_contracts import validate_class_proof
-from .hackerone import fetch_structured_scopes
+from .program_library import fetch_structured_scopes
 from .policy import asset_automation_policy_status, automation_policy_status
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
