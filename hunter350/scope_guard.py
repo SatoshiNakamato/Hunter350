@@ -74,7 +74,7 @@ class ScopeAuthorizationGuard:
             cached = _CACHE.get(cache_key)
             # Successful policy/scope snapshots use the configured freshness
             # interval. Transient API failures use a short cooldown so one
-            # HackerOne outage cannot poison every class in a long fixture batch.
+            # manual program-library read failure cannot poison every class in a long fixture batch.
             refresh_interval = (
                 float(cached.get("retry_interval_seconds", self.interval_seconds))
                 if cached else self.interval_seconds
