@@ -183,6 +183,28 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                 object_path, b"wrong", info.ciphertext_sha256
             )
 
+    def test_chunk_objects_round_trip_and_are_idempotent(self):
+        payload = b"synthetic encrypted chunk"
+        first = self.store.put_object(payload)
+        object_count = len(self.fake.files)
+        second = self.store.put_object(payload)
+        self.assertEqual(first, second)
+        self.assertEqual(len(self.fake.files), object_count)
+        self.assertEqual(self.store.get_object(first), payload)
+
+    def test_chunk_object_tampering_is_rejected(self):
+        object_id = self.store.put_object(b"synthetic chunk")
+        path = "state/objects/" + object_id + ".fernet"
+        self.fake.files[path] = (b"tampered", self.fake.files[path][1])
+        with self.assertRaisesRegex(StateRepositoryError, "authentication"):
+            self.store.get_object(object_id)
+
+    def test_chunk_object_size_and_identifier_are_bounded(self):
+        with self.assertRaisesRegex(ValueError, "512 KiB"):
+            self.store.put_object(b"x" * (512 * 1024 + 1))
+        with self.assertRaisesRegex(StateRepositoryError, "identifier"):
+            self.store.get_object("../invalid")
+
     def test_invalid_repository_is_rejected(self):
         with self.assertRaisesRegex(StateRepositoryError, "owner/repository"):
             GitHubEncryptedStateStore(
