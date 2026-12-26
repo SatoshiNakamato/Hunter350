@@ -350,25 +350,55 @@ def browser_runtime_preflight() -> dict:
 
         with sync_playwright() as playwright:
             executable = str(playwright.chromium.executable_path)
-        exists = os.path.isfile(executable)
-        executable_ok = exists and os.access(executable, os.X_OK)
-        if not executable_ok:
+
+        # The production image installs Playwright's smaller headless-shell
+        # artifact with `playwright install --only-shell chromium`. The public
+        # executable_path property points at the full Chromium binary, which is
+        # intentionally absent in that image. Headless launch selects the
+        # revision-matched chromium_headless_shell binary instead.
+        candidates = [executable]
+        executable_path = __import__("pathlib").Path(executable)
+        revision_dir = executable_path.parent.parent
+        if revision_dir.name.startswith("chromium-"):
+            revision = revision_dir.name.removeprefix("chromium-")
+            candidates.append(
+                str(
+                    revision_dir.parent
+                    / f"chromium_headless_shell-{revision}"
+                    / "chrome-linux"
+                    / "headless_shell"
+                )
+            )
+        selected = next(
+            (
+                candidate for candidate in candidates
+                if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
+            ),
+            None,
+        )
+        if selected is None:
             return {
                 "status": "BROWSER_EXECUTABLE_UNAVAILABLE",
                 "error_type": "BrowserExecutableUnavailable",
-                "error_detail": "Playwright Chromium executable is missing or not executable.",
+                "error_detail": (
+                    "Neither the full Chromium executable nor its revision-matched "
+                    "headless-shell executable is present and executable."
+                ),
                 "browser_executable": executable,
-                "browser_executable_exists": exists,
-                "browser_executable_executable": executable_ok,
+                "browser_executable_exists": os.path.isfile(executable),
+                "browser_executable_executable": (
+                    os.path.isfile(executable) and os.access(executable, os.X_OK)
+                ),
                 "sandbox_requested": True,
                 "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
             }
         return {
             "status": "READY",
             "version": "not-launched",
-            "browser_executable": executable,
+            "browser_executable": selected,
             "browser_executable_exists": True,
             "browser_executable_executable": True,
+            "browser_executable_mode": "headless-shell" if selected != executable else "full-chromium",
             "sandbox_requested": True,
             "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
         }
