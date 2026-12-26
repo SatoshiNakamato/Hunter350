@@ -1,5 +1,4 @@
 """Tests for live enforcement of Wickr's captured HackerOne policy."""
-import json
 import os
 import tempfile
 import unittest
@@ -37,7 +36,12 @@ class WickrRuntimePolicyTests(unittest.TestCase):
             missing = Path(directory) / "missing.json"
             with self.assertRaises(WickrPolicyError):
                 get_wickr_policy_baseline(missing)
-            self.assertTrue(wickr_host_is_denied("admin.wickr.com"))
+            with patch("hunter350.wickr_policy._DEFAULT_BASELINE", missing):
+                from hunter350 import wickr_policy
+                wickr_policy._read_baseline.cache_clear()
+                self.assertTrue(wickr_host_is_denied("admin.wickr.com"))
+                self.assertFalse(wickr_baseline_ready())
+                wickr_policy._read_baseline.cache_clear()
         self.assertTrue(wickr_baseline_ready())
 
     def test_explicitly_ineligible_domains_are_loaded_from_baseline(self):
