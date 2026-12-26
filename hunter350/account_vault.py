@@ -53,7 +53,7 @@ class AccountVault:
     @staticmethod
     def _read_regular_file(path: pathlib.Path, label: str, max_bytes: int) -> bytes | None:
         try:
-            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
         except FileNotFoundError:
             return None
         except OSError as exc:
