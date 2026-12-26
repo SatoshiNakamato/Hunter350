@@ -304,12 +304,24 @@ class ResearchMemory:
 
     def _sync_remote_snapshot(self) -> None:
         """Back up the already-durable local snapshot; remote failures never undo it."""
-        store = self._remote_store()
+        try:
+            store = self._remote_store()
+        except Exception as exc:
+            print(
+                "Encrypted research-memory backup unavailable; local Northflank state remains safe "
+                f"({type(exc).__name__}).",
+                flush=True,
+            )
+            return
         if store is None:
             return
         import time
         now = time.monotonic()
-        interval = max(60, min(3600, int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))))
+        try:
+            interval = int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))
+        except (TypeError, ValueError):
+            interval = 900
+        interval = max(60, min(3600, interval))
         if self._remote_last_sync and now - self._remote_last_sync < interval:
             return
         try:
