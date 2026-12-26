@@ -65,8 +65,7 @@ class ContinuousResearchTests(unittest.TestCase):
         }]), encoding="utf-8")
 
     def test_manual_program_inventory_reads_current_folder_contents_each_cycle(self):
-        from hunter350 import autonomous
-        from hunter350 import program_library
+        from hunter350 import autonomous, program_library
 
         with tempfile.TemporaryDirectory() as directory:
             self._write_manual_program(directory, "Automated testing is permitted.")
@@ -81,8 +80,7 @@ class ContinuousResearchTests(unittest.TestCase):
                 self.assertEqual(second[0]["policy"], "Manual testing only.")
 
     def test_manual_program_inventory_fails_closed_after_policy_file_removal(self):
-        from hunter350 import autonomous
-        from hunter350 import program_library
+        from hunter350 import autonomous, program_library
         from hunter350.program_library import ProgramLibraryError
 
         with tempfile.TemporaryDirectory() as directory:
