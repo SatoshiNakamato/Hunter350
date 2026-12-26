@@ -23,7 +23,7 @@ class ValidationAuthorizationTests(unittest.TestCase):
                    return_value="wickrvrpresearcher_iNeed2p"), \
              patch("hunter350.autonomous_validation.safe_https_opener") as opener:
             opener.return_value.open.return_value = response
-            _request("https://admin.wickr.com/api/health")
+            _request("https://admin.wickr.com/api/health", headers={"User-Agent": "unapproved-override"})
         request = opener.return_value.open.call_args.args[0]
         self.assertEqual(request.get_header("User-agent"), "wickrvrpresearcher_iNeed2p")
 
