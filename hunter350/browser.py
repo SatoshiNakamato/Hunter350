@@ -42,6 +42,24 @@ class _BrowserMemoryPressure(RuntimeError):
     """Internal control-flow signal when the cgroup memory budget is reached."""
 
 
+def _browser_memory_pressure(memory_state: dict) -> bool:
+    """Sample cgroup usage periodically and latch the per-page abort decision."""
+    if memory_state.get("exceeded") is True:
+        return True
+    requests = int(memory_state.get("safe_requests", 0) or 0)
+    if requests != 1 and requests % 8:
+        return False
+    try:
+        from .resource_guard import memory_snapshot
+        memory_state["current_mb"] = memory_snapshot().get("current_mb")
+    except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
+        memory_state["current_mb"] = None
+    current = memory_state.get("current_mb")
+    if current is not None and current >= int(memory_state["threshold_mb"]):
+        memory_state["exceeded"] = True
+    return memory_state.get("exceeded") is True
+
+
 _HOST_CACHE: dict[str, bool] = {}
 _BROWSER_TEMP_DIR: str | None = None
 
@@ -722,18 +740,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         route.abort()
                         return
                     memory_state["safe_requests"] += 1
-                    if memory_state["safe_requests"] == 1 or memory_state["safe_requests"] % 8 == 0:
-                        try:
-                            from .resource_guard import memory_snapshot
-                            memory_state["current_mb"] = memory_snapshot().get("current_mb")
-                        except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
-                            memory_state["current_mb"] = None
-                        if (memory_state["current_mb"] is not None
-                                and memory_state["current_mb"] >= memory_state["threshold_mb"]):
-                            memory_state["exceeded"] = True
-                            blocked_requests += 1
-                            route.abort()
-                            return
+                    if _browser_memory_pressure(memory_state):
+                        blocked_requests += 1
+                        route.abort()
+                        return
                     # Images, media and fonts are not needed for endpoint discovery;
                     # dropping them bounds Chromium cache and decoded-resource memory.
                     if request.resource_type in {"image", "media", "font"}:
