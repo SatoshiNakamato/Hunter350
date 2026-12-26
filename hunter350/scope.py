@@ -5,6 +5,8 @@ import re
 from dataclasses import dataclass
 from urllib.parse import unquote, urlsplit, urlunsplit
 
+from .wickr_policy import is_wickr_handle, wickr_baseline_ready, wickr_host_is_denied
+
 
 class ScopeError(ValueError):
     pass
@@ -186,9 +188,11 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         candidate = _host(parsed.hostname)
         # Deny-only overlay from Wickr captured HackerOne scope table.
         # Never let stale cache or a broad software label override exclusions.
-        if (asset.program_handle.casefold() == "wickr"
-                and candidate in {"www.wickr.com", "support.wickr.com"}):
-            return False
+        if is_wickr_handle(asset.program_handle):
+            # The captured file is deny-only. If it is absent or malformed,
+            # no Wickr host is authorized; it never grants a target by itself.
+            if not wickr_baseline_ready() or wickr_host_is_denied(candidate):
+                return False
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
