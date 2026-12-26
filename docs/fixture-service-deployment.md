@@ -18,7 +18,7 @@ Create a **Combined** service:
 - Public HTTP port: `8080`
 - Health check path: `/healthz`
 
-No environment variables, provider keys, HackerOne credentials, SMTP credentials,
+No environment variables, provider keys, SMTP credentials,
 or persistent volume are required by this fixture service. The root `Dockerfile`
 continues to belong to the autonomous worker and must not be selected here.
 
@@ -52,7 +52,7 @@ response parsing, proof-contract validation, and fixture-only evidence separatio
 It does not reproduce real vulnerability behavior in a target application and
 does not demonstrate production impact. It must never be treated as a real bounty
 finding. The worker's existing evidence gate must continue excluding fixture-only
-results from HackerOne report emails and production findings.
+results from external report emails and production findings.
 
 Use real researcher-owned, class-specific sandbox fixtures when you need to
 validate actual vulnerability behavior in a controlled environment. The bundled
