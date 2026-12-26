@@ -20,9 +20,7 @@ from urllib.request import (
     OpenerDirector,
 )
 
-from .wickr_policy import (
-    WickrPolicyError, apply_wickr_request_policy, is_wickr_host,
-)
+from .wickr_policy import apply_wickr_request_policy, is_wickr_host, WickrPolicyError
 
 
 def _is_public_ip(value: str) -> bool:
