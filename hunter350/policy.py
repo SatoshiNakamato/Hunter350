@@ -65,15 +65,29 @@ SCANNER_LIMIT_PERMISSION = (
 )
 
 
+def _strip_negated_prohibition_phrases(text: str) -> str:
+    text = re.sub(r"\b(?:automated (?:scanning|testing|tools?|scanners?)|automation)\s+(?:is|are)\s+not\s+(?:explicitly\s+)?(?:prohibited|forbidden|disallowed)\b", " ", text)
+    text = re.sub(r"\bno prohibition\s+(?:on|against)\s+(?:automated (?:scanning|testing|tools?|scanners?)|automation)\b", " ", text)
+    return text
+
+
+def _prior_approval_required(text: str) -> bool:
+    negative = re.sub(r"\bno\s+(?:prior\s+)?(?:written\s+)?(?:approval|permission)\s+(?:is\s+)?(?:required|needed|necessary)\b", " ", text)
+    negative = re.sub(r"\b(?:prior\s+)?(?:written\s+)?(?:approval|permission)\s+(?:is\s+)?not\s+(?:required|needed|necessary)\b", " ", negative)
+    negative = re.sub(r"\b(?:does|do|did)\s+not\s+require\s+(?:prior\s+)?(?:written\s+)?(?:approval|permission)\b", " ", negative)
+    negative = re.sub(r"\bno\s+need\s+for\s+(?:prior\s+)?(?:approval|permission)\b", " ", negative)
+    return any(re.search(pattern, negative) for pattern in PRIOR_APPROVAL)
+
 def automation_policy_status(policy: str) -> str:
     # Strip common Markdown emphasis so policy wording can be evaluated consistently.
     text = re.sub(r"[*_`#]", "", str(policy or "").lower())
     text = re.sub(r"\s+", " ", text)
     if not text.strip():
         return "POLICY_MISSING"
-    if any(re.search(p, text) for p in PROHIBITED):
+    prohibition_text = _strip_negated_prohibition_phrases(text)
+    if any(re.search(p, prohibition_text) for p in PROHIBITED):
         return "AUTOMATION_PROHIBITED"
-    if any(re.search(p, text) for p in PRIOR_APPROVAL):
+    if _prior_approval_required(text):
         return "PRIOR_APPROVAL_REQUIRED"
     if any(re.search(p, text) for p in EXPLICIT_PERMISSION):
         if any(re.search(p, text) for p in SCANNER_ONLY_RESTRICTIONS):
