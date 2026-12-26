@@ -1301,10 +1301,15 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
 
 
 def _nuclei_enabled() -> bool:
-    """Return true only when the scanner is explicitly enabled."""
-    return os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
+    """Return true only when a dedicated local or remote executor is enabled."""
+    truthy = {"1", "true", "yes", "on"}
+    return any(
+        os.getenv(name, "false").strip().lower() in truthy
+        for name in (
+            "HUNTER350_NUCLEI_LOCAL_ENABLED",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED",
+        )
+    )
 
 
 def run_nuclei_batch(

@@ -187,6 +187,7 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=64,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
@@ -201,6 +202,7 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=64,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
@@ -237,7 +239,7 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, env, clear=True):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
-        self.assertIn("memory_available=40MB<floor=64MB", reason)
+        self.assertIn("memory_available=40MB<floor=256MB", reason)
 
 
     def test_production_headroom_reserve_defers_heavy_work_before_browser_launch(self):
@@ -297,11 +299,12 @@ class ResourceGuardTests(unittest.TestCase):
         reclaim.assert_called_once_with()
         self.assertFalse(deferred, reason)
 
-    def test_default_guard_has_no_arbitrary_memory_or_cpu_ceiling(self):
+    def test_default_guard_reserves_memory_for_heavy_subprocesses(self):
         with patch.dict(os.environ, {}, clear=True):
-            self.assertEqual(resource_guard.memory_ceiling_mb(), 0)
+            self.assertEqual(resource_guard.memory_ceiling_mb(), 220)
             self.assertEqual(resource_guard.cpu_ceiling(), 0.0)
-            self.assertEqual(resource_guard.memory_floor_mb(), 64)
+            self.assertEqual(resource_guard.memory_floor_mb(), 256)
+            self.assertEqual(resource_guard.raw_memory_floor_mb(), 256)
 
     def test_healthy_worker_never_defers(self):
         self.cgroup.set_memory(current_mb=180, limit_mb=512)

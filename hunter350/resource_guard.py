@@ -189,18 +189,18 @@ def _int_setting(name: str, default: int, minimum: int, maximum: int) -> int:
 
 
 def memory_ceiling_mb() -> int:
-    """Optional memory-usage ceiling; disabled by default (0)."""
-    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB", 0, 0, 8192)
+    """Soft cgroup memory ceiling for launching memory-heavy subprocesses."""
+    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB", 220, 0, 8192)
 
 
 def memory_floor_mb() -> int:
     """Minimum cache-adjusted headroom required for a heavy stage."""
-    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 64, 0, 4096)
+    return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 256, 0, 4096)
 
 
 def raw_memory_floor_mb() -> int:
     """Hard reserve that must remain even if page cache is reclaimable."""
-    return _int_setting("HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB", 64, 0, 4096)
+    return _int_setting("HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB", 256, 0, 4096)
 
 
 def cpu_ceiling() -> float:

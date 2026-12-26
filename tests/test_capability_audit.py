@@ -52,6 +52,16 @@ class CapabilityAuditTests(unittest.TestCase):
         self.assertEqual(snapshot["nuclei"]["bulk_size_default"], 1)
         self.assertEqual(snapshot["nuclei"]["rescan_interval_seconds"], 86400)
 
+    def test_nuclei_capability_reflects_dedicated_default_off_opt_in(self):
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertFalse(build_capability_snapshot()["nuclei"]["enabled"])
+        with patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True):
+            self.assertFalse(build_capability_snapshot()["nuclei"]["enabled"])
+        with patch.dict(os.environ, {"HUNTER350_NUCLEI_LOCAL_ENABLED": "true"}, clear=True):
+            self.assertTrue(build_capability_snapshot()["nuclei"]["enabled"])
+        with patch.dict(os.environ, {"HUNTER350_NUCLEI_REMOTE_ENABLED": "true"}, clear=True):
+            self.assertTrue(build_capability_snapshot()["nuclei"]["enabled"])
+
     def test_capability_audit_counts_wordlists_without_loading_them(self):
         with patch("hunter350.research_resources.load_wordlists",
                    side_effect=AssertionError("capability audit must use streaming counts")):

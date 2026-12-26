@@ -419,11 +419,11 @@ class WorkerLifecycleTests(unittest.TestCase):
             self.assertFalse(_nuclei_stage_enabled())
         for value in ("false", "true", "1", "yes", "on"):
             with self.subTest(value=value), patch.dict(
-                os.environ, {"HUNTER350_NUCLEI_ENABLED": value}, clear=True
+                os.environ, {"HUNTER350_NUCLEI_REMOTE_ENABLED": value}, clear=True
             ):
                 self.assertFalse(_nuclei_stage_enabled())
         with patch.dict(os.environ, {
-            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_REMOTE_ENABLED": "true",
             "HUNTER350_GITHUB_TOKEN": "test-token",
             "HUNTER350_HEAVY_RESULT_KEY": "test-result-key",
         }, clear=True):
