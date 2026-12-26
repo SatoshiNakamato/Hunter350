@@ -35,6 +35,8 @@ from .scope_guard import ScopeAuthorizationGuard
 DEFAULT_ENDPOINT_PAGE = 100
 MAX_BODY = 65536
 MIN_DELAY = 0.1
+REQUESTS_PER_ENDPOINT_BUDGET = 20
+MAX_REQUESTS_PER_CYCLE = 2000
 
 _ACTIVE_AUTHORIZATION_CHECK = ContextVar("hunter350_live_authorization_check", default=None)
 
@@ -646,7 +648,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
     try:
-        limit = max(1, min(int(max_checks), 200))
+        limit = max(1, min(int(max_checks), 100))
     except (TypeError, ValueError):
         limit = DEFAULT_ENDPOINT_PAGE
     observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
@@ -725,7 +727,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     processed_endpoints = 0
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.
-    request_limit = max(12, min(limit * 12, 2400))
+    request_limit = max(REQUESTS_PER_ENDPOINT_BUDGET, min(limit * REQUESTS_PER_ENDPOINT_BUDGET, MAX_REQUESTS_PER_CYCLE))
     pause = max(MIN_DELAY, float(delay))
 
     def permitted(endpoint: dict, required_permission: str = "AUTOMATION_ALLOWED") -> bool:
@@ -768,8 +770,15 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
     rate_limited = False
     retry_after_seconds = 0
-    for endpoint_index, endpoint in enumerate(endpoints):
+    request_budget_hit = False
+    def budget_available() -> bool:
+        nonlocal request_budget_hit
         if requests >= request_limit:
+            request_budget_hit = True
+            return False
+        return True
+    for endpoint_index, endpoint in enumerate(endpoints):
+        if not budget_available():
             break
         url = endpoint["url"]
         hints = {str(value).strip().lower() for value in endpoint.get("class_hints", [])}
@@ -798,6 +807,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                     last_request_at = time.monotonic()
                 else:
+                    request_budget_hit = True
                     auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
                                    "proof_status": "NOT_PROVEN"}
                 if auth_result:
@@ -822,7 +832,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "proof_status": "NOT_PROVEN",
                 "note": "Literal path placeholders are never requested as concrete target URLs.",
             })
-            if requests < request_limit:
+            if budget_available():
                 processed_endpoints += 1
             else:
                 break
@@ -831,7 +841,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
-        if can_head and requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
+        if can_head and budget_available() and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
             head = paced_request(url, method="HEAD", timeout=6)
             requests += 1
             retry_after_seconds = _retry_after_seconds(head)
@@ -874,7 +884,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # Wordlist paths get a bounded, unauthenticated GET as well as HEAD.
         # The response body is discarded; redirects are never followed.
-        if (can_get and endpoint.get("wordlist_candidate") is True and requests < request_limit
+        if (can_get and endpoint.get("wordlist_candidate") is True and budget_available()
                 and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")):
             discovered = paced_request(
                 url, method="GET", timeout=8,
@@ -910,7 +920,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0b. Host-header origin handling: a single unauthenticated HEAD with
         # reserved invalid host values. Redirects are never followed and no
         # password-reset action is triggered. This is a lead, not proof.
-        if can_head and requests < request_limit and permitted(endpoint):
+        if can_head and budget_available() and permitted(endpoint):
             host_probe = paced_request(url, method="HEAD", timeout=6, headers={
                 "Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
                 "X-Forwarded-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
@@ -947,7 +957,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             r"/(?:account|accounts|profile|profiles|dashboard|settings|billing|invoices?|orders?|private)(?:/|$)",
             urlsplit(url).path, re.IGNORECASE,
         )
-        if private_route and can_head and requests < request_limit and permitted(endpoint):
+        if private_route and can_head and budget_available() and permitted(endpoint):
             parsed_private = urlsplit(url)
             suffix_path = parsed_private.path.rstrip("/") + ".css"
             suffix_url = urlunsplit((parsed_private.scheme, parsed_private.netloc, suffix_path, "", ""))
@@ -995,7 +1005,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             })
         # 1. CORS preflight: safe OPTIONS, no credentials or request body.
         # Re-fetch current scope immediately before this separate network action.
-        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
+        if budget_available() and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
             cors = paced_probe_cors(url, timeout=8, authorization_check=_ACTIVE_AUTHORIZATION_CHECK.get())
             requests += 1
             retry_after_seconds = _retry_after_seconds(cors)
@@ -1060,7 +1070,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # discovered query parameter. No boolean extraction, time delay, stacked
         # query, write, or data retrieval is attempted. Server errors are signals,
         # never proof.
-        if can_get and endpoint["query_parameter_names"] and requests < request_limit:
+        if can_get and endpoint["query_parameter_names"] and budget_available():
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 parsed = urlsplit(url)
@@ -1096,7 +1106,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 2c. Server-side template arithmetic canary. One inert expression is
         # sent only to an observed parameter; no file, object, environment,
         # or command access is attempted.
-        if can_get and endpoint["query_parameter_names"] and requests < request_limit:
+        if can_get and endpoint["query_parameter_names"] and budget_available():
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 expression = safe_payload_marker("ssti-arithmetic-marker", "{{7*7}}")
@@ -1198,7 +1208,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
-        if ("graphql" in path or path.endswith("/gql")) and can_post and requests < request_limit and permitted(endpoint):
+        if ("graphql" in path or path.endswith("/gql")) and can_post and budget_available() and permitted(endpoint):
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
             observed = paced_request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
@@ -1254,10 +1264,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # If the request budget was reached while this endpoint was being
         # processed, leave its cursor in place so the next worker cycle retries it
         # with a fresh per-pass budget. This may repeat safe reads, never skip them.
-        if requests < request_limit or offset + endpoint_index + 1 >= total_endpoints:
-            processed_endpoints += 1
-        else:
+        if request_budget_hit:
             break
+        processed_endpoints += 1
 
     from .application_intelligence import enrich_results
     results = enrich_results(results)
@@ -1266,7 +1275,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     if cycle_complete:
         next_offset = 0
     deferred_endpoint_count = max(0, total_endpoints - processed_endpoints - offset)
-    request_budget_exhausted = requests >= request_limit
+    request_budget_exhausted = request_budget_hit
     scope_or_budget_skips = any(
         str(row.get("status") or "").upper() in {
             "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
