@@ -336,6 +336,51 @@ def browser_runtime_healthcheck() -> dict:
                 process.kill()
                 process.wait()
 
+
+def browser_runtime_preflight() -> dict:
+    """Check Playwright and its Chromium executable without launching Chromium.
+
+    A real browser launch is intentionally deferred to browser_recon, where the
+    cgroup resource guard runs immediately before the heavy child process.
+    """
+    if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
+        return {"status": "DISABLED", "sandbox_requested": True}
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            executable = str(playwright.chromium.executable_path)
+        exists = os.path.isfile(executable)
+        executable_ok = exists and os.access(executable, os.X_OK)
+        if not executable_ok:
+            return {
+                "status": "BROWSER_EXECUTABLE_UNAVAILABLE",
+                "error_type": "BrowserExecutableUnavailable",
+                "error_detail": "Playwright Chromium executable is missing or not executable.",
+                "browser_executable": executable,
+                "browser_executable_exists": exists,
+                "browser_executable_executable": executable_ok,
+                "sandbox_requested": True,
+                "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
+            }
+        return {
+            "status": "READY",
+            "version": "not-launched",
+            "browser_executable": executable,
+            "browser_executable_exists": True,
+            "browser_executable_executable": True,
+            "sandbox_requested": True,
+            "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
+        }
+    except Exception as exc:  # noqa: BLE001 - startup diagnostics must not abort the worker
+        return {
+            "status": "BROWSER_PREFLIGHT_FAILED",
+            "error_type": type(exc).__name__,
+            "error_detail": " ".join(str(exc).split())[:500],
+            "sandbox_requested": True,
+            "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
+        }
+
 def _public_host(host: str) -> bool:
     host = (host or "").lower().rstrip(".")
     if not host:
