@@ -184,6 +184,11 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
         ):
             return False
         candidate = _host(parsed.hostname)
+        # Deny-only overlay from Wickr captured HackerOne scope table.
+        # Never let stale cache or a broad software label override exclusions.
+        if (asset.program_handle.casefold() == "wickr"
+                and candidate in {"www.wickr.com", "support.wickr.com"}):
+            return False
         if asset.asset_type == "WILDCARD":
             root = _host(asset.identifier[2:])
             return candidate.endswith("." + root) and candidate != root
