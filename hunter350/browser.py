@@ -351,54 +351,43 @@ def browser_runtime_preflight() -> dict:
         with sync_playwright() as playwright:
             executable = str(playwright.chromium.executable_path)
 
-        # The production image installs Playwright's smaller headless-shell
-        # artifact with `playwright install --only-shell chromium`. The public
-        # executable_path property points at the full Chromium binary, which is
-        # intentionally absent in that image. Headless launch selects the
-        # revision-matched chromium_headless_shell binary instead.
-        candidates = [executable]
+        # Chromium's headless=True launch selects the revision-matched
+        # chromium-headless-shell executable, not chromium.executable_path.
+        # The production image intentionally installs only that smaller shell.
         revision_dir = os.path.dirname(os.path.dirname(executable))
         revision_name = os.path.basename(revision_dir)
+        headless_shell = None
         if revision_name.startswith("chromium-"):
             revision = revision_name.removeprefix("chromium-")
-            candidates.append(
-                os.path.join(
-                    os.path.dirname(revision_dir),
-                    f"chromium_headless_shell-{revision}",
-                    "chrome-linux",
-                    "headless_shell",
-                )
+            headless_shell = os.path.join(
+                os.path.dirname(revision_dir),
+                f"chromium_headless_shell-{revision}",
+                "chrome-linux",
+                "headless_shell",
             )
-        selected = next(
-            (
-                candidate for candidate in candidates
-                if os.path.isfile(candidate) and os.access(candidate, os.X_OK)
-            ),
-            None,
-        )
-        if selected is None:
+        executable_exists = bool(headless_shell and os.path.isfile(headless_shell))
+        executable_ok = executable_exists and os.access(headless_shell, os.X_OK)
+        if not executable_ok:
             return {
                 "status": "BROWSER_EXECUTABLE_UNAVAILABLE",
                 "error_type": "BrowserExecutableUnavailable",
                 "error_detail": (
-                    "Neither the full Chromium executable nor its revision-matched "
-                    "headless-shell executable is present and executable."
+                    "The revision-matched Playwright headless-shell executable "
+                    "is missing or not executable."
                 ),
-                "browser_executable": executable,
-                "browser_executable_exists": os.path.isfile(executable),
-                "browser_executable_executable": (
-                    os.path.isfile(executable) and os.access(executable, os.X_OK)
-                ),
+                "browser_executable": headless_shell or executable,
+                "browser_executable_exists": executable_exists,
+                "browser_executable_executable": executable_ok,
                 "sandbox_requested": True,
                 "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
             }
         return {
             "status": "READY",
             "version": "not-launched",
-            "browser_executable": selected,
+            "browser_executable": headless_shell,
             "browser_executable_exists": True,
             "browser_executable_executable": True,
-            "browser_executable_mode": "headless-shell" if selected != executable else "full-chromium",
+            "browser_executable_mode": "headless-shell",
             "sandbox_requested": True,
             "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
         }
