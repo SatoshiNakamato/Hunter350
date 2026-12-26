@@ -20,7 +20,6 @@ from urllib.request import (
 )
 
 
-
 def _is_public_ip(value: str) -> bool:
     """Reject special-use and tunneled addresses even when platform flags say global."""
     try:
