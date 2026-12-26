@@ -11,13 +11,20 @@ import urllib.parse
 import urllib.request
 from collections.abc import Callable
 from dataclasses import dataclass
+from urllib.request import HTTPRedirectHandler
 
 from cryptography.fernet import InvalidToken
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
+_BRANCH_RE = re.compile(r"^[A-Za-z0-9._-]{1,100}$")
 _MAX_SNAPSHOT_BYTES = 700 * 1024
 _MAX_MANIFEST_BYTES = 64 * 1024
+_MAX_RESPONSE_BYTES = 2 * 1024 * 1024
 
+
+class _NoRedirect(HTTPRedirectHandler):
+    def redirect_request(self, request, file_pointer, code, message, headers, new_url):
+        return None
 
 class StateRepositoryError(RuntimeError):
     """Raised when remote state cannot be safely read or written."""
@@ -49,7 +56,7 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("A valid owner/repository state target is required.")
         if not self.token.strip():
             raise StateRepositoryError("HUNTER350_STATE_GITHUB_TOKEN is not configured.")
-        if not self.branch or "/" in self.branch or self.branch in {".", ".."}:
+        if not isinstance(self.branch, str) or not _BRANCH_RE.fullmatch(self.branch) or self.branch in {".", ".."}:
             raise StateRepositoryError("Invalid state repository branch.")
         try:
             from cryptography.fernet import Fernet
@@ -61,17 +68,29 @@ class GitHubEncryptedStateStore:
         self._manifest_path = "state/manifest.json"
 
     def _url_transport(self, method: str, url: str, headers: dict, body: bytes | None):
-        parsed = urllib.parse.urlsplit(url)
+        try:
+            parsed = urllib.parse.urlsplit(url)
+            port = parsed.port
+        except (TypeError, ValueError):
+            raise StateRepositoryError("Refusing a malformed state repository URL.") from None
         if (parsed.scheme != "https" or parsed.hostname != "api.github.com"
                 or parsed.username is not None or parsed.password is not None
-                or parsed.port not in (None, 443) or not parsed.path.startswith("/repos/")):
+                or port not in (None, 443) or not parsed.path.startswith("/repos/")):
             raise StateRepositoryError("Refusing a non-GitHub or non-HTTPS state repository URL.")
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
+        opener = urllib.request.build_opener(_NoRedirect())
         try:
-            with urllib.request.urlopen(request, timeout=20) as response:  # nosec B310
-                return response.status, response.read()
+            with opener.open(request, timeout=20) as response:
+                raw = response.read(_MAX_RESPONSE_BYTES + 1)
+                if len(raw) > _MAX_RESPONSE_BYTES:
+                    raise StateRepositoryError("State repository response exceeded the configured size limit.")
+                return response.status, raw
         except urllib.error.HTTPError as exc:
-            return exc.code, exc.read()
+            with exc:
+                raw = exc.read(_MAX_RESPONSE_BYTES + 1)
+                if len(raw) > _MAX_RESPONSE_BYTES:
+                    raise StateRepositoryError("State repository error response exceeded the configured size limit.")
+                return exc.code, raw
         except (OSError, TimeoutError) as exc:
             raise StateRepositoryError("State repository network request failed.") from exc
 
