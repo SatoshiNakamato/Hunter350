@@ -556,6 +556,7 @@ def run_worker(
         except OSError as exc:
             print(f"Worker lock unavailable: error_type={type(exc).__name__}; refusing concurrent execution.", flush=True)
             return 1
+        _mark_worker_progress()
         heartbeat_thread.start()
         identity = _runtime_build_identity()
         print(
@@ -582,6 +583,7 @@ def run_worker(
             print("Worker cgroup memory diagnostic unavailable: error_type="
                   + type(exc).__name__ + ".", flush=True)
         browser_ready = _run_startup_checks()
+        _mark_worker_progress()
         if (os.getenv("HUNTER350_BROWSER_REQUIRED", "false").strip().lower() == "true"
                 and not browser_ready):
             print(
@@ -592,12 +594,14 @@ def run_worker(
             return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
+            _mark_worker_progress()
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             state_recovery_failed = False
             program_library_failed = False
             try:
                 result = hunt_fn()
+                _mark_worker_progress()
                 state_recovery_delay = 0
                 program_library_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
@@ -609,10 +613,12 @@ def run_worker(
                 state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
+                _mark_worker_progress()
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
                       f"error_at={_exception_location(exc)}{suffix}.", flush=True)
             try:
                 reclaimed = release_process_memory()
+                _mark_worker_progress()
                 pressure = memory_snapshot()
                 print(
                     f"Worker cgroup memory after cycle {cycles}: "
@@ -666,7 +672,17 @@ def run_worker(
                 program_library_delay = 0
                 wait_for = interval
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
-            stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
+            _mark_worker_progress()
+            if sleep_fn is time.sleep:
+                deadline = time.monotonic() + wait_for
+                while not stop.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    _mark_worker_progress()
+                    stop.wait(min(30.0, remaining))
+            else:
+                sleep_fn(wait_for)
     finally:
         heartbeat_stop.set()
         if heartbeat_thread.is_alive():
