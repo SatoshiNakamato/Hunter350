@@ -432,7 +432,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('chown -h 10001:10001 /data', source)
         self.assertIn('chown -hR 10001:10001 /data', source)
         self.assertIn('for worker_file in /data/worker.heartbeat /data/worker.lock; do', source)
-        self.assertIn('find /data -xdev -type f -links +1 -print -quit', source)
+        self.assertIn('find /data -xdev \\( -type f -o -type l \\) -links +1 -print -quit', source)
         self.assertIn('worker runtime files must be regular files', source)
         self.assertIn('if [ -L \"$runtime_dir\" ]', source)
         self.assertIn('\"${VAULT_PATH}.recovery.lock\" \"${VAULT_PATH}.lock\"', source)
