@@ -112,7 +112,7 @@ class OptInTests(unittest.TestCase):
 class AutoFieldMapTests(unittest.TestCase):
     def setUp(self):
         self.program = {"handle": "sample-program",
-            "research_eligible": True, "research_eligible": True,
+                        "research_eligible": True,
                         "policy": "Account registration is allowed. Multiple test accounts are allowed."}
         self.endpoint = "https://admin.example.com/api/v1/users"
 
