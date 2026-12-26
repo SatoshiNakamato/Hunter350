@@ -218,11 +218,19 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
 
 def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
     """Match a concrete synthetic-resource URL to an observed OpenAPI path template."""
-    resolved = urlsplit(resolved_url)
-    inventory = urlsplit(inventory_url)
-    if (resolved.scheme not in {"https", "http"} or inventory.scheme not in {"https", "http"}
-            or resolved.scheme != inventory.scheme or resolved.hostname != inventory.hostname
-            or (resolved.port or (443 if resolved.scheme == "https" else 80)) != (inventory.port or (443 if inventory.scheme == "https" else 80))
+    try:
+        resolved = urlsplit(resolved_url)
+        inventory = urlsplit(inventory_url)
+        resolved_port = resolved.port or (443 if resolved.scheme.lower() == "https" else 80)
+        inventory_port = inventory.port or (443 if inventory.scheme.lower() == "https" else 80)
+    except ValueError:
+        return False
+    if (resolved.scheme.lower() not in {"https", "http"}
+            or inventory.scheme.lower() not in {"https", "http"}
+            or resolved.scheme.lower() != inventory.scheme.lower()
+            or (resolved.hostname or "").lower().rstrip(".") != (inventory.hostname or "").lower().rstrip(".")
+            or resolved_port != inventory_port
+            or "@" in resolved.netloc or "@" in inventory.netloc
             or resolved.username or resolved.password or inventory.username or inventory.password):
         return False
     segments = inventory.path.split("/")
