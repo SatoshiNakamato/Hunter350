@@ -623,10 +623,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
-            context = browser.new_context(
-                accept_downloads=False, service_workers="block",
-                ignore_https_errors=False, java_script_enabled=True,
-            )
+            context_options = {
+                "accept_downloads": False, "service_workers": "block",
+                "ignore_https_errors": False, "java_script_enabled": True,
+            }
+            required_user_agent = str(program.get("request_user_agent") or "").strip()
+            if required_user_agent:
+                context_options["user_agent"] = required_user_agent
+            context = browser.new_context(**context_options)
             context.add_init_script("""
                 (() => {
                   const deny = () => { throw new Error('Hunter350 browser network API disabled'); };
@@ -806,10 +810,13 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         break
                                     # A separate fresh context for each proof run prevents
                                     # reuse of cookies, storage, cache, or page state from recon.
-                                    xss_context = browser.new_context(
-                                        accept_downloads=False, service_workers="block",
-                                        ignore_https_errors=False, java_script_enabled=True,
-                                    )
+                                    xss_context_options = {
+                                        "accept_downloads": False, "service_workers": "block",
+                                        "ignore_https_errors": False, "java_script_enabled": True,
+                                    }
+                                    if required_user_agent:
+                                        xss_context_options["user_agent"] = required_user_agent
+                                    xss_context = browser.new_context(**xss_context_options)
                                     xss_context.add_init_script("""
                                         (() => {
                                           try { Object.defineProperty(Document.prototype, 'cookie', {
