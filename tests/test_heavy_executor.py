@@ -13,13 +13,32 @@ from hunter350.research_memory import ResearchMemory
 
 
 class HeavyExecutorTests(TestCase):
-    def test_remote_executor_refuses_when_nuclei_is_disabled(self):
+    def test_remote_executor_refuses_when_hackerone_is_paused(self):
         with (
-            mock.patch.dict(os.environ, {"HUNTER350_NUCLEI_ENABLED": "false"}),
+            mock.patch.dict(os.environ, {
+                "HUNTER350_HACKERONE_ENABLED": "false",
+                "HUNTER350_NUCLEI_ENABLED": "true",
+            }),
             mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
         ):
-            with self.assertRaisesRegex(heavy.HeavyExecutorError, "disabled by configuration"):
+            with self.assertRaisesRegex(heavy.HeavyExecutorError, "HackerOne integration is disabled"):
                 heavy.execute_nuclei_request("untrusted-request.json")
+
+    def test_remote_executor_refuses_when_nuclei_is_disabled(self):
+        with (
+            mock.patch.dict(os.environ, {
+                "HUNTER350_HACKERONE_ENABLED": "true",
+                "HUNTER350_NUCLEI_ENABLED": "false",
+            }),
+            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
+        ):
+            with self.assertRaisesRegex(heavy.HeavyExecutorError, "Nuclei is disabled"):
+                heavy.execute_nuclei_request("untrusted-request.json")
+
+    def test_executor_result_key_does_not_require_dispatch_token(self):
+        key = Fernet.generate_key()
+        with mock.patch.dict(os.environ, {"HUNTER350_HEAVY_RESULT_KEY": key.decode()}, clear=True):
+            self.assertEqual(heavy._result_key(), key)
 
     def setUp(self):
         self.key = Fernet.generate_key()
