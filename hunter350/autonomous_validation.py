@@ -923,7 +923,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0b. Host-header origin handling: a single unauthenticated HEAD with
         # reserved invalid host values. Redirects are never followed and no
         # password-reset action is triggered. This is a lead, not proof.
-        if can_head and budget_available() and permitted(endpoint):
+        if active_allowed and can_head and budget_available() and permitted(endpoint):
             host_probe = paced_request(url, method="HEAD", timeout=6, headers={
                 "Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
                 "X-Forwarded-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
@@ -960,7 +960,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             r"/(?:account|accounts|profile|profiles|dashboard|settings|billing|invoices?|orders?|private)(?:/|$)",
             urlsplit(url).path, re.IGNORECASE,
         )
-        if private_route and can_head and budget_available() and permitted(endpoint):
+        if active_allowed and private_route and can_head and budget_available() and permitted(endpoint):
             parsed_private = urlsplit(url)
             suffix_path = parsed_private.path.rstrip("/") + ".css"
             suffix_url = urlunsplit((parsed_private.scheme, parsed_private.netloc, suffix_path, "", ""))
@@ -1037,9 +1037,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # A random inert marker is sent once; response content is inspected in memory
         # and never retained. Reflection alone is not XSS proof.
         for param in (endpoint["query_parameter_names"][:2] if can_get else []):
-            if requests >= request_limit:
+            if not budget_available():
                 break
-            if not permitted(endpoint):
+            if not active_allowed or not permitted(endpoint):
                 break
             marker = safe_payload_marker("reflected-input-unique-marker", "H350-XSS-REFLECT") + "-" + secrets.token_hex(6)
             parsed = urlsplit(url)
@@ -1073,7 +1073,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # discovered query parameter. No boolean extraction, time delay, stacked
         # query, write, or data retrieval is attempted. Server errors are signals,
         # never proof.
-        if can_get and endpoint["query_parameter_names"] and budget_available():
+        if active_allowed and can_get and endpoint["query_parameter_names"] and budget_available():
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 parsed = urlsplit(url)
@@ -1104,7 +1104,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "note": "Single quote canary only; no boolean/time-based extraction or mutation.",
                 })
             if rate_limited:
-            break
+                break
 
         # 2c. Server-side template arithmetic canary. One inert expression is
         # sent only to an observed parameter; no file, object, environment,
@@ -1139,7 +1139,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     "note": "Inert arithmetic only; no server objects, files, environment, or commands accessed.",
                 })
             if rate_limited:
-            break
+                break
 
         # 3. Redirect parameter check. Prefer a unique researcher-owned callback
         # destination so only this verified signal can feed the SSRF chain.
@@ -1148,7 +1148,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         redirect_params = ([p for p in endpoint["query_parameter_names"]
                             if p.lower() in REDIRECT_PARAMS][:1] if can_get else [])
         for param in redirect_params:
-            if requests >= request_limit or not permitted(endpoint):
+            if not active_allowed or not budget_available() or not permitted(endpoint):
                 break
             callback_template = os.getenv("H350_SSRF_CALLBACK_URL_TEMPLATE", "").strip()
             callback_token = secrets.token_urlsafe(18)
@@ -1211,7 +1211,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
-        if ("graphql" in path or path.endswith("/gql")) and can_post and budget_available() and permitted(endpoint):
+        if active_allowed and ("graphql" in path or path.endswith("/gql")) and can_post and budget_available() and permitted(endpoint):
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
             observed = paced_request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
@@ -1242,7 +1242,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if (_has_auth_fixture_hint(endpoint)
                 or any(h in {"authorization", "authentication", "api_exposure", "idor"}
                        for h in endpoint["class_hints"])):
-            if permitted(endpoint):
+            if active_allowed and permitted(endpoint):
                 if requests + 4 <= request_limit:
                     wait_for_request_slot()
                     auth_result = _run_owned_auth_fixture(program, endpoint)
