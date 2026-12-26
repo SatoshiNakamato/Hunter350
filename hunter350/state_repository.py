@@ -209,6 +209,40 @@ class GitHubEncryptedStateStore:
         info = SnapshotInfo(digest, digest, size, manifest["generation"])
         return plaintext, info
 
+    def put_object(self, payload: bytes) -> str:
+        """Publish one bounded immutable encrypted chunk without advancing the manifest."""
+        if not isinstance(payload, bytes) or not payload or len(payload) > 512 * 1024:
+            raise ValueError("State object must be non-empty and no larger than 512 KiB.")
+        self._ensure_private_repository()
+        ciphertext = self._fernet.encrypt(payload)
+        digest = hashlib.sha256(ciphertext).hexdigest()
+        path = "state/objects/" + digest + ".fernet"
+        self._publish_immutable_object(path, ciphertext, digest)
+        stored = self._read_file(path)
+        if stored is None or stored[0] != ciphertext:
+            raise StateRepositoryError("Encrypted state object read-back verification failed.")
+        return digest
+
+    def get_object(self, object_id: str) -> bytes:
+        """Fetch and authenticate one immutable encrypted chunk."""
+        if not isinstance(object_id, str) or not re.fullmatch(r"[0-9a-f]{64}", object_id):
+            raise StateRepositoryError("Invalid encrypted state object identifier.")
+        self._ensure_private_repository()
+        path = "state/objects/" + object_id + ".fernet"
+        stored = self._read_file(path)
+        if stored is None:
+            raise StateRepositoryError("Encrypted state object is missing.")
+        ciphertext = stored[0]
+        if hashlib.sha256(ciphertext).hexdigest() != object_id:
+            raise StateRepositoryError("Encrypted state object integrity check failed.")
+        try:
+            plaintext = self._fernet.decrypt(ciphertext)
+        except Exception:
+            raise StateRepositoryError("Encrypted state object authentication failed.") from None
+        if not plaintext or len(plaintext) > 512 * 1024:
+            raise StateRepositoryError("Decrypted state object exceeds its size limit.")
+        return plaintext
+
     def save(self, snapshot: bytes) -> SnapshotInfo:
         """Encrypt and publish an immutable object, then advance the manifest."""
         if not isinstance(snapshot, bytes) or not snapshot:
