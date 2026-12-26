@@ -2933,7 +2933,7 @@ def _queue_completed_program_notifications(memory: research_memory.ResearchMemor
             "This is not a guarantee that the program has no vulnerabilities. It means the worker completed its configured research and validation coverage without proving a reportable issue.",
             "Hunter-350 has paused repeated scans of this unchanged completed program so it does not keep cycling through the same work.",
             "",
-            "NEXT STEP: Add another program folder under programs/ with program.json, policy.md, and scope.json, then redeploy.",
+            "NEXT STEP: Add another enabled program folder under programs/ with program.json, policy.md, and scope.json, then redeploy.",
             "",
             "No report was submitted to any external platform.",
         ])
