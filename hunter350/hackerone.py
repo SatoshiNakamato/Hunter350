@@ -27,10 +27,24 @@ class _NoRedirect(HTTPRedirectHandler):
 class HackerOneError(RuntimeError):
     """Safe, bounded error from public HackerOne program retrieval."""
 
-    def __init__(self, message: str, diagnostic_code: str = "public_lookup_failed"):
+    def __init__(
+        self,
+        message: str,
+        diagnostic_code: str = "public_lookup_failed",
+        diagnostic_detail: str = "",
+    ):
         super().__init__(message)
-        # Codes are fixed internal labels; never retain response bodies or headers.
-        self.diagnostic_code = diagnostic_code
+        # Retain only fixed-format labels, never response bodies or headers.
+        self.diagnostic_code = (
+            diagnostic_code
+            if re.fullmatch(r"[a-z0-9_]{1,48}", diagnostic_code)
+            else "public_lookup_failed"
+        )
+        self.diagnostic_detail = (
+            diagnostic_detail
+            if re.fullmatch(r"[A-Za-z0-9_.,\\[\\]-]{1,240}", diagnostic_detail)
+            else ""
+        )
 
 
 # Keep this selection to fields confirmed on the anonymous public Team schema.
@@ -258,6 +272,7 @@ def discover_programs(
             "Unable to retrieve any configured public HackerOne programs "
             f"(failed: {failed}).",
             diagnostic_code="all_programs_unavailable",
+            diagnostic_detail=failed,
         )
     return sorted(programs.values(), key=lambda row: row["handle"].casefold())
 
