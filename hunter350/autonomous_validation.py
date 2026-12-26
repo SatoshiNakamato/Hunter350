@@ -220,7 +220,6 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
         manifest = observation.get("surface_manifest")
         if not isinstance(manifest, dict) or not isinstance(manifest.get("endpoints"), list):
             continue
-        observed_scope_ref = str(observation.get("scope_reference") or "")
         for endpoint in manifest["endpoints"]:
             if not isinstance(endpoint, dict):
                 continue
