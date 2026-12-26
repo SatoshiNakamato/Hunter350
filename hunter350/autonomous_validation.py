@@ -759,7 +759,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             if not isinstance(raw_methods, list):
                 continue
             methods = {str(method).strip().upper() for method in raw_methods if str(method).strip()}
-            unsupported_methods = sorted(method for method in methods if method not in {"GET", "HEAD", "OPTIONS"})
+            read_only_graphql_post = "POST" in methods and ("graphql" in parsed.path.lower() or parsed.path.lower().endswith("/gql"))
+            unsupported_methods = sorted(
+                method for method in methods
+                if method not in {"GET", "HEAD", "OPTIONS"}
+                and not (method == "POST" and read_only_graphql_post)
+            )
             if scheme != "https":
                 skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
                 skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
