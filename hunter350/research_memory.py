@@ -333,14 +333,21 @@ class ResearchMemory:
             return
         try:
             from .research_state_sync import save_remote_snapshot
-            raw = self.path.read_bytes()
+            source_path = self.path
+            source_label = "primary"
+            if not source_path.is_file():
+                backup_path = self.path.with_suffix(self.path.suffix + ".bak")
+                if backup_path.is_file():
+                    source_path = backup_path
+                    source_label = "backup"
+            raw = source_path.read_bytes()
             # Throttle failed remote attempts too; the next worker cycle must not
             # hammer the Contents API when GitHub is unavailable or rejects a write.
             _REMOTE_SYNC_LAST_MONOTONIC = now
             info = save_remote_snapshot(store, raw)
             print(
                 "Encrypted research-memory backup verified; "
-                f"source=Northflank; bytes={len(raw)}; manifest_generation={getattr(info, 'generation', 'unknown')}; local state remains authoritative.",
+                f"source=Northflank/{source_label}; bytes={len(raw)}; manifest_generation={getattr(info, 'generation', 'unknown')}; local state remains authoritative.",
                 flush=True,
             )
         except Exception as exc:  # noqa: BLE001 - local persistence remains authoritative
