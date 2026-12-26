@@ -514,7 +514,10 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 "redirector_candidates": len(redirectors)}
     try:
         try:
+        try:
         offset = max(0, int(start_offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
     except (TypeError, ValueError):
         offset = 0
     except (TypeError, ValueError):
@@ -535,7 +538,10 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         ]
         return max(matches, key=lambda asset: len(str(asset.identifier))) if matches else None
 
-    limit = max(1, min(int(max_checks), 4))
+    try:
+        limit = max(1, min(int(max_checks), 4))
+    except (TypeError, ValueError):
+        limit = 2
     page = fetchers[offset:offset + limit]
     results, processed, requests = [], 0, 0
 
@@ -704,7 +710,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
     ).encode("utf-8")).hexdigest()
     total_endpoints = len(all_endpoints)
-    offset = max(0, int(start_offset or 0))
+    try:
+        offset = max(0, int(start_offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
     if total_endpoints:
