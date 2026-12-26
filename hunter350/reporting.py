@@ -173,14 +173,14 @@ def render_report(case):
         lines += ["## Related findings — chain not established", "",
             "These findings are reported together for context. The data does not establish a demonstrated end-to-end vulnerability chain.", ""]
 
-    lines += ["## Manual HackerOne submission checklist", "",
+    lines += ["## Manual report submission checklist", "",
         "- Re-open the current program policy and verify every asset is in scope.",
         "- Confirm testing used researcher-controlled accounts/resources and synthetic data.",
         "- Verify every PoC step and evidence item; remove sensitive information.",
-        "- Compare demonstrated impact with the program severity rubric; severity is an evidence-based assessment, not a guaranteed HackerOne rating.",
-        "- Duplicate status does not suppress an otherwise validated finding in Hunter350; HackerOne may still independently decide report eligibility.",
+        "- Compare demonstrated impact with the program severity rubric; severity is an evidence-based assessment, not a guaranteed program rating.",
+        "- Duplicate status does not suppress an otherwise validated finding in Hunter350; the program owner may still independently decide report eligibility.",
         "- Submit manually only after your review.", "",
-        "**Hunter-350 has no report-submission action and will not submit to HackerOne.**"]
+        "**Hunter-350 has no report-submission action and will not submit to any external platform.**"]
     return "\n".join(lines)
 
 
