@@ -34,7 +34,7 @@ class ProgramScopedValidatorHandoffTests(unittest.TestCase):
         }
         endpoint = {"url": "https://app.example/api/items/{id}",
                     "scope_reference": "scope-1"}
-        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
+        program = {"handle": "sample-program", "url": "https://example.com/security"}
         with patch.dict(os.environ, env, clear=False):
             with patch("hunter350.validation.run_validation_plan_data") as run_plan:
                 result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
@@ -334,7 +334,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             program_handle="sample-program",
         )
         policy = "automated testing allowed; account registration is permitted; two accounts are permitted"
-        with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"scope": "raw"}]), \
+        with patch("hunter350.program_library.fetch_structured_scopes", return_value=[{"scope": "raw"}]), \
              patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
              patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.scope.url_is_in_scope", return_value=True):
