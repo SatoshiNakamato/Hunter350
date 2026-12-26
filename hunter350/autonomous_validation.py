@@ -825,6 +825,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
                         "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
                     }:
                         requests += 4
             else:
@@ -1247,6 +1248,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                     last_request_at = time.monotonic()
                 else:
+                    request_budget_hit = True
                     auth_result = {"status": "SKIPPED_REQUEST_BUDGET",
                                    "proof_status": "NOT_PROVEN"}
                 if auth_result:
@@ -1284,7 +1286,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             "BLOCKED_SCANNER_POLICY_OR_SCOPE",
             "SKIPPED_NO_OWNED_FIXTURE", "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
             "BLOCKED_FIXTURE_TEMPLATE", "AUTH_VALIDATOR_ERROR", "RATE_LIMITED_STOP",
-            "BLOCKED_MIXED_CREDENTIAL_SCOPE",
+            "BLOCKED_MIXED_CREDENTIAL_SCOPE", "SKIPPED_UNSAFE_STATE_CHANGE",
         } or str(row.get("status") or "").upper().startswith("AUTH_VALIDATOR_ERROR_")
         for row in results
     )
