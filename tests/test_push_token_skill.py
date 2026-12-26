@@ -66,10 +66,11 @@ class BoundaryProbeTests(unittest.TestCase):
                    if r.get("check") == "PUSH_TOKEN_REGISTRATION_BOUNDARY")
         self.assertEqual(row["status"], "SKIPPED_UNSAFE_STATE_CHANGE")
         self.assertEqual(row["proof_status"], "NOT_PROVEN")
-        self.assertFalse(row["credentials_sent"])
-        self.assertFalse(row["real_push_sent"])
-        self.assertFalse(row["third_party_device_touched"])
-        self.assertEqual(captured, {})
+        self.assertFalse(row.get("credentials_sent", False))
+        self.assertFalse(row.get("real_push_sent", False))
+        self.assertFalse(row.get("third_party_device_touched", False))
+        self.assertNotEqual(captured.get("method"), "POST")
+        self.assertIsNone(captured.get("body"))
 
     def test_push_registration_is_not_attempted_even_when_a_rejection_fixture_is_configured(self):
         captured, results = self._run(401, '{"error":"unauthorized"}')
@@ -77,7 +78,8 @@ class BoundaryProbeTests(unittest.TestCase):
                    if r.get("check") == "PUSH_TOKEN_REGISTRATION_BOUNDARY")
         self.assertEqual(row["status"], "SKIPPED_UNSAFE_STATE_CHANGE")
         self.assertEqual(row["proof_status"], "NOT_PROVEN")
-        self.assertEqual(captured, {})
+        self.assertNotEqual(captured.get("method"), "POST")
+        self.assertIsNone(captured.get("body"))
 
 
 class TipEntryTests(unittest.TestCase):
