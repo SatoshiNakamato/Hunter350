@@ -1,5 +1,7 @@
 """Request pacing follows explicit program policy without scanner coupling."""
+import os
 import unittest
+from unittest.mock import patch
 
 from hunter350.rate_policy import effective_rate_limit, policy_rate_limit
 
@@ -44,6 +46,16 @@ class RatePolicyTests(unittest.TestCase):
 
     def test_number_word_and_fractional_rate_limits_are_parsed(self):
         self.assertEqual(policy_rate_limit("Scanners must not send more than five requests per second", 10), (5, "1s"))
+
+    def test_worker_delay_honors_stricter_asset_hourly_limit(self):
+        from hunter350.autonomous import _program_request_delay
+
+        program = {
+            "policy": "Maximum 5 requests per second",
+            "_scope": [{"attributes": {"instruction": "1 request per hour"}}],
+        }
+        with patch.dict(os.environ, {"HUNTER350_REQUEST_DELAY": "0.1", "HUNTER350_REQUEST_RATE_LIMIT": "10"}):
+            self.assertEqual(_program_request_delay(program), 3600.0)
 
     def test_asset_instruction_can_only_tighten_program_rate(self):
         self.assertEqual(
