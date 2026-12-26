@@ -130,6 +130,34 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             with open(path, "rb") as stream:
                 self.assertEqual(stream.read(), raw)
 
+    def test_remote_backup_uses_known_good_backup_after_primary_recovery(self):
+        raw = json.dumps({
+            "schema_version": 1, "programs": {"recovered": {}},
+            "findings": {}, "runs": []
+        }).encode()
+        store = FakeStateStore()
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
+            path = os.path.join(directory, "research.json")
+            backup = path + ".bak"
+            with open(path, "wb") as stream:
+                stream.write(b"{corrupt-primary")
+            with open(backup, "wb") as stream:
+                stream.write(raw)
+            memory = ResearchMemory(path)
+            self.assertTrue(memory._recovered_from_backup)
+            restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
+            self.assertEqual(restored, raw)
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), b"{corrupt-primary")
+
     def test_existing_local_state_is_never_replaced_by_remote(self):
         local = json.dumps({
             "schema_version": 1, "programs": {"local": {}}, "findings": {}, "runs": []
