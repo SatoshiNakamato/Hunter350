@@ -113,12 +113,14 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
             patch.object(
                 hackerone,
                 "fetch_program_details",
-                side_effect=hackerone.HackerOneError("temporary failure"),
+                side_effect=hackerone.HackerOneError(
+                    "temporary failure", diagnostic_code="http_503"
+                ),
             ),
         ):
             with self.assertRaisesRegex(
                 hackerone.HackerOneError,
-                r"Unable to retrieve any configured public HackerOne programs.*wickr: temporary failure",
+                r"Unable to retrieve any configured public HackerOne programs.*wickr:http_503",
             ):
                 hackerone.discover_programs()
 
@@ -137,7 +139,7 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
                 hackerone,
                 "fetch_program_details",
                 side_effect=[
-                    hackerone.HackerOneError("HTTP 503; temporary failure"),
+                    hackerone.HackerOneError("HTTP 503; temporary failure", diagnostic_code="http_503"),
                     public_team("shopify"),
                 ],
             ),
@@ -147,7 +149,7 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
 
         self.assertEqual([row["handle"] for row in rows], ["shopify"])
         self.assertIn("seed=@wickr", output.getvalue())
-        self.assertIn("HTTP 503; temporary failure", output.getvalue())
+        self.assertIn("reason=http_503", output.getvalue())
 
     def test_private_or_closed_program_is_not_research_eligible(self):
         private = hackerone._program(
