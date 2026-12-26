@@ -4,16 +4,18 @@ from __future__ import annotations
 import re
 
 PROHIBITED = (
-    r"no automated (?:scanning|testing|tools)",
-    r"automated (?:scanning|testing|tools).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
-    r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}automated (?:scanning|testing|tools)",
-    r"do not use automated (?:scanners|tools)",
-    r"\bmanual(?:ly)?\s+(?:security )?testing\s+only\b",
-    r"\bmanual\s+validation\s+only\b",
+    r"no automated (?:scanning|testing|tools?|scanners?)",
+    r"automated (?:scanning|testing|tools?|scanners?).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
+    r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}(?:automated (?:scanning|testing|tools?|scanners?)|automation)",
+    r"automation.{0,60}(?:is )?(?:prohibited|not allowed|not permitted|forbidden)",
+    r"(?:do|must|may|should) not (?:use|run|perform|conduct|employ) automated (?:scanners?|tools?|scanning|testing)",
+    r"(?:don't|do not) (?:use|run|perform|conduct) automated (?:scanners?|tools?|scanning|testing)",
+    r"\\bmanual(?:ly)?\\s+(?:security )?testing\\s+only\\b",
+    r"\\bmanual\\s+validation\\s+only\\b",
 )
 PRIOR_APPROVAL = (
-    r"prior (?:written )?approval.{0,120}(?:automated|security testing|scanning)",
-    r"(?:automated|security) testing.{0,120}(?:prior approval|permission required)",
+    r"prior (?:written )?approval.{0,120}(?:automated|security testing|scanning|active|intrusive)",
+    r"(?:automated|security|active|intrusive) testing.{0,120}(?:prior approval|permission required)",
     r"must (?:request|obtain|receive).{0,80}(?:permission|approval).{0,80}(?:testing|scanning)",
     r"contact.{0,80}(?:before|prior to).{0,80}(?:testing|scanning)",
 )
