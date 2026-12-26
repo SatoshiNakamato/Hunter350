@@ -429,10 +429,18 @@ def _run_startup_checks() -> bool:
                 else "unknown"
             )
             stats = after.get("memory_stat_mb") or {}
+            before_peak = before.get("memory_peak_mb")
+            after_peak = after.get("memory_peak_mb")
+            peak_increase = (
+                max(0, after_peak - before_peak)
+                if isinstance(before_peak, int) and isinstance(after_peak, int)
+                else "unknown"
+            )
             print(
                 f"Startup memory stage [{name}]: "
                 f"cgroup_before={before_mb}MB; cgroup_after={after_mb}MB; "
-                f"delta={delta}MB; peak={after.get('memory_peak_mb')}MB; "
+                f"delta={delta}MB; cgroup_peak_since_start={after_peak}MB; "
+                f"new_high_water_delta={peak_increase}MB; "
                 f"file_cache={stats.get('file', 'unknown')}MB; "
                 f"anon={stats.get('anon', 'unknown')}MB; "
                 f"kernel={stats.get('kernel', 'unknown')}MB; "
