@@ -43,7 +43,7 @@ class AccountVaultTests(unittest.TestCase):
                     "status": "CREATED", "access_token": "replacement",
                     "metadata": "x" * (700 * 1024),
                 })
-            self.assertEqual(vault.tokens("sample-program")[0], "token-a")
+            self.assertEqual(vault.get("sample-program", "A")["access_token"], "token-a")
     def test_vault_enforces_hard_cap_of_two_accounts_per_program(self):
         with tempfile.TemporaryDirectory() as directory:
             vault = AccountVault(path=str(Path(directory) / "vault.bin"),
