@@ -131,7 +131,7 @@ def build_capability_snapshot() -> dict[str, Any]:
             "origin_bound_proof_required": True,
             "fresh_scope_and_policy_rechecked": True,
             "nuclei_matches_are_report_proof": False,
-            "automatic_hackerone_submission": False,
+            "automatic_external_submission": False,
         },
         "classes_total": len(rows),
         "class_status_counts": dict(categories),
