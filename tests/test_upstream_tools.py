@@ -82,6 +82,46 @@ class UpstreamToolTests(unittest.TestCase):
             result = run_httpx_inventory(self.domain, ["https://example.com/api"])
         self.assertEqual(result["results"][0]["url"], "https://example.com/api")
 
+    def test_wickr_httpx_rate_and_user_agent_follow_program_policy(self):
+        from hunter350.upstream_tools import run_httpx_inventory
+
+        wickr = ScopedAsset(
+            "admin.wickr.com", "DOMAIN", True, True, "", "high",
+            "wickr-admin", "wickr",
+        )
+        with patch.dict(os.environ, {"HUNTER350_HACKERONE_USERNAME": "Researcher_1"}), \
+             patch("hunter350.upstream_tools.resolve_public_https_target",
+                   return_value=("admin.wickr.com", "93.184.216.34", 443)), \
+             patch("hunter350.upstream_tools._run", return_value="") as run:
+            run_httpx_inventory(
+                wickr, ["https://admin.wickr.com/"], rate=10,
+            )
+        args = run.call_args.args[1]
+        self.assertEqual(args[args.index("-rate-limit") + 1], "5")
+        self.assertEqual(
+            args[args.index("-H") + 1],
+            "User-Agent: wickrvrpresearcher_Researcher_1",
+        )
+
+    def test_wickr_katana_rate_and_user_agent_follow_program_policy(self):
+        from hunter350.upstream_tools import run_katana_crawl
+
+        wickr = ScopedAsset(
+            "admin.wickr.com", "DOMAIN", True, True, "", "high",
+            "wickr-admin", "wickr",
+        )
+        with patch.dict(os.environ, {"HUNTER350_HACKERONE_USERNAME": "Researcher_1"}), \
+             patch("hunter350.upstream_tools._run", return_value="") as run:
+            run_katana_crawl(
+                wickr, "https://admin.wickr.com/", rate=10,
+            )
+        args = run.call_args.args[1]
+        self.assertEqual(args[args.index("-rl") + 1], "5")
+        self.assertEqual(
+            args[args.index("-H") + 1],
+            "User-Agent: wickrvrpresearcher_Researcher_1",
+        )
+
     def test_httpx_rejects_unresolved_or_private_dns_before_launch(self):
         from urllib.error import URLError
 
