@@ -358,11 +358,11 @@ class WorkerLifecycleTests(unittest.TestCase):
         ):
             self.assertTrue(_nuclei_stage_enabled())
 
-    def test_docker_image_does_not_install_nuclei_and_defaults_it_off(self):
+    def test_docker_image_defaults_nuclei_on_without_bundling_local_binary(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         source = dockerfile.read_text(encoding="utf-8")
 
-        self.assertIn("HUNTER350_NUCLEI_ENABLED=false", source)
+        self.assertIn("HUNTER350_NUCLEI_ENABLED=true", source)
         self.assertNotIn("projectdiscovery/nuclei/releases", source)
         self.assertNotIn("NUCLEI_TEMPLATES_DIR", source)
         self.assertNotIn("NUCLEI_VERSION", source)
