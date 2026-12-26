@@ -188,7 +188,7 @@ def _program(team: dict) -> dict:
         "minimum_bounty": None,  # No verified public bounty-table amount is exposed.
         "policy": policy,
         "scope_description": "",
-        "url": f"https://hackerone.com/{handle}",
+        "url": f"https://hackerone.com/{handle}?type=team",
         "program_state": state,
         "submission_state": submission,
         "research_eligible": state == "public_mode" and submission == "open",
