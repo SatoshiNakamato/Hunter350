@@ -3,6 +3,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
@@ -57,6 +58,14 @@ class AccountAccessTests(unittest.TestCase):
             "Only interact with accounts you own or accounts granted by the program team. "
             "This is not permission to create accounts."),
             "ACCOUNT_CREATION_PROHIBITED")
+
+    def test_supplied_wickr_policy_explicitly_blocks_account_creation(self):
+        policy_path = Path(__file__).resolve().parents[1] / "programs" / "wickr" / "policy.md"
+        policy = policy_path.read_text(encoding="utf-8")
+        self.assertEqual(
+            account_access.signup_permission_status(policy),
+            "ACCOUNT_CREATION_PROHIBITED",
+        )
 
     def test_signup_accepts_common_explicit_multi_account_phrasings(self):
         for policy_text in (
