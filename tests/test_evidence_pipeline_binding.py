@@ -359,7 +359,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
                  "research_eligible": True,
              }), \
              patch("hunter350.evidence_pipeline.fetch_structured_scopes") as scopes, \
-             patch("hunter350.registration.operator_authorization", return_value=None), \\
+             patch("hunter350.registration.operator_authorization", return_value=None), \
              patch("hunter350.evidence_pipeline.validate_evidence_package") as validate, \
              patch("hunter350.evidence_pipeline.send_detailed_report") as send:
             result = process_live_evidence_results([row], "sample-program", program={
