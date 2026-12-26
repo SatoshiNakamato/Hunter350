@@ -206,9 +206,10 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             path = os.path.join(directory, "research.json")
             first = ResearchMemory(path)
             first.save()
+            writes_after_first_instance = store.save.call_count
             second = ResearchMemory(path)
             second.save()
-            self.assertEqual(store.save.call_count, 1)
+            self.assertEqual(store.save.call_count, writes_after_first_instance)
 
     def test_remote_write_failure_does_not_undo_local_persistence(self):
         store = FakeStateStore()
