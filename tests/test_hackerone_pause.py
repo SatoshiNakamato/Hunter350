@@ -24,6 +24,14 @@ class HackerOnePauseTests(unittest.TestCase):
             ):
                 self.assertFalse(autonomous._hackerone_paused())
 
+    def test_paused_hackerone_skips_manual_cli_discovery(self):
+        from hunter350 import __main__ as cli
+
+        with patch.dict("os.environ", {"HUNTER350_HACKERONE_ENABLED": "false"}), \\
+             patch("hunter350.hackerone.discover_programs") as discover:
+            self.assertEqual(cli.run_discovery(), 0)
+        discover.assert_not_called()
+
     def test_paused_hackerone_skips_program_discovery_but_returns_normally(self):
         memory = Mock()
         memory.storage_status.return_value = {
