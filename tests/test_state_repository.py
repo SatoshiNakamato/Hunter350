@@ -6,6 +6,7 @@ import unittest
 from cryptography.fernet import Fernet
 
 from hunter350.state_repository import GitHubEncryptedStateStore, StateRepositoryError
+from hunter350.research_state_sync import decode_remote_snapshot, save_remote_snapshot
 
 
 class FakeGitHub:
@@ -191,6 +192,18 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         self.assertEqual(first, second)
         self.assertEqual(len(self.fake.files), object_count)
         self.assertEqual(self.store.get_object(first), payload)
+
+    def test_chunked_research_snapshot_round_trips_through_github_adapter(self):
+        import hashlib
+
+        entropy = b"".join(
+            hashlib.sha256(str(index).encode()).digest()
+            for index in range(30000)
+        )
+        snapshot = b'{"research":"' + entropy.hex().encode() + b'"}'
+        save_remote_snapshot(self.store, snapshot)
+        loaded, _ = self.store.load()
+        self.assertEqual(decode_remote_snapshot(self.store, loaded), snapshot)
 
     def test_chunk_object_tampering_is_rejected(self):
         object_id = self.store.put_object(b"synthetic chunk")
