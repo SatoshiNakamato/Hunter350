@@ -310,7 +310,8 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     )
     # Never mix program-scoped configuration/credentials with legacy global tokens.
     if not use_program_scope and has_program_token_config:
-        return {"status": "BLOCKED_MIXED_CREDENTIAL_SCOPE", "proof_status": "NOT_PROVEN"}
+        return {"status": "BLOCKED_MIXED_CREDENTIAL_SCOPE",
+            "SKIPPED_UNSAFE_STATE_CHANGE", "proof_status": "NOT_PROVEN"}
     if not use_program_scope and not has_program_token_config:
         account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
         account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
