@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
 import time
 import unittest
@@ -370,6 +371,24 @@ class WorkerLifecycleTests(unittest.TestCase):
                  patch.object(worker, "_log_cgroup_memory_snapshot"):
                 worker._heartbeat_loop(stop)
             self.assertTrue(heartbeat.exists())
+    def test_heartbeat_rejects_fifo_without_blocking(self):
+        class StopAfterWait:
+            stopped = False
+            def is_set(self):
+                return self.stopped
+            def wait(self, _seconds):
+                self.stopped = True
+                return True
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            os.mkfifo(heartbeat)
+            stop = StopAfterWait()
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
+                 patch.object(worker, "_MAIN_PROGRESS", time.monotonic()), \
+                 patch.object(worker, "_heartbeat_max_stall_seconds", return_value=300), \
+                 patch.object(worker, "_log_cgroup_memory_snapshot"):
+                worker._heartbeat_loop(stop)
+            self.assertTrue(stat.S_ISFIFO(heartbeat.stat().st_mode))
     def test_runtime_identity_covers_security_critical_modules(self):
         seen = []
         original = Path.read_bytes
