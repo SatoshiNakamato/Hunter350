@@ -23,7 +23,7 @@ from .policy import (
 from .program_library import fetch_structured_scopes
 from .research_resources import safe_payload_marker
 from .resource_guard import heavy_stage_deferred
-from .safe_http import safe_https_opener
+from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import (
     observation_targets,
     safe_scope_identifier,
@@ -79,7 +79,7 @@ def probe_cors(url: str, timeout: int = 8, authorization_check=None) -> dict:
         return {"status": None, "error": "AuthorizationRevoked",
                 "authorization_revoked": True, "observation": None}
     request = Request(url, method="OPTIONS", headers={
-        "User-Agent": "Hunter-350/1.1 (authorized-scope CORS posture check)",
+        "User-Agent": user_agent_for_url(url, "Hunter-350/1.1 (authorized-scope CORS posture check)"),
         "Origin": origin,
         "Access-Control-Request-Method": "GET",
         "Access-Control-Request-Headers": "content-type",
@@ -132,7 +132,7 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
                 "authorization_revoked": True, "observations": [],
                 "response_body_collected": False, "redirects_followed": False}
     request = Request(url, method="GET", headers={
-        "User-Agent": "Hunter-350/1.1 (low-impact authorized-scope posture check; contact: researcher)",
+        "User-Agent": user_agent_for_url(url, "Hunter-350/1.1 (low-impact authorized-scope posture check; contact: researcher)"),
         "Accept": "text/html,application/json;q=0.8,*/*;q=0.1",
         "Range": "bytes=0-0",
     })
