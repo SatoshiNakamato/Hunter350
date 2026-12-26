@@ -86,7 +86,6 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
     def test_supplied_wickr_policy_rate_cap_does_not_authorize_active_validation(self):
         policy_path = Path(__file__).resolve().parents[1] / "programs" / "wickr" / "policy.md"
         policy = policy_path.read_text(encoding="utf-8")
-        grant = {"scope": "all_in_scope_targets", "grants": ["autonomous_testing"]}
         from unittest.mock import patch
         with patch("hunter350.registration.operator_authorization", return_value=None):
             self.assertTrue(activity_policy_allows(policy, activity="scanner"))
