@@ -404,7 +404,7 @@ def _persist_scope_cursor(memory, handle: str, coverage: dict) -> dict | None:
     )
 
 
-def _provisioning_needed(account_request: dict):
+def _provisioning_needed(account_request: dict) -> bool:
     """True when an authorization-dependent program still lacks credentials.
 
     Applies to every auth-dependent program, not just two-account classes:
@@ -2245,6 +2245,20 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
     component_cursor = memory.work_cursor_for(handle, "chain_components")
     component_inventory = chain_queue.get("component_inventory", [])
     component_digest = str(chain_queue.get("candidate_digest") or "")
+    prior_component_state = component_cursor.get("cursor_state") or {}
+    prior_executor_state = (
+        prior_component_state.get("executor_cursor_state")
+        if isinstance(prior_component_state, dict) else None
+    )
+    prior_executor_digest = (
+        str(prior_component_state.get("executor_inventory_digest") or "")
+        if isinstance(prior_component_state, dict) else ""
+    )
+    component_start_offset = (
+        int(component_cursor.get("next_offset", 0) or 0)
+        if str(component_cursor.get("inventory_digest") or "") == component_digest
+        else 0
+    )
     same_completed_component_cycle = (
         component_cursor.get("cycle_complete") is True
         and str(component_cursor.get("inventory_digest") or "") == component_digest
@@ -2276,20 +2290,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         }
     else:
         chain_deferred, chain_guard_reason = heavy_stage_deferred("chain_component_revalidation")
-        prior_component_state = component_cursor.get("cursor_state") or {}
-        prior_executor_state = (
-            prior_component_state.get("executor_cursor_state")
-            if isinstance(prior_component_state, dict) else None
-        )
-        prior_executor_digest = (
-            str(prior_component_state.get("executor_inventory_digest") or "")
-            if isinstance(prior_component_state, dict) else ""
-        )
-        component_start_offset = (
-            int(component_cursor.get("next_offset", 0) or 0)
-            if str(component_cursor.get("inventory_digest") or "") == component_digest
-            else 0
-        )
         if chain_deferred:
             chain_execution = {
                 "status": "RESOURCE_GUARD_DEFERRED", "reason": chain_guard_reason,
@@ -2344,7 +2344,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         executor_cursor_state = prior_executor_state if isinstance(prior_executor_state, dict) else {}
     memory.set_work_cursor(
         handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
-        int(chain_execution.get("next_offset", component_start_offset if "component_start_offset" in locals() else 0) or 0),
+        int(chain_execution.get("next_offset", component_start_offset) or 0),
         int(chain_execution.get("candidate_components", 0) or 0),
         cycle_complete=chain_execution.get("cycle_complete") is True,
         cursor_state={
