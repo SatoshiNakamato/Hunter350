@@ -207,7 +207,7 @@ def user_agent_for_url(url: str, fallback: str) -> str:
                 asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
                 if asset and asset.eligible_for_submission and url_is_in_scope(str(url), asset):
                     return value
-    except Exception:
+    except (OSError, ValueError, TypeError, KeyError):
         # Identity lookup must fail closed to the caller's neutral default;
         # scope authorization remains independently enforced before requests.
         pass
