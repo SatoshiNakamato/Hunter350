@@ -64,7 +64,8 @@ def _runtime_build_identity() -> dict:
         "worker.py", "autonomous.py", "policy.py", "scope.py", "scope_guard.py",
         "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
         "research_memory.py", "research_knowledge.py", "ai_analysis.py",
-        "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py", "terminal.py", "wickr_policy.py",
+        "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
+        "terminal.py", "wickr_policy.py",
     ):
         path = Path(__file__).with_name(filename)
         digest.update(filename.encode("utf-8"))
