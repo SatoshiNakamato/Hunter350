@@ -50,10 +50,10 @@ SCANNER_ONLY_RESTRICTIONS = (
 # A numeric scanner rate limit is permission for rate-limited reconnaissance only.
 # It must never be promoted to permission for active exploit validation.
 SCANNER_LIMIT_PERMISSION = (
-    r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\bnot send more than\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
-    r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\b(?:send no more than|not exceed|at most)\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
-    r"\bscanners?\b.{0,100}\blimited to\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
-    r"\bscanners?\b.{0,100}\bmust not send more than\s+(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+requests?\s+per\s+second\b",
+    r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\bnot send more than\s+\d+(?:\.\d+)?\s+requests?\s+per\s+(?:second|minute|hour)\b",
+    r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\b(?:send no more than|not exceed|at most)\s+\d+(?:\.\d+)?\s+requests?\s+per\s+(?:second|minute|hour)\b",
+    r"\bscanners?\b.{0,100}\blimited to\s+\d+(?:\.\d+)?\s+requests?\s+per\s+(?:second|minute|hour)\b",
+    r"\bscanners?\b.{0,100}\bmust not send more than\s+(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+requests?\s+per\s+(?:second|minute|hour)\b",
 )
 
 
