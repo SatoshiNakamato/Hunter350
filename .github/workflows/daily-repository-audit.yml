@@ -240,13 +240,21 @@ jobs:
           result = _browser_runtime_healthcheck_local()
           snapshot = memory_snapshot()
           events = snapshot.get("memory_events") or {}
+          peak_mb = snapshot.get("memory_peak_mb")
+          limit_mb = snapshot.get("limit_mb")
+          headroom_mb = (
+              limit_mb - peak_mb
+              if isinstance(limit_mb, int) and isinstance(peak_mb, int)
+              else None
+          )
           print(
               "Guarded browser smoke: status={}; peak={}MB; limit={}MB; "
-              "current={}MB; file_cache={}MB; anon={}MB; kernel={}MB; "
-              "oom_kill={}.".format(
+              "headroom={}MB; current={}MB; file_cache={}MB; anon={}MB; "
+              "kernel={}MB; oom_kill={}.".format(
                   result.get("status"),
-                  snapshot.get("memory_peak_mb"),
-                  snapshot.get("limit_mb"),
+                  peak_mb,
+                  limit_mb,
+                  headroom_mb,
                   snapshot.get("current_mb"),
                   snapshot.get("file_cache_mb"),
                   (snapshot.get("memory_stat_mb") or {}).get("anon"),
@@ -255,7 +263,12 @@ jobs:
               ),
               flush=True,
           )
-          if result.get("status") != "READY" or events.get("oom_kill", 0) != 0:
+          if (
+              result.get("status") != "READY"
+              or events.get("oom_kill", 0) != 0
+              or headroom_mb is None
+              or headroom_mb < 48
+          ):
               raise SystemExit(1)
           '
 
