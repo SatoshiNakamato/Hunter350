@@ -716,12 +716,13 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     pause = max(MIN_DELAY, float(delay))
 
     def permitted(endpoint: dict, required_permission: str = "AUTOMATION_ALLOWED") -> bool:
-        asset = next((
+        matches = [
             item for item in assets
             if item.scope_reference == endpoint["scope_reference"]
             and item.eligible_for_submission
             and url_is_in_scope(endpoint["url"], item)
-        ), None)
+        ]
+        asset = max(matches, key=lambda item: len(str(item.identifier))) if matches else None
         if asset is None:
             return False
         authorization_check = ScopeAuthorizationGuard(
@@ -729,6 +730,28 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         )
         _ACTIVE_AUTHORIZATION_CHECK.set(authorization_check)
         return authorization_check()
+
+    last_request_at = 0.0
+    def wait_for_request_slot() -> None:
+        nonlocal last_request_at
+        if last_request_at:
+            remaining = pause - (time.monotonic() - last_request_at)
+            if remaining > 0:
+                time.sleep(remaining)
+
+    def paced_request(*args, **kwargs) -> dict:
+        nonlocal last_request_at
+        wait_for_request_slot()
+        response = _request(*args, **kwargs)
+        last_request_at = time.monotonic()
+        return response
+
+    def paced_probe_cors(*args, **kwargs) -> dict:
+        nonlocal last_request_at
+        wait_for_request_slot()
+        response = probe_cors(*args, **kwargs)
+        last_request_at = time.monotonic()
+        return response
 
     rate_limited = False
     retry_after_seconds = 0
