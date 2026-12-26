@@ -62,6 +62,14 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         self.assertEqual(restored, snapshot)
         self.assertEqual(loaded.generation, 1)
 
+    def test_identical_snapshot_retry_does_not_advance_manifest(self):
+        first = self.store.save(b"same-state")
+        object_count = len(self.fake.files)
+        second = self.store.save(b"same-state")
+        self.assertEqual(second.generation, first.generation)
+        self.assertEqual(second.object_id, first.object_id)
+        self.assertEqual(len(self.fake.files), object_count)
+
     def test_manifest_advances_generations(self):
         self.assertEqual(self.store.save(b"first").generation, 1)
         self.assertEqual(self.store.save(b"second").generation, 2)
