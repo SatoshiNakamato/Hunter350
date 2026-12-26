@@ -123,12 +123,12 @@ def execute_nuclei_request(request_path):
     targets=request.get("targets")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",handle) or not isinstance(targets,list) or len(targets)>200:
         raise HeavyExecutorError("Program or target inventory is invalid.")
-    from .program_library import fetch_program_details
     from .nuclei_runner import (
         nuclei_template_fingerprint,
         run_nuclei_batch,
     )
     from .policy import activity_policy_allows
+    from .program_library import fetch_program_details
     program=fetch_program_details(handle)
     template_digest=""
     if program.get("handle")!=handle or program.get("research_eligible") is not True or not activity_policy_allows(str(program.get("policy") or ""),activity="active_validation"):
