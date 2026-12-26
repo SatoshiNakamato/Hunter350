@@ -151,57 +151,67 @@ def _retry_after_seconds(response: dict, default: int = 60) -> int:
 
 def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     rows, seen = [], set()
-    for observation in scan_result.get("observations", []):
-        scope_ref = str(observation.get("scope_reference") or "")
-        for endpoint in (observation.get("surface_manifest") or {}).get("endpoints", []):
-            url = str(endpoint.get("url") or "")
-            parsed = urlsplit(url)
-            # Query values can contain session tokens or personal data. Keep only
-            # the in-scope path for generic validation and retain parameter NAMES
-            # as metadata; never replay or persist the discovered query values.
-            safe_url = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
-            if (parsed.scheme not in {"https", "http"} or not parsed.hostname
-                    or parsed.username or parsed.password):
+    observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
+    if not isinstance(observations, list):
+        return rows
+    bounded_limit = max(1, min(int(limit), 1000))
+    for observation in observations:
+        if not isinstance(observation, dict):
+            continue
+        manifest = observation.get("surface_manifest")
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("endpoints"), list):
+            continue
+        observed_scope_ref = str(observation.get("scope_reference") or "")
+        for endpoint in manifest["endpoints"]:
+            if not isinstance(endpoint, dict):
                 continue
-            # Only declared read methods are eligible for generic live probes.
-            # Write-only and unknown-method OpenAPI routes remain incomplete.
+            url = str(endpoint.get("url") or "").strip()
+            try:
+                parsed = urlsplit(url)
+                port = parsed.port
+            except ValueError:
+                continue
+            scheme = parsed.scheme.lower()
+            if (scheme not in {"https", "http"} or not parsed.hostname
+                    or "@" in parsed.netloc or parsed.username or parsed.password
+                    or port not in (None, 443 if scheme == "https" else 80)):
+                continue
+            safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
             methods = endpoint.get("declared_methods")
             if not isinstance(methods, list) or not methods:
                 continue
-            normalized_methods = {str(method).upper() for method in methods}
+            normalized_methods = {str(method).strip().upper() for method in methods if str(method).strip()}
             if not normalized_methods.intersection({"GET", "HEAD"}):
                 continue
-            # Manual scope references can change when a program edits/recreates
-            # an asset. Rebind only when the exact URL is covered by a currently
-            # submission-eligible structured asset; never trust the stale reference.
-            asset = next((a for a in assets if a.scope_reference == scope_ref
-                          and url_is_in_scope(safe_url, a)), None)
-            if asset is None:
-                asset = next((a for a in assets
-                              if a.eligible_for_submission
-                              and url_is_in_scope(safe_url, a)), None)
-            if not asset:
+            matches = [asset for asset in (assets or [])
+                       if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
+            exact = [asset for asset in matches if str(asset.scope_reference) == observed_scope_ref]
+            candidates = exact or matches
+            if not candidates:
                 continue
-            scope_ref = str(asset.scope_reference)
-            binding = (safe_url, scope_ref)
+            asset = max(candidates, key=lambda item: len(str(item.identifier)))
+            asset_scope_ref = str(asset.scope_reference)
+            binding = (safe_url, asset_scope_ref)
             if binding in seen:
                 continue
-            params = endpoint.get("query_parameter_names", [])
+            params = endpoint.get("query_parameter_names")
             if not isinstance(params, list) or not params:
                 params = [name for name, _value in parse_qsl(parsed.query, keep_blank_values=True)]
-            params = [str(p).strip()[:80] for p in params if str(p).strip()]
-            declared_methods = endpoint.get("declared_methods")
-            rows.append({"url": safe_url, "scope_reference": scope_ref, "asset": asset,
-                         "query_parameter_names": sorted(set(params))[:20],
-                         "declared_methods": sorted({
-                             str(method).upper() for method in declared_methods
-                         }),
-                         "class_hints": endpoint.get("class_hints", []),
-                         "wordlist_candidate": (endpoint.get("wordlist_candidate") is True
-                                                or endpoint.get("source") == "hunter350_wordlist"),
-                         "source": str(endpoint.get("source") or "")})
+            params = [str(value).strip()[:80] for value in params if str(value).strip()]
+            class_hints = endpoint.get("class_hints")
+            if not isinstance(class_hints, list):
+                class_hints = []
+            rows.append({
+                "url": safe_url, "scope_reference": asset_scope_ref, "asset": asset,
+                "query_parameter_names": sorted(set(params))[:20],
+                "declared_methods": sorted(normalized_methods),
+                "class_hints": [str(value).strip()[:80] for value in class_hints if str(value).strip()][:20],
+                "wordlist_candidate": (endpoint.get("wordlist_candidate") is True
+                                       or endpoint.get("source") == "hunter350_wordlist"),
+                "source": str(endpoint.get("source") or "")[:80],
+            })
             seen.add(binding)
-            if len(rows) >= limit:
+            if len(rows) >= bounded_limit:
                 return rows
     return rows
 
