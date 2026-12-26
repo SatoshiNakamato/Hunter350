@@ -23,7 +23,6 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
-from .wickr_policy import is_wickr_handle, wickr_test_identity_has_h1_marker
 
 
 class RegistrationBlocked(RuntimeError):
@@ -255,7 +254,6 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
         if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
-        wickr_program = is_wickr_handle(program_handle)
         handle = _program_env_handle(program_handle)
         if not handle or account_label not in {"A", "B"}:
             raise RegistrationBlocked("Invalid program or account label.")
@@ -312,11 +310,7 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Account A and B must have distinct configured identity values.")
         payload = {}
         generated_password = secrets.token_urlsafe(32)
-        generated_username = (
-            f"H1-h350-{account_label.lower()}-{secrets.token_hex(8)}"
-            if wickr_program
-            else f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
-        )
+        generated_username = f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
         for field_name, source in field_map.items():
             if not isinstance(field_name, str) or not re.fullmatch(r"[A-Za-z][A-Za-z0-9_.-]{0,63}", field_name):
                 raise RegistrationBlocked("Unsafe registration field name.")
@@ -454,7 +448,7 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
     from .account_access import signup_permission_resolved
-    from .hackerone import fetch_structured_scopes
+    from .program_library import fetch_structured_scopes
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
     for raw in fetch_structured_scopes(program_handle):
@@ -472,7 +466,7 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
 def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
     try:
         from .account_access import signup_permission_status
-        from .hackerone import fetch_program_details
+        from .program_library import fetch_program_details
         from .scope_guard import ScopeAuthorizationGuard
 
         current_program = fetch_program_details(program_handle)
@@ -537,7 +531,7 @@ def signup_permission_with_attestation(policy_text: str, attestation: str = "") 
     """Compatibility wrapper; only current published program policy grants signup.
 
     Researcher/operator attestations may document context but cannot turn an
-    unclear HackerOne policy into permission. A prohibition always wins.
+    unclear manually supplied program policy into permission. A prohibition always wins.
     """
     from .account_access import signup_permission_status
     return signup_permission_status(policy_text)
@@ -595,7 +589,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
     ) == "ACCOUNT_CREATION_PERMISSION_UNCLEAR":
         print(
             f"Operator signup attestation exists for {env_handle}, but the current "
-            "published HackerOne policy is unclear; attestation does not grant "
+            "published manually supplied program policy is unclear; attestation does not grant "
             "program permission and account creation remains blocked.",
             flush=True,
         )
@@ -607,7 +601,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         return {
             "status": "BLOCKED_SIGNUP_PERMISSION_UNCLEAR_OR_PROHIBITED",
             "hint": (
-                "current HackerOne program policy does not explicitly permit "
+                "current manually supplied program policy does not explicitly permit "
                 "researcher account registration and multiple accounts; keep "
                 "discovery non-creating and wait for the published policy to clarify"
             ),
@@ -624,7 +618,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
     if not endpoint:
         return {"status": "BLOCKED_REGISTRATION_ENDPOINT_NOT_CONFIGURED", "created": 0}
     try:
-        from .hackerone import fetch_program_details
+        from .program_library import fetch_program_details
         program = fetch_program_details(handle)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BLOCKED_CURRENT_PROGRAM_REFRESH_FAILED",
