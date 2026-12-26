@@ -134,7 +134,7 @@ def _safe_exception_detail(exc: Exception) -> str:
             code = "public_lookup_failed"
         detail = getattr(exc, "diagnostic_detail", "")
         if isinstance(detail, str) and re.fullmatch(
-            r"[A-Za-z0-9_.,\\[\\]-]{1,240}", detail
+            r"[A-Za-z0-9_.:,;-]{1,240}", detail
         ):
             return f"diagnostic={code}; failed_seeds={detail}"
         return f"diagnostic={code}"
