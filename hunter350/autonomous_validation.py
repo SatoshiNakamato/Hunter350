@@ -651,7 +651,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     except (TypeError, ValueError):
         limit = DEFAULT_ENDPOINT_PAGE
     observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
-    if not isinstance(observations, list):
+    observations_field_valid = isinstance(observations, list)
+    if not observations_field_valid:
         observations = []
     valid_observations = [item for item in observations if isinstance(item, dict)]
     manifests = [
