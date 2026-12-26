@@ -1,0 +1,96 @@
+"""Tests for live enforcement of Wickr's captured HackerOne policy."""
+import json
+import os
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+from urllib.request import Request
+
+from hunter350.scope import scope_asset_from_api, url_is_in_scope
+from hunter350.wickr_policy import (
+    WickrPolicyError,
+    _LAST_REQUEST,
+    apply_wickr_request_policy,
+    get_wickr_policy_baseline,
+    pace_wickr_request,
+    wickr_baseline_ready,
+    wickr_host_is_denied,
+    wickr_user_agent,
+)
+
+
+class WickrRuntimePolicyTests(unittest.TestCase):
+    def setUp(self):
+        _LAST_REQUEST.clear()
+
+    def test_baseline_is_historical_and_never_grants_authorization(self):
+        baseline = get_wickr_policy_baseline()
+        self.assertFalse(baseline["source"]["authoritative_for_live_authorization"])
+        self.assertTrue(
+            baseline["runtime_enforcement"]["live_policy_and_structured_scope_refresh_required"]
+        )
+        self.assertEqual(len(baseline["scope_assets"]), 14)
+
+    def test_missing_or_corrupt_baseline_fails_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.json"
+            with self.assertRaises(WickrPolicyError):
+                get_wickr_policy_baseline(missing)
+            self.assertTrue(wickr_host_is_denied("admin.wickr.com"))
+        self.assertTrue(wickr_baseline_ready())
+
+    def test_explicitly_ineligible_domains_are_loaded_from_baseline(self):
+        self.assertTrue(wickr_host_is_denied("www.wickr.com"))
+        self.assertTrue(wickr_host_is_denied("support.wickr.com"))
+        self.assertFalse(wickr_host_is_denied("admin.wickr.com"))
+
+    def test_scope_check_fails_closed_when_wickr_baseline_is_unavailable(self):
+        asset = scope_asset_from_api(
+            {"id": "admin-scope", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "admin.wickr.com",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "reference": "admin-scope",
+            }}, "wickr",
+        )
+        self.assertIsNotNone(asset)
+        with patch("hunter350.scope.wickr_baseline_ready", return_value=False):
+            self.assertFalse(url_is_in_scope("https://admin.wickr.com/", asset))
+
+    def test_required_hackerone_username_builds_exact_user_agent(self):
+        with patch.dict(os.environ, {"HUNTER350_HACKERONE_USERNAME": "Researcher_1"}):
+            self.assertEqual(wickr_user_agent(), "wickrvrpresearcher_Researcher_1")
+        with patch.dict(os.environ, {}, clear=True):
+            with self.assertRaises(WickrPolicyError):
+                wickr_user_agent()
+
+    def test_http_request_policy_overrides_generic_user_agent(self):
+        request = Request(
+            "https://admin.wickr.com/",
+            headers={"User-agent": "Hunter350/generic"},
+        )
+        with patch.dict(os.environ, {"HUNTER350_HACKERONE_USERNAME": "Researcher_1"}), \
+             patch("hunter350.wickr_policy.pace_wickr_request"):
+            apply_wickr_request_policy(request)
+        self.assertEqual(
+            request.get_header("User-agent"),
+            "wickrvrpresearcher_Researcher_1",
+        )
+
+    def test_wickr_pacing_enforces_at_least_two_tenths_between_requests(self):
+        with patch("hunter350.wickr_policy.time.monotonic",
+                   side_effect=[10.0, 10.0, 10.1, 10.2]), \
+             patch("hunter350.wickr_policy.time.sleep") as sleep:
+            pace_wickr_request("admin.wickr.com")
+            pace_wickr_request("admin.wickr.com")
+        sleep.assert_called_once()
+        self.assertAlmostEqual(sleep.call_args.args[0], 0.1, places=6)
+
+    def test_non_wickr_hosts_are_not_subject_to_wickr_transport_policy(self):
+        with patch("hunter350.wickr_policy.time.sleep") as sleep:
+            pace_wickr_request("example.com")
+        sleep.assert_not_called()
+
+
+if __name__ == "__main__":
+    unittest.main()
