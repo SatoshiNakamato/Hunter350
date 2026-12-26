@@ -13,6 +13,14 @@ from hunter350.research_memory import ResearchMemory
 
 
 class HeavyExecutorTests(TestCase):
+    def test_remote_executor_keeps_nuclei_disabled_without_explicit_opt_in(self):
+        with (
+            mock.patch.dict(os.environ, {}, clear=True),
+            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
+        ):
+            with self.assertRaisesRegex(heavy.HeavyExecutorError, "Nuclei is disabled"):
+                heavy.execute_nuclei_request("untrusted-request.json")
+
     def test_remote_executor_refuses_when_nuclei_is_disabled(self):
         with (
             mock.patch.dict(os.environ, {
