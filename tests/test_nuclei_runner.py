@@ -50,7 +50,7 @@ class NucleiRunnerTests(unittest.TestCase):
         self._approval_patcher.start()
         self.addCleanup(self._approval_patcher.stop)
         self._fresh_program_patcher = patch(
-            "hunter350.hackerone.fetch_program_details", return_value=self.program
+            "hunter350.program_library.fetch_program_details", return_value=self.program
         )
         self._fresh_program_patcher.start()
         self.addCleanup(self._fresh_program_patcher.stop)
