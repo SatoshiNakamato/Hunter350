@@ -1,0 +1,153 @@
+"""Load manually supplied program policies and scope from the repository folder.
+
+Each program lives in programs/<program_id>/ with program.json, policy.md,
+and scope.json. This module performs no network requests and never infers scope.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import re
+from pathlib import Path
+
+from .scope import scope_asset_from_api
+
+DEFAULT_PROGRAMS_DIR = Path(__file__).resolve().parent.parent / "programs"
+_ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\\Z")
+
+
+class ProgramLibraryError(ValueError):
+    """A manually supplied program record is incomplete or unsafe."""
+
+
+def _read_json(path: Path) -> dict | list:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise ProgramLibraryError(f"Cannot read {path.name}: {type(exc).__name__}") from exc
+    if not isinstance(value, (dict, list)):
+        raise ProgramLibraryError(f"{path.name} must contain a JSON object or array.")
+    return value
+
+
+def _program_directory(program_id: str, root: Path | None = None) -> Path:
+    selected = str(program_id or "").strip().lower()
+    if not _ID.fullmatch(selected):
+        raise ProgramLibraryError("Invalid program folder identifier.")
+    base = Path(root) if root is not None else DEFAULT_PROGRAMS_DIR
+    directory = (base / selected).resolve()
+    if directory.parent != base.resolve():
+        raise ProgramLibraryError("Program folder escapes the configured library.")
+    return directory
+
+
+def load_program(program_id: str, root: Path | None = None) -> dict:
+    directory = _program_directory(program_id, root)
+    manifest = _read_json(directory / "program.json")
+    if not isinstance(manifest, dict) or manifest.get("schema_version") != 1:
+        raise ProgramLibraryError("program.json must use schema_version 1.")
+    if manifest.get("program_id") != str(program_id).lower():
+        raise ProgramLibraryError("Program ID does not match its folder.")
+    if manifest.get("enabled") is not True:
+        return {}
+    name = str(manifest.get("name") or "").strip()
+    url = str(manifest.get("program_url") or "").strip()
+    if not name or len(name) > 160 or not url.startswith("https://") or len(url) > 500:
+        raise ProgramLibraryError("Program name or HTTPS program_url is invalid.")
+    policy_name = manifest.get("policy_file", "policy.md")
+    scope_name = manifest.get("scope_file", "scope.json")
+    if policy_name != "policy.md" or scope_name != "scope.json":
+        raise ProgramLibraryError("Policy and scope files must use the standard filenames.")
+    try:
+        policy = (directory / policy_name).read_text(encoding="utf-8").strip()
+    except (OSError, UnicodeError) as exc:
+        raise ProgramLibraryError("Manual policy file is missing or unreadable.") from exc
+    if not policy:
+        raise ProgramLibraryError("Manual policy file is empty; refusing to authorize research.")
+    raw_scope = _read_json(directory / scope_name)
+    if not isinstance(raw_scope, list) or not raw_scope:
+        raise ProgramLibraryError("scope.json must contain a non-empty array.")
+    seen = set()
+    normalized_scope = []
+    for index, row in enumerate(raw_scope):
+        if not isinstance(row, dict):
+            raise ProgramLibraryError(f"Scope entry {index} is not an object.")
+        asset_type = str(row.get("asset_type") or "").upper()
+        identifier = str(row.get("asset_identifier") or "").strip()
+        reference = str(row.get("reference") or f"{program_id}:{index + 1}").strip()
+        if (asset_type not in {"URL", "DOMAIN", "WILDCARD"} or not identifier
+                or not reference or reference in seen):
+            raise ProgramLibraryError(f"Scope entry {index} has invalid or duplicate fields.")
+        seen.add(reference)
+        if not isinstance(row.get("eligible_for_submission"), bool):
+            raise ProgramLibraryError(f"Scope entry {index} must explicitly set eligible_for_submission.")
+        if not isinstance(row.get("eligible_for_bounty", False), bool):
+            raise ProgramLibraryError(f"Scope entry {index} has invalid eligible_for_bounty.")
+        normalized_scope.append({
+            "id": reference,
+            "attributes": {
+                "asset_type": asset_type,
+                "asset_identifier": identifier,
+                "instruction": str(row.get("instruction") or ""),
+                "eligible_for_submission": row["eligible_for_submission"],
+                "eligible_for_bounty": row.get("eligible_for_bounty", False),
+                "max_severity": str(row.get("max_severity") or "unknown"),
+                "reference": reference,
+            },
+        })
+    # Parse every asset now. Invalid entries fail the entire manifest rather than
+    # silently disappearing and creating an incomplete authorization picture.
+    for row in normalized_scope:
+        if scope_asset_from_api(row, str(program_id)) is None:
+            raise ProgramLibraryError("Scope contains an unsupported or malformed asset.")
+    policy_digest = hashlib.sha256(policy.encode("utf-8")).hexdigest()
+    scope_digest = hashlib.sha256(json.dumps(normalized_scope, sort_keys=True).encode("utf-8")).hexdigest()
+    return {
+        "handle": str(program_id),
+        "name": name,
+        "url": url,
+        "program_url": url,
+        "currency": "N/A",
+        "minimum_bounty": None,
+        "offers_bounties": False,
+        "open_scope": False,
+        "policy": policy,
+        "policy_text": policy,
+        "scope_description": "",
+        "program_state": "manual",
+        "submission_state": "manual",
+        "research_eligible": True,
+        "discovery_source": "manual_program_library",
+        "manual_policy_digest": policy_digest,
+        "manual_scope_digest": scope_digest,
+        "_scope": normalized_scope,
+    }
+
+
+def load_programs(root: Path | None = None) -> list[dict]:
+    base = Path(root) if root is not None else DEFAULT_PROGRAMS_DIR
+    if not base.exists():
+        return []
+    if not base.is_dir():
+        raise ProgramLibraryError("Programs path exists but is not a directory.")
+    programs = []
+    for directory in sorted(base.iterdir(), key=lambda item: item.name.casefold()):
+        if directory.name.startswith("."):
+            continue
+        if not _ID.fullmatch(directory.name):
+            raise ProgramLibraryError(f"Invalid program directory name: {directory.name[:80]}")
+        program = load_program(directory.name, base)
+        if program:
+            programs.append(program)
+    return programs
+
+
+def fetch_program_details(program_id: str) -> dict:
+    """Re-read the local policy file on each authorization refresh."""
+    return load_program(program_id)
+
+
+def fetch_structured_scopes(program_id: str) -> list[dict]:
+    """Re-read the local scope file on each authorization refresh."""
+    program = load_program(program_id)
+    return list(program.get("_scope") or [])
