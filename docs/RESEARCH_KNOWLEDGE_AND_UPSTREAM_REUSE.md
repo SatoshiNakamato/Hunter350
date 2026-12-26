@@ -74,7 +74,7 @@ The SQLite database is local to the configured research-state volume:
 | hypothesis | A reasoned scenario, planning note, or fixture-derived idea. |
 | unverified | Imported or unreviewed reference material. |
 
-The knowledge store does not grant authorization, change HackerOne scope,
+The knowledge store does not grant authorization, change the manually supplied program scope,
 override program policy, dispatch a test, increase severity, or upgrade a
 finding. Every live action still passes the existing scope, policy, and
 class-specific proof pipeline. Nuclei and reference matches remain leads.
