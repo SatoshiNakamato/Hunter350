@@ -465,12 +465,13 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 "url": "https://example.com/admin/graphql",
                 "declared_methods": ["GET", "POST"],
                 "query_parameter_names": ["q", "url", "next"],
-                "class_hints": ["xss", "sqli", "ssti", "open_redirect"],
+                "class_hints": ["xss", "sqli", "ssti", "open_redirect", "authorization"],
                 "wordlist_candidate": True,
             }]},
         }]}
         patches = list(self._patches())
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+        with patch("hunter350.autonomous_validation.REQUESTS_PER_ENDPOINT_BUDGET", 12), \
+             patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
             result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
         self.assertEqual(result["request_budget"], 12)
         self.assertEqual(result["checks_run"], 12)
