@@ -193,6 +193,8 @@ def record_evidence_event(
         }
         event["event_hash"] = hashlib.sha256(_canonical(event)).hexdigest()
         payload = _canonical(event) + b"\n"
+        if len(payload) > 256 * 1024 or metadata.st_size + len(payload) > _MAX_LEDGER_BYTES:
+            raise ProvenanceError("Provenance ledger append exceeds its configured size limit.")
         remaining = memoryview(payload)
         while remaining:
             written = os.write(fd, remaining)
@@ -218,7 +220,10 @@ def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> d
     manifest = manifest_input.parent.resolve(strict=True) / manifest_input.name
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Provenance ledger must be outside the evidence root.")
-    lines = [line.decode("utf-8") for line in _read_ledger(manifest)]
+    try:
+        lines = [line.decode("utf-8") for line in _read_ledger(manifest)]
+    except UnicodeDecodeError as exc:
+        raise ProvenanceError("Provenance ledger is not valid UTF-8.") from exc
     previous = ""
     issues = []
     verified_events = 0
