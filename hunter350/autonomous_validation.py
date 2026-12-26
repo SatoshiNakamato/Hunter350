@@ -566,29 +566,39 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                                delay: float = MIN_DELAY, start_offset: int = 0,
                                cursor_digest: str = "") -> dict:
     """Autonomously generate and execute safe validators from discovered inventory."""
-    limit = max(1, int(max_checks))
-    has_inventory = any(
-        isinstance((observation.get("surface_manifest") or {}).get("endpoints"), list)
-        and (observation.get("surface_manifest") or {}).get("endpoints")
-        for observation in scan_result.get("observations", [])
+    try:
+        limit = max(1, min(int(max_checks), 200))
+    except (TypeError, ValueError):
+        limit = DEFAULT_ENDPOINT_PAGE
+    observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
+    if not isinstance(observations, list):
+        observations = []
+    valid_observations = [item for item in observations if isinstance(item, dict)]
+    manifests = [
+        item.get("surface_manifest") for item in valid_observations
+        if isinstance(item.get("surface_manifest"), dict)
+    ]
+    malformed_inventory = len(valid_observations) != len(observations) or any(
+        not isinstance(item.get("surface_manifest"), dict) for item in valid_observations
     )
-    if not has_inventory:
-        manifests = [
-            observation.get("surface_manifest") or {}
-            for observation in scan_result.get("observations", [])
-            if isinstance(observation, dict)
-        ]
-        complete_empty_inventory = bool(manifests) and all(
+    has_inventory = any(
+        isinstance(manifest.get("endpoints"), list) and bool(manifest.get("endpoints"))
+        for manifest in manifests
+    )
+    complete_empty_inventory = (
+        bool(manifests) and not malformed_inventory and all(
             manifest.get("inventory_truncated") is False
-            for manifest in manifests
+            and isinstance(manifest.get("endpoints"), list)
+            and not manifest.get("endpoints") for manifest in manifests
         )
-        no_scope_targets = (
-            not manifests and str(scan_result.get("status") or "").upper() == "COMPLETED"
-        )
+    )
+    no_scope_targets = not observations and str((scan_result or {}).get("status") or "").upper() == "COMPLETED"
+    if not has_inventory:
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
-                "reportable_findings": 0, "coverage_complete": complete_empty_inventory,
+                "reportable_findings": 0, "coverage_complete": complete_empty_inventory or no_scope_targets,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": "",
+                "inventory_truncated": malformed_inventory,
                 "cycle_complete": complete_empty_inventory or no_scope_targets}
     try:
         assets = _current_assets(program)
