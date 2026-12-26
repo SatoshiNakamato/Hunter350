@@ -27,8 +27,8 @@ from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
-from .program_library import fetch_structured_scopes, load_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
+from .program_library import fetch_structured_scopes, load_programs
 from .nuclei_runner import (
     nuclei_scope_fingerprint,
     nuclei_template_fingerprint,
