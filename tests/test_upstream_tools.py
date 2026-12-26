@@ -54,10 +54,11 @@ class UpstreamToolTests(unittest.TestCase):
         with patch("hunter350.upstream_tools.resolve_public_https_target",
                    return_value=("example.com", "93.184.216.34", 443)), \
              patch("hunter350.upstream_tools._run", return_value=raw) as run:
-            result = run_tlsx_inventory(self.domain, ["https://example.com/"])
+            result = run_tlsx_inventory(self.domain, ["https://example.com/"], delay_seconds=2.0)
         args = run.call_args.args[1]
         self.assertEqual(args[args.index("-u") + 1], "93.184.216.34")
         self.assertEqual(args[args.index("-sni") + 1], "example.com")
+        self.assertEqual(args[args.index("-delay") + 1], "2s")
         self.assertEqual(result["results"][0]["host"], "example.com")
         self.assertEqual(result["results"][0]["sans"], ["example.com", "api.example.com"])
         self.assertEqual(result["results"][0]["tls_version"], "tls13")
