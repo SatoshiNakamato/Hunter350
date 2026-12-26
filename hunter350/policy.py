@@ -191,8 +191,10 @@ def activity_policy_allows(
             r"only interact with accounts? you own",
             normalized_policy + " " + normalized_instruction,
         ))
+        if status == "POLICY_PERMISSION_UNCLEAR":
+            return not scanner_only and _operator_autonomous_testing_granted()
         return (
-            status in {"POLICY_PERMISSION_UNCLEAR", "AUTOMATED_SCANNING_ALLOWED"}
+            status == "AUTOMATED_SCANNING_ALLOWED"
             and not scanner_only
             and policy_context_supports_research
             and _operator_autonomous_testing_granted()
