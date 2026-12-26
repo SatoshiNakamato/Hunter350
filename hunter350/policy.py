@@ -186,9 +186,15 @@ def activity_policy_allows(
         normalized_policy = re.sub(r"[*_`#]", "", str(program_policy or "").lower())
         normalized_instruction = re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
         scanner_only = _has_scanner_only_restriction(normalized_policy + " " + normalized_instruction)
+        policy_context_supports_research = bool(re.search(
+            r"accepts? technical security vulnerabilities|"
+            r"only interact with accounts? you own",
+            normalized_policy + " " + normalized_instruction,
+        ))
         return (
-            status == "POLICY_PERMISSION_UNCLEAR"
+            status in {"POLICY_PERMISSION_UNCLEAR", "AUTOMATED_SCANNING_ALLOWED"}
             and not scanner_only
+            and policy_context_supports_research
             and _operator_autonomous_testing_granted()
         )
     raise ValueError(f"Unsupported policy activity: {selected}")
