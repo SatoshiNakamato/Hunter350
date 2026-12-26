@@ -1,4 +1,5 @@
 """Regression tests for resumable live endpoint validation."""
+import os
 import unittest
 from unittest.mock import patch
 
@@ -335,6 +336,30 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["candidate_endpoints"], 0)
 
+    def test_owned_auth_fixture_never_mixes_program_tokens_with_global_config(self):
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+        names = {
+            "resource_id": "H350_PROGRAM_SAMPLE_RESOURCE_ID",
+            "marker": "H350_PROGRAM_SAMPLE_MARKER",
+            "target_template": "H350_PROGRAM_SAMPLE_TARGET_TEMPLATE",
+            "account_a": "H350_PROGRAM_SAMPLE_ACCOUNT_A_TOKEN",
+            "account_b": "H350_PROGRAM_SAMPLE_ACCOUNT_B_TOKEN",
+            "owner": "H350_PROGRAM_SAMPLE_OWNER_TOKEN",
+        }
+        env = {
+            "H350_SYNTHETIC_RESOURCE_ID": "global-resource",
+            "H350_SYNTHETIC_MARKER": "global-marker",
+            "H350_AUTH_TARGET_TEMPLATE": "https://example.com/api/resources/{{resource_id_b}}",
+            names["account_a"]: "program-account-a-token",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.account_access.credential_env_names", return_value=names), \
+             patch("hunter350.account_access.load_program_bearer_tokens",
+                   return_value=("program-account-a-token", "")):
+            result = _run_owned_auth_fixture(
+                self.program, {"url": "https://example.com/api/resources/123"}
+            )
+        self.assertEqual(result["status"], "BLOCKED_MIXED_CREDENTIAL_SCOPE")
     def test_missing_owned_auth_fixture_cannot_be_counted_as_complete(self):
         scan = {
             "observations": [{
