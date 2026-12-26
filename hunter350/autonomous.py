@@ -273,7 +273,7 @@ def _browser_work_cycle_complete(
 
 def _hackerone_paused() -> bool:
     """Whether the optional HackerOne program integration is explicitly paused."""
-    return os.getenv("HUNTER350_HACKERONE_ENABLED", "true").strip().lower() in {
+    return os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() in {
         "0", "false", "no", "off",
     }
 
