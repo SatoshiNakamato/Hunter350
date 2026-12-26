@@ -7,6 +7,7 @@ No shell is used; raw output is never persisted by this module.
 from __future__ import annotations
 
 import json
+import math
 import os
 import shutil
 import signal
@@ -218,7 +219,8 @@ def run_passive_amass(asset: ScopedAsset, *, timeout: int = 300) -> dict:
 
 
 def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
-                         timeout: int = 180, authorization_check=None) -> dict:
+                         delay_seconds: float = 1.0, timeout: int = 180,
+                         authorization_check=None) -> dict:
     """Probe exact-scope URLs using ProjectDiscovery's per-target pinned-IP input."""
 
     rate = max(1, min(int(rate), 10))
@@ -250,8 +252,11 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
         raw = _run("httpx", ["-l", str(source), "-json", "-silent", "-no-color",
             "-no-redirect", "-no-fallback-scheme", "-exclude", "private-ips",
             "-status-code", "-title", "-tech-detect", *headers,
-            "-rate-limit", str(max(1, min(int(rate), 10))), "-threads", "1",
-            "-timeout", "8", "-retries", "0", "-duc"], timeout=timeout, authorization_check=authorization_check)
+            "-rate-limit", str(max(1, min(int(rate), 10))),
+            "-delay", (f"{max(1, int(float(delay_seconds) * 1000))}ms"
+                       if float(delay_seconds) < 1 else f"{float(delay_seconds):g}s"),
+            "-threads", "1", "-timeout", "8", "-retries", "0", "-duc"],
+            timeout=timeout, authorization_check=authorization_check)
     results = []
     for row in _json_lines(raw):
         url = _tool_endpoint(row)
@@ -361,7 +366,7 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
     raw = _run("katana", ["-u", start_url, "-d", "2", "-jc", "-jsonl",
         "-silent", "-fs", "fqdn", "-cs", scope_regex, "-e", "private-ips", *headers,
         "-dr", "-c", "1", "-p", "1", "-rl", str(max(1, min(int(rate), 10))),
-        "-delay", str(max(1, int(delay_seconds))), "-timeout", "8", "-retry", "0"], timeout=timeout, authorization_check=authorization_check)
+        "-delay", str(max(1, math.ceil(float(delay_seconds)))), "-timeout", "8", "-retry", "0"], timeout=timeout, authorization_check=authorization_check)
     endpoints = set()
     for row in _json_lines(raw):
         url = _tool_endpoint(row)
@@ -377,7 +382,7 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
     """Run installed upstream tools and return only scope-verified inventory metadata."""
     if not asset.eligible_for_submission:
         return {"status": "SKIPPED_NOT_SUBMISSION_ELIGIBLE", "tools": {}}
-    rate = max(1, min(int(1 / max(float(delay_seconds), 1.0)), 10))
+    rate = max(1, min(int(1 / max(float(delay_seconds), 0.1)), 10))
     manifest = surface_manifest if isinstance(surface_manifest, dict) else {}
     urls = sorted({
         str(row.get("url")) for row in manifest.get("endpoints", [])
@@ -393,7 +398,7 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
                "katana": {"status": "NOT_RUN", "endpoints": []}}
     if shutil.which("httpx"):
         try:
-            results["httpx"] = run_httpx_inventory(asset, urls, rate=rate, authorization_check=authorization_check)
+            results["httpx"] = run_httpx_inventory(asset, urls, rate=rate, delay_seconds=delay_seconds, authorization_check=authorization_check)
         except UpstreamToolError as exc:
             results["httpx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
     if shutil.which("tlsx"):
