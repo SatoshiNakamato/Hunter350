@@ -109,6 +109,15 @@ def wickr_host_is_denied(host: object) -> bool:
     )
 
 
+def wickr_test_identity_has_h1_marker(value: object, *, email: bool = False) -> bool:
+    """Check the required H1 prefix/suffix on a network or email identity."""
+    identity = str(value or "").strip()
+    if email:
+        identity = identity.split("@", 1)[0]
+    normalized = identity.casefold()
+    return normalized.startswith("h1") or normalized.endswith("h1")
+
+
 def wickr_user_agent() -> str:
     """Build the exact required program User-Agent from the operator's H1 handle."""
     username = os.getenv("HUNTER350_HACKERONE_USERNAME", "").strip()
