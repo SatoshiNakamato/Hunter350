@@ -16,8 +16,8 @@ from hunter350.wickr_policy import (
     pace_wickr_request,
     wickr_baseline_ready,
     wickr_host_is_denied,
-    wickr_user_agent,
     wickr_test_identity_has_h1_marker,
+    wickr_user_agent,
 )
 
 
