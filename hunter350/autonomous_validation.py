@@ -418,9 +418,13 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         len(manifest.get("endpoints", []))
         for manifest in manifests if isinstance(manifest.get("endpoints"), list)
     )
-    inventory_truncated = (inventory_count > 1000 or any(
-        manifest.get("inventory_truncated") is True for manifest in manifests
-    ))
+    inventory_truncated = (
+        len([item for item in observations if isinstance(item, dict)]) != len(observations)
+        or any(not isinstance(item.get("surface_manifest"), dict) for item in observations if isinstance(item, dict))
+        or any(not isinstance(manifest.get("endpoints"), list) for manifest in manifests)
+        or inventory_count > 1000
+        or any(manifest.get("inventory_truncated") is True for manifest in manifests)
+    )
     endpoints = _safe_endpoints(scan_result, assets, 1000)
     safe_get_endpoints = [row for row in endpoints if "GET" in row.get("declared_methods", [])
                           and not re.search(r"\\{[^{}]+\\}", urlsplit(row["url"]).path)]
@@ -465,7 +469,10 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 "candidate_fetchers": len(fetchers), "processed_fetchers": 0,
                 "inventory_digest": inventory_digest, "next_offset": 0,
                 "redirector_candidates": len(redirectors)}
-    offset = max(0, int(start_offset or 0))
+    try:
+        offset = max(0, int(start_offset or 0))
+    except (TypeError, ValueError):
+        offset = 0
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
     if fetchers and offset >= len(fetchers):
@@ -598,8 +605,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         item.get("surface_manifest") for item in valid_observations
         if isinstance(item.get("surface_manifest"), dict)
     ]
-    malformed_inventory = len(valid_observations) != len(observations) or any(
-        not isinstance(item.get("surface_manifest"), dict) for item in valid_observations
+    malformed_inventory = (
+        len(valid_observations) != len(observations)
+        or any(not isinstance(item.get("surface_manifest"), dict) for item in valid_observations)
+        or any(not isinstance(manifest.get("endpoints"), list) for manifest in manifests)
     )
     has_inventory = any(
         isinstance(manifest.get("endpoints"), list) and bool(manifest.get("endpoints"))
@@ -618,7 +627,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "reportable_findings": 0, "coverage_complete": complete_empty_inventory or no_scope_targets,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": "",
-                "inventory_truncated": malformed_inventory,
+                "inventory_truncated": (malformed_inventory or any(manifest.get("inventory_truncated") is True for manifest in manifests)),
                 "cycle_complete": complete_empty_inventory or no_scope_targets}
     try:
         assets = _current_assets(program)
