@@ -1333,6 +1333,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
+                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
                     }:
                         requests += 4
                 else:
