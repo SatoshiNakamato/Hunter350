@@ -332,6 +332,7 @@ class ResearchMemory:
         if store is None:
             return
         try:
+            from .research_state_sync import save_remote_snapshot
             raw = self.path.read_bytes()
             # Throttle failed remote attempts too; the next worker cycle must not
             # hammer the Contents API when GitHub is unavailable or rejects a write.
