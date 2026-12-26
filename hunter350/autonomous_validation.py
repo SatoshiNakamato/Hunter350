@@ -737,6 +737,102 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             for manifest in manifests
         )
     )
+    # Some JavaScript-discovered routes have no statically provable HTTP
+    # method. Before abandoning them, perform a bounded OPTIONS-only metadata
+    # check under the same fresh scope/policy gate. Never guess GET/POST and
+    # never send a request body. Only methods explicitly returned by Allow
+    # can enter the ordinary validator inventory.
+    method_discovery = []
+    method_discovery_budget = min(12, max(0, limit))
+    method_discovery_requests = 0
+    method_discovery_blocked_hosts = set()
+    for observation in valid_observations:
+        manifest = observation.get("surface_manifest")
+        if not isinstance(manifest, dict) or not isinstance(manifest.get("endpoints"), list):
+            continue
+        for endpoint in manifest["endpoints"]:
+            if method_discovery_requests >= method_discovery_budget:
+                break
+            if not isinstance(endpoint, dict):
+                continue
+            raw_methods = endpoint.get("declared_methods")
+            if isinstance(raw_methods, list) and any(str(value).strip() for value in raw_methods):
+                continue
+            if str(endpoint.get("source") or "").lower() != "javascript":
+                continue
+            raw_url = str(endpoint.get("url") or "").strip()
+            try:
+                parsed = urlsplit(raw_url)
+                if (parsed.scheme.lower() != "https" or not parsed.hostname
+                        or parsed.username or parsed.password
+                        or parsed.port not in (None, 443)):
+                    continue
+            except ValueError:
+                continue
+            if parsed.hostname.lower().rstrip(".") in method_discovery_blocked_hosts:
+                continue
+            safe_url = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
+            matches = [
+                asset for asset in assets
+                if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)
+            ]
+            if not matches:
+                continue
+            asset = max(matches, key=lambda item: len(str(item.identifier)))
+            guard = ScopeAuthorizationGuard(
+                program, asset, safe_url,
+                required_permission="AUTOMATED_SCANNING_ALLOWED",
+            )
+            if not guard():
+                method_discovery.append({
+                    "url": safe_url, "status": "BLOCKED_SCANNER_POLICY_OR_SCOPE",
+                    "proof_status": "NOT_PROVEN",
+                })
+                continue
+            token = _ACTIVE_AUTHORIZATION_CHECK.set(guard)
+            try:
+                if method_discovery_requests:
+                    time.sleep(max(MIN_DELAY, min(float(delay), 10.0)))
+                response = _request(safe_url, method="OPTIONS")
+            finally:
+                _ACTIVE_AUTHORIZATION_CHECK.reset(token)
+            method_discovery_requests += 1
+            status = response.get("status")
+            if status == 403:
+                method_discovery_blocked_hosts.add(parsed.hostname.lower().rstrip("."))
+                method_discovery.append({
+                    "url": safe_url, "status": "ACCESS_DENIED",
+                    "http_status": 403, "proof_status": "NOT_PROVEN",
+                })
+                continue
+            if status in {429, 503}:
+                method_discovery.append({
+                    "url": safe_url, "status": "RATE_LIMITED",
+                    "http_status": status, "proof_status": "NOT_PROVEN",
+                })
+                break
+            allow_header = str((response.get("headers") or {}).get("Allow") or "")
+            advertised = {
+                method.strip().upper() for method in allow_header.split(",")
+                if method.strip()
+            }
+            safe_methods = sorted(advertised.intersection({"GET", "HEAD", "OPTIONS"}))
+            if safe_methods:
+                endpoint["declared_methods"] = safe_methods
+                endpoint["method_discovery"] = "OPTIONS_ALLOW_HEADER"
+                method_discovery.append({
+                    "url": safe_url, "status": "SAFE_METHODS_CONFIRMED",
+                    "methods": safe_methods, "http_status": status,
+                    "proof_status": "NOT_PROVEN",
+                })
+            else:
+                method_discovery.append({
+                    "url": safe_url, "status": "NO_SAFE_METHOD_ADVERTISED",
+                    "http_status": status, "proof_status": "NOT_PROVEN",
+                })
+        if method_discovery_requests >= method_discovery_budget:
+            break
+
     inventory_skips = []
     for observation in valid_observations:
         manifest = observation.get("surface_manifest")
@@ -787,7 +883,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             })
     all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
-        return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": inventory_skips,
+        return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0,
+                "results": inventory_skips + method_discovery,
                 "reportable_findings": 0, "coverage_complete": False,
                 "candidate_endpoints": inventory_endpoint_count, "safe_candidate_endpoints": 0,
                 "skipped_method_endpoints": len(inventory_skips),
@@ -810,7 +907,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     else:
         offset = 0
     endpoints = all_endpoints[offset:offset + limit]
-    results, requests = list(inventory_skips), 0
+    results, requests = list(inventory_skips) + list(method_discovery), method_discovery_requests
     processed_endpoints = 0
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.

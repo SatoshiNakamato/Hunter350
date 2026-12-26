@@ -21,22 +21,32 @@ from hunter350.browser import (
 class BrowserRuntimeTests(unittest.TestCase):
     def test_browser_memory_abort_threshold_is_bounded(self):
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "999"}):
-            self.assertEqual(_browser_memory_abort_threshold_mb(), 480)
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 400)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
 
     def test_browser_memory_pressure_aborts_at_cgroup_threshold(self):
         state = {"safe_requests": 1, "threshold_mb": 400, "exceeded": False}
-        with patch("hunter350.resource_guard.memory_snapshot", return_value={"current_mb": 401}):
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={"current_mb": 401, "effective_current_mb": 401, "available_mb": 87}):
             self.assertTrue(_browser_memory_pressure(state))
         self.assertTrue(state["exceeded"])
         self.assertEqual(state["current_mb"], 401)
 
-    def test_browser_memory_pressure_is_sampled_periodically(self):
+    def test_browser_memory_pressure_is_sampled_on_every_request(self):
         state = {"safe_requests": 2, "threshold_mb": 400, "exceeded": False}
-        with patch("hunter350.resource_guard.memory_snapshot") as snapshot:
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "current_mb": 200, "effective_current_mb": 180, "available_mb": 288,
+        }) as snapshot:
             self.assertFalse(_browser_memory_pressure(state))
-        snapshot.assert_not_called()
+        snapshot.assert_called_once_with()
+
+    def test_browser_memory_pressure_aborts_with_low_raw_headroom(self):
+        state = {"safe_requests": 3, "threshold_mb": 320, "exceeded": False}
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "current_mb": 442, "effective_current_mb": 274, "available_mb": 46,
+        }):
+            self.assertTrue(_browser_memory_pressure(state))
+        self.assertTrue(state["exceeded"])
 
     def test_shared_launch_options_keep_sandbox_and_isolated_network_resolver(self):
         with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}):
