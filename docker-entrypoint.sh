@@ -58,6 +58,12 @@ if ! gosu 10001:10001 test -w "$RUNTIME_CONFIG_DIR" \
     echo "FATAL: shared runtime directories failed the UID 10001 create/write/delete probe." >&2
     exit 1
 fi
-echo "Runtime storage: config_create_write_delete=yes; cache_create_write_delete=yes; nuclei=DISABLED; data_root_owner=10001"
+NUCLEI_CONFIGURED=$(printf "%s" "${HUNTER350_NUCLEI_ENABLED:-true}" | tr "[:upper:]" "[:lower:]")
+case "$NUCLEI_CONFIGURED" in
+    1|true|yes|on) NUCLEI_CONFIGURED=ENABLED ;;
+    0|false|no|off) NUCLEI_CONFIGURED=DISABLED ;;
+    *) NUCLEI_CONFIGURED=INVALID ;;
+esac
+echo "Runtime storage: config_create_write_delete=yes; cache_create_write_delete=yes; nuclei_configured=$NUCLEI_CONFIGURED; data_root_owner=10001"
 
 exec gosu 10001:10001 "$@"
