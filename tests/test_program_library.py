@@ -14,7 +14,7 @@ class ProgramLibraryTests(unittest.TestCase):
         (folder / "program.json").write_text(json.dumps({
             "schema_version": 1, "program_id": "demo", "name": "Demo Program",
             "program_url": "https://example.com/security", "enabled": enabled,
-            "policy_file": "policy.md", "scope_file": "scope.json",
+            "policy_file": "policy.md", "scope_file": "scope.json", "request_user_agent": "DemoResearcher/1.0",
         }), encoding="utf-8")
         (folder / "policy.md").write_text(policy, encoding="utf-8")
         (folder / "scope.json").write_text(json.dumps([{
@@ -31,6 +31,7 @@ class ProgramLibraryTests(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["discovery_source"], "manual_program_library")
         self.assertEqual(rows[0]["policy"], "Automated testing is explicitly permitted.")
+        self.assertEqual(rows[0]["request_user_agent"], "DemoResearcher/1.0")
         self.assertEqual(rows[0]["_scope"][0]["attributes"]["asset_identifier"], "example.com")
 
     def test_disabled_template_is_ignored(self):
@@ -93,6 +94,16 @@ class ProgramLibraryTests(unittest.TestCase):
             row = json.loads((folder / "scope.json").read_text())
             row[0]["asset_type"] = "OTHER"
             (folder / "scope.json").write_text(json.dumps(row), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_request_user_agent_rejects_header_control_characters(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            manifest_path = folder / "program.json"
+            manifest = json.loads(manifest_path.read_text())
+            manifest["request_user_agent"] = "BadAgent\r\nInjected: yes"
+            manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaises(ProgramLibraryError):
                 load_program("demo", Path(root))
 

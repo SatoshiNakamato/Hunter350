@@ -18,7 +18,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .policy import activity_policy_allows
 from .program_library import fetch_program_details, fetch_structured_scopes
-from .safe_http import safe_https_opener
+from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 
@@ -73,7 +73,7 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
     if callable(authorization_check) and not authorization_check():
         raise ValidationError("Current authorization was revoked; validation request stopped.")
     headers = {
-        "User-Agent": "Hunter-350/2.1 (authorized synthetic-resource validation)",
+        "User-Agent": user_agent_for_url(url, "Hunter-350/2.1 (authorized synthetic-resource validation)"),
         "Accept": "application/json, text/plain;q=0.9",
     }
     if token:

@@ -1,0 +1,29 @@
+[
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "admin.wickr.com",
+    "reference": "wickr-admin",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": true,
+    "instruction": "Published Domain asset; Critical maximum severity; bounty eligible. Exact host only. Apply the Wickr policy User-Agent and conservative rate limit. Researcher-owned accounts/data only; no post-exploitation, disruption, DoS, or third-party callbacks.",
+    "max_severity": "critical"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "www.wickr.com",
+    "reference": "wickr-www",
+    "eligible_for_submission": true,
+    "eligible_for_bounty": false,
+    "instruction": "Published Domain asset; Critical maximum severity; bounty ineligible. Exact host only. Apply the Wickr policy User-Agent and conservative rate limit. Researcher-owned accounts/data only; no post-exploitation, disruption, DoS, or third-party callbacks.",
+    "max_severity": "critical"
+  },
+  {
+    "asset_type": "DOMAIN",
+    "asset_identifier": "support.wickr.com",
+    "reference": "wickr-support-out-of-scope",
+    "eligible_for_submission": false,
+    "eligible_for_bounty": false,
+    "instruction": "Explicitly out of scope; no severity. Deny all target interaction. This record exists only to make the exclusion explicit.",
+    "max_severity": "none"
+  }
+]

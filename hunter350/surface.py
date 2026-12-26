@@ -17,7 +17,7 @@ from urllib.parse import parse_qsl, urljoin, urlsplit, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .research_resources import wordlist_candidate_page
-from .safe_http import safe_https_opener
+from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import ScopedAsset, url_is_in_scope
 
 MAX_DOCUMENT_BYTES = 2 * 1024 * 1024
@@ -97,7 +97,7 @@ def _fetch_text(url: str, timeout: float, authorization_check=None) -> tuple[int
     if callable(authorization_check) and not authorization_check():
         return None, "", "hunter350-authorization-blocked"
     request = Request(url, method="GET", headers={
-        "User-Agent": "Hunter-350/2.0 (authorized, bounded surface inventory)",
+        "User-Agent": user_agent_for_url(url, "Hunter-350/2.0 (authorized, bounded surface inventory)"),
         "Accept": "text/html,application/javascript,text/javascript,*/*;q=0.1",
         "Range": f"bytes=0-{MAX_DOCUMENT_BYTES - 1}",
     })

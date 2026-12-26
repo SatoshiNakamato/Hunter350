@@ -9,6 +9,7 @@ from hunter350.safe_http import (
     _PinnedHTTPSConnection,
     resolve_public_https_target,
     safe_https_opener,
+    user_agent_for_url,
 )
 
 
@@ -143,6 +144,22 @@ class SafeHttpTests(unittest.TestCase):
         connect.assert_called_once_with(("93.184.216.34", 443), 4, None)
         context.wrap_socket.assert_called_once_with(raw_socket, server_hostname="target.example")
         self.assertIs(connection.sock, wrapped_socket)
+
+    def test_program_user_agent_is_selected_only_for_exact_eligible_scope(self):
+        program = {
+            "handle": "wickr",
+            "request_user_agent": "wickrvrpresearcher_iNeed2p",
+            "_scope": [
+                {"id": "admin", "attributes": {"asset_type": "DOMAIN", "asset_identifier": "admin.wickr.com", "eligible_for_submission": True, "eligible_for_bounty": True, "instruction": ""}},
+                {"id": "www", "attributes": {"asset_type": "DOMAIN", "asset_identifier": "www.wickr.com", "eligible_for_submission": True, "eligible_for_bounty": False, "instruction": ""}},
+                {"id": "support", "attributes": {"asset_type": "DOMAIN", "asset_identifier": "support.wickr.com", "eligible_for_submission": False, "eligible_for_bounty": False, "instruction": ""}},
+            ],
+        }
+        with patch("hunter350.program_library.load_programs", return_value=[program]):
+            self.assertEqual(user_agent_for_url("https://admin.wickr.com/", "fallback"), "wickrvrpresearcher_iNeed2p")
+            self.assertEqual(user_agent_for_url("https://www.wickr.com/", "fallback"), "wickrvrpresearcher_iNeed2p")
+            self.assertEqual(user_agent_for_url("https://support.wickr.com/", "fallback"), "fallback")
+            self.assertEqual(user_agent_for_url("https://evil-wickr.com/", "fallback"), "fallback")
 
 
 if __name__ == "__main__":

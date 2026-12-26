@@ -22,7 +22,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-from .safe_http import safe_https_opener
+from .safe_http import safe_https_opener, user_agent_for_url
 
 
 class RegistrationBlocked(RuntimeError):
@@ -334,7 +334,7 @@ class ExplicitRestJsonAdapter:
                 raise RegistrationBlocked("Field map values must reference account-scoped $ENV:VARIABLE secrets or $GENERATE:PASSWORD/$GENERATE:USERNAME.")
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
-            "User-Agent": "Hunter350/4.0 (authorized test-account provisioning)",
+            "User-Agent": user_agent_for_url(endpoint, "Hunter350/4.0 (authorized test-account provisioning)"),
             "Accept": "application/json",
             "Content-Type": "application/json",
             "Cache-Control": "no-store",
