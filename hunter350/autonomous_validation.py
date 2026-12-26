@@ -609,19 +609,22 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "processed_endpoints": 0, "deferred_endpoints": 0,
                 "next_offset": 0, "inventory_digest": "", "cycle_complete": False}
     inventory_endpoint_count = sum(
-        len((observation.get("surface_manifest") or {}).get("endpoints", []))
-        for observation in scan_result.get("observations", [])
-        if isinstance((observation.get("surface_manifest") or {}).get("endpoints", []), list)
+        len(manifest.get("endpoints", []))
+        for manifest in manifests if isinstance(manifest.get("endpoints"), list)
     )
-    all_endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_endpoint_count))
+    inventory_truncated = (
+        malformed_inventory or inventory_endpoint_count > 1000
+        or any(manifest.get("inventory_truncated") is True for manifest in manifests)
+    )
+    all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
         return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": [],
                 "reportable_findings": 0, "coverage_complete": False,
                 "candidate_endpoints": inventory_endpoint_count,
                 "processed_endpoints": 0, "deferred_endpoints": inventory_endpoint_count,
                 "next_offset": 0, "inventory_digest": "",
-                "cycle_complete": inventory_endpoint_count > 0}
-
+                "inventory_truncated": inventory_truncated,
+                "cycle_complete": inventory_endpoint_count > 0 and not inventory_truncated}
     inventory_digest = hashlib.sha256("\n".join(
         str(row["scope_reference"]) + "|" + str(row["url"]) for row in all_endpoints
     ).encode("utf-8")).hexdigest()
@@ -638,7 +641,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     processed_endpoints = 0
     # Per-pass request pacing remains bounded. The endpoint cursor below resumes
     # at the first endpoint that could not be fully processed.
-    request_limit = max(12, limit * 12)
+    request_limit = max(12, min(limit * 12, 2400))
     pause = max(MIN_DELAY, float(delay))
 
     def permitted(endpoint: dict, required_permission: str = "AUTOMATION_ALLOWED") -> bool:
@@ -1168,12 +1171,12 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         for row in results
     )
     response_incomplete = any(
-        row.get("response_truncated") is True
+        row.get("response_truncated") is True or row.get("body_truncated") is True
         or ("http_status" in row and row.get("http_status") is None)
         for row in results if isinstance(row, dict)
     )
     coverage_complete = (
-        cycle_complete and not request_budget_exhausted
+        cycle_complete and not inventory_truncated and not request_budget_exhausted
         and not scope_or_budget_skips and not response_incomplete and not rate_limited
     )
     if deferred_endpoint_count:
@@ -1202,6 +1205,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "start_offset": offset,
         "next_offset": next_offset,
         "cycle_complete": cycle_complete,
+        "inventory_truncated": inventory_truncated,
         "request_budget": request_limit,
         "request_budget_exhausted": request_budget_exhausted,
         "response_incomplete": response_incomplete,
