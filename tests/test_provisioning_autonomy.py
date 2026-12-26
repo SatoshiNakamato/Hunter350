@@ -244,7 +244,7 @@ class DiscoveryDispatchTests(unittest.TestCase):
 
     def test_discovery_never_probes_when_scanner_policy_denies(self):
         program = {
-            "handle": "sample-program", "policy": "Automated testing is prohibited.",
+            "handle": "sample-program", "research_eligible": True, "policy": "Automated testing is prohibited.",
             "_scope": [{"id": "admin", "attributes": {
                 "asset_type": "DOMAIN", "asset_identifier": "admin.example.com",
                 "eligible_for_submission": True, "eligible_for_bounty": False,
@@ -259,7 +259,7 @@ class DiscoveryDispatchTests(unittest.TestCase):
 
     def test_discovery_respects_path_scoped_assets_and_hourly_pacing(self):
         path_program = {
-            "handle": "sample-program", "policy": "Automated security testing is permitted.",
+            "handle": "sample-program", "research_eligible": True, "policy": "Automated security testing is permitted.",
             "_scope": [{"id": "app", "attributes": {
                 "asset_type": "URL", "asset_identifier": "https://admin.example.com/app",
                 "eligible_for_submission": True, "eligible_for_bounty": False,
@@ -272,7 +272,7 @@ class DiscoveryDispatchTests(unittest.TestCase):
         self.assertEqual(result["status"], "DISCOVERY_NOT_AUTHORIZED")
         discover.assert_not_called()
         hourly_program = {
-            "handle": "sample-program", "policy": "1 request per hour",
+            "handle": "sample-program", "research_eligible": True, "policy": "1 request per hour",
             "_scope": [{"id": "admin", "attributes": {
                 "asset_type": "DOMAIN", "asset_identifier": "admin.example.com",
                 "eligible_for_submission": True, "eligible_for_bounty": False,
