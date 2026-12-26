@@ -98,7 +98,10 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         output = StringIO()
         with patch.object(worker, "browser_runtime_preflight", return_value={
-            "status": "READY", "browser_executable": "/usr/bin/chromium", "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH", "sandbox_requested": True,
+            "status": "READY",
+            "browser_executable": "/usr/bin/chromium",
+            "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
+            "sandbox_requested": True,
         }), redirect_stdout(output):
             worker._startup_browser_healthcheck()
 
