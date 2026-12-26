@@ -7,9 +7,9 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hunter350.browser import (
-    _browser_runtime_healthcheck_local,
     _browser_memory_abort_threshold_mb,
     _browser_memory_pressure,
+    _browser_runtime_healthcheck_local,
     _chromium_launch_options,
     _launch_chromium,
     _stop_healthcheck_process_group,
