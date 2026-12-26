@@ -51,6 +51,7 @@ SCANNER_LIMIT_PERMISSION = (
     r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\bnot send more than\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
     r"\bscanners?\b.{0,180}\bconfigured\b.{0,100}\b(?:send no more than|not exceed|at most)\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
     r"\bscanners?\b.{0,100}\blimited to\s+\d+(?:\.\d+)?\s+requests?\s+per\s+second\b",
+    r"\bscanners?\b.{0,100}\bmust not send more than\s+(?:\d+(?:\.\d+)?|one|two|three|four|five|six|seven|eight|nine|ten|eleven|twelve|thirteen|fourteen|fifteen|sixteen|seventeen|eighteen|nineteen|twenty)\s+requests?\s+per\s+second\b",
 )
 
 
@@ -73,6 +74,25 @@ def automation_policy_status(policy: str) -> str:
         return "AUTOMATED_SCANNING_ALLOWED"
     return "POLICY_PERMISSION_UNCLEAR"
 
+
+
+def _operator_autonomous_testing_granted() -> bool:
+    """Read the operator's standing in-scope autonomy grant without weakening program bans."""
+    try:
+        from .registration import operator_authorization
+        authorization = operator_authorization()
+    except Exception:  # noqa: BLE001 - absent or unreadable authorization stays closed
+        return False
+    grants = {
+        str(value).strip().lower()
+        for value in (authorization or {}).get("grants", [])
+        if isinstance(value, str)
+    }
+    return (
+        isinstance(authorization, dict)
+        and authorization.get("scope") == "all_in_scope_targets"
+        and "autonomous_testing" in grants
+    )
 
 
 def activity_policy_allows(
@@ -104,7 +124,22 @@ def activity_policy_allows(
     if selected == "scanner":
         return status in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
     if selected in {"browser_automation", "active_validation"}:
-        return status == "AUTOMATION_ALLOWED"
+        if status == "AUTOMATION_ALLOWED":
+            return True
+        # The operator's standing grant removes unnecessary per-action approval
+        # gates only on exact in-scope assets. Explicit program/asset bans,
+        # prior-approval requirements, and scanner-only clauses always win.
+        normalized_policy = re.sub(r"[*_`#]", "", str(program_policy or "").lower())
+        normalized_instruction = re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
+        scanner_only = any(
+            re.search(pattern, normalized_policy + " " + normalized_instruction)
+            for pattern in SCANNER_ONLY_RESTRICTIONS
+        )
+        return (
+            status in {"POLICY_PERMISSION_UNCLEAR", "AUTOMATED_SCANNING_ALLOWED"}
+            and not scanner_only
+            and _operator_autonomous_testing_granted()
+        )
     raise ValueError(f"Unsupported policy activity: {selected}")
 
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:

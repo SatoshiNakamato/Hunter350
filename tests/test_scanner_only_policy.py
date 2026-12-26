@@ -23,6 +23,57 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
                     "AUTOMATED_SCANNING_ALLOWED",
                 )
 
+    def test_published_numeric_scanner_cap_is_scanner_permission_only(self):
+        policy = (
+            "Scanners must not send more than five requests per second to any "
+            "particular asset."
+        )
+        self.assertEqual(
+            automation_policy_status(policy), "AUTOMATED_SCANNING_ALLOWED",
+        )
+        from unittest.mock import patch
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            self.assertTrue(activity_policy_allows(policy, activity="scanner"))
+            self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+
+    def test_operator_autonomy_grant_allows_non_destructive_scoped_automation(self):
+        from unittest.mock import patch
+
+        policy = (
+            "The program accepts technical security vulnerabilities. "
+            "Scanners must not send more than five requests per second to any "
+            "particular asset. Only interact with accounts you own or accounts "
+            "granted by the program team."
+        )
+        grant = {
+            "scope": "all_in_scope_targets",
+            "grants": ["signup", "multiple_accounts", "autonomous_testing"],
+        }
+        with patch("hunter350.registration.operator_authorization", return_value=grant):
+            self.assertTrue(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertTrue(activity_policy_allows(policy, activity="active_validation"))
+            self.assertFalse(activity_policy_allows(
+                policy + " Automated scanning only.",
+                activity="active_validation",
+            ))
+            self.assertFalse(activity_policy_allows(
+                policy + " Automated testing is prohibited.",
+                activity="active_validation",
+            ))
+            self.assertFalse(activity_policy_allows(
+                policy + " Prior written approval is required before automated security testing.",
+                activity="browser_automation",
+            ))
+
+    def test_missing_operator_autonomy_grant_keeps_ambiguous_policy_blocked(self):
+        from unittest.mock import patch
+
+        policy = "The program accepts technical security vulnerabilities."
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+
     def test_asset_instruction_cannot_broaden_scanner_only_program(self):
         self.assertEqual(
             asset_automation_policy_status(
@@ -48,13 +99,15 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
                 False, False, False, False,
             ),
         }
-        for policy, expected in matrix.items():
-            with self.subTest(policy=policy):
-                actual = tuple(
-                    activity_policy_allows(policy, activity=activity)
-                    for activity in activities
-                )
-                self.assertEqual(actual, expected)
+        from unittest.mock import patch
+        with patch("hunter350.registration.operator_authorization", return_value=None):
+            for policy, expected in matrix.items():
+                with self.subTest(policy=policy):
+                    actual = tuple(
+                        activity_policy_allows(policy, activity=activity)
+                        for activity in activities
+                    )
+                    self.assertEqual(actual, expected)
 
     def test_asset_instruction_can_narrow_but_never_broaden_program_permission(self):
         self.assertFalse(activity_policy_allows(

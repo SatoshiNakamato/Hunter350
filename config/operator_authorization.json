@@ -6,9 +6,10 @@
   "grants": [
     "signup",
     "multiple_accounts",
-    "autonomous_discovery"
+    "autonomous_discovery",
+    "autonomous_testing"
   ],
-  "attestation_text": "Account registration is permitted by the operator for all in-scope targets; multiple test accounts are allowed.",
+  "attestation_text": "The operator authorizes autonomous, non-destructive security testing on all exact in-scope assets, including browser automation and bounded active validation. Published program prohibitions, exclusions, rate limits, and safety restrictions always take precedence.",
   "invariants": [
     "A published policy prohibition (ACCOUNT_CREATION_PROHIBITED) always wins over this authorization.",
     "CAPTCHA, MFA, and email/phone verification controls are never bypassed; testing whether they are enforced server-side with the operator's own accounts is permitted research.",
@@ -16,6 +17,7 @@
     "Discovered endpoints are re-validated by the guarded adapter against live scope, policy, consent, and idempotency before any registration submission.",
     "Maximum two researcher-owned accounts; generated credentials exist in memory only and live solely in the encrypted vault, never in email, source, research.json, logs, or report content.",
     "Only explicitly configured or autonomously discovered REST JSON signup endpoints are used; interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
-    "These are accounts on target applications only, never additional HackerOne accounts."
+    "These are accounts on target applications only, never additional HackerOne accounts.",
+    "Autonomous testing is limited to exact currently eligible in-scope assets; published prohibitions, exclusions, rate limits, and non-destructive testing restrictions always take precedence."
   ]
 }
