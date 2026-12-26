@@ -229,6 +229,9 @@ class ResearchMemory:
         self._remote_last_sync = 0.0
         self._restore_remote_if_local_missing()
         self.state = self._load()
+        # Migrate the existing Northflank research snapshot on first startup;
+        # the local volume remains authoritative and is never deleted.
+        self._sync_remote_snapshot()
         # Move legacy in-memory backlog to an independently durable, bounded-read
         # spool before any further research can append to the state snapshot.
         legacy_pending = self.state.get("knowledge_sync_pending", [])
