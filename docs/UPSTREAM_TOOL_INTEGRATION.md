@@ -22,7 +22,7 @@ Amass is installed but opt-in because it overlaps with Subfinder and has higher 
 
 The public disclosure corpus is a research-prioritization source, not a target list or an authorization source. It extracts vulnerability taxonomy, methodology patterns, root-cause themes, impact categories and remediation signals. It redacts URLs, credentials and opaque tokens and does not store replayable payloads or raw request/response material.
 
-The user-requested seed is [HackerOne report 806055](https://hackerone.com/reports/806055). If HackerOne serves the report body publicly, Hunter350 indexes its sanitized public metadata. If the page requires JavaScript or authentication, the record remains pending; Hunter350 does not fabricate the report title, PoC or findings.
+Public vulnerability-disclosure references are treated as methodology only. The worker indexes only allowlisted public sources, sanitizes metadata, and never treats public PoCs as authorization or proof.
 
 Additional future sources must be explicitly allowlisted and publicly accessible. A disclosed PoC is never executed against its original affected target. Learning can inform hypotheses only; every test must independently pass the current program's scope and policy gate, and every finding still needs the existing class-specific proof validator.
 
