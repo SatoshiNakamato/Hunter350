@@ -124,7 +124,7 @@ class GitHubEncryptedStateStore:
             blob_sha = result["sha"]
             if not isinstance(encoded, str) or not isinstance(blob_sha, str) or not blob_sha:
                 raise ValueError("invalid content metadata")
-            encoded = re.sub(r"\\s+", "", encoded)
+            encoded = re.sub(r"\s+", "", encoded)
             return base64.b64decode(encoded, validate=True), blob_sha
         except (KeyError, TypeError, ValueError) as exc:
             raise StateRepositoryError("State repository file metadata is invalid.") from exc
