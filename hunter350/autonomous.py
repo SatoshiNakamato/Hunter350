@@ -31,7 +31,11 @@ from .evidence_pipeline import process_live_evidence_results
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import activity_policy_allows, automation_policy_status
-from .program_library import fetch_program_details, fetch_structured_scopes, load_programs
+from .program_library import (
+    fetch_program_details,
+    fetch_structured_scopes,
+    load_programs,
+)
 from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
