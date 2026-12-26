@@ -83,11 +83,45 @@ def _parse_json(raw: bytes) -> object:
         return None
 
 
+def _normalize_allowed_origin(value: object) -> str:
+    raw = str(value or "").strip()
+    if not raw:
+        return ""
+    candidate = raw if "://" in raw else "https://" + raw
+    try:
+        parsed = urlsplit(candidate)
+        port = parsed.port
+        if (parsed.scheme.lower() != "https" or not parsed.hostname
+                or "@" in parsed.netloc or parsed.username or parsed.password
+                or port not in (None, 443) or parsed.path not in {"", "/"}
+                or parsed.query or parsed.fragment):
+            return ""
+        return parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower()
+    except (TypeError, ValueError, UnicodeError):
+        return ""
+
+
+def _url_host(value: str) -> str:
+    candidate = value if "://" in str(value or "") else "https://" + str(value or "")
+    try:
+        parsed = urlsplit(candidate)
+        return parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower() if parsed.hostname else ""
+    except (TypeError, ValueError, UnicodeError):
+        return ""
+
+
 def _origin_allowed(url: str, allowed_origins: set[str]) -> bool:
-    parsed = urlsplit(url)
-    if parsed.scheme != "https" or parsed.query or parsed.username or parsed.password:
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+        host = parsed.hostname.rstrip(".").encode("idna").decode("ascii").lower() if parsed.hostname else ""
+    except (TypeError, ValueError, UnicodeError):
         return False
-    return parsed.netloc.lower() in allowed_origins
+    if (parsed.scheme.lower() != "https" or parsed.query or parsed.fragment
+            or "@" in parsed.netloc or parsed.username or parsed.password
+            or port not in (None, 443)):
+        return False
+    return host in allowed_origins
 
 
 def _openapi_registration_endpoints(document: object, origin: str) -> list[dict]:
@@ -195,14 +229,22 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     being discarded by a late abort. Seeds are tried most-recently-seen
     first, up to the persistence cap (12).
     """
-    origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
+    origins = {host for host in (_normalize_allowed_origin(value) for value in (allowed_origins or set())) if host}
     origins = {o for o in origins if o}
     result: dict = {"status": "NO_CANDIDATE", "endpoint": "", "fields": [],
                     "login_candidates": [], "evidence": [], "requests": 0, "blocked_origins": []}
     if not origins:
         result["evidence"].append("no in-scope origins supplied")
         return result
-    budget = {"left": max(4, min(int(max_requests), 96))}
+    try:
+        budget_limit = max(1, min(int(max_requests), 96))
+    except (TypeError, ValueError):
+        budget_limit = 60
+    try:
+        probe_delay = max(0.0, float(probe_delay))
+    except (TypeError, ValueError):
+        probe_delay = 1.0
+    budget = {"left": budget_limit}
     candidates: list[dict] = []
     blocked_origins: set[str] = set()
 
@@ -240,7 +282,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         if status == 403:
             # Stop this exact origin for this pass; other independently in-scope
             # origins remain eligible. No bypass or retry is attempted.
-            blocked = str(origin or urlsplit(str(response.get("url") or "")).netloc).lower()
+            blocked = _url_host(str(origin or response.get("url") or ""))
             if blocked:
                 blocked_origins.add(blocked)
                 result["blocked_origins"] = sorted(blocked_origins)
@@ -276,9 +318,9 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
         key=lambda s: str(s.get("last_seen") or ""), reverse=True)
     for seed in ordered_seeds[:12]:
         url = str(seed.get("endpoint") or "")
-        if not _origin_allowed(url, origins) or urlsplit(url).netloc.lower() in blocked_origins:
+        if not _origin_allowed(url, origins) or _url_host(url) in blocked_origins:
             continue
-        seed_origin = urlsplit(url).netloc.lower()
+        seed_origin = _url_host(url)
         seed_fields = [str(f)[:80] for f in (seed.get("fields") or [])[:10]
                        if str(f).strip()]
         if not spend():
@@ -492,7 +534,7 @@ def probe_verification_enforcement(login_endpoint: str, username: str, password:
     genuine vulnerability candidate. A single attempt is made; nothing is
     bypassed, brute-forced, or retried, and credentials are never persisted.
     """
-    origins = {str(o).strip().lower() for o in (allowed_origins or set()) if str(o).strip()}
+    origins = {host for host in (_normalize_allowed_origin(value) for value in (allowed_origins or set())) if host}
     if not _origin_allowed(login_endpoint, origins):
         return {"enforced": None, "status": 0, "reason": "LOGIN_ENDPOINT_OUT_OF_ALLOWED_ORIGINS"}
     response = _fetch(login_endpoint, method="POST", timeout=10,
