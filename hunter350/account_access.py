@@ -221,15 +221,9 @@ def signup_permission_status(program_policy: str, asset_instruction: str = "") -
             text,
         )
     )
-    # Some programs authorize testing with researcher-owned accounts without
-    # spelling out "registration" or "multiple accounts". When the policy
-    # explicitly limits interaction to accounts the researcher owns (or the
-    # program grants), the operator's separate standing authorization supplies
-    # the bounded creation opt-in. The provisioning path still caps this at two
-    # accounts, requires consent, current in-scope REST endpoint validation,
-    # and never bypasses verification. Explicit prohibitions above always win.
-    # Permission to use researcher-owned/program-granted accounts is not permission to create new accounts.
-    # Require explicit signup + multiple-account permission or an unambiguous combined grant.
+    # Account-use rules are not account-creation permission. Provisioning
+    # requires an explicit signup + multiple-account grant or an unambiguous
+    # combined grant; explicit prohibitions above always take precedence.
     if (signup and multiple) or combined:
         return "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
     return "ACCOUNT_CREATION_PERMISSION_UNCLEAR"
