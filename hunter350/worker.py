@@ -23,7 +23,7 @@ from .branding import AGENT_NAME
 from .browser import browser_runtime_preflight
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
-from .hackerone import HackerOneError
+from .program_library import ProgramLibraryError
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 from .research_memory import MemoryError as ResearchMemoryError
 from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
@@ -129,7 +129,7 @@ def _exception_location(exc: Exception) -> str:
 
 def _safe_exception_detail(exc: Exception) -> str:
     """Expose only bounded, non-sensitive recovery diagnostics and safe missing keys."""
-    if isinstance(exc, HackerOneError):
+    if isinstance(exc, ProgramLibraryError):
         code = getattr(exc, "diagnostic_code", "")
         if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,48}", code):
             code = "public_lookup_failed"
@@ -187,7 +187,7 @@ def _is_quota_limited(exc: Exception) -> bool:
 
 
 def _discovery_backoff(previous: int) -> int:
-    """Back off repeated public HackerOne discovery failures without a hot loop."""
+    """Back off repeated manual program-library failures without a hot loop."""
     try:
         configured = int(os.getenv("HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS", "900"))
     except (TypeError, ValueError):
@@ -558,7 +558,7 @@ def run_worker(
                 discovery_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                discovery_failed = isinstance(exc, HackerOneError)
+                discovery_failed = isinstance(exc, ProgramLibraryError)
                 # Public discovery rate limits use the short discovery retry
                 # window, not the much longer AI/provider quota cooldown.
                 quota_limited = _is_quota_limited(exc) and not discovery_failed
