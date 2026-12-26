@@ -36,6 +36,7 @@ STATE_COLLECTION_LIMITS = {
 }
 MAX_RUNS = 50
 _REMOTE_SYNC_LAST_MONOTONIC = 0.0
+_REMOTE_SYNC_LAST_DIGEST = ""
 _RUN_DETAIL_DROP_KEYS = {
     "chain_validation_plans", "approved_fixture_validation", "tasks", "task_hypotheses",
     "hypotheses", "ai_hypotheses", "recommendations", "chain_candidates",
@@ -233,7 +234,12 @@ class ResearchMemory:
         # required remote backup can be published. save() writes it atomically
         # to Northflank first, then performs the verified remote read-back.
         if not self.path.exists():
-            self.save()
+            if self._recovered_from_backup:
+                # Preserve the known-good recovery source; do not rotate it over
+                # the damaged/missing primary until a later normal state save.
+                self._sync_remote_snapshot()
+            else:
+                self.save()
         else:
             # Migrate the existing Northflank research snapshot on first startup;
             # the local volume remains authoritative and is never deleted.
@@ -330,8 +336,8 @@ class ResearchMemory:
             ) from None
 
     def _sync_remote_snapshot(self) -> None:
-        """Back up the durable local snapshot with process-wide retry throttling."""
-        global _REMOTE_SYNC_LAST_MONOTONIC
+        """Back up durable local memory; publish changed bytes immediately."""
+        global _REMOTE_SYNC_LAST_MONOTONIC, _REMOTE_SYNC_LAST_DIGEST
         import time
 
         now = time.monotonic()
@@ -340,8 +346,6 @@ class ResearchMemory:
         except (TypeError, ValueError):
             interval = 900
         interval = max(60, min(3600, interval))
-        if _REMOTE_SYNC_LAST_MONOTONIC and now - _REMOTE_SYNC_LAST_MONOTONIC < interval:
-            return
         try:
             store = self._remote_store()
         except Exception as exc:  # noqa: BLE001 - policy decides whether backup failure is fatal
@@ -369,8 +373,16 @@ class ResearchMemory:
                     source_path = backup_path
                     source_label = "backup"
             raw = source_path.read_bytes()
+            digest = hashlib.sha256(raw).hexdigest()
+            # Skip only an unchanged snapshot within the interval. New local
+            # state is published immediately so the backup cannot lag behind
+            # a successful worker save merely because startup just backed up.
+            if (digest == _REMOTE_SYNC_LAST_DIGEST and _REMOTE_SYNC_LAST_MONOTONIC
+                    and now - _REMOTE_SYNC_LAST_MONOTONIC < interval):
+                return
             info = save_remote_snapshot(store, raw)
             _REMOTE_SYNC_LAST_MONOTONIC = now
+            _REMOTE_SYNC_LAST_DIGEST = digest
             print(
                 "Encrypted research-memory backup VERIFIED by remote read-back; "
                 f"source=Northflank/{source_label}; bytes={len(raw)}; "
@@ -385,6 +397,7 @@ class ResearchMemory:
                     f"worker startup/save stopped ({type(exc).__name__})."
                 ) from None
             _REMOTE_SYNC_LAST_MONOTONIC = now
+            _REMOTE_SYNC_LAST_DIGEST = digest if "digest" in locals() else ""
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
