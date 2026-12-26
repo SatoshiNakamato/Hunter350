@@ -227,6 +227,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(rd._origin_allowed("https://admin.example.com/x?query=1", self.ORIGINS))
         self.assertFalse(rd._origin_allowed("https://user:pw@admin.example.com/x", self.ORIGINS))
         self.assertFalse(rd._origin_allowed("https://other.example.com/x", self.ORIGINS))
+        self.assertFalse(rd._origin_allowed("https://admin.example.com:444/x", self.ORIGINS))
+        self.assertTrue(rd._origin_allowed("https://ADMIN.EXAMPLE.COM:443/x", self.ORIGINS))
+        self.assertEqual(rd._normalize_allowed_origin("HTTPS://Admin.Example.com:443/"), "admin.example.com")
+        self.assertEqual(rd._normalize_allowed_origin("http://admin.example.com"), "")
 
     def test_verification_probe_reports_missing_enforcement(self):
         def script(url, method):
@@ -363,6 +367,12 @@ class SeedCandidateTests(unittest.TestCase):
                             for c in opener.requests))
         self.assertNotEqual(urlsplit(result["endpoint"]).netloc, "evil.example.net")
 
+    def test_discovery_honors_a_single_request_budget(self):
+        patcher, opener = _install_opener(lambda _url, _method: _FakeResponse(404))
+        with patcher:
+            result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=1, include_login=False)
+        self.assertLessEqual(result["requests"], 1)
+        self.assertLessEqual(len(opener.requests), 1)
     def test_candidates_survive_budget_exhaustion(self):
         doc = json.dumps({"paths": {"/api/v1/auth/register": {"post": {"requestBody": {
             "content": {"application/json": {"schema": {"properties": {
