@@ -26,7 +26,7 @@ Operators with their own class-specific test applications may continue using a J
 
 - `url`: researcher-owned HTTPS fixture endpoint.
 - `fixture_id`: stable fixture identifier.
-- `target_url`: actual subject endpoint in current eligible HackerOne scope.
+- `target_url`: actual subject endpoint in current manually supplied program scope.
 - `scope_reference`: exact current structured-scope reference.
 
 An optional `chain_edges` array can define class-pair fixture endpoints. The fixture service itself does not need to be a bounty asset. The subject endpoint must remain eligible and explicitly authorized for automation.
@@ -43,7 +43,7 @@ The bundled service is a **protocol and typed-contract conformance harness**. It
 
 A researcher-owned class-specific fixture may exercise a real vulnerability pattern in a disposable isolated application. Even then, a passing fixture proves only that fixture's behavior, not that a production bounty target is vulnerable.
 
-All fixture responses are marked `fixture_only=true` and `proof_origin=APPROVED_FIXTURE_ONLY`. The worker excludes them from production findings and HackerOne report emails. Only independently verified live-target evidence can enter the normal report pipeline.
+All fixture responses are marked `fixture_only=true` and `proof_origin=APPROVED_FIXTURE_ONLY`. The worker excludes them from production findings and external report emails. Only independently verified live-target evidence can enter the normal report pipeline.
 
 ## Chain-edge fixtures
 
@@ -60,4 +60,4 @@ A fixture chain result is always fixture-only. It does not prove a production de
 - XXE fixtures may use only controlled callback markers; no file or internal-network entities.
 - Traversal fixtures may cross only synthetic boundaries; no host filesystem reads.
 - Program policy and structured scope are rechecked before fixture calls.
-- HackerOne submission remains manual.
+- external report submission remains manual.
