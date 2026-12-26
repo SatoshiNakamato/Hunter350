@@ -155,7 +155,7 @@ def _field_hints_from_error(raw: bytes) -> list[str]:
 
 
 def _classify_probe(response: dict) -> str:
-    """Classify an OPTIONS/empty-POST probe. Never creates anything."""
+    """Classify a non-creating GET/OPTIONS probe."""
     status = int(response.get("status") or 0)
     if status == 0:
         return "UNREACHABLE"
@@ -189,7 +189,7 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
 
     ``seed_candidates`` are sanitized, previously browser-observed signup forms
     (action URL + field NAMES only, persisted from DOM recon). Each seed is
-    verified with non-creating probes (GET, then empty POST fallback for
+    verified with non-creating probes (GET, then OPTIONS Allow metadata for
     POST-only APIs) before use, so observed form structure beats blind path
     sweeps; verified candidates also survive budget exhaustion instead of
     being discarded by a late abort. Seeds are tried most-recently-seen
@@ -269,8 +269,8 @@ def discover_signup_config(allowed_origins: set[str] | list[str], *,
     # Stage 0: verify browser-observed signup candidates (highest fidelity).
     # The form itself was seen in rendered DOM, so verification only confirms
     # the action URL is live. GET first (1 request for HTML-form actions);
-    # empty-POST fallback for POST-only JSON APIs that 404 on GET but 422
-    # on empty POST. Most-recently-seen seeds first, up to the cap (12).
+    # OPTIONS Allow fallback for POST-only JSON APIs that do not respond to GET.
+    # Most-recently-seen seeds first, up to the cap (12).
     ordered_seeds = sorted(
         [s for s in (seed_candidates or ()) if isinstance(s, dict)],
         key=lambda s: str(s.get("last_seen") or ""), reverse=True)
