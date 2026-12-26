@@ -1,56 +1,71 @@
-# Wickr security research policy snapshot
+# Wickr Public Bug Bounty Program — operator-supplied policy snapshot
 
 - Program: Wickr
-- Primary policy URL: https://hackerone.com/wickr
-- Snapshot checked: 2026-12-26
-- Source limitation: the official page is JavaScript-rendered and did not expose its policy text to this capture. This conservative snapshot was cross-checked against public program-policy mirrors. Recheck the official policy before each new research campaign and replace this file if it changes.
+- Program page: https://hackerone.com/wickr
+- Guidelines last updated: 2026-12-09 (as shown in the supplied program page)
+- Rewards summary last updated: 2026-08-24
+- This policy text was supplied directly by the operator on 2026-12-26.
+- The asset table supplied with it says “View changes (Last updated on December 1, 2021)”. See `assets.md` for the full asset inventory and `scope.json` for the limited machine-readable web scope.
 
-## Authorization boundary
+## Program purpose and authorization
 
-This folder enables automated web research only for the concrete web assets listed in `scope.json`. The published program lists additional Wickr Me/Pro client applications and related technical components, but those non-host assets are not represented as machine-testable URLs here. Do not infer download URLs, API hosts, package identifiers, or additional domains from product names. They require a separately reviewed manual scope entry before any automated interaction.
+The program accepts technical security vulnerabilities in Wickr software. Research must stay within the published scope and rules below. Do not infer authorization for any hostname, endpoint, service, product component, or environment not explicitly listed in the supplied scope.
 
-The published scope identifies:
-- `admin.wickr.com`: in scope and bounty eligible.
-- `www.wickr.com`: in scope, but not bounty eligible.
-- `support.wickr.com`: explicitly out of scope.
+## General rules
 
-No other subdomain, sibling service, IP address, or third-party service is authorized by this file.
+- Social engineering is prohibited, including phishing, vishing, and smishing.
+- Do not conduct post-exploitation, including modification or destruction of data, or interruption or degradation of Wickr services.
+- Testing must never affect service availability, disrupt or compromise data that is not yours, violate law, or violate Wickr's Terms of Service.
+- Only interact with accounts you own or accounts granted by the program team.
+- Do not test or target common Wickr email aliases such as support@, sales@, info@, or similar aliases because of disruption risk.
+- Help Wickr identify test networks by using email addresses and network names that begin or end with “H1”. This is a program instruction, not permission to create accounts or contact users outside the authorized process.
+- Include this User-Agent format in applicable requests: `wickrvrpresearcher_yourh1username`. The literal placeholder must not be sent. Until the operator configures their actual HackerOne username, do not send target requests that require this program-specific User-Agent.
+- Scanners must not send more than five requests per second to any particular asset. Use a lower conservative rate; stop on throttling, instability, or unexpected impact.
+- Do not use third-party sites for blind XSS, SSRF, or other callback testing. Use only callback domains and infrastructure explicitly owned and controlled by the researcher.
+- Do not publicly or privately share findings, details, or descriptions with any party without Wickr's explicit authorization.
+- Provide detailed, reproducible evidence. Submit one vulnerability per report unless chaining is needed to demonstrate impact. Duplicates are awarded only to the first fully reproducible report; multiple symptoms caused by one underlying issue receive one bounty.
 
-## Testing rules
+## Scope inventory
 
-1. Research must concern technical security vulnerabilities in Wickr software.
-2. Social engineering is prohibited, including phishing, vishing, and smishing.
-3. Do not conduct post-exploitation. Do not modify or destroy data, interrupt or degrade services, or perform denial-of-service testing.
-4. Do not access, alter, retain, or disclose real users' data. Use only accounts and data you own or that Wickr has expressly provided for testing.
-5. Do not target common Wickr email aliases such as support@, sales@, or info@.
-6. For blind XSS or SSRF-style testing, use only callback domains and infrastructure controlled by the researcher. Never probe internal, metadata, loopback, private-network, or third-party destinations.
-7. Automated tools must remain at or below the published limit of five requests per second. Hunter350 should use a more conservative rate and stop immediately on instability, throttling, or unexpected impact.
-8. Do not test deprecated client/browser versions or test environments without direct customer or service impact.
-9. Do not publish or share findings, details, or descriptions without Wickr's explicit authorization.
-10. Provide reproducible evidence and one vulnerability per report unless chaining is necessary to demonstrate impact. Duplicate issues or multiple symptoms of one root cause should not be represented as independent findings.
+The supplied scope table contains three Domain entries and eleven “Other” entries. The exact inventory is in `assets.md`. The current loader supports only URL, DOMAIN, and WILDCARD network assets. Therefore only the three explicit Domain rows are represented in `scope.json`; the “Other” product entries are retained as scope references but are not converted into guessed hosts, URLs, API endpoints, package download URLs, or live targets.
 
-## Explicitly out of scope
+- `admin.wickr.com`: Domain, Critical maximum severity, bounty eligible.
+- `www.wickr.com`: Domain, Critical maximum severity, bounty ineligible.
+- `support.wickr.com`: Domain, no severity, ineligible and explicitly out of scope.
 
-- `support.wickr.com` (also denied in structured scope).
-- Clickjacking on pages without sensitive actions.
+The two in-scope web domains are exact domain entries. No wildcard or sibling subdomain authorization is implied. The support host is recorded as a denied asset and must never be contacted.
+
+The “Wickr Pro/Wickr Me (all related technical components)” and named Windows, OS X, Linux, iOS, and Android entries are Other-type assets. They are not directly actionable by the current network-scope loader. Research about those products may be retained as offline research only; no app download, installation, device interaction, API probing, or live testing is authorized by this folder until the program owner supplies a safe, explicit test procedure and the toolchain can represent it without guessing.
+
+## Out-of-scope vulnerability classes
+
+- Clickjacking on pages with no sensitive actions.
 - Unauthenticated logout/login CSRF.
 - Missing SPF, DKIM, or DMARC records.
 - Attacks requiring MITM or physical access to a user's device.
-- Vulnerabilities requiring deprecated client/browser versions.
-- Issues on test environments without direct customer or service impact.
-- Known vulnerable libraries without a working proof of concept.
-- CSV injection without a demonstrated vulnerability.
+- Vulnerabilities relying on deprecated client or browser versions.
+- Security issues on test environments without direct customer or service impact.
+- Previously known vulnerable libraries without a working proof of concept.
+- CSV injection without demonstrating a vulnerability.
 - Missing SSL/TLS best practices alone.
-- Any activity that could disrupt service, including DoS.
+- Any activity that could lead to service disruption, including DoS.
 - Content spoofing or text injection without an attack vector or ability to modify HTML/CSS.
 - Lack of a client logout option in SSO mode.
 - Zero-days or CVEs publicly disclosed within the past 30 days.
-- Operational-security findings such as leaked employee credentials or business documents are not bounty-eligible under the published policy.
+- Operational-security issues such as leaked employee passwords or business documents are not bounty-eligible (the supplied policy says these may receive reputation points and/or swag only).
 
-## Evidence and disclosure
+## Rewards and impact guidance
 
-Public PoC references are hypotheses only, never proof. Demonstrate impact using researcher-controlled accounts and data, preserve minimal redacted evidence, and stop before post-exploitation or access to another person's information. Do not publish findings. Hunter350 may prepare an evidence email for operator review but must not submit reports automatically.
+Rewards are based on demonstrated impact, not CVSS alone. The supplied policy notes Wickr's defense-in-depth design and untrusted-server model; some issues that might be rated high or critical elsewhere may have lower severity because of compensating controls. Higher rewards require direct impact to secure messaging. Administrative-console issues and issues realistically affecting only availability may receive lower severity and rewards. A $100,000 bounty may be awarded for attacks compromising confidentiality or integrity of user messages. Rewards remain at Wickr's discretion.
 
-## Conservative interpretation
+## Eligibility restrictions
 
-If the official policy or current scope cannot be rechecked, if an instruction conflicts with this snapshot, or if authorization is ambiguous, pause target-facing activity. The stricter restriction prevails. This file is a dated operator-supplied snapshot, not a live policy feed.
+The supplied policy says participants must not be residents of, or submit from, countries subject to US export sanctions or trade restrictions, and must not be employed by Amazon, Wickr, Inc., or their subsidiaries, nor be an immediate family member of such an employee. The operator must independently confirm eligibility; the worker must not infer it.
+
+## Safe harbor and disclosure
+
+Wickr adopts Disclose.io Core Terms subject to the program policy. This does not override any program restriction. Do not disclose findings without Wickr's explicit authorization. The worker may prepare evidence for operator review, but must not submit reports automatically.
+
+## Fail-closed rules
+
+If current policy or scope cannot be confirmed, the supplied policy conflicts with a later official update, the required User-Agent is not configured, eligibility is uncertain, or an asset cannot be represented exactly, pause target-facing activity. The stricter restriction prevails. This is a snapshot of the operator-supplied page, not a live policy feed.
