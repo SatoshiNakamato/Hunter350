@@ -9,10 +9,10 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
-
-from cryptography.fernet import InvalidToken
 from collections.abc import Callable
 from dataclasses import dataclass
+
+from cryptography.fernet import InvalidToken
 
 _REPO_RE = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
 _MAX_SNAPSHOT_BYTES = 700 * 1024
