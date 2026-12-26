@@ -19,7 +19,7 @@ The program accepts technical security vulnerabilities in Wickr software. Resear
 - Only interact with accounts you own or accounts granted by the program team.
 - Do not test or target common Wickr email aliases such as support@, sales@, info@, or similar aliases because of disruption risk.
 - Help Wickr identify test networks by using email addresses and network names that begin or end with “H1”. This is a program instruction, not permission to create accounts or contact users outside the authorized process.
-- Include this User-Agent format in applicable requests: `wickrvrpresearcher_yourh1username`. The literal placeholder must not be sent. Until the operator configures their actual HackerOne username, do not send target requests that require this program-specific User-Agent.
+- Include this User-Agent format in applicable requests: `wickrvrpresearcher_iNeed2p`. The literal placeholder must not be sent. The operator supplied HackerOne username is `iNeed2p`; the required User-Agent value is therefore `wickrvrpresearcher_iNeed2p`. The worker must use this exact value on applicable requests.
 - Scanners must not send more than five requests per second to any particular asset. Use a lower conservative rate; stop on throttling, instability, or unexpected impact.
 - Do not use third-party sites for blind XSS, SSRF, or other callback testing. Use only callback domains and infrastructure explicitly owned and controlled by the researcher.
 - Do not publicly or privately share findings, details, or descriptions with any party without Wickr's explicit authorization.
