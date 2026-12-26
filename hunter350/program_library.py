@@ -19,6 +19,20 @@ _ID = re.compile(r"[a-z0-9][a-z0-9_-]{0,63}\\Z")
 class ProgramLibraryError(ValueError):
     """A manually supplied program record is incomplete or unsafe."""
 
+    def __init__(self, message: str, diagnostic_code: str = "manual_library_error",
+                 diagnostic_detail: str = ""):
+        super().__init__(message)
+        self.diagnostic_code = (
+            diagnostic_code if isinstance(diagnostic_code, str)
+            and re.fullmatch(r"[a-z0-9_]{1,48}", diagnostic_code)
+            else "manual_library_error"
+        )
+        self.diagnostic_detail = (
+            diagnostic_detail if isinstance(diagnostic_detail, str)
+            and re.fullmatch(r"[A-Za-z0-9_.:,;-]{1,240}", diagnostic_detail)
+            else ""
+        )
+
 
 def _read_json(path: Path) -> dict | list:
     try:
