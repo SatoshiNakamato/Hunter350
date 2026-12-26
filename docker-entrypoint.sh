@@ -7,6 +7,17 @@ if [ -L /data ]; then
     exit 1
 fi
 mkdir -p /data
+VAULT_PATH="${HUNTER350_ACCOUNT_VAULT_PATH:-/data/account_vault.bin}"
+VAULT_NAME=$(basename "$VAULT_PATH")
+if [ -z "$VAULT_NAME" ] || [ "$VAULT_NAME" = "." ] || [ "$VAULT_NAME" = ".." ]; then
+    echo "FATAL: account vault path must identify a file under /data." >&2
+    exit 1
+fi
+VAULT_PARENT_REAL=$(readlink -f "$(dirname "$VAULT_PATH")")
+case "$VAULT_PARENT_REAL" in
+    /data|/data/*) ;;
+    *) echo "FATAL: account vault path must resolve inside /data." >&2; exit 1 ;;
+esac
 
 # Reject hardlinks before any ownership or mode changes can affect paths outside /data.
 HARDLINK_PATH=$(find /data -xdev \( -type f -o -type l \) -links +1 -print -quit)
@@ -81,7 +92,6 @@ for worker_file in /data/worker.heartbeat /data/worker.lock; do
 done
 # Keep vault ciphertext, recovery markers, locks and archived ciphertext private
 # after persistent-volume ownership repair/remounts, before dropping privileges.
-VAULT_PATH="${HUNTER350_ACCOUNT_VAULT_PATH:-/data/account_vault.bin}"
 if [ -L "$VAULT_PATH" ]; then
     echo "FATAL: account vault must not be a symlink." >&2
     exit 1
