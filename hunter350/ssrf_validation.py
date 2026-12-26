@@ -15,8 +15,8 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse, urlunsplit
 from urllib.request import HTTPRedirectHandler, Request
 
-from .program_library import fetch_program_details, fetch_structured_scopes
 from .policy import activity_policy_allows
+from .program_library import fetch_program_details, fetch_structured_scopes
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
