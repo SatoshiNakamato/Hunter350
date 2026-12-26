@@ -77,12 +77,18 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
         status = str(row.get("status") or "UNKNOWN").upper()[:100]
         proof = str(row.get("proof_status") or "NOT_PROVEN").upper()[:80]
         adapter = str(row.get("proof_adapter") or row.get("adapter") or row.get("check") or "unknown")
-        is_fixture = "fixture" in adapter.lower() or status.startswith("FIXTURE_")
+        is_fixture = (
+            "fixture" in adapter.lower() or status.startswith("FIXTURE_")
+            or proof.startswith("FIXTURE_") or proof == "APPROVED_FIXTURE_ONLY"
+            or row.get("fixture_only") is True or str(row.get("channel") or "").lower() == "fixture"
+        )
         signal = bool(row.get("signals")) or any(row.get(key) is True for key in (
             "marker_reflected", "database_error_signal", "arithmetic_result_observed",
             "external_location", "typename_returned", "callback_observed",
         ))
-        if status.startswith("SKIPPED"):
+        if is_fixture:
+            outcome = "hypothesis"
+        elif status.startswith("SKIPPED"):
             outcome = "not_tested"
         elif status.startswith("BLOCKED") or "ERROR" in status or status.endswith("_FAILED"):
             outcome = "blocked"
@@ -103,7 +109,7 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
             "outcome": outcome,
             "status": status,
             "proof_status": proof,
-            "evidence_tier": "observed" if signal or proof == "EVIDENCE_CAPTURED" else "hypothesis",
+            "evidence_tier": "hypothesis" if is_fixture else ("observed" if signal or proof == "EVIDENCE_CAPTURED" else "hypothesis"),
             "channel": "fixture" if is_fixture else "live",
             "endpoint_fingerprint": _endpoint_fingerprint(row.get("endpoint") or row.get("target_url") or row.get("url")),
             "occurred_at": _now(),
