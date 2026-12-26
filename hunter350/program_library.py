@@ -103,6 +103,13 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
     for index, row in enumerate(raw_scope):
         if not isinstance(row, dict):
             raise ProgramLibraryError(f"Scope entry {index} is not an object.")
+        allowed_fields = {
+            "asset_type", "asset_identifier", "reference",
+            "eligible_for_submission", "eligible_for_bounty",
+            "instruction", "max_severity",
+        }
+        if set(row) - allowed_fields:
+            raise ProgramLibraryError(f"Scope entry {index} contains unsupported fields.")
         asset_type = str(row.get("asset_type") or "").upper()
         identifier = str(row.get("asset_identifier") or "").strip()
         reference = str(row.get("reference") or f"{program_id}:{index + 1}").strip()
@@ -116,17 +123,23 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
         seen_assets.add(asset_key)
         if not isinstance(row.get("eligible_for_submission"), bool):
             raise ProgramLibraryError(f"Scope entry {index} must explicitly set eligible_for_submission.")
-        if not isinstance(row.get("eligible_for_bounty", False), bool):
-            raise ProgramLibraryError(f"Scope entry {index} has invalid eligible_for_bounty.")
+        if not isinstance(row.get("eligible_for_bounty"), bool):
+            raise ProgramLibraryError(f"Scope entry {index} must explicitly set eligible_for_bounty.")
+        instruction = str(row.get("instruction") or "")
+        max_severity = str(row.get("max_severity") or "unknown").lower()
+        if len(instruction) > 4000 or max_severity not in {
+            "unknown", "none", "low", "medium", "high", "critical",
+        }:
+            raise ProgramLibraryError(f"Scope entry {index} has invalid instructions or severity.")
         normalized_scope.append({
             "id": reference,
             "attributes": {
                 "asset_type": asset_type,
                 "asset_identifier": identifier,
-                "instruction": str(row.get("instruction") or ""),
+                "instruction": instruction,
                 "eligible_for_submission": row["eligible_for_submission"],
-                "eligible_for_bounty": row.get("eligible_for_bounty", False),
-                "max_severity": str(row.get("max_severity") or "unknown"),
+                "eligible_for_bounty": row["eligible_for_bounty"],
+                "max_severity": max_severity,
                 "reference": reference,
             },
         })
