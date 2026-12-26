@@ -74,7 +74,7 @@ These pillars make the system autonomous within program authorization and techni
 - URL-scoped path checks reject literal and encoded traversal before any request.
 - No brute force, destructive requests, real-user data access, metadata probing, persistence, or exfiltration. A literal private IP is reachable only when the exact URL asset is explicitly in structured scope, one target at a time; loopback, link-local, reserved, and unlisted private destinations remain blocked.
 - Only reproducible findings with class-specific proof and demonstrated impact can be emailed.
-- Email is pinned to Ineed2pnaga@gmail.com. Nothing is submitted to HackerOne.
+- Email is pinned to Ineed2pnaga@gmail.com. No report is submitted automatically.
 
 ## Configuration
 
