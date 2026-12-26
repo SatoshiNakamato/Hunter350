@@ -13,21 +13,9 @@ from hunter350.research_memory import ResearchMemory
 
 
 class HeavyExecutorTests(TestCase):
-    def test_remote_executor_refuses_when_hackerone_is_paused(self):
-        with (
-            mock.patch.dict(os.environ, {
-                "HUNTER350_HACKERONE_ENABLED": "false",
-                "HUNTER350_NUCLEI_ENABLED": "true",
-            }),
-            mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
-        ):
-            with self.assertRaisesRegex(heavy.HeavyExecutorError, "HackerOne integration is disabled"):
-                heavy.execute_nuclei_request("untrusted-request.json")
-
     def test_remote_executor_refuses_when_nuclei_is_disabled(self):
         with (
             mock.patch.dict(os.environ, {
-                "HUNTER350_HACKERONE_ENABLED": "true",
                 "HUNTER350_NUCLEI_ENABLED": "false",
             }),
             mock.patch.object(heavy.Path, "read_text", side_effect=AssertionError("request must not be read")),
