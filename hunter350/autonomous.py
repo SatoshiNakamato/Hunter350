@@ -452,6 +452,8 @@ def _discover_registration_configuration(handle: str, account_request: dict,
         current_program = program if isinstance(program, dict) else fetch_program_details(handle)
         if str(current_program.get("handle") or "") != handle:
             raise ValueError("manual program identity mismatch")
+        if current_program.get("research_eligible") is not True:
+            raise ValueError("manual program is not research eligible")
         policy_text = str(current_program.get("policy") or "")
         raw_scope = current_program.get("_scope") or fetch_structured_scopes(handle)
         assets = [
