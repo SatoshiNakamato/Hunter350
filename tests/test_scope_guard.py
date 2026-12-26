@@ -200,6 +200,7 @@ class ScopeAuthorizationGuardTests(unittest.TestCase):
                 with (
                     patch("hunter350.program_library.fetch_program_details", return_value=program),
                     patch("hunter350.program_library.fetch_structured_scopes") as scopes,
+                    patch("hunter350.registration.operator_authorization", return_value=None),
                 ):
                     self.assertFalse(guard(force=True))
                     scopes.assert_not_called()
