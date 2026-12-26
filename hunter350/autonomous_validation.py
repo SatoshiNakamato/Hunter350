@@ -756,7 +756,10 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             if not matches:
                 continue
             asset = max(matches, key=lambda item: len(str(item.identifier)))
-            methods = {str(method).strip().upper() for method in endpoint.get("declared_methods", []) if str(method).strip()}
+            raw_methods = endpoint.get("declared_methods")
+            if not isinstance(raw_methods, list):
+                continue
+            methods = {str(method).strip().upper() for method in raw_methods if str(method).strip()}
             unsupported_methods = sorted(method for method in methods if method not in {"GET", "HEAD", "OPTIONS"})
             if scheme != "https":
                 skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
