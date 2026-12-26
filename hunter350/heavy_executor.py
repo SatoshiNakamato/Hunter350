@@ -112,11 +112,7 @@ def poll_nuclei_job(request_id):
     return {"status":"COMPLETED","request_id":request_id,"run_id":int(run["id"]),"result":result}
 
 def execute_nuclei_request(request_path):
-    if os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() not in {
-        "1", "true", "yes", "on",
-    }:
-        raise HeavyExecutorError("HackerOne integration is disabled by configuration.")
-    if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() not in {
+    if os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() not in {
         "1", "true", "yes", "on",
     }:
         raise HeavyExecutorError("Nuclei is disabled by configuration.")
@@ -127,12 +123,12 @@ def execute_nuclei_request(request_path):
     targets=request.get("targets")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",handle) or not isinstance(targets,list) or len(targets)>200:
         raise HeavyExecutorError("Program or target inventory is invalid.")
-    from .hackerone import fetch_program_details
     from .nuclei_runner import (
         nuclei_template_fingerprint,
         run_nuclei_batch,
     )
     from .policy import activity_policy_allows
+    from .program_library import fetch_program_details
     program=fetch_program_details(handle)
     template_digest=""
     if program.get("handle")!=handle or program.get("research_eligible") is not True or not activity_policy_allows(str(program.get("policy") or ""),activity="active_validation"):

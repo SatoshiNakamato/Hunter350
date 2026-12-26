@@ -17,7 +17,7 @@ class CompletedProgramNotificationTests(unittest.TestCase):
         self.program = {
             "handle": "wickr",
             "name": "Wickr",
-            "url": "https://hackerone.com/wickr",
+            "url": "https://example.com/security",
             "policy": "Automated scanning allowed.",
         }
         self.policy_digest = autonomous._program_policy_digest(self.program)
@@ -32,7 +32,7 @@ class CompletedProgramNotificationTests(unittest.TestCase):
             "disposition": "NO_REPORTABLE_FINDING",
             "coverage_status": "IN_SCOPE_COVERAGE_COMPLETE",
             "program_name": "Wickr",
-            "program_url": "https://hackerone.com/wickr",
+            "program_url": "https://example.com/security",
             "eligible_targets": 2,
             "validated_reports": 0,
             "no_findings": True,
@@ -77,7 +77,7 @@ class CompletedProgramNotificationTests(unittest.TestCase):
         self._complete(scope_checked_epoch=1)
         with patch.object(
             autonomous, "_current_program_scope_digest",
-            side_effect=RuntimeError("HackerOne unavailable"),
+            side_effect=RuntimeError("Manual library unavailable"),
         ):
             active, completed, deferred = autonomous._filter_completed_programs(
                 self.memory, [self.program], now=1 + 21600,
@@ -97,7 +97,7 @@ class CompletedProgramNotificationTests(unittest.TestCase):
         enqueue.assert_called_once()
         subject, body = enqueue.call_args.args
         self.assertIn("No reportable bugs found", subject)
-        self.assertIn("Add another public HackerOne program URL", body)
+        self.assertIn("Add another enabled program folder under programs/", body)
         self.assertEqual(self.memory.program_completion("wickr")["notification_key"], "outbox-key")
 
     def test_program_with_findings_does_not_receive_no_findings_email(self):

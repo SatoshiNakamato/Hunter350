@@ -137,4 +137,4 @@ class BrowserEvidenceHandoffTests(unittest.TestCase):
             self.assertEqual(result["validated"], 1)
             self.assertEqual(result["pending"], 0)
             self.assertTrue(result["email_sent"])
-            self.assertEqual(result["hackerone_submissions"], 0)
+            self.assertEqual(result["external_submissions"], 0)

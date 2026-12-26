@@ -13,6 +13,6 @@ def send_run_failure(status: str, run_url: str, commit: str = "") -> None:
         "Workflow run: " + str(run_url)[:500],
         "Commit: " + str(commit)[:80],
         "",
-        "No HackerOne report was submitted. Review the Actions logs before retrying.",
+        "No external report was submitted. Review the Actions logs before retrying.",
     ])
     send_detailed_report(body, subject="[Hunter350] Automation needs attention")

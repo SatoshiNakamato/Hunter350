@@ -22,13 +22,12 @@ from urllib.request import HTTPRedirectHandler, Request
 from .safe_http import safe_https_opener
 
 ALLOWED_HOSTS = {
-    "hackerone.com", "www.hackerone.com", "bugcrowd.com", "www.bugcrowd.com",
+    "bugcrowd.com", "www.bugcrowd.com",
     "intigriti.com", "www.intigriti.com", "portswigger.net", "owasp.org",
     "www.owasp.org", "nvd.nist.gov", "cisa.gov", "www.cisa.gov",
     "github.com", "raw.githubusercontent.com",
 }
 SEED_REPORTS = (
-    "https://hackerone.com/reports/806055",
     "https://portswigger.net/web-security/access-control/idor",
     "https://portswigger.net/web-security/ssrf",
     "https://portswigger.net/web-security/cross-site-scripting",
@@ -95,8 +94,6 @@ def _safe_public_url(url: str) -> bool:
                 or parsed.username or parsed.password or parsed.port not in (None, 443)
                 or parsed.query or parsed.fragment):
             return False
-        if host in {"hackerone.com", "www.hackerone.com"}:
-            return bool(re.fullmatch(r"/reports/[0-9]+/?", parsed.path))
         return True
     except (TypeError, ValueError):
         return False

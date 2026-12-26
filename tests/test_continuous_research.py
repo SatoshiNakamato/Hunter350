@@ -47,51 +47,49 @@ class ContinuousResearchTests(unittest.TestCase):
         }):
             self.assertAlmostEqual(_program_request_delay({}), 2.0)
 
-    def test_program_discovery_cache_avoids_one_second_hackerone_polling_and_expires(self):
-        import os
-        from unittest.mock import patch
+    def _write_manual_program(self, root, policy):
+        import json
 
-        from hunter350 import autonomous
-        autonomous._PROGRAM_DISCOVERY_CACHE = None
-        autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
-        try:
-            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "60"}), \
-                 patch.object(autonomous, "discover_programs", return_value=[
-                     {"handle": "sample-program", "policy": "automated testing allowed"}
-                 ]) as discover, \
-                 patch.object(autonomous.time, "monotonic", side_effect=[100.0, 120.0, 161.0]):
+        folder = Path(root) / "demo"
+        folder.mkdir(exist_ok=True)
+        (folder / "program.json").write_text(json.dumps({
+            "schema_version": 1, "program_id": "demo", "name": "Demo",
+            "program_url": "https://example.com/security", "enabled": True,
+            "policy_file": "policy.md", "scope_file": "scope.json",
+        }), encoding="utf-8")
+        (folder / "policy.md").write_text(policy, encoding="utf-8")
+        (folder / "scope.json").write_text(json.dumps([{
+            "asset_type": "DOMAIN", "asset_identifier": "example.com",
+            "reference": "demo-domain", "eligible_for_submission": True,
+            "eligible_for_bounty": True, "instruction": "Read-only only.",
+        }]), encoding="utf-8")
+
+    def test_manual_program_inventory_reads_current_folder_contents_each_cycle(self):
+        from hunter350 import autonomous, program_library
+
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_manual_program(directory, "Automated testing is permitted.")
+            with patch.object(program_library, "DEFAULT_PROGRAMS_DIR", Path(directory)):
                 first = autonomous._discover_program_inventory()
-                first[0]["handle"] = "mutated-copy"
+                self.assertEqual(first[0]["handle"], "demo")
+                self.assertEqual(first[0]["policy"], "Automated testing is permitted.")
+                (Path(directory) / "demo" / "policy.md").write_text(
+                    "Manual testing only.", encoding="utf-8",
+                )
                 second = autonomous._discover_program_inventory()
-                self.assertEqual(second[0]["handle"], "sample-program")
-                self.assertEqual(discover.call_count, 1)
-                third = autonomous._discover_program_inventory()
-                self.assertEqual(third[0]["handle"], "sample-program")
-                self.assertEqual(discover.call_count, 2)
-        finally:
-            autonomous._PROGRAM_DISCOVERY_CACHE = None
-            autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
+                self.assertEqual(second[0]["policy"], "Manual testing only.")
 
-    def test_program_discovery_cache_never_uses_stale_policy_after_refresh_failure(self):
-        import os
-        from unittest.mock import patch
+    def test_manual_program_inventory_fails_closed_after_policy_file_removal(self):
+        from hunter350 import autonomous, program_library
+        from hunter350.program_library import ProgramLibraryError
 
-        from hunter350 import autonomous
-        autonomous._PROGRAM_DISCOVERY_CACHE = None
-        autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
-        try:
-            with patch.dict(os.environ, {"HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS": "1"}), \
-                 patch.object(autonomous, "discover_programs", side_effect=[
-                     [{"handle": "sample-program", "policy": "automated testing allowed"}],
-                     RuntimeError("API unavailable"),
-                 ]), \
-                 patch.object(autonomous.time, "monotonic", side_effect=[10.0, 12.0]):
+        with tempfile.TemporaryDirectory() as directory:
+            self._write_manual_program(directory, "Automated testing is permitted.")
+            with patch.object(program_library, "DEFAULT_PROGRAMS_DIR", Path(directory)):
                 self.assertEqual(len(autonomous._discover_program_inventory()), 1)
-                with self.assertRaisesRegex(RuntimeError, "API unavailable"):
+                (Path(directory) / "demo" / "policy.md").unlink()
+                with self.assertRaises(ProgramLibraryError):
                     autonomous._discover_program_inventory()
-        finally:
-            autonomous._PROGRAM_DISCOVERY_CACHE = None
-            autonomous._PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
     def test_recently_processed_program_remains_due(self):
         with tempfile.TemporaryDirectory() as directory:

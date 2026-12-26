@@ -1,6 +1,6 @@
 # Wordlist-driven discovery and Nuclei workflow
 
-Use only for assets explicitly listed as in-scope by the relevant HackerOne program. The literal `target.com` in examples is a placeholder, not a target. The operator must derive `IN_SCOPE_HOST` from the current program asset inventory; do not substitute a discovered third-party host or an out-of-scope dependency.
+Use only for assets explicitly listed as in-scope by the manually configured program. The literal `target.com` in examples is a placeholder, not a target. The operator must derive `IN_SCOPE_HOST` from the current program asset inventory; do not substitute a discovered third-party host or an out-of-scope dependency.
 
 ## 1. Search-engine discovery query
 
@@ -14,7 +14,7 @@ Replace `example.com` with the exact in-scope registrable domain. Search results
 
 ## 2. Large local web-content wordlist
 
-Hunter350 vendors SecLists' `raft-large-words.txt` at `resources/wordlists/raft-large-words.txt`. The upstream file currently contains **119,600 lines** (about 1.05 MB). Research eligibility follows HackerOne's submission-eligible scope flag, not bounty eligibility, so non-bounty VDP assets are researched too. The runtime pages the combined large/common path dictionaries in batches of 100, carries a wordlist offset and content digest in persistent research state, and resumes after worker restarts. Each page is merged into the autonomous validation queue and receives scope-rechecked, non-mutating HEAD plus bounded Range-GET checks (plus reserved Host-header and private-route suffix checks where applicable). The surface cursor is not acknowledged until the active validation page has been traversed; target-specific backoffs and incomplete responses keep the page queued. A completed terminal offset is retained so the worker does not restart from word one. A changed dictionary digest resets the cursor safely.
+Hunter350 vendors SecLists' `raft-large-words.txt` at `resources/wordlists/raft-large-words.txt`. The upstream file currently contains **119,600 lines** (about 1.05 MB). Research eligibility follows the manually supplied submission-eligible scope flag, not bounty eligibility, so non-bounty VDP assets are researched too. The runtime pages the combined large/common path dictionaries in batches of 100, carries a wordlist offset and content digest in persistent research state, and resumes after worker restarts. Each page is merged into the autonomous validation queue and receives scope-rechecked, non-mutating HEAD plus bounded Range-GET checks (plus reserved Host-header and private-route suffix checks where applicable). The surface cursor is not acknowledged until the active validation page has been traversed; target-specific backoffs and incomplete responses keep the page queued. A completed terminal offset is retained so the worker does not restart from word one. A changed dictionary digest resets the cursor safely.
 
 - [Upstream file and line count](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/raft-large-words.txt)
 - [SecLists license](https://github.com/danielmiessler/SecLists/blob/master/LICENSE)
@@ -47,7 +47,7 @@ printf '%s\n' "$IN_SCOPE_HOST" | waybackurls \
   | sort -u > historical_in_scope_urls.txt
 ```
 
-The filter is intentionally exact-domain/subdomain-boundary matching; a hostname such as `notexample.com` must not pass. Hunter350's runtime must additionally re-check the exact HackerOne scope reference and asset policy immediately before each request. The shell pipeline is a manual research aid, not a replacement for the runtime scope gate.
+The filter is intentionally exact-domain/subdomain-boundary matching; a hostname such as `notexample.com` must not pass. Hunter350's runtime must additionally re-check the exact manual scope reference and asset policy immediately before each request. The shell pipeline is a manual research aid, not a replacement for the runtime scope gate.
 
 If you want only URLs with query strings:
 
@@ -106,7 +106,7 @@ nuclei -l historical_in_scope_urls.txt \
 
 Set `HUNTER350_NUCLEI_INTERACTSH_OWNED=true`, the Interactsh URL and token only for a server you control. If you do not operate an Interactsh server, omit both options; Hunter350 disables OAST rather than sending callbacks to a public third-party service. The runtime command uses `-no-interactsh` in that case.
 
-Nuclei matches remain leads, never report-grade proof. Raw scanner output is written to ephemeral storage and reduced to allowlisted match metadata before anything is persisted; extracted values, secrets, and request/response pairs are never retained. A class-specific validator must reproduce the issue and establish impact before an email report is generated. Nuclei is not allowed to submit HackerOne reports.
+Nuclei matches remain leads, never report-grade proof. Raw scanner output is written to ephemeral storage and reduced to allowlisted match metadata before anything is persisted; extracted values, secrets, and request/response pairs are never retained. A class-specific validator must reproduce the issue and establish impact before an email report is generated. Nuclei is not allowed to submit external reports.
 
 ## 6. Your supplied techniques added to the catalog
 
@@ -129,7 +129,7 @@ These techniques are represented in `resources/payloads/payload_catalog.json`. T
 - [OWASP Hunting v1.0.2 release and payload collection](https://github.com/OWASP/OWASP-Hunting/releases/tag/v1.0.2)
 - [OWASP Hunting repository](https://github.com/OWASP/OWASP-Hunting)
 - [PortSwigger Web Security Academy](https://portswigger.net/web-security)
-- [HackerOne public report 806055](https://hackerone.com/reports/806055) (pending public-content verification; no title or outcome is assumed)
+- [PortSwigger Web Security Academy — access control](https://portswigger.net/web-security/access-control) (public methodology reference)
 - `resources/payloads/upstream_sources.json` records exact upstream commit pins, license status and ingestion rules.
 - [SecLists Web Content common.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/common.txt)
 - [SecLists raft-medium-words.txt](https://github.com/danielmiessler/SecLists/blob/master/Discovery/Web-Content/raft-medium-words.txt)

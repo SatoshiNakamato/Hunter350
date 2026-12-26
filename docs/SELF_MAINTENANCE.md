@@ -5,7 +5,7 @@ Hunter350 runs a separate maintenance workflow weekly (Monday 04:17 UTC) and on 
 1. The proposal step uses the same configured AI provider selection and failover as the research worker. It uses FreePI; no retired provider keys are needed.
 2. The model may create approved Python modules, new tests, Markdown documentation and public learning-source JSON. It may update only approved non-protected package modules.
 3. The proposal is compiled and the full unit-test suite is run before publication. Generated tests execute without provider credentials or GitHub tokens.
-4. The workflow opens a pull request from a dedicated bot branch. It never merges the PR or submits HackerOne reports.
+4. The workflow opens a pull request from a dedicated bot branch. It never merges the PR or submits external reports.
 
 ## File deletion policy
 

@@ -9,10 +9,10 @@ from pathlib import Path
 from urllib.parse import urlsplit
 
 from .alerts import send_detailed_report
-from .hackerone import fetch_program_details, fetch_structured_scopes
 from .live_proof_registry import LIVE_PROOF_ADAPTERS, trusted_live_adapter
 from .poc_report import render_poc_report
 from .policy import activity_policy_allows
+from .program_library import fetch_program_details, fetch_structured_scopes
 from .reporting import redact
 from .research_memory import ResearchMemory
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -244,14 +244,14 @@ def process_evidence_package(path: str) -> int:
     if validated:
         lines = [
             "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
-            "Manual review only. No HackerOne report was submitted.",
+            "Manual review only. No report was submitted to any external platform.",
             f"Validated packages: {len(validated)}",
             f"Possible duplicate fingerprints: {len(duplicates)} (review, not automatic rejection)",
             f"Evidence-backed chains: {len(chains)}", "",
         ]
         for row in validated:
             item, result, dup = row["package"], row["result"], row["duplicate"]
-            program_url = f"https://hackerone.com/{str(item.get('program') or '').strip()}"
+            program_url = str(fetch_program_details(str(item.get("program") or "")).get("url") or "")
             lines.extend([
                 render_poc_report(item, result, dup, program_url=program_url),
                 "Evidence record: " + row["provenance"]["relative_path"],
@@ -448,14 +448,14 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
         lines = [
             "HUNTER350 — AUTONOMOUS EVIDENCE GATE PASSED",
             "",
-            "Manual review only. No HackerOne report was submitted.",
+            "Manual review only. No report was submitted to any external platform.",
             f"Program: {_safe_text(program_handle, 120)}",
             f"Evidence packages passed: {len(validated)}",
             f"Incomplete or unbound packages withheld: {pending}",
             "",
         ]
         for package, result, duplicate, provenance in validated:
-            program_url = f"https://hackerone.com/{str(program_handle or '').strip()}"
+            program_url = str(fetch_program_details(str(program_handle or "")).get("url") or "")
             lines.extend([
                 render_poc_report(package, result, duplicate, program_url=program_url),
                 "Evidence record: " + provenance["relative_path"],
@@ -491,4 +491,4 @@ def process_live_evidence_results(results: list[dict], program_handle: str, *, p
     return {"validated": len(validated), "pending": pending,
             "fixture_only_withheld": fixture_only_withheld,
             "email_sent": email_sent, "email_status": email_status,
-            "error_type": error_type, "hackerone_submissions": 0}
+            "error_type": error_type, "external_submissions": 0}

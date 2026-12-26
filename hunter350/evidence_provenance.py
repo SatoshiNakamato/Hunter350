@@ -2,7 +2,7 @@
 
 The JSONL ledger detects accidental changes and edits to earlier ledger records.
 It is not an immutable timestamp authority: retain an independent copy (and the
-GitHub/HackerOne timestamps) outside the worker volume for stronger provenance.
+source-policy and local event timestamps) outside the worker volume for stronger provenance.
 """
 from __future__ import annotations
 

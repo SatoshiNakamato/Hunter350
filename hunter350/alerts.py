@@ -1,4 +1,4 @@
-"""Email alerts and HackerOne program discovery digests."""
+"""Email alerts and manual program library digests."""
 from __future__ import annotations
 
 import os
@@ -108,10 +108,10 @@ def send_test_email() -> None:
 
 def send_program_digest(body: str) -> None:
     msg = EmailMessage()
-    msg["Subject"] = "[Hunter-350] HackerOne program discovery"
+    msg["Subject"] = "[Hunter-350] manual program library"
     msg.set_content(body)
     _send(msg)
-    print("HackerOne program digest email sent.")
+    print("manual program digest email sent.")
 
 def send_alert(finding: dict) -> None:
     """Legacy helper retained for manually supplied, sanitized potential findings."""
@@ -132,7 +132,7 @@ def _send_detailed_report_now(
         body + "\n\nNOT SUBMITTED: this report was emailed to the researcher for manual review only.\n"
     )
     _send(msg)
-    print("Detailed vulnerability report emailed to researcher; nothing submitted to HackerOne.")
+    print("Detailed vulnerability report emailed to researcher; nothing submitted to an external platform.")
 
 
 def send_detailed_report(
@@ -146,7 +146,7 @@ def send_detailed_report(
 
 def send_scan_digest(body: str) -> None:
     """Suppress low-confidence posture-only digests; these are not report candidates."""
-    print("Low-confidence posture digest suppressed; no email sent and no HackerOne report created.")
+    print("Low-confidence posture digest suppressed; no email sent and no external platform report created.")
 
 def send_account_setup_request(request: dict) -> None:
     """Ask the researcher for target-app setup; never email credentials."""
@@ -157,7 +157,7 @@ def send_account_setup_request(request: dict) -> None:
     lines = [
         "Hunter-350 needs researcher-owned target-application setup for authorization research.",
         "",
-        f"HackerOne program: {program}",
+        f"manual program: {program}",
         f"Program page: {request.get('program_url') or ''!s}",
         "In-scope application origins observed:",
         *[f"  - {str(origin)[:180]}" for origin in origins],
@@ -196,7 +196,7 @@ def send_account_setup_request(request: dict) -> None:
         "CAPTCHA, MFA, email/phone verification, rate limits and program restrictions are never bypassed. Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
         "",
         "Never email credentials or put them in GitHub source, research.json, logs or report content. Runtime token variables are bootstrap inputs only; when the vault key is configured, the worker imports the complete pair into the encrypted persistent vault. Remove bootstrap variables after confirming import.",
-        "These are accounts on the target application, NOT additional HackerOne accounts.",
+        "These are accounts on the target application, NOT additional bounty-platform accounts.",
     ])
 
     msg = EmailMessage()

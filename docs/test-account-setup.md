@@ -1,7 +1,7 @@
 # Target-application test-account setup
 
-Hunter350 hunts programs listed by HackerOne; these credentials belong to the
-program's target application, not to HackerOne.
+Hunter350 researches only program folders supplied by the operator; these credentials belong to the
+program's target application, not to any bounty platform.
 
 ## What is supported
 
@@ -19,7 +19,7 @@ program's target application, not to HackerOne.
 
 ## Northflank worker secrets
 
-For a HackerOne program handle such as `example-program`, add these secrets to
+For a manual program folder such as `example-program`, add these secrets to
 the existing Hunter350 WORKER service:
 
 - `H350_ACCT_EXAMPLE_PROGRAM_A_TOKEN`

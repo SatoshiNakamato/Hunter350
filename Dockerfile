@@ -32,7 +32,7 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     HUNTER350_CUSTOM_PAYLOADS_PATH=/data/custom_payloads.json \
     HUNTER350_BROWSER_ENABLED=true \
     HUNTER350_BROWSER_MAX_PAGES=1 \
-    HUNTER350_NUCLEI_ENABLED=true \
+    HUNTER350_NUCLEI_ENABLED=false \
     HUNTER350_UPSTREAM_TOOLS_ENABLED=true \
     HUNTER350_AMASS_ENABLED=false \
     HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220 \
@@ -74,9 +74,10 @@ RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     && chmod -R a+rX /ms-playwright
 COPY hunter350/ ./hunter350/
 COPY resources/ ./resources/
-# Public program seeds are runtime configuration and must be present in the image.
+COPY programs/ ./programs/
+# Local program templates are runtime configuration and must be present in the image.
 COPY config/ ./config/
-RUN test -s /app/config/hackerone_program_urls.txt
+RUN test -s /app/programs/template/program.json
 
 # A persistent Northflank volume should be mounted at /data.
 COPY docker-entrypoint.sh /usr/local/bin/hunter350-entrypoint

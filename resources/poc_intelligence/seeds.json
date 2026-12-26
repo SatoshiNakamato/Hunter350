@@ -2,13 +2,6 @@
   "schema_version": 1,
   "public_sources": [
     {
-      "url": "https://hackerone.com/reports/806055",
-      "platform": "HackerOne",
-      "kind": "public_disclosure",
-      "status": "PENDING_PUBLIC_FETCH",
-      "notes": "User-requested public PoC learning seed; index only if the report body is publicly accessible."
-    },
-    {
       "url": "https://portswigger.net/web-security/access-control/idor",
       "platform": "PortSwigger Web Security Academy",
       "kind": "public_educational_poc",

@@ -1,5 +1,4 @@
 """Tests for public-only DNS-pinned HTTPS transport."""
-import os
 import socket
 import unittest
 from unittest.mock import Mock, patch
@@ -111,22 +110,6 @@ class SafeHttpTests(unittest.TestCase):
         self.assertFalse(default_transport_handlers.intersection(
             type(handler).__name__ for handler in opener.handlers
         ))
-
-    def test_wickr_opener_registers_required_policy_handler(self):
-        with patch.dict(os.environ, {"HUNTER350_HACKERONE_USERNAME": "Researcher_1"}), \
-             patch("hunter350.safe_http.socket.getaddrinfo",
-                   return_value=_answer("93.184.216.34")), \
-             patch("hunter350.wickr_policy.pace_wickr_request"):
-            opener = safe_https_opener("https://admin.wickr.com/")
-            handler = next(
-                item for item in opener.handlers
-                if type(item).__name__ == "_WickrPolicyHandler"
-            )
-            request = handler.https_request(Request("https://admin.wickr.com/"))
-        self.assertEqual(
-            request.get_header("User-agent"),
-            "wickrvrpresearcher_Researcher_1",
-        )
 
     def test_https_handler_uses_context_without_private_check_hostname_attribute(self):
         with patch(

@@ -58,7 +58,7 @@ if ! gosu 10001:10001 test -w "$RUNTIME_CONFIG_DIR" \
     echo "FATAL: shared runtime directories failed the UID 10001 create/write/delete probe." >&2
     exit 1
 fi
-NUCLEI_CONFIGURED=$(printf "%s" "${HUNTER350_NUCLEI_ENABLED:-true}" | tr "[:upper:]" "[:lower:]")
+NUCLEI_CONFIGURED=$(printf "%s" "${HUNTER350_NUCLEI_ENABLED:-false}" | tr "[:upper:]" "[:lower:]")
 case "$NUCLEI_CONFIGURED" in
     1|true|yes|on) NUCLEI_CONFIGURED=ENABLED ;;
     0|false|no|off) NUCLEI_CONFIGURED=DISABLED ;;

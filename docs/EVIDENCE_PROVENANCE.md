@@ -30,6 +30,6 @@ record_evidence_event(
 print(verify_provenance("/data/evidence", "/data/provenance.jsonl"))
 ```
 
-Use event types such as `DISCOVERY`, `VALIDATION`, and `SUBMISSION`. Record the HackerOne submission receipt/reference and timestamp in the submission event; do not store credentials, session cookies, unrelated-user data, or full private report contents in chronology details.
+Use event types such as `DISCOVERY`, `VALIDATION`, and `SUBMISSION`. Record the manual external submission receipt/reference and timestamp in the submission event; do not store credentials, session cookies, unrelated-user data, or full private report contents in chronology details.
 
 The ledger is tamper-evident, not immutable. Someone with write access to both the evidence and ledger can rewrite both. Keep an independent copy of the ledger and evidence hashes outside the worker volume, preserve GitHub commit history for scripts/research notes, and retain platform-generated submission receipts. A SHA-256 digest proves byte equality with the captured digest, not authorship or the truth of a finding.

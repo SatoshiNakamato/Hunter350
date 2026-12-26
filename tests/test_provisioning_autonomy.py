@@ -133,7 +133,7 @@ class AutoFieldMapTests(unittest.TestCase):
             vault_env = {"HUNTER350_ACCOUNT_VAULT_KEY": Fernet.generate_key().decode(),
                          "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin")}
             with patch.dict(os.environ, {**env, **vault_env}, clear=False), \
-                 patch("hunter350.hackerone.fetch_program_details",
+                 patch("hunter350.program_library.fetch_program_details",
                        return_value=dict(self.program)), \
                  patch("hunter350.registration._registration_endpoint_is_currently_allowed",
                        return_value=True), \
@@ -165,7 +165,7 @@ class AutoFieldMapTests(unittest.TestCase):
             vault_env = {"HUNTER350_ACCOUNT_VAULT_KEY": Fernet.generate_key().decode(),
                          "HUNTER350_ACCOUNT_VAULT_PATH": str(Path(directory) / "vault.bin")}
             with patch.dict(os.environ, {**env, **vault_env}, clear=False), \
-                 patch("hunter350.hackerone.fetch_program_details",
+                 patch("hunter350.program_library.fetch_program_details",
                        return_value=dict(self.program)), \
                  patch("hunter350.registration._registration_endpoint_is_currently_allowed",
                        return_value=True), \
@@ -365,7 +365,7 @@ class RetainedLeadsFallbackTests(unittest.TestCase):
 
     def test_account_request_uses_retained_leads_when_tasks_empty(self):
         from hunter350.account_access import account_request_summary
-        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
+        program = {"handle": "sample-program", "url": "https://manual_program_library.com/sample-program",
                    "policy": "no statement about accounts"}
         task = {"class": "csrf", "endpoint": "https://admin.example.com/api/transfer"}
         leads = [{"class": "csrf", "endpoint": "https://admin.example.com/api/transfer",
@@ -383,7 +383,7 @@ class RetainedLeadsFallbackTests(unittest.TestCase):
 
     def test_lead_rows_without_auth_classes_do_not_trigger(self):
         from hunter350.account_access import account_request_summary
-        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
+        program = {"handle": "sample-program", "url": "https://manual_program_library.com/sample-program",
                    "policy": "no statement about accounts"}
         leads = [{"class": "clickjacking", "endpoint": "https://admin.example.com/"}]
         with tempfile.TemporaryDirectory() as directory:
@@ -464,7 +464,7 @@ class CanonicalAuthClassTests(unittest.TestCase):
             account_request_summary,
             retained_auth_request_tasks,
         )
-        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program",
+        program = {"handle": "sample-program", "url": "https://manual_program_library.com/sample-program",
                    "policy": "no statement about accounts"}
         rows = retained_auth_request_tasks(
             lead_rows=[{"class": "CSRF_TOKEN_REFLECTION",

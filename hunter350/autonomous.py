@@ -1,4 +1,4 @@
-"""Sequential, multi-program autonomous HackerOne research."""
+"""Sequential autonomous research over operator-supplied program folders."""
 from __future__ import annotations
 
 import copy
@@ -27,7 +27,6 @@ from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
-from .hackerone import discover_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .nuclei_runner import (
     nuclei_scope_fingerprint,
@@ -37,6 +36,7 @@ from .nuclei_runner import (
 )
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
+from .program_library import fetch_structured_scopes, load_programs
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
@@ -51,8 +51,6 @@ from .validation_engine import build_validation_queue
 scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execute_chain_revalidation)
 
-_PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
-_PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
 def _release_exception_frames(error: BaseException) -> tuple[str, str]:
@@ -189,7 +187,7 @@ def _nuclei_stage_enabled() -> bool:
 
     Remote credentials provide transport capability, never authorization to
     run the scanner. Live execution still requires the worker's current
-    HackerOne policy and scope gates.
+    manually supplied policy and scope gates.
     """
     enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() in {
         "1", "true", "yes", "on",
@@ -272,29 +270,12 @@ def _browser_work_cycle_complete(
     )
 
 
-def _hackerone_paused() -> bool:
-    """Whether the optional HackerOne program integration is explicitly paused."""
-    return os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() in {
-        "0", "false", "no", "off",
-    }
-
-
 def _discover_program_inventory() -> list[dict]:
-    """Cache the public HackerOne program index briefly; refresh policy before expiry."""
-    global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
-    ttl = _positive_int("HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS", 60, 1)
-    now = time.monotonic()
-    if (_PROGRAM_DISCOVERY_CACHE is not None
-            and now - _PROGRAM_DISCOVERY_CACHE_AT < ttl):
-        return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
-    # Never fall back to stale policy/scope eligibility when the API is unavailable.
-    # A failed refresh raises and pauses target work rather than risking stale scope.
-    programs = discover_programs(page_size=100)
+    """Load only operator-supplied program folders; no external platform discovery."""
+    programs = load_programs()
     if not isinstance(programs, list):
-        raise TypeError("HackerOne program discovery returned an invalid inventory.")
-    _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
-    _PROGRAM_DISCOVERY_CACHE_AT = now
-    return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
+        raise TypeError("Manual program library returned an invalid inventory.")
+    return copy.deepcopy(programs)
 
 
 def _program_request_delay(program: dict) -> float:
@@ -2127,7 +2108,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         except Exception as evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             evidence_report = {"validated": 0, "pending": 0, "email_sent": False,
                                "error_type": type(evidence_exc).__name__,
-                               "hackerone_submissions": 0}
+                               "external_submissions": 0}
         memory.record_checkpoint(handle, "EVIDENCE_GATE_COMPLETED", {
             "validated_packages": int(evidence_report.get("validated", 0) or 0),
             "pending_packages": int(evidence_report.get("pending", 0) or 0),
@@ -2139,7 +2120,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             f"fixture_only_withheld={evidence_report.get('fixture_only_withheld', 0)}; "
             f"email_sent={evidence_report.get('email_sent') is True}; "
             f"delivery_error={evidence_report.get('error_type', 'none')}; "
-            f"hackerone_submissions=0.",
+            f"external_submissions=0.",
             flush=True,
         )
         for observation in combined_live_results:
@@ -2476,19 +2457,19 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         chain_evidence_report = (
             _process_chain_component_evidence(chain_component_results, selected)
             if chain_component_results else
-            {"validated": 0, "pending": 0, "email_sent": False, "hackerone_submissions": 0}
+            {"validated": 0, "pending": 0, "email_sent": False, "external_submissions": 0}
         )
     except Exception as chain_evidence_exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         chain_evidence_report = {
             "validated": 0, "pending": 0, "email_sent": False,
-            "error_type": type(chain_evidence_exc).__name__, "hackerone_submissions": 0,
+            "error_type": type(chain_evidence_exc).__name__, "external_submissions": 0,
         }
     print(
         f"Chain evidence hand-off @{handle}: validated={chain_evidence_report.get('validated', 0)}; "
         f"pending={chain_evidence_report.get('pending', 0)}; "
         f"email_sent={chain_evidence_report.get('email_sent') is True}; "
         f"delivery_error={chain_evidence_report.get('error_type', 'none')}; "
-        "hackerone_submissions=0.",
+        "external_submissions=0.",
         flush=True,
     )
     chain_edge_assessment = assess_chain_edges(selected, chain_plans, combined_live_results, combined_live_results)
@@ -2768,7 +2749,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         "new_leads_retained_this_cycle": retained_lead_count,
         "chain_test_execution": "Components are revalidated; dependency edges are assessed only from explicit artifact-backed proof. No AI-generated chain claim is promoted.",
         "chain_edge_status": chain_edge_assessment.get("status"),
-        "hackerone_submissions": 0,
+        "external_submissions": 0,
     })
     print(
         f"Processed program {sequence_number}/{discovered_count} @{handle}; "
@@ -2783,7 +2764,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"chain hypotheses={len(chain_plans)}; disposition={research_disposition}; "
         f"coverage={coverage_status}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
         "No reportable finding means no issue was proven in the completed in-scope coverage; retained leads remain eligible for continued research. "
-        "Only independently evidenced impact findings are emailed; no HackerOne submission."
+        "Only independently evidenced impact findings are emailed; no external platform submission."
     )
     return {"status": "PROCESSED", "disposition": research_disposition,
             "coverage_status": coverage_status,
@@ -2821,7 +2802,6 @@ def _program_policy_digest(program: dict) -> str:
 
 def _current_program_scope_digest(program: dict) -> str:
     """Fetch and fingerprint structured scope using engine.scan_program's digest contract."""
-    from .hackerone import fetch_structured_scopes
     from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api
 
     handle = str(program.get("handle") or "")
@@ -2932,7 +2912,7 @@ def _queue_completed_program_notifications(memory: research_memory.ResearchMemor
         if row.get("no_findings") is not True or row.get("notification_key"):
             continue
         name = str(row.get("program_name") or handle)[:160]
-        url = str(row.get("program_url") or f"https://hackerone.com/{handle}")[:500]
+        url = str(row.get("program_url") or f"programs/{handle}")[:500]
         eligible_targets = int(row.get("eligible_targets", 0) or 0)
         completed_at = str(row.get("completed_at") or "unknown")
         scope_digest = str(row.get("scope_digest") or "")[:16]
@@ -2951,9 +2931,9 @@ def _queue_completed_program_notifications(memory: research_memory.ResearchMemor
             "This is not a guarantee that the program has no vulnerabilities. It means the worker completed its configured research and validation coverage without proving a reportable issue.",
             "Hunter-350 has paused repeated scans of this unchanged completed program so it does not keep cycling through the same work.",
             "",
-            "NEXT STEP: Add another public HackerOne program URL to config/hackerone_program_urls.txt in the Hunter350 repository, then redeploy the updated main branch. The worker will leave this completed program paused and begin researching the newly added eligible program.",
+            "NEXT STEP: Add another enabled program folder under programs/ with program.json, policy.md, and scope.json, then redeploy.",
             "",
-            "No HackerOne report was submitted.",
+            "No report was submitted to any external platform.",
         ])
         try:
             key = enqueue_report(subject, body)
@@ -3044,26 +3024,18 @@ def run_autonomous_hunt() -> int:
               "; retry_in_seconds=" + str(tips_learning.get("retry_in_seconds", 0)) + ".", flush=True)
     except Exception as exc:  # noqa: BLE001 - optional learning subsystem is isolated from research
         print(f"Public technique-tips refresh failed safely: {type(exc).__name__}.", flush=True)
-    # HackerOne is an optional program source, not the research agent itself.
-    # When paused, keep the worker, learning, durable outbox, and fixture services
-    # alive, but do not fetch programs or perform program-bound target work.
-    if _hackerone_paused():
-        memory.record_run("HACKERONE_PAUSED", {
-            "discovered_programs": 0, "target_requests": 0,
-            "hackerone_submissions": 0,
-        })
-        print(
-            "HackerOne integration PAUSED by HUNTER350_HACKERONE_ENABLED; "
-            "Hotd0g worker remains running; no program discovery or target work.",
-            flush=True,
-        )
-        return 0
-
-    # Enumerate every page visible to this API account; do not truncate inventory.
+    # Program inputs are operator-managed files. No external bounty-platform
+    # discovery, policy retrieval, or account API is contacted.
     programs = _discover_program_inventory()
     if not programs:
-        memory.record_run("NO_OPEN_SUBMISSION_PROGRAMS", {"discovered_programs": len(programs), "target_requests": 0})
-        print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
+        memory.record_run("NO_MANUAL_PROGRAMS_CONFIGURED", {
+            "configured_programs": 0, "target_requests": 0,
+        })
+        print(
+            "Manual program library is empty or contains no enabled programs; "
+            "add a program folder under programs/ to begin scoped research.",
+            flush=True,
+        )
         return 0
 
     # Queue every currently research-eligible program. Policy interpretation
@@ -3091,12 +3063,12 @@ def run_autonomous_hunt() -> int:
             "completed_programs": completed_program_count,
             "completion_scope_rechecks_deferred": completion_recheck_deferred,
             "rate_limited_programs": len(rate_limited_handles),
-            "target_requests": 0, "hackerone_submissions": 0,
+            "target_requests": 0, "external_submissions": 0,
         })
         if waiting_status == "ALL_CONFIGURED_PROGRAMS_COMPLETED":
             print(
                 f"All {completed_program_count} configured eligible program(s) have completed coverage. "
-                "No repeat scans will run; add another program URL to config/hackerone_program_urls.txt "
+                "No repeat scans will run; add another enabled program folder under programs/ "
                 "and redeploy to continue research.",
                 flush=True,
             )
@@ -3160,7 +3132,7 @@ def run_autonomous_hunt() -> int:
         "outcomes": [row["status"] for row in outcomes],
         "dispositions": [row.get("disposition", row["status"]) for row in outcomes],
         "target_requests": sum(row["target_requests"] for row in outcomes),
-        "hackerone_submissions": 0,
+        "external_submissions": 0,
     }
     try:
         memory.record_run("SEQUENTIAL_PROGRAM_BATCH_COMPLETED", summary)

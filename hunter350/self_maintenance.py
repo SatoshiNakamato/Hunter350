@@ -20,7 +20,7 @@ from urllib.request import HTTPRedirectHandler
 ROOT = Path(__file__).resolve().parents[1]
 PROTECTED = {
     "__init__.py", "__main__.py", "scope.py", "engine.py", "surface.py", "ai_analysis.py", "impact_gate.py",
-    "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "hackerone.py", "reporting.py", "alerts.py",
+    "validation.py", "validation_engine.py", "validators.py", "research_memory.py", "program_library.py", "reporting.py", "alerts.py",
     "findings.py", "correlation.py", "vulnerability_chaining.py", "evidence_pipeline.py", "autonomous.py",
     "operations.py", "policy.py", "self_maintenance.py",
     "safe_http.py", "scope_guard.py", "nuclei_runner.py", "live_proof_registry.py",
@@ -155,7 +155,7 @@ Return ONLY JSON in this exact shape:
 Rules:
 - Do not change or weaken authorization, scope checks, impact gates, report gates, rate limits, or safety restrictions.
 - Do not modify protected research memory, validator, vulnerability chaining, evidence pipeline, or autonomous orchestration modules.
-- Do not add unscoped scanning, credential attacks, brute force, destructive actions, unauthorized access, or automatic HackerOne submissions.
+- Do not add unscoped scanning, credential attacks, brute force, destructive actions, unauthorized access, or automatic external submissions.
 - Any security testing logic must remain explicitly scope-bound, non-destructive, and use researcher-controlled synthetic data.
 - Do not create or modify workflows, permissions, secrets, dependencies, configuration files, or existing tests.
 - You may update only existing non-protected top-level hunter350/*.py modules.
@@ -428,7 +428,7 @@ def publish() -> int:
         + "Changed files:\n" + "\n".join(f"- `{p}`" for p in changed)
         + "\n\nPython compilation, the complete unittest suite, diff checks, and the changed-file allowlist passed before this PR was opened. "
         "The agent cannot delete or rename files, modify workflows, permissions, secrets, protected security modules, or existing tests. "
-        "No automatic merge or HackerOne submission is performed. Review the diff before merging."
+        "No automatic merge or external platform submission is performed. Review the diff before merging."
     )
     output = _run([
         "gh", "pr", "create", "--repo", repository, "--base", "main",

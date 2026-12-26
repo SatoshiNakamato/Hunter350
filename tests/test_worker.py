@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from hunter350 import worker
-from hunter350.hackerone import HackerOneError
+from hunter350.program_library import ProgramLibraryError
 
 
 class WorkerLifecycleTests(unittest.TestCase):
@@ -180,21 +180,21 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("executable_exists=True", log)
         self.assertIn("uid=10001", log)
 
-    def test_discovery_backoff_is_exponential_and_bounded(self):
-        with patch.dict(os.environ, {"HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "180"}):
-            self.assertEqual(worker._discovery_backoff(0), 60)
-            self.assertEqual(worker._discovery_backoff(60), 120)
-            self.assertEqual(worker._discovery_backoff(120), 180)
-            self.assertEqual(worker._discovery_backoff(180), 180)
+    def test_program_library_backoff_is_exponential_and_bounded(self):
+        with patch.dict(os.environ, {"HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "180"}):
+            self.assertEqual(worker._program_library_backoff(0), 60)
+            self.assertEqual(worker._program_library_backoff(60), 120)
+            self.assertEqual(worker._program_library_backoff(120), 180)
+            self.assertEqual(worker._program_library_backoff(180), 180)
 
-    def test_worker_backs_off_repeated_public_discovery_failures(self):
+    def test_worker_backs_off_repeated_manual_program_library_failures(self):
         waits = []
         calls = []
 
         def hunt():
             calls.append("cycle")
             if len(calls) <= 2:
-                raise HackerOneError(
+                raise ProgramLibraryError(
                     "public program discovery unavailable",
                     diagnostic_code="all_programs_unavailable",
                     diagnostic_detail="wickr:http_503",
@@ -207,7 +207,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
             patch.dict(os.environ, {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
-                "HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "900",
+                "HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "900",
             }),
         ):
             result = worker.run_worker(
@@ -220,14 +220,14 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(waits, [60, 120])
         self.assertEqual(len(calls), 3)
 
-    def test_public_discovery_429_uses_discovery_backoff_not_provider_quota_backoff(self):
+    def test_manual_program_library_429_uses_program_library_backoff_not_provider_quota_backoff(self):
         waits = []
         calls = []
 
         def hunt():
             calls.append("cycle")
             if len(calls) == 1:
-                raise HackerOneError(
+                raise ProgramLibraryError(
                     "Unable to retrieve configured public programs (failed: wickr:http_429).",
                     diagnostic_code="all_programs_unavailable",
                     diagnostic_detail="wickr:http_429",
@@ -240,7 +240,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
             patch.dict(os.environ, {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
-                "HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "900",
+                "HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "900",
                 "HUNTER350_QUOTA_MAX_BACKOFF_SECONDS": "86400",
             }),
         ):
@@ -252,9 +252,9 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(waits, [60])
 
-    def test_hackerone_exception_detail_contains_only_fixed_codes(self):
-        error = HackerOneError(
-            "public discovery failed",
+    def test_program_library_exception_detail_contains_only_fixed_codes(self):
+        error = ProgramLibraryError(
+            "manual program-library failed",
             diagnostic_code="http_503",
             diagnostic_detail="wickr:http_503",
         )
@@ -358,11 +358,11 @@ class WorkerLifecycleTests(unittest.TestCase):
         ):
             self.assertTrue(_nuclei_stage_enabled())
 
-    def test_docker_image_defaults_nuclei_on_without_bundling_local_binary(self):
+    def test_docker_image_defaults_nuclei_off_without_bundling_local_binary(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         source = dockerfile.read_text(encoding="utf-8")
 
-        self.assertIn("HUNTER350_NUCLEI_ENABLED=true", source)
+        self.assertIn("HUNTER350_NUCLEI_ENABLED=false", source)
         self.assertNotIn("projectdiscovery/nuclei/releases", source)
         self.assertNotIn("NUCLEI_TEMPLATES_DIR", source)
         self.assertNotIn("NUCLEI_VERSION", source)
@@ -379,7 +379,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"', source)
         self.assertIn('chown 10001:10001 /data', source)
         self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
-        self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-true}"', source)
+        self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-false}"', source)
         self.assertIn("nuclei_configured=$NUCLEI_CONFIGURED", source)
         self.assertIn("1|true|yes|on)", source)
         self.assertIn("0|false|no|off)", source)

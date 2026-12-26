@@ -116,7 +116,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertEqual(result["validated"], 1)
         self.assertEqual(result["pending"], 0)
         self.assertTrue(result["email_sent"])
-        self.assertEqual(result["hackerone_submissions"], 0)
+        self.assertEqual(result["external_submissions"], 0)
         send.assert_called_once()
 
     def test_email_delivery_failure_is_not_reported_as_sent(self):
@@ -171,7 +171,7 @@ class EvidencePipelineBindingTests(unittest.TestCase):
         self.assertEqual(result["validated"], 1)
         self.assertFalse(result["email_sent"])
         self.assertEqual(result["error_type"], "RuntimeError")
-        self.assertEqual(result["hackerone_submissions"], 0)
+        self.assertEqual(result["external_submissions"], 0)
 
     def test_normalized_evidence_record_is_hashed_and_ledgered(self):
 

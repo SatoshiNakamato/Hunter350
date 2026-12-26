@@ -23,7 +23,7 @@ from .branding import AGENT_NAME
 from .browser import browser_runtime_preflight
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
-from .hackerone import HackerOneError
+from .program_library import ProgramLibraryError
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 from .research_memory import MemoryError as ResearchMemoryError
 from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
@@ -65,7 +65,7 @@ def _runtime_build_identity() -> dict:
         "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
         "research_memory.py", "research_knowledge.py", "ai_analysis.py",
         "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
-        "terminal.py", "wickr_policy.py",
+        "terminal.py", "program_library.py",
     ):
         path = Path(__file__).with_name(filename)
         digest.update(filename.encode("utf-8"))
@@ -129,10 +129,10 @@ def _exception_location(exc: Exception) -> str:
 
 def _safe_exception_detail(exc: Exception) -> str:
     """Expose only bounded, non-sensitive recovery diagnostics and safe missing keys."""
-    if isinstance(exc, HackerOneError):
+    if isinstance(exc, ProgramLibraryError):
         code = getattr(exc, "diagnostic_code", "")
         if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,48}", code):
-            code = "public_lookup_failed"
+            code = "manual_library_error"
         detail = getattr(exc, "diagnostic_detail", "")
         if isinstance(detail, str) and re.fullmatch(
             r"[A-Za-z0-9_.:,;-]{1,240}", detail
@@ -186,10 +186,10 @@ def _is_quota_limited(exc: Exception) -> bool:
     ))
 
 
-def _discovery_backoff(previous: int) -> int:
-    """Back off repeated public HackerOne discovery failures without a hot loop."""
+def _program_library_backoff(previous: int) -> int:
+    """Back off repeated manual program-library failures without a hot loop."""
     try:
-        configured = int(os.getenv("HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS", "900"))
+        configured = int(os.getenv("HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS", "900"))
     except (TypeError, ValueError):
         configured = 900
     maximum = max(60, min(configured, 3600))
@@ -484,7 +484,7 @@ def run_worker(
     stop = threading.Event()
     quota_delay = 0
     state_recovery_delay = 0
-    discovery_delay = 0
+    program_library_delay = 0
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
@@ -551,17 +551,17 @@ def run_worker(
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             state_recovery_failed = False
-            discovery_failed = False
+            program_library_failed = False
             try:
                 result = hunt_fn()
                 state_recovery_delay = 0
-                discovery_delay = 0
+                program_library_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                discovery_failed = isinstance(exc, HackerOneError)
-                # Public discovery rate limits use the short discovery retry
+                program_library_failed = isinstance(exc, ProgramLibraryError)
+                # Manual program-library failures use the short discovery retry
                 # window, not the much longer AI/provider quota cooldown.
-                quota_limited = _is_quota_limited(exc) and not discovery_failed
+                quota_limited = _is_quota_limited(exc) and not program_library_failed
                 state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
@@ -607,11 +607,11 @@ def run_worker(
                     "worker remains running; no state snapshot was overwritten.",
                     flush=True,
                 )
-            elif discovery_failed:
-                discovery_delay = _discovery_backoff(discovery_delay)
-                wait_for = discovery_delay
+            elif program_library_failed:
+                program_library_delay = _program_library_backoff(program_library_delay)
+                wait_for = program_library_delay
                 print(
-                    f"{AGENT_NAME} public program discovery unavailable; "
+                    f"{AGENT_NAME} manual program library unavailable; "
                     f"retry_in_seconds={wait_for}; worker remains running; "
                     "no stale policy or scope was substituted.",
                     flush=True,
@@ -619,7 +619,7 @@ def run_worker(
             else:
                 quota_delay = 0
                 state_recovery_delay = 0
-                discovery_delay = 0
+                program_library_delay = 0
                 wait_for = interval
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)

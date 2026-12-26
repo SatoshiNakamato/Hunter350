@@ -229,6 +229,6 @@ def render_poc_report(package: dict, result, duplicate: dict | None = None,
         "- Do not generalize from a synthetic resource to real-user exposure unless separately and safely demonstrated.",
         "- Possible duplicates require human comparison; they are not automatically discarded.",
         "",
-        "**HackerOne submission:** MANUAL ONLY. Hunter350 did not and cannot submit this report.",
+        "**External report submission:** MANUAL ONLY. Hunter350 did not submit this report.",
     ]
     return "\n".join(lines)

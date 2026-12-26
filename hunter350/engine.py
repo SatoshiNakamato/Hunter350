@@ -15,12 +15,12 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
-from .hackerone import fetch_structured_scopes
 from .policy import (
     activity_policy_allows,
     asset_automation_policy_status,
     automation_policy_status,
 )
+from .program_library import fetch_structured_scopes
 from .research_resources import safe_payload_marker
 from .resource_guard import heavy_stage_deferred
 from .safe_http import safe_https_opener
@@ -687,7 +687,7 @@ def format_scan_digest(result: dict) -> str:
         "IMPORTANT: These are low-confidence configuration observations, NOT confirmed vulnerabilities.",
         "No broad crawling, exploit payloads, authentication attempts, brute force, redirect following, or state-changing requests were performed.",
         "Bounded same-origin HTML/JavaScript/OpenAPI documents are parsed in memory only; response bodies are not retained or emailed.",
-        "No HackerOne report was submitted.", "",
+        "No external report was submitted.", "",
     ]
     for item in result.get("observations", []):
         lines += [f"## {item.get('url')} — HTTP {item.get('status', item.get('error', 'unknown'))}",
@@ -715,7 +715,7 @@ def format_scan_digest(result: dict) -> str:
     if result.get("status") == "BLOCKED_POLICY_AUTOMATION_PROHIBITED":
         lines.append("The program policy appears to prohibit automated scanning. No targets were contacted.")
     if result.get("status") == "BLOCKED_POLICY_MISSING":
-        lines.append("The program policy was unavailable in the API response. No targets were contacted.")
+        lines.append("The manually supplied program policy was unavailable. No targets were contacted.")
     lines += ["## What this means",
         "Missing headers or version banners are usually hardening observations, not automatically bounty-eligible bugs. They do not establish high severity or a vulnerability chain.",
         "A reportable chain requires separately verified weaknesses and a safe, demonstrated end-to-end impact using researcher-controlled accounts/resources.",
@@ -727,11 +727,11 @@ def run_scan(max_programs: int = 1, max_assets: int = 12) -> int:
     """Choose a program without bounty ranking, correlate leads, and email the digest."""
     import random
 
-    from .hackerone import discover_programs
-    programs = discover_programs(page_size=100)
+    from .program_library import load_programs
+    programs = load_programs()
     eligible = [program for program in programs if program.get("research_eligible") is True]
     if not eligible:
-        raise RuntimeError("No API-visible HackerOne programs are currently open for submissions.")
+        raise RuntimeError("No enabled manual program folders with valid policy and scope are configured.")
     selected = random.SystemRandom().choice(eligible)
     result = scan_program(selected, max_assets=max_assets)
     digest = format_scan_digest(result)

@@ -46,6 +46,6 @@ start. The engineering bot may update this document as items land.
 - Maximum two researcher-owned accounts per program; credentials live only
   in the encrypted persistent vault.
 - Findings are reported only with independently captured, reproducible
-  evidence; nothing is ever auto-submitted to HackerOne.
+  evidence; nothing is ever automatically submitted to any external platform.
 - Discovery and scanning stay bounded, origin-restricted, and
   non-destructive; resource guards keep the worker below OOM thresholds.

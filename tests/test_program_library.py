@@ -1,0 +1,101 @@
+"""Tests for operator-managed program policy and scope folders."""
+import json
+import tempfile
+import unittest
+from pathlib import Path
+
+from hunter350.program_library import ProgramLibraryError, load_program, load_programs
+
+
+class ProgramLibraryTests(unittest.TestCase):
+    def _program(self, root, *, enabled=True, policy="Automated testing is explicitly permitted."):
+        folder = Path(root) / "demo"
+        folder.mkdir()
+        (folder / "program.json").write_text(json.dumps({
+            "schema_version": 1, "program_id": "demo", "name": "Demo Program",
+            "program_url": "https://example.com/security", "enabled": enabled,
+            "policy_file": "policy.md", "scope_file": "scope.json",
+        }), encoding="utf-8")
+        (folder / "policy.md").write_text(policy, encoding="utf-8")
+        (folder / "scope.json").write_text(json.dumps([{
+            "asset_type": "DOMAIN", "asset_identifier": "example.com",
+            "reference": "demo-domain", "eligible_for_submission": True,
+            "eligible_for_bounty": False, "instruction": "Read-only testing only.",
+        }]), encoding="utf-8")
+        return folder
+
+    def test_loads_enabled_program_and_normalizes_scope(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._program(root)
+            rows = load_programs(Path(root))
+        self.assertEqual(len(rows), 1)
+        self.assertEqual(rows[0]["discovery_source"], "manual_program_library")
+        self.assertEqual(rows[0]["policy"], "Automated testing is explicitly permitted.")
+        self.assertEqual(rows[0]["_scope"][0]["attributes"]["asset_identifier"], "example.com")
+
+    def test_disabled_template_is_ignored(self):
+        with tempfile.TemporaryDirectory() as root:
+            self._program(root, enabled=False)
+            self.assertEqual(load_programs(Path(root)), [])
+
+    def test_missing_policy_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            (folder / "policy.md").unlink()
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_empty_scope_fails_closed(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            (folder / "scope.json").write_text("[]", encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_ineligible_asset_must_be_explicit(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            row = json.loads((folder / "scope.json").read_text())
+            del row[0]["eligible_for_submission"]
+            (folder / "scope.json").write_text(json.dumps(row), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_bounty_eligibility_must_be_explicit(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            row = json.loads((folder / "scope.json").read_text())
+            del row[0]["eligible_for_bounty"]
+            (folder / "scope.json").write_text(json.dumps(row), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_unknown_scope_fields_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            row = json.loads((folder / "scope.json").read_text())
+            row[0]["wildcard_guess"] = "*.example.com"
+            (folder / "scope.json").write_text(json.dumps(row), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_duplicate_scope_references_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            row = json.loads((folder / "scope.json").read_text())[0]
+            (folder / "scope.json").write_text(json.dumps([row, row]), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_unsupported_scope_asset_fails_entire_manifest(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            row = json.loads((folder / "scope.json").read_text())
+            row[0]["asset_type"] = "OTHER"
+            (folder / "scope.json").write_text(json.dumps(row), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+
+if __name__ == "__main__":
+    unittest.main()

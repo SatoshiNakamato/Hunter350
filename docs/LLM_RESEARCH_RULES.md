@@ -25,7 +25,7 @@ These instructions apply to the configured AI provider (FreePI, the only active 
 - LLMs may research, propose code, create regression tests, draft remediation, and add provenance-labelled research notes and payload metadata under `research/`.
 - Research archive files are append-only. Include source URLs, confidence/trust labels, and clear distinctions between tested, reported, and hypothetical material.
 - Generated code must be reviewed, compiled, tested, and independently diff-reviewed before a pull request is merged.
-- No automatic HackerOne submission. Hunter350 may prepare and email evidence for owner review.
+- No automatic external report submission. Hunter350 may prepare and email evidence for owner review.
 
 ## Severity
 

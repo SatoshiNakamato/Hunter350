@@ -61,7 +61,7 @@ def build_status_snapshot(path: str | None = None) -> dict:
             "adaptive_validation_checks": int(details.get("adaptive_validation_checks_run", 0) or 0),
             "browser_xss_proof_packages": int(details.get("browser_xss_proof_packages", 0) or 0),
             "report_packages_validated": int((details.get("evidence_report_gate") or {}).get("validated", 0) or 0),
-            "hackerone_submissions": 0,
+            "external_submissions": 0,
         })
     coverage = coverage_catalog()
     fixture_status = fixture_readiness()

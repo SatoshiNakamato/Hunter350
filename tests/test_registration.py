@@ -34,7 +34,7 @@ class ProgramScopedValidatorHandoffTests(unittest.TestCase):
         }
         endpoint = {"url": "https://app.example/api/items/{id}",
                     "scope_reference": "scope-1"}
-        program = {"handle": "sample-program", "url": "https://hackerone.com/sample-program"}
+        program = {"handle": "sample-program", "url": "https://example.com/security"}
         with patch.dict(os.environ, env, clear=False):
             with patch("hunter350.validation.run_validation_plan_data") as run_plan:
                 result = autonomous_validation._run_owned_auth_fixture(program, endpoint)
@@ -226,7 +226,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         self.assertTrue(payload["username"].startswith("h350-a-"))
         self.assertGreaterEqual(len(payload["password"]), 32)
 
-    def test_wickr_generated_username_uses_h1_prefix(self):
+    def test_manual_program_generated_username_uses_generic_prefix(self):
         prefix = _program_env_handle("wickr")
         env = {f"H350_REG_{prefix}_ENABLED": "true"}
         endpoint = "https://admin.wickr.com/api/register"
@@ -244,33 +244,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                 )
         self.assertEqual(result.status, "CREATED_EPHEMERAL")
         payload = json.loads(opener.return_value.open.call_args.args[0].data.decode())
-        self.assertTrue(payload["username"].startswith("H1-"))
-
-    def test_wickr_rejects_email_without_h1_marker_before_network(self):
-        prefix = _program_env_handle("wickr")
-        endpoint = "https://admin.wickr.com/api/register"
-        env = {
-            f"H350_REG_{prefix}_ENABLED": "true",
-            f"H350_REG_{prefix}_A_CONFIRMED": "true",
-            f"H350_REG_{prefix}_A_FIELDS_JSON": json.dumps({
-                "email": f"$ENV:H350_REG_{prefix}_A_EMAIL",
-                "password": "$GENERATE:PASSWORD",
-            }),
-            f"H350_REG_{prefix}_B_FIELDS_JSON": json.dumps({
-                "email": f"$ENV:H350_REG_{prefix}_B_EMAIL",
-                "password": "$GENERATE:PASSWORD",
-            }),
-            f"H350_REG_{prefix}_A_EMAIL": "researcher@example.test",
-            f"H350_REG_{prefix}_B_EMAIL": "H1other@example.test",
-        }
-        with patch("hunter350.registration.safe_https_opener") as opener, \
-             patch.dict(os.environ, env, clear=False):
-            with self.assertRaisesRegex(RegistrationBlocked, "must begin or end with H1"):
-                self._call(
-                    program_handle="wickr", endpoint=endpoint,
-                    scope_check=lambda url: url == endpoint,
-                )
-        opener.assert_not_called()
+        self.assertTrue(payload["username"].startswith("h350-a-"))
 
     def test_unique_usernames_and_passwords_can_be_generated_without_email(self):
         env = {
@@ -334,7 +308,7 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
             program_handle="sample-program",
         )
         policy = "automated testing allowed; account registration is permitted; two accounts are permitted"
-        with patch("hunter350.hackerone.fetch_structured_scopes", return_value=[{"scope": "raw"}]), \
+        with patch("hunter350.program_library.fetch_structured_scopes", return_value=[{"scope": "raw"}]), \
              patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
              patch("hunter350.policy.asset_automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.scope.url_is_in_scope", return_value=True):

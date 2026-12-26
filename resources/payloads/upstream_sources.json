@@ -71,15 +71,6 @@
       "content": "Interactive labs and vulnerability-specific methodology",
       "ingestion": "methodology_reference",
       "live_execution": "owned_lab_or_reviewed_inert_markers_only"
-    },
-    {
-      "id": "hackerone-disclosures",
-      "name": "HackerOne public disclosures",
-      "url": "https://hackerone.com/hacktivity",
-      "license": "Public disclosure metadata; respect report disclosure scope",
-      "content": "Publicly disclosed reports and demonstrated impact patterns",
-      "ingestion": "sanitized_public_metadata_only",
-      "live_execution": "never_replay_target_specific_requests"
     }
   ]
 }

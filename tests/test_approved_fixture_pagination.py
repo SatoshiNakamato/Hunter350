@@ -285,7 +285,7 @@ class ApprovedFixturePaginationTests(unittest.TestCase):
         }, [raw])
         self.assertEqual(reason, "")
         self.assertIsNotNone(current)
-    def test_fixture_batch_refreshes_hackerone_authorization_once(self):
+    def test_fixture_batch_refreshes_manual_authorization_once(self):
         classes = sorted(SUPPORTED_FIXTURES)[:3]
         ready = {"configured": True, "ready_classes": classes, "blocked_classes": {}}
         row = {"url": "https://fixture.example/check", "fixture_id": "fixture",

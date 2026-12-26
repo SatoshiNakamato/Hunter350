@@ -18,7 +18,7 @@ Source licenses and notices are preserved in the production image. See [the inte
 
 Every adapter must provide:
 
-1. Exact program handle and HackerOne scope reference for each result.
+1. Exact program handle and manual scope reference for each result.
 2. Fresh structured-scope and policy checks before active requests and before retaining observations.
 3. Persistent per-tool pagination/resume; no permanent stop after a fixed batch.
 4. Program-policy rate limiting, no redirects into unapproved hosts, and no DNS rebinding into private networks unless the exact private IP is itself explicitly in scope.
