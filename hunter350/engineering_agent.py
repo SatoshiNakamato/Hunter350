@@ -27,7 +27,7 @@ SECRET_PATTERNS = (
 MAX_FILE = 80_000
 MAX_FILES = 8
 PROTECTED_NAMES = {
-    "scope.py", "scope_guard.py", "policy.py", "safe_http.py", "engine.py",
+    "scope.py", "scope_guard.py", "policy.py", "program_library.py", "safe_http.py", "engine.py",
     "autonomous.py", "autonomous_validation.py", "class_validators.py",
     "class_proof_contracts.py", "approved_fixture_validators.py",
     "evidence_pipeline.py", "evidence_provenance.py", "impact_gate.py",
