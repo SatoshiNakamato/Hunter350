@@ -31,7 +31,7 @@ PROTECTED_NAMES = {
     "autonomous.py", "autonomous_validation.py", "class_validators.py",
     "class_proof_contracts.py", "approved_fixture_validators.py",
     "evidence_pipeline.py", "evidence_provenance.py", "impact_gate.py",
-    "hackerone.py", "reporting.py", "findings.py", "account_vault.py",
+    "reporting.py", "findings.py", "account_vault.py",
     "ai_analysis.py", "public_research.py", "research_resources.py", "research_knowledge.py",
     "account_access.py", "self_maintenance.py", "engineering_agent.py",
     "live_proof_registry.py", "chain_edge_evidence.py", "chain_executor.py",
