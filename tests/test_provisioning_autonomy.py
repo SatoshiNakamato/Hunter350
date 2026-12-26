@@ -241,6 +241,51 @@ class DiscoveryDispatchTests(unittest.TestCase):
         result = _discover_registration_configuration("sample-program", {"origins": []})
         self.assertEqual(result["status"], "DISCOVERY_NO_ORIGINS")
 
+    def test_discovery_never_probes_when_scanner_policy_denies(self):
+        program = {
+            "handle": "sample-program", "policy": "Automated testing is prohibited.",
+            "_scope": [{"id": "admin", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "admin.example.com",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "reference": "scope-admin", "instruction": "",
+            }}],
+        }
+        with patch("hunter350.registration_discovery.discover_signup_config") as discover:
+            result = _discover_registration_configuration(
+                "sample-program", {"origins": ["admin.example.com"]}, program=program)
+        self.assertEqual(result["status"], "DISCOVERY_NOT_AUTHORIZED")
+        discover.assert_not_called()
+
+    def test_discovery_respects_path_scoped_assets_and_hourly_pacing(self):
+        path_program = {
+            "handle": "sample-program", "policy": "Automated security testing is permitted.",
+            "_scope": [{"id": "app", "attributes": {
+                "asset_type": "URL", "asset_identifier": "https://admin.example.com/app",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "reference": "scope-app", "instruction": "",
+            }}],
+        }
+        with patch("hunter350.registration_discovery.discover_signup_config") as discover:
+            result = _discover_registration_configuration(
+                "sample-program", {"origins": ["admin.example.com"]}, program=path_program)
+        self.assertEqual(result["status"], "DISCOVERY_NOT_AUTHORIZED")
+        discover.assert_not_called()
+        hourly_program = {
+            "handle": "sample-program", "policy": "1 request per hour",
+            "_scope": [{"id": "admin", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "admin.example.com",
+                "eligible_for_submission": True, "eligible_for_bounty": False,
+                "reference": "scope-admin", "instruction": "",
+            }}],
+        }
+        captured = {}
+        def fake_discover(_origins, **kwargs):
+            captured.update(kwargs)
+            return {"status": "NO_CANDIDATE"}
+        with patch("hunter350.registration_discovery.discover_signup_config", side_effect=fake_discover):
+            _discover_registration_configuration(
+                "sample-program", {"origins": ["admin.example.com"]}, program=hourly_program)
+        self.assertEqual(captured["probe_delay"], 3600.0)
     def test_discovery_dispatch_passes_observed_origins(self):
         captured = {}
 
@@ -249,13 +294,25 @@ class DiscoveryDispatchTests(unittest.TestCase):
             return {"status": "DISCOVERED", "endpoint": "https://admin.example.com/api/v1/users",
                     "fields": ["email"], "evidence": [], "requests": 3}
 
+        program = {
+            "handle": "sample-program",
+            "policy": "Automated security testing is permitted.",
+            "_scope": [{
+                "id": "admin", "attributes": {
+                    "asset_type": "DOMAIN", "asset_identifier": "admin.example.com",
+                    "eligible_for_submission": True, "eligible_for_bounty": False,
+                    "reference": "scope-admin", "instruction": "",
+                },
+            }],
+        }
         with patch("hunter350.registration_discovery.discover_signup_config",
                    side_effect=fake_discover):
             result = _discover_registration_configuration(
-                "sample-program", {"origins": ["admin.example.com"]})
+                "sample-program", {"origins": ["admin.example.com"]}, program=program)
         self.assertEqual(result["status"], "DISCOVERED")
         self.assertEqual(captured["origins"], {"admin.example.com"})
-        self.assertEqual(captured["max_requests"], 96)  # bounded default discovery budget
+        self.assertEqual(captured["max_requests"], 96)
+        self.assertEqual(captured["probe_delay"], 1.0)
         self.assertEqual(captured["seed_candidates"], [])
 
 
