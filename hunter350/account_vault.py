@@ -115,7 +115,7 @@ class AccountVault:
             return
 
         lock_path = self.path.with_name(self.path.name + ".recovery.lock")
-        lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
         lock_fd = os.open(lock_path, lock_flags, 0o600)
         try:
             lock_info = os.fstat(lock_fd)
