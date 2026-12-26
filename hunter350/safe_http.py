@@ -192,3 +192,23 @@ def safe_https_opener(url: str, *handlers):
     ):
         opener.add_handler(handler)
     return opener
+
+
+def user_agent_for_url(url: str, fallback: str) -> str:
+    """Select the configured program User-Agent only for an exact eligible scope match."""
+    try:
+        from .program_library import load_programs
+        from .scope import scope_asset_from_api, url_is_in_scope
+        for program in load_programs():
+            value = str(program.get("request_user_agent") or "").strip()
+            if not value:
+                continue
+            for raw in program.get("_scope", []):
+                asset = scope_asset_from_api(raw, str(program.get("handle") or ""))
+                if asset and asset.eligible_for_submission and url_is_in_scope(str(url), asset):
+                    return value
+    except Exception:
+        # Identity lookup must fail closed to the caller's neutral default;
+        # scope authorization remains independently enforced before requests.
+        pass
+    return fallback
