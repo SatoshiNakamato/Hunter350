@@ -16,6 +16,8 @@ import tempfile
 
 
 MAX_RESEARCHER_TEST_ACCOUNTS = 2
+_MAX_VAULT_PLAINTEXT_BYTES = 700 * 1024
+_MAX_VAULT_CIPHERTEXT_BYTES = 1024 * 1024
 ACCOUNT_LABELS = ("A", "B")
 RECOVERY_ENV = "HUNTER350_ACCOUNT_VAULT_RECOVERY"
 RECOVERY_CONFIRMATION = "ARCHIVE_AND_INITIALIZE"
@@ -249,6 +251,8 @@ class AccountVault:
                     "Account vault is unreadable: ciphertext envelope is malformed; no credentials were loaded."
                 )
             plaintext = self._fernet.decrypt(encrypted)
+            if len(plaintext) > _MAX_VAULT_PLAINTEXT_BYTES:
+                raise AccountVaultError("Account vault plaintext exceeds its configured size limit.")
             value = json.loads(plaintext.decode("utf-8"))
         except self._invalid_token as exc:
             raise AccountVaultError("Account vault key does not match the stored vault.") from exc
@@ -259,7 +263,12 @@ class AccountVault:
         return value
 
     def _write(self, value: dict) -> None:
-        encrypted = self._fernet.encrypt(json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8"))
+        plaintext = json.dumps(value, separators=(",", ":"), sort_keys=True).encode("utf-8")
+        if len(plaintext) > _MAX_VAULT_PLAINTEXT_BYTES:
+            raise AccountVaultError("Account vault plaintext exceeds its configured size limit.")
+        encrypted = self._fernet.encrypt(plaintext)
+        if len(encrypted) > _MAX_VAULT_CIPHERTEXT_BYTES:
+            raise AccountVaultError("Account vault ciphertext exceeds its configured size limit.")
         fd, temporary = tempfile.mkstemp(prefix=".account-vault-", dir=str(self.path.parent))
         try:
             os.fchmod(fd, 0o600)
