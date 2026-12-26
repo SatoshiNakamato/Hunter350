@@ -1,7 +1,7 @@
 """Request pacing follows explicit program policy without scanner coupling."""
 import unittest
 
-from hunter350.rate_policy import policy_rate_limit
+from hunter350.rate_policy import effective_rate_limit, policy_rate_limit
 
 
 class RatePolicyTests(unittest.TestCase):
@@ -36,5 +36,19 @@ class RatePolicyTests(unittest.TestCase):
         self.assertEqual(policy_rate_limit("Automated testing is allowed", 7), (7, "1s"))
 
 
+    def test_decimal_rate_is_rounded_down_conservatively(self):
+        self.assertEqual(policy_rate_limit("Maximum 0.5 requests per second", 10), (1, "2s"))
+
+    def test_hourly_rate_is_converted_to_a_conservative_interval(self):
+        self.assertEqual(policy_rate_limit("500 requests per hour", 10), (1, "8s"))
+
+    def test_number_word_and_fractional_rate_limits_are_parsed(self):
+        self.assertEqual(policy_rate_limit("Scanners must not send more than five requests per second", 10), (5, "1s"))
+
+    def test_asset_instruction_can_only_tighten_program_rate(self):
+        self.assertEqual(
+            effective_rate_limit("Maximum 5 requests per second", "Maximum 1 request per minute", 10),
+            (1, "1m"),
+        )
 if __name__ == "__main__":
     unittest.main()
