@@ -10,6 +10,7 @@ import json
 import os
 import re
 import ssl
+import time
 from datetime import UTC, datetime
 from pathlib import Path
 from urllib.error import HTTPError, URLError
@@ -18,6 +19,7 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .policy import activity_policy_allows
 from .program_library import fetch_program_details, fetch_structured_scopes
+from .rate_policy import request_delay_seconds
 from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -111,7 +113,20 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
     }
 
 
-def differential_check(url: str, token_a: str, token_b: str, marker: str, authorization_check=None) -> dict:
+def _program_request_delay(program: dict, asset) -> float:
+    try:
+        configured_rate = max(1, int(os.getenv(
+            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+        )))
+    except (TypeError, ValueError):
+        configured_rate = 10
+    return request_delay_seconds(
+        str(program.get("policy") or ""), str(getattr(asset, "instruction", "") or ""),
+        configured_rate,
+    )
+
+def differential_check(url: str, token_a: str, token_b: str, marker: str, authorization_check=None,
+                      delay_seconds: float = 0.1) -> dict:
     if not token_a or not token_b or token_a == token_b:
         raise ValidationError("Two distinct non-empty researcher test-account tokens are required.")
     if not MARKER.fullmatch(marker):
@@ -120,9 +135,17 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str, author
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
     pairs = []
+    request_delay = max(0.0, float(delay_seconds))
+    request_index = 0
     for _ in range(2):
+        if request_index and request_delay:
+            time.sleep(request_delay)
         result_a = _request_once(url, token_a, authorization_check)
+        request_index += 1
+        if request_delay:
+            time.sleep(request_delay)
         result_b = _request_once(url, token_b, authorization_check)
+        request_index += 1
         result_a["marker_present"] = marker in result_a.pop("_body")
         result_b["marker_present"] = marker in result_b.pop("_body")
         pairs.append((result_a, result_b))
@@ -145,7 +168,8 @@ def differential_check(url: str, token_a: str, token_b: str, marker: str, author
 
 
 
-def anonymous_access_check(url: str, owner_token: str, marker: str, authorization_check=None) -> dict:
+def anonymous_access_check(url: str, owner_token: str, marker: str, authorization_check=None,
+                           delay_seconds: float = 0.1) -> dict:
     """Compare anonymous access with owner access to one synthetic private resource."""
     if not owner_token or not MARKER.fullmatch(marker):
         raise ValidationError("A researcher-owned resource token and valid marker are required.")
@@ -153,9 +177,17 @@ def anonymous_access_check(url: str, owner_token: str, marker: str, authorizatio
     if parsed.scheme != "https" or not parsed.hostname or parsed.username or parsed.password:
         raise ValidationError("Target must be an HTTPS URL without embedded credentials.")
     pairs = []
+    request_delay = max(0.0, float(delay_seconds))
+    request_index = 0
     for _ in range(2):
+        if request_index and request_delay:
+            time.sleep(request_delay)
         anonymous = _request_once(url, None, authorization_check)
+        request_index += 1
+        if request_delay:
+            time.sleep(request_delay)
         owner = _request_once(url, owner_token, authorization_check)
+        request_index += 1
         anonymous["marker_present"] = marker in anonymous.pop("_body")
         owner["marker_present"] = marker in owner.pop("_body")
         pairs.append({"anonymous": anonymous, "owner": owner})
@@ -226,7 +258,8 @@ def run_auth_plan(path: str) -> int:
     if not authorization_check(force=True):
         raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
     owner_token = os.getenv(plan["owner_token_env"], "")
-    result = anonymous_access_check(target, owner_token, plan["expected_synthetic_marker"], authorization_check)
+    result = anonymous_access_check(target, owner_token, plan["expected_synthetic_marker"], authorization_check,
+                                   delay_seconds=_program_request_delay(program, asset))
     confirmed = result["reproducible"]
     latest = result["pairs"][-1]
     package = {"packages": [{
@@ -372,7 +405,8 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
 
     token_a = token_a_override if token_a_override is not None else os.getenv(plan["account_a_token_env"], "")
     token_b = token_b_override if token_b_override is not None else os.getenv(plan["account_b_token_env"], "")
-    result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"], authorization_check)
+    result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"], authorization_check,
+                               delay_seconds=_program_request_delay(program, assets[0]))
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
     validator_kind = str(plan.get("vulnerability_class") or "authorization").strip().lower()
     if validator_kind not in {"authorization", "idor"}:
