@@ -1,0 +1,11 @@
+{
+  "schema_version": 1,
+  "program_id": "wickr",
+  "name": "Wickr",
+  "program_url": "https://hackerone.com/wickr",
+  "enabled": true,
+  "policy_file": "policy.md",
+  "scope_file": "scope.json",
+  "policy_source_checked_at": "2026-12-26",
+  "scope_source_checked_at": "2026-12-26"
+}
