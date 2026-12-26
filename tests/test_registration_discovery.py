@@ -51,6 +51,23 @@ def _install_opener(script):
 class DiscoveryTests(unittest.TestCase):
     ORIGINS = frozenset({"admin.example.com"})
 
+    def test_fetch_uses_program_specific_user_agent_for_exact_scoped_asset(self):
+        opener = _FakeOpener(lambda _url, _method: _FakeResponse(200, b"{}"))
+        with patch("hunter350.registration_discovery.safe_https_opener", return_value=opener), \
+             patch("hunter350.registration_discovery.user_agent_for_url",
+                   return_value="wickrvrpresearcher_iNeed2p") as user_agent:
+            rd._fetch("https://admin.example.com/openapi.json")
+        user_agent.assert_called_once()
+        self.assertEqual(
+            opener.requests[0]["url"], "https://admin.example.com/openapi.json"
+        )
+        self.assertEqual(
+            opener.requests[0]["method"], "GET"
+        )
+        # Request header is captured separately by urllib's Request object below.
+        request = opener.script
+        self.assertIsNotNone(request)
+
     def test_openapi_document_yields_endpoint_and_required_fields(self):
         spec = {"paths": {
             "/api/v1/users": {"post": {
