@@ -257,7 +257,7 @@ class KnowledgeStore:
                 "This is a test methodology, not evidence or proof of a vulnerability."
             )
             lifecycle_digest = hashlib.sha256(
-                (lifecycle_title + "\\n" + lifecycle_body).encode("utf-8")
+                (lifecycle_title + "\n" + lifecycle_body).encode("utf-8")
             ).hexdigest()
             connection.execute("""
                 INSERT OR IGNORE INTO knowledge_documents
