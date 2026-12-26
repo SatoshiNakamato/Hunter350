@@ -34,14 +34,15 @@ from .policy import activity_policy_allows, automation_policy_status
 from .program_library import fetch_program_details, fetch_structured_scopes, load_programs
 from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
-from .scope import scope_asset_from_api, url_is_in_scope
 from .resource_guard import (
+
     heavy_stage_deferred,
     memory_floor_mb,
     memory_snapshot,
     raw_memory_floor_mb,
     serialized_memory_stage,
 )
+from .scope import scope_asset_from_api, url_is_in_scope
 from .validation_engine import build_validation_queue
 
 # Surface discovery shares the same one-at-a-time memory budget as other services.
