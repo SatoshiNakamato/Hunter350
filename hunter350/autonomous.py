@@ -192,22 +192,27 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Require explicit runtime opt-in and an available local or remote executor.
+    """Keep Nuclei disabled unless a dedicated executor opt-in is explicit.
 
-    Nuclei remains off when the setting is absent. Remote credentials alone
-    never enable it; the heavy GitHub workflow also independently requires
-    the repository variable HUNTER350_NUCLEI_ENABLED=true.
+    The legacy HUNTER350_NUCLEI_ENABLED switch is intentionally insufficient:
+    it may remain set in older Northflank deployments. Remote execution needs
+    the separate HUNTER350_NUCLEI_REMOTE_ENABLED opt-in plus both credentials;
+    local execution needs HUNTER350_NUCLEI_LOCAL_ENABLED plus the binary.
     """
-    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-    if not enabled:
-        return False
-    remote_ready = bool(
-        os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
-        and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()
+    truthy = {"1", "true", "yes", "on"}
+    remote_enabled = os.getenv(
+        "HUNTER350_NUCLEI_REMOTE_ENABLED", "false"
+    ).strip().lower() in truthy
+    local_enabled = os.getenv(
+        "HUNTER350_NUCLEI_LOCAL_ENABLED", "false"
+    ).strip().lower() in truthy
+    remote_ready = (
+        remote_enabled
+        and bool(os.getenv("HUNTER350_GITHUB_TOKEN", "").strip())
+        and bool(os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip())
     )
-    return remote_ready or shutil.which("nuclei") is not None
+    local_ready = local_enabled and shutil.which("nuclei") is not None
+    return remote_ready or local_ready
 
 
 class _NucleiStageError(RuntimeError):
