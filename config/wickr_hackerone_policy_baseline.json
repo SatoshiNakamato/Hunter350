@@ -1,0 +1,160 @@
+{
+  "schema_version": 1,
+  "program_handle": "wickr",
+  "source": {
+    "url": "https://hackerone.com/wickr?type=team",
+    "provenance": "user_supplied_copy_of_public_hackerone_program_page",
+    "overview_last_updated": "2026-12-09",
+    "scope_table_last_updated": "2021-12-01",
+    "captured_at": "2026-12-26",
+    "freshness": "historical_baseline_only",
+    "authoritative_for_live_authorization": false,
+    "note": "The page summary says 13 assets while the supplied scope table contains 14 rows. Preserve all 14. Re-fetch live policy and structured scope before any target-facing action."
+  },
+  "scope_assets": [
+    {
+      "identifier": "www.wickr.com",
+      "type": "DOMAIN",
+      "eligible_for_submission": false,
+      "eligible_for_bounty": false
+    },
+    {
+      "identifier": "Wickr Pro/Wickr Me (all related technical components)",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Pro Windows",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Pro OS X",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Pro Linux",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Pro iOS",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Pro Android",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Me Windows",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Me OS X",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Me Linux",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Me iOS",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "Wickr Me Android",
+      "type": "OTHER",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "No hostname inference. Resolve concrete product components from current official program scope; unresolved components remain blocked."
+    },
+    {
+      "identifier": "admin.wickr.com",
+      "type": "DOMAIN",
+      "eligible_for_submission": true,
+      "eligible_for_bounty": true,
+      "mapping_rule": "Only test when current live HackerOne structured scope independently confirms this exact host and the policy permits the activity."
+    },
+    {
+      "identifier": "support.wickr.com",
+      "type": "DOMAIN",
+      "eligible_for_submission": false,
+      "eligible_for_bounty": false
+    }
+  ],
+  "policy": {
+    "technical_scope": "Technical vulnerabilities in Wickr software only.",
+    "social_engineering": "prohibited",
+    "post_exploitation": "prohibited",
+    "data_modification_or_destruction": "prohibited",
+    "service_interruption_or_degradation": "prohibited",
+    "unauthorized_data_access": "prohibited",
+    "accounts": "Only researcher-owned accounts or accounts explicitly provided by the program.",
+    "common_email_aliases": "Do not test support@, sales@, info@, or similar common aliases.",
+    "scanner_rate_limit": {
+      "max_requests_per_second_per_asset": 5,
+      "applies_to": "scanners",
+      "is_permission_to_test": false
+    },
+    "test_identity": {
+      "email_and_network_names_must_begin_or_end_with": "H1",
+      "user_agent_format": "wickrvrpresearcher_yourh1username"
+    },
+    "callbacks": "No third-party callback services. Blind XSS/SSRF callbacks only to domains explicitly owned and controlled by the researcher.",
+    "disclosure": "Do not disclose findings publicly or privately without explicit Wickr authorization.",
+    "reporting": "Detailed reproducible reports; one vulnerability per report unless chaining is needed to demonstrate impact; duplicates go to the first fully reproducible report; multiple issues from one root cause count as one bounty.",
+    "legal": "Respect applicable law, terms, program safe-harbor conditions, and all published restrictions."
+  },
+  "out_of_scope": [
+    "Clickjacking without sensitive actions",
+    "Unauthenticated/logout/login CSRF",
+    "Missing SPF/DKIM/DMARC",
+    "MITM or physical-access attacks",
+    "Deprecated clients or browsers",
+    "Test environments without direct impact",
+    "Known vulnerable libraries without a working proof of concept",
+    "CSV injection without a demonstrated vulnerability",
+    "TLS best-practice gaps",
+    "Denial of service or service disruption",
+    "Content spoofing or text injection without an attack vector or HTML/CSS modification",
+    "Lack of client logout in SSO",
+    "Public zero-days/CVEs disclosed within the previous 30 days",
+    "Operational-security leaks such as employee passwords or business documents (reputation/swag only)"
+  ],
+  "runtime_enforcement": {
+    "live_policy_and_structured_scope_refresh_required": true,
+    "stale_baseline_may_grant_authorization": false,
+    "unknown_asset_or_hostname": "deny",
+    "wildcard_expansion": "never",
+    "automatic_hackerone_submission": false,
+    "human_review_before_submission": true,
+    "leaderboard_or_contributor_identity_data": "excluded"
+  }
+}
