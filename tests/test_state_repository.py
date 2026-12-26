@@ -1,12 +1,14 @@
 """Tests for the opt-in encrypted GitHub state adapter."""
 import base64
+import io
 import json
+import urllib.error
 import unittest
 
 from cryptography.fernet import Fernet
 
 from hunter350.research_state_sync import decode_remote_snapshot, save_remote_snapshot
-from hunter350.state_repository import GitHubEncryptedStateStore, StateRepositoryError
+from hunter350.state_repository import GitHubEncryptedStateStore, StateRepositoryError, _NoRedirect
 
 
 class FakeGitHub:
@@ -240,6 +242,49 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
                 "GET", "https://evil.example/repos/a/b", {}, None
             )
 
+    def test_github_transport_does_not_follow_redirects(self):
+        class RedirectingOpener:
+            calls = 0
+            def open(self, request, timeout):
+                self.calls += 1
+                raise urllib.error.HTTPError(
+                    request.full_url, 302, "Found",
+                    {"Location": "https://evil.example/collect"}, io.BytesIO(b"redirect"),
+                )
+        opener = RedirectingOpener()
+        with patch("hunter350.state_repository.urllib.request.build_opener", return_value=opener) as build:
+            status, body = self.store._url_transport(
+                "GET", "https://api.github.com/repos/owner/private-state", {}, None
+            )
+        self.assertEqual(status, 302)
+        self.assertEqual(body, b"redirect")
+        self.assertEqual(opener.calls, 1)
+        self.assertIsInstance(build.call_args.args[0], _NoRedirect)
+
+    def test_github_transport_bounds_response_bytes(self):
+        class OversizedResponse:
+            status = 200
+            def __enter__(self):
+                return self
+            def __exit__(self, *_args):
+                return False
+            def read(self, size):
+                return b"x" * size
+        class OversizedOpener:
+            def open(self, _request, timeout):
+                return OversizedResponse()
+        with patch("hunter350.state_repository.urllib.request.build_opener", return_value=OversizedOpener()):
+            with self.assertRaisesRegex(StateRepositoryError, "size limit"):
+                self.store._url_transport(
+                    "GET", "https://api.github.com/repos/owner/private-state", {}, None
+                )
+
+    def test_branch_name_rejects_query_and_fragment_injection(self):
+        with self.assertRaisesRegex(StateRepositoryError, "branch"):
+            GitHubEncryptedStateStore(
+                repository="owner/private-state", token="test-token",
+                encryption_key=Fernet.generate_key().decode(), branch="main?ref=evil#fragment",
+            )
     def test_empty_and_oversized_snapshots_are_rejected(self):
         with self.assertRaises(ValueError):
             self.store.save(b"")
