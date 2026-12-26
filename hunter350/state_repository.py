@@ -54,7 +54,8 @@ class GitHubEncryptedStateStore:
             self._fernet = Fernet(key.encode("ascii"))
         except Exception as exc:
             raise StateRepositoryError("A valid dedicated state encryption key is required.") from exc
-        self._base = "https://api.github.com/repos/" + self.repository + "/contents"
+        self._api_base = "https://api.github.com/repos/" + self.repository
+        self._base = self._api_base + "/contents"
         self._manifest_path = "state/manifest.json"
 
     def _url_transport(self, method: str, url: str, headers: dict, body: bytes | None):
@@ -72,7 +73,7 @@ class GitHubEncryptedStateStore:
         except (OSError, TimeoutError) as exc:
             raise StateRepositoryError("State repository network request failed.") from exc
 
-    def _request(self, method: str, path: str, payload: dict | None = None):
+    def _request_url(self, method: str, url: str, payload: dict | None = None):
         headers = {
             "Accept": "application/vnd.github+json",
             "Authorization": "Bearer " + self.token,
@@ -83,26 +84,76 @@ class GitHubEncryptedStateStore:
         if payload is not None:
             headers["Content-Type"] = "application/json"
             body = json.dumps(payload, separators=(",", ":")).encode()
-        status, raw = self._transport(method, self._base + "/" + path, headers, body)
+        status, raw = self._transport(method, url, headers, body)
         if status == 404 and method == "GET":
             return None
         if status in (409, 422):
-            raise StateRepositoryError("State manifest changed concurrently; retry from the latest version.")
+            raise StateRepositoryError(
+                "State repository rejected a conflicting write; reload before retrying."
+            )
         if status not in (200, 201):
-            raise StateRepositoryError("State repository request failed (HTTP " + str(status) + ").")
+            raise StateRepositoryError(
+                "State repository request failed (HTTP " + str(status) + ")."
+            )
         try:
             return json.loads(raw.decode("utf-8"))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             raise StateRepositoryError("State repository returned an invalid response.") from exc
+
+    def _request(self, method: str, path: str, payload: dict | None = None):
+        return self._request_url(method, self._base + "/" + path, payload)
+
+    def _ensure_private_repository(self) -> None:
+        metadata = self._request_url("GET", self._api_base)
+        if (
+            not isinstance(metadata, dict)
+            or metadata.get("private") is not True
+            or str(metadata.get("full_name") or "").casefold()
+            != self.repository.casefold()
+        ):
+            raise StateRepositoryError(
+                "Configured state repository is not the expected private repository."
+            )
 
     def _read_file(self, path: str):
         result = self._request("GET", path + "?ref=" + self.branch)
         if result is None:
             return None
         try:
-            return base64.b64decode(result["content"]), str(result["sha"])
+            encoded = result["content"]
+            blob_sha = result["sha"]
+            if not isinstance(encoded, str) or not isinstance(blob_sha, str) or not blob_sha:
+                raise ValueError("invalid content metadata")
+            encoded = re.sub(r"\\s+", "", encoded)
+            return base64.b64decode(encoded, validate=True), blob_sha
         except (KeyError, TypeError, ValueError) as exc:
             raise StateRepositoryError("State repository file metadata is invalid.") from exc
+
+    def _publish_immutable_object(self, path: str, ciphertext: bytes, digest: str) -> None:
+        existing = self._read_file(path)
+        if existing is not None:
+            if hashlib.sha256(existing[0]).hexdigest() != digest or existing[0] != ciphertext:
+                raise StateRepositoryError(
+                    "Existing immutable state object failed its content-address check."
+                )
+            return
+        payload = {
+            "message": "Store encrypted state object " + digest[:16],
+            "content": base64.b64encode(ciphertext).decode("ascii"),
+            "branch": self.branch,
+        }
+        try:
+            self._request("PUT", path, payload)
+        except StateRepositoryError:
+            # Concurrent workers may both observe a missing object. Accept the
+            # winner only after reading back and verifying the exact ciphertext.
+            raced = self._read_file(path)
+            if (
+                raced is None
+                or raced[0] != ciphertext
+                or hashlib.sha256(raced[0]).hexdigest() != digest
+            ):
+                raise
 
     def save(self, snapshot: bytes) -> SnapshotInfo:
         """Encrypt and publish an immutable object, then advance the manifest."""
@@ -113,13 +164,10 @@ class GitHubEncryptedStateStore:
         ciphertext = self._fernet.encrypt(snapshot)
         if len(ciphertext) > 900 * 1024:
             raise ValueError("Encrypted snapshot exceeds the GitHub Contents API read limit.")
+        self._ensure_private_repository()
         digest = hashlib.sha256(ciphertext).hexdigest()
         object_path = "state/objects/" + digest + ".fernet"
-        self._request("PUT", object_path, {
-            "message": "Store encrypted state object " + digest[:16],
-            "content": base64.b64encode(ciphertext).decode("ascii"),
-            "branch": self.branch,
-        })
+        self._publish_immutable_object(object_path, ciphertext, digest)
         current = self._read_file(self._manifest_path)
         previous_sha = current[1] if current else None
         generation = 0
@@ -152,6 +200,7 @@ class GitHubEncryptedStateStore:
 
     def load(self):
         """Load and authenticate the snapshot referenced by the current manifest."""
+        self._ensure_private_repository()
         current = self._read_file(self._manifest_path)
         if current is None:
             return None
@@ -159,15 +208,25 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("State manifest exceeds the configured size limit.")
         try:
             manifest = json.loads(current[0].decode("utf-8"))
-            generation, object_path = int(manifest["generation"]), str(manifest["object"])
-            digest, size = str(manifest["ciphertext_sha256"]), int(manifest["plaintext_bytes"])
+            if not isinstance(manifest, dict):
+                raise ValueError("manifest must be an object")
+            schema_version = manifest["schema_version"]
+            generation = manifest["generation"]
+            object_path = manifest["object"]
+            digest = manifest["ciphertext_sha256"]
+            size = manifest["plaintext_bytes"]
         except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise StateRepositoryError("State manifest is invalid.") from exc
-        if (manifest.get("schema_version") != 1 or generation < 1
-                or not re.fullmatch(r"state/objects/[0-9a-f]{64}\.fernet", object_path)
-                or not re.fullmatch(r"[0-9a-f]{64}", digest)
-                or object_path != "state/objects/" + digest + ".fernet"
-                or not 0 < size <= _MAX_SNAPSHOT_BYTES):
+        if (
+            type(schema_version) is not int or schema_version != 1
+            or type(generation) is not int or generation < 1
+            or not isinstance(object_path, str)
+            or not isinstance(digest, str)
+            or type(size) is not int or not 0 < size <= _MAX_SNAPSHOT_BYTES
+            or not re.fullmatch(r"state/objects/[0-9a-f]{64}\\.fernet", object_path)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or object_path != "state/objects/" + digest + ".fernet"
+        ):
             raise StateRepositoryError("State manifest failed validation.")
         stored = self._read_file(object_path)
         if stored is None:
