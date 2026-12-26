@@ -45,6 +45,16 @@ class ResearchKnowledgeTests(unittest.TestCase):
         self.assertNotIn("secret", str(prior))
         self.assertEqual(self.store.record_events(events), 0)
 
+    def test_fixture_proof_status_cannot_be_classified_as_live_evidence(self):
+        events = prepare_validation_events("program-a", [{
+            "class": "idor", "status": "COMPLETED",
+            "proof_status": "FIXTURE_PROOF_CAPTURED", "signals": ["fixture marker"],
+            "endpoint": "https://app.example/resource",
+        }])
+        self.assertEqual(len(events), 1)
+        self.assertEqual(events[0]["channel"], "fixture")
+        self.assertEqual(events[0]["outcome"], "hypothesis")
+        self.assertEqual(events[0]["evidence_tier"], "hypothesis")
     def test_repeated_same_day_observation_is_deduplicated_even_with_new_event_id(self):
         first = prepare_validation_events("program-a", [{
             "class": "xss", "check": "reflected_parameter", "status": "COMPLETED",
