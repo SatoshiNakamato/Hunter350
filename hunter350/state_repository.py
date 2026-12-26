@@ -161,10 +161,14 @@ class GitHubEncryptedStateStore:
             raise ValueError("Snapshot must be non-empty bytes.")
         if len(snapshot) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("Snapshot exceeds the configured size limit.")
+        # A retry after a lost response must not create a fresh Fernet object and
+        # advance the manifest again when the exact same plaintext is already current.
+        current_snapshot = self.load()
+        if current_snapshot is not None and current_snapshot[0] == snapshot:
+            return current_snapshot[1]
         ciphertext = self._fernet.encrypt(snapshot)
         if len(ciphertext) > 900 * 1024:
             raise ValueError("Encrypted snapshot exceeds the GitHub Contents API read limit.")
-        self._ensure_private_repository()
         digest = hashlib.sha256(ciphertext).hexdigest()
         object_path = "state/objects/" + digest + ".fernet"
         self._publish_immutable_object(object_path, ciphertext, digest)
