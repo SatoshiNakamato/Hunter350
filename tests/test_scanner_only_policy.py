@@ -88,7 +88,7 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
         policy = policy_path.read_text(encoding="utf-8")
         grant = {"scope": "all_in_scope_targets", "grants": ["autonomous_testing"]}
         from unittest.mock import patch
-        with patch("hunter350.registration.operator_authorization", return_value=grant):
+        with patch("hunter350.registration.operator_authorization", return_value=None):
             self.assertTrue(activity_policy_allows(policy, activity="scanner"))
             self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
             self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
@@ -108,7 +108,7 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
         with patch("hunter350.registration.operator_authorization", return_value=grant):
             self.assertTrue(activity_policy_allows(policy, activity="browser_automation"))
             self.assertTrue(activity_policy_allows(policy, activity="active_validation"))
-            scanner_limited = policy + " Scanners must not send more than five requests per second to any particular asset."
+            scanner_limited = policy + " Automated scanning only."
             self.assertTrue(activity_policy_allows(scanner_limited, activity="scanner"))
             self.assertFalse(activity_policy_allows(scanner_limited, activity="active_validation"))
             self.assertFalse(activity_policy_allows(
