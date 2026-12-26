@@ -76,7 +76,7 @@ class GitHubEncryptedStateStore:
         if (parsed.scheme != "https" or parsed.hostname != "api.github.com"
                 or parsed.username is not None or parsed.password is not None
                 or port not in (None, 443) or not parsed.path.startswith("/repos/")):
-            raise StateRepositoryError("Refusing a non-GitHub or non-HTTPS state repository URL.")
+            raise StateRepositoryError("Refusing a non-GitHub or non-HTTPS state repository URL.") from None
         request = urllib.request.Request(url, data=body, headers=headers, method=method)
         opener = urllib.request.build_opener(_NoRedirect())
         try:
