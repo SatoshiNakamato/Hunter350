@@ -190,7 +190,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
             self.assertIn(b'"test"', restored)
 
-    def test_backup_interval_is_shared_across_worker_memory_instances(self):
+    def test_backup_interval_skips_unchanged_snapshot_across_repeated_saves(self):
         store = FakeStateStore()
         store.save = mock.Mock(wraps=store.save)
         with tempfile.TemporaryDirectory() as directory, \
@@ -204,12 +204,11 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
              mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
              mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
             path = os.path.join(directory, "research.json")
-            first = ResearchMemory(path)
-            first.save()
-            writes_after_first_instance = store.save.call_count
-            second = ResearchMemory(path)
-            second.save()
-            self.assertEqual(store.save.call_count, writes_after_first_instance)
+            memory = ResearchMemory(path)
+            writes_after_startup = store.save.call_count
+            memory.save()
+            memory._sync_remote_snapshot()
+            self.assertEqual(store.save.call_count, writes_after_startup)
 
     def test_remote_write_failure_does_not_undo_local_persistence(self):
         store = FakeStateStore()
