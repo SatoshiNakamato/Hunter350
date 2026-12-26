@@ -175,7 +175,7 @@ class GitHubEncryptedStateStore:
             or not isinstance(object_path, str)
             or not isinstance(digest, str)
             or type(size) is not int or not 0 < size <= _MAX_SNAPSHOT_BYTES
-            or not re.fullmatch(r"state/objects/[0-9a-f]{64}\\.fernet", object_path)
+            or not re.fullmatch(r"state/objects/[0-9a-f]{64}\.fernet", object_path)
             or not re.fullmatch(r"[0-9a-f]{64}", digest)
             or object_path != "state/objects/" + digest + ".fernet"
         ):
