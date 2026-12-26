@@ -28,7 +28,6 @@ from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .lead_research import followup_scan_result, lead_chain_tasks
-from .program_library import fetch_structured_scopes, load_programs
 from .nuclei_runner import (
     nuclei_scope_fingerprint,
     nuclei_template_fingerprint,
@@ -37,6 +36,7 @@ from .nuclei_runner import (
 )
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
+from .program_library import fetch_structured_scopes, load_programs
 from .rate_policy import policy_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
