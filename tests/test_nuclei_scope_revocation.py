@@ -76,7 +76,7 @@ class NucleiScopeRevocationTests(unittest.TestCase):
             with patch.dict(os.environ, {
                 "HOME": home,
                 "HUNTER350_AUTOMATION_APPROVED": "true",
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": str(template_root),
             }):
                 with patch("hunter350.nuclei_runner._safe_targets",
