@@ -921,7 +921,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                         "program": str(program.get("handle") or ""),
                                         "target": urlunsplit((parsed_base.scheme, parsed_base.netloc, parsed_base.path, "", "")),
                                         "scope_reference": str(observation.get("scope_reference") or ""),
-                                        "program_policy_url": f"https://hackerone.com/{program.get('handle') or ''!s}",
+                                        "program_policy_url": str(program.get("url") or ""),
                                         "scope_snapshot_at": datetime.now(UTC).isoformat(),
                                         "validator": "xss",
                                         "proof_adapter": "isolated_browser_dom_canary.v1",
