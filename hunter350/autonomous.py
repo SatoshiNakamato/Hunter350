@@ -1662,9 +1662,17 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                                     reason="HTTP_429",
                                 )
                             elif discovery_status == "ACCESS_DENIED":
+                                # A target-side 403/WAF denial is a hard stop,
+                                # not a challenge to retry or work around. Keep
+                                # this origin dormant for 24h and continue other
+                                # independently authorized research paths.
                                 memory.set_work_rate_limit(
-                                    handle, "signup_discovery", 900,
+                                    handle, "signup_discovery", 86400,
                                     reason="HTTP_403_ACCESS_DENIED_OR_WAF",
+                                )
+                                registration_result["hint"] = (
+                                    "Target returned HTTP 403/access-denied; signup discovery "
+                                    "paused for 24 hours. No bypass, retry, or account creation."
                                 )
                             elif discovery_status == "TRANSIENT_NETWORK_FAILURE":
                                 memory.set_work_rate_limit(
@@ -2874,7 +2882,10 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
     print(
         f"Processed program {sequence_number}/{discovered_count} @{handle}; "
         f"scan={final_status}; browser={browser_result.get('status')} "
-        f"({browser_result.get('pages_rendered', 0)} pages; policy_status={browser_result.get('policy_status', 'none')}; "
+        f"({browser_result.get('pages_rendered', 0)} pages; candidates={browser_result.get('candidate_pages', 'unknown')}; "
+        f"processed={browser_result.get('processed_pages', 'unknown')}; "
+        f"page_statuses={','.join(str(row.get('status', 'unknown')) for row in browser_result.get('pages', [])[:5] if isinstance(row, dict)) or 'none'}; "
+        f"policy_status={browser_result.get('policy_status', 'none')}; "
         f"reason={browser_result.get('reason', 'none')}; error_type={browser_result.get('error_type', 'none')}; "
         f"error={str(browser_result.get('error', ''))[:180]}); terminal assets="
         f"{sum(bool(item.get('terminal_recon')) for item in scan_result.get('observations', []))}; "
