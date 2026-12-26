@@ -29,7 +29,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request
 
 from .registration import _NoRedirect, discover_html_registration_forms
-from .safe_http import safe_https_opener
+from .safe_http import safe_https_opener, user_agent_for_url
 
 OPENAPI_DOC_PATHS = (
     "/openapi.json", "/swagger.json", "/api/openapi.json", "/api/v1/openapi.json",
@@ -55,7 +55,9 @@ _MAX_DOCUMENT_BYTES = 400_000
 def _fetch(url: str, *, method: str = "GET", body: bytes | None = None,
            content_type: str = "", timeout: int = 8) -> dict:
     request = Request(url, data=body, method=method, headers={
-        "User-Agent": "Hunter350/4.0 (in-scope configuration discovery; no registration data sent)",
+        "User-Agent": user_agent_for_url(
+            url, "Hunter350/4.0 (in-scope configuration discovery; no registration data sent)"
+        ),
         "Accept": "application/json, text/html;q=0.8",
         **({"Content-Type": content_type} if content_type else {}),
     })
