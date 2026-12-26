@@ -127,7 +127,7 @@ def execute_nuclei_request(request_path):
     targets=request.get("targets")
     if not re.fullmatch(r"[A-Za-z0-9_-]{1,120}",handle) or not isinstance(targets,list) or len(targets)>200:
         raise HeavyExecutorError("Program or target inventory is invalid.")
-    from .hackerone import fetch_program_details
+    from .program_library import fetch_program_details
     from .nuclei_runner import (
         nuclei_template_fingerprint,
         run_nuclei_batch,
