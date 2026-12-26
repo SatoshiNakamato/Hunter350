@@ -5,6 +5,11 @@ import re
 
 PROHIBITED = (
     r"no automated (?:scanning|testing|tools?|scanners?)",
+    r"\bno automation\b",
+    r"automated (?:scanning|testing|tools?|scanners?).{0,120}(?:disallowed|not authorized)",
+    r"(?:not allowed|not permitted|forbidden|prohibited).{0,80}(?:to use|to run|to perform|to conduct).{0,80}automated (?:scanners?|tools?|scanning|testing)",
+    r"(?:mustn't|shouldn't|can't|won't) (?:use|run|perform|conduct) automated (?:scanners?|tools?|scanning|testing)",
+    r"(?:must|should|may) not be (?:used|run|performed|conducted).{0,80}automated (?:scanners?|tools?|scanning|testing)",
     r"automated (?:scanning|testing|tools?|scanners?).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}(?:automated (?:scanning|testing|tools?|scanners?)|automation)",
     r"automation.{0,60}(?:is )?(?:prohibited|not allowed|not permitted|forbidden)",
