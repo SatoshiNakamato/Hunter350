@@ -68,19 +68,9 @@ def _runtime_build_identity() -> dict:
         "SOURCE_COMMIT", "GIT_COMMIT", "GITHUB_SHA", "VCS_REF",
     ) if os.getenv(name, "").strip()), "")
     digest = hashlib.sha256()
-    for filename in (
-        "worker.py", "autonomous.py", "policy.py", "scope.py", "scope_guard.py",
-        "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
-        "browser.py", "upstream_tools.py", "rate_policy.py", "safe_http.py",
-        "registration.py", "registration_discovery.py", "account_access.py", "ssrf_validation.py",
-        "account_vault.py", "resource_guard.py", "capability_audit.py",
-        "chain_executor.py", "class_proof_contracts.py", "reporting.py",
-        "self_evolution.py", "research_memory.py", "research_knowledge.py", "ai_analysis.py",
-        "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
-        "terminal.py", "program_library.py",
-    ):
-        path = Path(__file__).with_name(filename)
-        digest.update(filename.encode("utf-8"))
+    module_paths = sorted(Path(__file__).parent.glob("*.py"), key=lambda path: path.name)
+    for path in module_paths:
+        digest.update(path.name.encode("utf-8"))
         try:
             digest.update(path.read_bytes())
         except OSError:
@@ -88,6 +78,7 @@ def _runtime_build_identity() -> dict:
     return {
         "revision": revision[:80] if revision else "not-provided-by-platform",
         "source_sha256": digest.hexdigest(),
+        "python_module_count": len(module_paths),
         "python": sys.version.split()[0],
     }
 
