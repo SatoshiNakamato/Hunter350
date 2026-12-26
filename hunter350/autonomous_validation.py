@@ -987,7 +987,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 2c. Server-side template arithmetic canary. One inert expression is
         # sent only to an observed parameter; no file, object, environment,
         # or command access is attempted.
-        if endpoint["query_parameter_names"] and requests < request_limit:
+        if can_get and endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 expression = safe_payload_marker("ssti-arithmetic-marker", "{{7*7}}")
