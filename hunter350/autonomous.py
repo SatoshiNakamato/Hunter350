@@ -35,7 +35,6 @@ from .program_library import fetch_program_details, fetch_structured_scopes, loa
 from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
-
     heavy_stage_deferred,
     memory_floor_mb,
     memory_snapshot,
