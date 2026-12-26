@@ -23,6 +23,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
+from .wickr_policy import wickr_test_identity_has_h1_marker
 
 
 class RegistrationBlocked(RuntimeError):
@@ -342,8 +343,7 @@ class ExplicitRestJsonAdapter:
             for field_name, value in payload.items():
                 if "email" not in field_name.casefold():
                     continue
-                local_part = str(value).split("@", 1)[0].casefold()
-                if not (local_part.startswith("h1") or local_part.endswith("h1")):
+                if not wickr_test_identity_has_h1_marker(value, email=True):
                     raise RegistrationBlocked(
                         "Wickr test-account email local parts must begin or end with H1."
                     )
