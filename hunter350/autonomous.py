@@ -473,7 +473,7 @@ def _discover_registration_configuration(handle: str, account_request: dict,
                 and activity_policy_allows(policy_text, item.instruction, activity="scanner")
             ), None)
             if asset is not None:
-                allowed_origins.add(parsed.netloc.lower())
+                allowed_origins.add(parsed.hostname.encode("idna").decode("ascii").lower())
         if not allowed_origins:
             return {"status": "DISCOVERY_NOT_AUTHORIZED", "endpoint": "", "fields": [], "requests": 0}
     except Exception as exc:  # noqa: BLE001 - fail-closed manual scope/policy boundary
