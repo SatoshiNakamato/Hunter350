@@ -45,7 +45,7 @@ def _acquire_worker_lock():
     if lock_path.parent.is_symlink():
         raise OSError("worker lock parent must not be a symlink")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
     descriptor = os.open(lock_path, flags, 0o600)
     try:
         metadata = os.fstat(descriptor)
