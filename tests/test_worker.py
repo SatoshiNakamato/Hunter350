@@ -97,14 +97,14 @@ class WorkerLifecycleTests(unittest.TestCase):
         from io import StringIO
 
         output = StringIO()
-        with patch.object(worker, "browser_runtime_healthcheck", return_value={
-            "status": "READY", "version": "test-chromium", "sandbox_requested": True,
+        with patch.object(worker, "browser_runtime_preflight", return_value={
+            "status": "READY", "browser_executable": "/usr/bin/chromium", "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH", "sandbox_requested": True,
         }), redirect_stdout(output):
             worker._startup_browser_healthcheck()
 
         log = output.getvalue()
         self.assertIn("status=READY", log)
-        self.assertIn("startup_navigation_probe=NOT_PERFORMED", log)
+        self.assertIn("startup_launch_probe=DEFERRED_TO_GUARDED_RESEARCH", log)
         self.assertIn("scoped_navigation=POLICY_GATED", log)
         self.assertIn("requests=scope-and-authorization-checked", log)
         self.assertNotIn("network_navigation=none", log)
@@ -136,7 +136,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             "uid": 10001,
             "sandbox_requested": True,
         }
-        with patch.object(worker, "browser_runtime_healthcheck", return_value=failure), redirect_stdout(output):
+        with patch.object(worker, "browser_runtime_preflight", return_value=failure), redirect_stdout(output):
             ready = worker._startup_browser_healthcheck()
         log = output.getvalue()
         self.assertFalse(ready)
