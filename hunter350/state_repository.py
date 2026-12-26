@@ -170,7 +170,14 @@ class GitHubEncryptedStateStore:
         except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
             raise StateRepositoryError("State manifest is invalid.") from exc
         if (
-            type(schema_version) is not int or schema_version != 1
+            set(manifest) != {
+                "schema_version",
+                "generation",
+                "object",
+                "ciphertext_sha256",
+                "plaintext_bytes",
+            }
+            or type(schema_version) is not int or schema_version != 1
             or type(generation) is not int or generation < 1
             or not isinstance(object_path, str)
             or not isinstance(digest, str)
