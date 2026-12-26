@@ -97,4 +97,15 @@ def save_remote_snapshot(store, raw: bytes):
     manifest_payload = _CHUNK_MAGIC + json.dumps(
         descriptor, sort_keys=True, separators=(",", ":")
     ).encode("utf-8")
-    return store.save(manifest_payload)
+    info = store.save(manifest_payload)
+    # A successful Contents API write is not proof that the committed object can
+    # be read back, decrypted, decompressed, and reconstructed byte-for-byte.
+    # Verify the committed manifest and every encrypted chunk before reporting
+    # this backup as complete.
+    loaded = store.load()
+    if loaded is None:
+        raise RemoteSnapshotError("Remote research backup manifest is missing after publication.")
+    restored = decode_remote_snapshot(store, loaded[0])
+    if restored != raw:
+        raise RemoteSnapshotError("Remote research backup read-back does not match the Northflank snapshot.")
+    return info
