@@ -86,11 +86,14 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
                 "authorization_revoked": True, "response_body_collected": False,
                 "redirects_followed": False}
     request_headers = {
-        "User-Agent": user_agent_for_url(url, "Hunter-350/3.0 (bounded authorized security validation)"),
         "Accept": "text/html,application/json,text/plain;q=0.9,*/*;q=0.1",
         "Cache-Control": "no-store",
     }
     request_headers.update(headers or {})
+    # Validator-supplied headers cannot override the program User-Agent.
+    request_headers["User-Agent"] = user_agent_for_url(
+        url, "Hunter-350/3.0 (bounded authorized security validation)"
+    )
     req = Request(url, data=body, method=method, headers=request_headers)
     try:
         with safe_https_opener(url, _NoRedirect()).open(req, timeout=timeout) as response:
