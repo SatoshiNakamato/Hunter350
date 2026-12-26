@@ -370,7 +370,10 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('export HOME=/data', source)
         self.assertIn('export XDG_CONFIG_HOME="$RUNTIME_CONFIG_DIR"', source)
         self.assertIn('export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"', source)
-        self.assertIn('chown 10001:10001 /data', source)
+        self.assertIn('chown -h 10001:10001 /data', source)
+        self.assertIn('chown -hR 10001:10001 /data', source)
+        self.assertIn('if [ -L \"$runtime_dir\" ]', source)
+        self.assertIn('\"${VAULT_PATH}.recovery.lock\" \"${VAULT_PATH}.lock\"', source)
         self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
         self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-false}"', source)
         self.assertIn("nuclei_configured=$NUCLEI_CONFIGURED", source)
@@ -380,8 +383,9 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertNotIn("NUCLEI_STATE_DIR", source)
         self.assertNotIn("NUCLEI_VALIDATION_DIR", source)
         self.assertNotIn("/data/nuclei-templates", source)
+        self.assertNotIn('chown -R ', source)
         self.assertLess(
-            source.index('chown -R 10001:10001 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"'),
+            source.index('chown -hR 10001:10001 "$runtime_dir"'),
             source.index('exec gosu 10001:10001 "$@"'),
         )
 
