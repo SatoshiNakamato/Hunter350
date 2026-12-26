@@ -299,6 +299,12 @@ class NucleiRunnerTests(unittest.TestCase):
             self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["updated_at"],
                              previous_updated_at)
 
+    def test_policy_rate_limit_includes_stricter_asset_instruction(self):
+        self.assertEqual(
+            _policy_rate_limit("Maximum 5 requests per second", 10, "1 request per minute"),
+            (1, "1m"),
+        )
+
     def test_policy_rate_limit_honors_per_n_seconds_and_per_minute(self):
         from hunter350.nuclei_runner import _policy_rate_limit
         self.assertEqual(_policy_rate_limit("no more than 1 request every 5 seconds", 10), (1, "5s"))
