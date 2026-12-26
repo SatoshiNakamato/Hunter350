@@ -17,6 +17,18 @@ class RatePolicyTests(unittest.TestCase):
             (12, "1m"),
         )
 
+    def test_number_word_rate_limit_is_parsed(self):
+        self.assertEqual(
+            policy_rate_limit("Scanners must not send more than five requests per second", 10),
+            (5, "1s"),
+        )
+
+    def test_number_word_requests_per_minute_limit_is_parsed(self):
+        self.assertEqual(
+            policy_rate_limit("No more than twelve requests per minute", 10),
+            (12, "1m"),
+        )
+
     def test_operator_rate_remains_a_ceiling_when_policy_is_looser(self):
         self.assertEqual(policy_rate_limit("Maximum 20 requests per second", 7), (7, "1s"))
 
