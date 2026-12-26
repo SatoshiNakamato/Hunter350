@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -45,6 +46,25 @@ def _safe_text(value, limit: int = 2000) -> str:
     text = redact(str(value or ""))
     text = _URL.sub(lambda match: match.group(0).split("?", 1)[0].split("#", 1)[0], text)
     return text[:limit]
+
+def _read_regular_bytes(path: Path, label: str, max_bytes: int) -> bytes:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError as exc:
+        raise EvidencePackageError(f"{label} could not be opened safely.") from exc
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise EvidencePackageError(f"{label} must be a single-link regular file.")
+        if metadata.st_size > max_bytes:
+            raise EvidencePackageError(f"{label} exceeds its configured size limit.")
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            payload = stream.read(max_bytes + 1)
+        if len(payload) > max_bytes:
+            raise EvidencePackageError(f"{label} exceeds its configured size limit.")
+        return payload
+    finally:
+        os.close(fd)
 
 def _evidence_storage_paths() -> tuple[Path, Path]:
     """Resolve private persistent evidence and provenance locations."""
@@ -129,7 +149,7 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     except FileExistsError as exc:
         if target.is_symlink() or not target.is_file():
             raise EvidencePackageError("Existing evidence record is not a regular file.") from exc
-        existing = target.read_bytes()
+        existing = _read_regular_bytes(target, "Existing evidence record", 64 * 1024)
         if hashlib.sha256(existing).hexdigest() != digest:
             raise EvidencePackageError("Existing evidence record failed its content hash.") from exc
     else:
@@ -167,9 +187,10 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
 
 def load_package(path: str) -> dict:
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise EvidencePackageError("Evidence package could not be read.") from exc
+        payload = _read_regular_bytes(Path(path), "Evidence package", 2 * 1024 * 1024)
+        value = json.loads(payload.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, EvidencePackageError) as exc:
+        raise EvidencePackageError("Evidence package could not be read safely.") from exc
     if not isinstance(value, dict) or not isinstance(value.get("packages"), list):
         raise EvidencePackageError("Package must contain a packages array.")
     if not value["packages"]:
