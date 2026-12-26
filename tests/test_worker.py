@@ -358,11 +358,11 @@ class WorkerLifecycleTests(unittest.TestCase):
         ):
             self.assertTrue(_nuclei_stage_enabled())
 
-    def test_docker_image_defaults_nuclei_on_without_bundling_local_binary(self):
+    def test_docker_image_defaults_nuclei_off_without_bundling_local_binary(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
         source = dockerfile.read_text(encoding="utf-8")
 
-        self.assertIn("HUNTER350_NUCLEI_ENABLED=true", source)
+        self.assertIn("HUNTER350_NUCLEI_ENABLED=false", source)
         self.assertNotIn("projectdiscovery/nuclei/releases", source)
         self.assertNotIn("NUCLEI_TEMPLATES_DIR", source)
         self.assertNotIn("NUCLEI_VERSION", source)
@@ -379,7 +379,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"', source)
         self.assertIn('chown 10001:10001 /data', source)
         self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
-        self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-true}"', source)
+        self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-false}"', source)
         self.assertIn("nuclei_configured=$NUCLEI_CONFIGURED", source)
         self.assertIn("1|true|yes|on)", source)
         self.assertIn("0|false|no|off)", source)
