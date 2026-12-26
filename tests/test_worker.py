@@ -180,14 +180,14 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn("executable_exists=True", log)
         self.assertIn("uid=10001", log)
 
-    def test_discovery_backoff_is_exponential_and_bounded(self):
-        with patch.dict(os.environ, {"HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "180"}):
-            self.assertEqual(worker._discovery_backoff(0), 60)
-            self.assertEqual(worker._discovery_backoff(60), 120)
-            self.assertEqual(worker._discovery_backoff(120), 180)
-            self.assertEqual(worker._discovery_backoff(180), 180)
+    def test_program_library_backoff_is_exponential_and_bounded(self):
+        with patch.dict(os.environ, {"HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "180"}):
+            self.assertEqual(worker._program_library_backoff(0), 60)
+            self.assertEqual(worker._program_library_backoff(60), 120)
+            self.assertEqual(worker._program_library_backoff(120), 180)
+            self.assertEqual(worker._program_library_backoff(180), 180)
 
-    def test_worker_backs_off_repeated_public_discovery_failures(self):
+    def test_worker_backs_off_repeated_manual_program_library_failures(self):
         waits = []
         calls = []
 
@@ -207,7 +207,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
             patch.dict(os.environ, {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
-                "HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "900",
+                "HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "900",
             }),
         ):
             result = worker.run_worker(
@@ -220,7 +220,7 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(waits, [60, 120])
         self.assertEqual(len(calls), 3)
 
-    def test_public_discovery_429_uses_discovery_backoff_not_provider_quota_backoff(self):
+    def test_manual_program_library_429_uses_program_library_backoff_not_provider_quota_backoff(self):
         waits = []
         calls = []
 
@@ -240,7 +240,7 @@ class WorkerLifecycleTests(unittest.TestCase):
             patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
             patch.dict(os.environ, {
                 "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
-                "HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "900",
+                "HUNTER350_PROGRAM_LIBRARY_MAX_BACKOFF_SECONDS": "900",
                 "HUNTER350_QUOTA_MAX_BACKOFF_SECONDS": "86400",
             }),
         ):
@@ -254,7 +254,7 @@ class WorkerLifecycleTests(unittest.TestCase):
 
     def test_program_library_exception_detail_contains_only_fixed_codes(self):
         error = ProgramLibraryError(
-            "public discovery failed",
+            "manual program-library failed",
             diagnostic_code="http_503",
             diagnostic_detail="wickr:http_503",
         )
