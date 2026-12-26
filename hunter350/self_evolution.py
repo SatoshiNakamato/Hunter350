@@ -135,7 +135,7 @@ def watch_scope_changes(memory, handle: str, *, fetch_scopes=None,
 
 
 def _default_fetch_scopes(handle: str):
-    from .hackerone import fetch_structured_scopes
+    from .program_library import fetch_structured_scopes
     return fetch_structured_scopes(handle)
 
 
