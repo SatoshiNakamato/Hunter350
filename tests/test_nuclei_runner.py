@@ -70,7 +70,7 @@ class NucleiRunnerTests(unittest.TestCase):
             "",
         ]), encoding="utf-8")
 
-    def test_nuclei_runner_is_enabled_when_setting_is_absent(self):
+    def test_nuclei_runner_is_disabled_when_setting_is_absent(self):
         with (
             patch.dict(os.environ, {}, clear=True),
             patch("hunter350.nuclei_runner._safe_targets", return_value=(self.targets, [self.asset])),
@@ -78,7 +78,7 @@ class NucleiRunnerTests(unittest.TestCase):
             patch("hunter350.nuclei_runner.shutil.which", return_value=None),
         ):
             result = run_nuclei_batch(self.program, self.targets)
-        self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
+        self.assertEqual(result["status"], "DISABLED_BY_CONFIGURATION")
         self.assertEqual(result["checks_run"], 0)
 
     def test_nuclei_runner_accepts_explicit_enable_values(self):
