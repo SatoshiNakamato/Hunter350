@@ -41,7 +41,7 @@ class SafeExceptionDetailTests(unittest.TestCase):
         )
         self.assertEqual(
             _safe_exception_detail(error),
-            "diagnostic=all_programs_unavailable; failed_seeds=wickr[http_403]",
+            "diagnostic=all_programs_unavailable; failed_seeds=wickr:http_403",
         )
 
     def test_hackerone_error_rejects_untrusted_diagnostic_text(self):
