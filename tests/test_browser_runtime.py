@@ -66,6 +66,40 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertTrue(result["browser_executable_executable"])
         chromium.launch.assert_not_called()
 
+    def test_startup_preflight_accepts_revision_matched_headless_shell(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            full_browser = root / "chromium-1194" / "chrome-linux" / "chrome"
+            headless_shell = (
+                root / "chromium_headless_shell-1194" / "chrome-linux" / "headless_shell"
+            )
+            full_browser.parent.mkdir(parents=True)
+            headless_shell.parent.mkdir(parents=True)
+            headless_shell.write_text("test executable", encoding="utf-8")
+            os.chmod(headless_shell, 0o700)
+
+            chromium = SimpleNamespace(
+                executable_path=str(full_browser),
+                launch=MagicMock(side_effect=AssertionError("preflight must not launch")),
+            )
+            playwright = SimpleNamespace(chromium=chromium)
+            sync_api = SimpleNamespace(sync_playwright=lambda: nullcontext(playwright))
+            with patch.dict(sys.modules, {
+                "playwright": SimpleNamespace(sync_api=sync_api),
+                "playwright.sync_api": sync_api,
+            }):
+                result = browser_runtime_preflight()
+
+        self.assertEqual(result["status"], "READY")
+        self.assertEqual(result["browser_executable"], str(headless_shell))
+        self.assertEqual(result["browser_executable_mode"], "headless-shell")
+        self.assertTrue(result["browser_executable_executable"])
+        chromium.launch.assert_not_called()
+
     def test_startup_preflight_reports_missing_executable_without_launch(self):
         chromium = SimpleNamespace(
             executable_path="/missing/chromium",
