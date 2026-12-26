@@ -14,16 +14,21 @@ class NucleiTargetInventoryTests(unittest.TestCase):
         }, clear=True):
             self.assertFalse(autonomous._nuclei_stage_enabled())
 
-    def test_stale_explicit_enable_and_remote_credentials_cannot_enable_paused_nuclei(self):
+    def test_explicit_enable_requires_remote_credentials_or_local_binary(self):
         from unittest.mock import patch
 
         for value in ("1", "true", "yes", "on"):
             with self.subTest(value=value), patch.dict("os.environ", {
                 "HUNTER350_NUCLEI_ENABLED": value,
-                "HUNTER350_GITHUB_TOKEN": "configured",
-                "HUNTER350_HEAVY_RESULT_KEY": "configured",
-            }, clear=True):
+            }, clear=True), patch("hunter350.autonomous.shutil.which", return_value=None):
                 self.assertFalse(autonomous._nuclei_stage_enabled())
+
+        with patch.dict("os.environ", {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_GITHUB_TOKEN": "configured",
+            "HUNTER350_HEAVY_RESULT_KEY": "configured",
+        }, clear=True):
+            self.assertTrue(autonomous._nuclei_stage_enabled())
 
     def test_explicit_disable_overrides_remote_credentials(self):
         from unittest.mock import patch
@@ -38,10 +43,9 @@ class NucleiTargetInventoryTests(unittest.TestCase):
     def test_local_nuclei_requires_explicit_enable_and_binary(self):
         from unittest.mock import patch
 
-        with (
-            patch.dict("os.environ", {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True),
-        ):
-            self.assertFalse(autonomous._nuclei_stage_enabled())
+        with patch.dict("os.environ", {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True), \
+             patch("hunter350.autonomous.shutil.which", return_value="/usr/bin/nuclei"):
+            self.assertTrue(autonomous._nuclei_stage_enabled())
 
     def test_nuclei_failure_reports_safe_stage_and_cause_type(self):
         def fail():
