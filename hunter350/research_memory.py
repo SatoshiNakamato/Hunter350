@@ -272,7 +272,7 @@ class ResearchMemory:
             if loaded is None:
                 return
             compressed, _ = loaded
-            raw = decode_remote_snapshot(compressed)
+            raw = decode_remote_snapshot(store, compressed)
             self.path.parent.mkdir(parents=True, exist_ok=True)
             fd, temporary = tempfile.mkstemp(
                 prefix="research-restore-", suffix=".tmp", dir=str(self.path.parent)
@@ -310,10 +310,9 @@ class ResearchMemory:
         if self._remote_last_sync and now - self._remote_last_sync < interval:
             return
         try:
-            from .research_state_sync import encode_remote_snapshot
+            from .research_state_sync import save_remote_snapshot
             raw = self.path.read_bytes()
-            compressed = encode_remote_snapshot(raw)
-            store.save(compressed)
+            save_remote_snapshot(store, raw)
             self._remote_last_sync = now
         except Exception as exc:
             print(
