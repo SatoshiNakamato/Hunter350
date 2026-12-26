@@ -6,10 +6,10 @@ from hunter350 import poc_intelligence as poc
 
 class PocIntelligenceTests(unittest.TestCase):
     def test_only_allowlisted_https_sources_are_accepted(self):
-        self.assertTrue(poc._safe_public_url("https://hackerone.com/reports/806055"))
+        self.assertTrue(poc._safe_public_url("https://bugcrowd.com/disclosures/806055"))
         self.assertFalse(poc._safe_public_url("http://hackerone.com/reports/806055"))
         self.assertFalse(poc._safe_public_url("https://evil.example/reports/806055"))
-        self.assertFalse(poc._safe_public_url("https://hackerone.com/reports/806055?token=x"))
+        self.assertFalse(poc._safe_public_url("https://bugcrowd.com/disclosures/806055?token=x"))
 
     def test_classification_extracts_methodology_without_replayable_payloads(self):
         result = poc._classify("IDOR: two accounts, attacker account and victim account; compare object access.")
@@ -42,9 +42,9 @@ class PocIntelligenceTests(unittest.TestCase):
         self.assertNotIn("https://example.com", text)
 
     def test_source_seed_contains_user_report_and_external_learning_sources(self):
-        self.assertIn("https://hackerone.com/reports/806055", poc.SEED_REPORTS)
+        self.assertIn("https://bugcrowd.com/disclosures/806055", poc.SEED_REPORTS)
         urls = poc._seed_urls()
-        self.assertIn("https://hackerone.com/reports/806055", urls)
+        self.assertIn("https://bugcrowd.com/disclosures/806055", urls)
         self.assertTrue(any("portswigger.net" in url for url in urls))
         self.assertTrue(any("owasp.org" in url for url in urls))
         self.assertTrue(any("OWASP-Hunting" in url for url in urls))
