@@ -20,6 +20,23 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
             with self.subTest(policy=policy):
                 self.assertEqual(automation_policy_status(policy), "AUTOMATION_PROHIBITED")
 
+    def test_account_creation_requires_explicit_signup_and_no_automation_prohibition(self):
+        self.assertFalse(activity_policy_allows(
+            "Only interact with accounts you own or accounts granted by the program team.",
+            activity="account_creation",
+        ))
+        self.assertTrue(activity_policy_allows(
+            "Researchers may create multiple test accounts.",
+            activity="account_creation",
+        ))
+        self.assertFalse(activity_policy_allows(
+            "Automated testing is prohibited. Researchers may create multiple test accounts.",
+            activity="account_creation",
+        ))
+        self.assertFalse(activity_policy_allows(
+            "Automated scanning only. Researchers may create multiple test accounts.",
+            activity="account_creation",
+        ))
     def test_asset_active_testing_restriction_overrides_broad_program_permission(self):
         for instruction in (
             "Active testing is not allowed on this asset.",
