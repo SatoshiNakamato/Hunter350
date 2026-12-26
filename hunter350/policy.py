@@ -133,7 +133,7 @@ def activity_policy_allows(
         normalized_instruction = re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
         scanner_only = any(
             re.search(pattern, normalized_policy + " " + normalized_instruction)
-            for pattern in SCANNER_ONLY_RESTRICTIONS
+            for pattern in (*SCANNER_ONLY_RESTRICTIONS, *SCANNER_LIMIT_PERMISSION)
         )
         return (
             status in {"POLICY_PERMISSION_UNCLEAR", "AUTOMATED_SCANNING_ALLOWED"}
