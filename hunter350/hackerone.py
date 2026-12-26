@@ -42,7 +42,7 @@ class HackerOneError(RuntimeError):
         )
         self.diagnostic_detail = (
             diagnostic_detail
-            if re.fullmatch(r"[A-Za-z0-9_.,\\[\\]-]{1,240}", diagnostic_detail)
+            if re.fullmatch(r"[A-Za-z0-9_.:,;-]{1,240}", diagnostic_detail)
             else ""
         )
 
@@ -266,7 +266,7 @@ def discover_programs(
         programs[program["handle"].casefold()] = program
     if handles and not programs:
         failed = ", ".join(
-            f"{handle}[{code}]" for handle, code in failures
+            f"{handle}:{code}" for handle, code in failures
         )
         raise HackerOneError(
             "Unable to retrieve any configured public HackerOne programs "
