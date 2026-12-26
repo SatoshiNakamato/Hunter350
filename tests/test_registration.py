@@ -256,7 +256,12 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
                 "email": f"$ENV:H350_REG_{prefix}_A_EMAIL",
                 "password": "$GENERATE:PASSWORD",
             }),
+            f"H350_REG_{prefix}_B_FIELDS_JSON": json.dumps({
+                "email": f"$ENV:H350_REG_{prefix}_B_EMAIL",
+                "password": "$GENERATE:PASSWORD",
+            }),
             f"H350_REG_{prefix}_A_EMAIL": "researcher@example.test",
+            f"H350_REG_{prefix}_B_EMAIL": "H1other@example.test",
         }
         with patch("hunter350.registration.safe_https_opener") as opener, \
              patch.dict(os.environ, env, clear=False):
