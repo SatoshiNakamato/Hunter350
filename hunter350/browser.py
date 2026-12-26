@@ -30,12 +30,12 @@ NAVIGATION_TIMEOUT_MS = 15000
 
 
 def _browser_memory_abort_threshold_mb() -> int:
-    """Stop loading a page before Chromium can exhaust a small worker cgroup."""
+    """Keep Chromium below the effective-memory ceiling on a 512-MiB worker."""
     try:
-        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "400"))
+        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "320"))
     except (TypeError, ValueError):
-        configured = 400
-    return max(256, min(configured, 480))
+        configured = 320
+    return max(256, min(configured, 400))
 
 
 class _BrowserMemoryPressure(RuntimeError):
@@ -46,16 +46,26 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
     """Sample cgroup usage periodically and latch the per-page abort decision."""
     if memory_state.get("exceeded") is True:
         return True
-    requests = int(memory_state.get("safe_requests", 0) or 0)
-    if requests != 1 and requests % 8:
-        return False
+    # Check every permitted request: an eight-request sampling interval let
+    # Chromium consume most of the 512-MiB cgroup between samples.
     try:
         from .resource_guard import memory_snapshot
-        memory_state["current_mb"] = memory_snapshot().get("current_mb")
+        snapshot = memory_snapshot()
+        memory_state["current_mb"] = snapshot.get("current_mb")
+        memory_state["available_mb"] = snapshot.get("available_mb")
+        memory_state["effective_current_mb"] = snapshot.get("effective_current_mb")
     except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
         memory_state["current_mb"] = None
+        memory_state["available_mb"] = None
+        memory_state["effective_current_mb"] = None
     current = memory_state.get("current_mb")
-    if current is not None and current >= int(memory_state["threshold_mb"]):
+    effective = memory_state.get("effective_current_mb")
+    available = memory_state.get("available_mb")
+    if (
+        (effective is not None and effective >= int(memory_state["threshold_mb"]))
+        or (current is not None and current >= 440)
+        or (available is not None and available <= 64)
+    ):
         memory_state["exceeded"] = True
     return memory_state.get("exceeded") is True
 
@@ -710,6 +720,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                     "exceeded": False,
                     "threshold_mb": _browser_memory_abort_threshold_mb(),
                     "current_mb": None,
+                    "available_mb": None,
+                    "effective_current_mb": None,
                 }
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
