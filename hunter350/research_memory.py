@@ -365,13 +365,19 @@ class ResearchMemory:
             return
         try:
             from .research_state_sync import save_remote_snapshot
-            source_path = self.path
-            source_label = "primary"
-            if not source_path.is_file():
-                backup_path = self.path.with_suffix(self.path.suffix + ".bak")
-                if backup_path.is_file():
-                    source_path = backup_path
-                    source_label = "backup"
+            backup_path = self.path.with_suffix(self.path.suffix + ".bak")
+            if self._recovered_from_backup and backup_path.is_file():
+                source_path = backup_path
+                source_label = "backup"
+            elif self.path.is_file():
+                source_path = self.path
+                source_label = "primary"
+            elif backup_path.is_file():
+                source_path = backup_path
+                source_label = "backup"
+            else:
+                source_path = self.path
+                source_label = "primary"
             raw = source_path.read_bytes()
             digest = hashlib.sha256(raw).hexdigest()
             # Skip only an unchanged snapshot within the interval. New local
