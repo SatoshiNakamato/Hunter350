@@ -38,24 +38,52 @@ class AccountVault:
             self._invalid_token = InvalidToken
         except Exception as exc:
             raise AccountVaultError("Account vault encryption is unavailable or the key is invalid.") from exc
-        self.path = pathlib.Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
+        configured_path = pathlib.Path(path or os.getenv("HUNTER350_ACCOUNT_VAULT_PATH", "/data/account_vault.bin"))
+        if not configured_path.name or configured_path.name in {".", ".."}:
+            raise AccountVaultError("Account vault path must identify a file.")
+        self.path = configured_path.parent.resolve() / configured_path.name
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._recovery_marker = self.path.with_name(self.path.name + ".recovery-complete")
         self.recovery_info: dict | None = None
         self._recover_if_explicitly_requested()
         self._load_recovery_info()
 
-    def _load_recovery_info(self) -> None:
-        if not self._recovery_marker.exists():
-            return
+    @staticmethod
+    def _read_regular_file(path: pathlib.Path, label: str, max_bytes: int) -> bytes | None:
         try:
-            value = json.loads(self._recovery_marker.read_text(encoding="utf-8"))
+            descriptor = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0))
+        except FileNotFoundError:
+            return None
+        except OSError as exc:
+            raise AccountVaultError(f"{label} could not be opened safely.") from exc
+        try:
+            metadata = os.fstat(descriptor)
+            if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                raise AccountVaultError(f"{label} must be a single-link regular file.")
+            if metadata.st_size > max_bytes:
+                raise AccountVaultError(f"{label} exceeds its configured size limit.")
+            with os.fdopen(descriptor, "rb") as stream:
+                descriptor = -1
+                payload = stream.read(max_bytes + 1)
+            if len(payload) > max_bytes:
+                raise AccountVaultError(f"{label} exceeds its configured size limit.")
+            return payload
+        finally:
+            if descriptor >= 0:
+                os.close(descriptor)
+
+    def _load_recovery_info(self) -> None:
+        try:
+            payload = self._read_regular_file(self._recovery_marker, "Account vault recovery marker", 64 * 1024)
+            if payload is None:
+                return
+            value = json.loads(payload.decode("utf-8"))
             self.recovery_info = value if isinstance(value, dict) else {"status": "RECOVERY_MARKER_INVALID"}
-        except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        except (OSError, UnicodeDecodeError, json.JSONDecodeError, AccountVaultError):
             self.recovery_info = {"status": "RECOVERY_MARKER_UNREADABLE"}
 
     def _sync_parent_directory(self) -> None:
-        fd = os.open(self.path.parent, os.O_RDONLY)
+        fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0) | getattr(os, "O_NOFOLLOW", 0))
         try:
             os.fsync(fd)
         finally:
@@ -85,13 +113,17 @@ class AccountVault:
             return
 
         lock_path = self.path.with_name(self.path.name + ".recovery.lock")
-        lock_fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+        lock_flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+        lock_fd = os.open(lock_path, lock_flags, 0o600)
         try:
+            lock_info = os.fstat(lock_fd)
+            if not stat.S_ISREG(lock_info.st_mode) or lock_info.st_nlink != 1:
+                raise AccountVaultError("Account vault recovery lock must be a single-link regular file.")
             os.fchmod(lock_fd, 0o600)
             fcntl.flock(lock_fd, fcntl.LOCK_EX)
             # The persistent marker makes the operation one-shot even if the
             # deployment variable is accidentally left configured on restarts.
-            if self._recovery_marker.exists():
+            if self._read_regular_file(self._recovery_marker, "Account vault recovery marker", 64 * 1024) is not None:
                 return
 
             backup_path = None
@@ -183,7 +215,7 @@ class AccountVault:
             return
         except OSError as exc:
             raise AccountVaultError("Account vault permissions could not be verified.") from exc
-        if not stat.S_ISREG(info.st_mode):
+        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
             raise AccountVaultError("Account vault path must be a regular file; refusing to follow links.")
         try:
             if stat.S_IMODE(info.st_mode) != 0o600:
@@ -199,7 +231,9 @@ class AccountVault:
         if not self.path.exists():
             return {"version": 1, "programs": {}}
         try:
-            encrypted = self.path.read_bytes()
+            encrypted = self._read_regular_file(self.path, "Account vault", 1024 * 1024)
+            if encrypted is None:
+                return {"version": 1, "programs": {}}
             try:
                 token = base64.b64decode(encrypted, altchars=b"-_", validate=True)
             except (binascii.Error, ValueError) as exc:
