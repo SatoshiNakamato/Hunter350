@@ -8,13 +8,13 @@ class PublicPocPromptTests(unittest.TestCase):
         prompt = _prompt(
             [{"url": "https://in-scope.example/api", "scope_reference": "scope-1"}],
             public_patterns=[{
-                "source_url": "https://hackerone.com/reports/806055",
+                "source_url": "https://portswigger.net/web-security/access-control/idor",
                 "title": "Public disclosure example",
                 "vulnerability_classes": ["idor_bola"],
                 "proof_status": "LEARNING_REFERENCE_NOT_TARGET_PROOF",
             }],
         )
-        self.assertIn("https://hackerone.com/reports/806055", prompt)
+        self.assertIn("https://portswigger.net/web-security/access-control/idor", prompt)
         self.assertIn("never proof or authorization", prompt)
         self.assertIn("Use public PoCs as technical research", prompt)
         self.assertIn("Adapt only to the exact in-scope asset", prompt)
