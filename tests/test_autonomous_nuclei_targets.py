@@ -14,6 +14,16 @@ class NucleiTargetInventoryTests(unittest.TestCase):
         }, clear=True), patch("hunter350.autonomous.shutil.which", return_value="/usr/bin/nuclei"):
             self.assertFalse(autonomous._nuclei_stage_enabled())
 
+    def test_explicit_enable_and_remote_credentials_enable_nuclei(self):
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_GITHUB_TOKEN": "configured",
+            "HUNTER350_HEAVY_RESULT_KEY": "configured",
+        }, clear=True):
+            self.assertTrue(autonomous._nuclei_stage_enabled())
+
     def test_explicit_disable_overrides_remote_credentials(self):
         from unittest.mock import patch
 
