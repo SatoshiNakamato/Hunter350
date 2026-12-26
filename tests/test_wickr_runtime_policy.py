@@ -1,4 +1,5 @@
 """Tests for live enforcement of Wickr's captured HackerOne policy."""
+import json
 import os
 import tempfile
 import unittest
@@ -45,6 +46,15 @@ class WickrRuntimePolicyTests(unittest.TestCase):
                 self.assertFalse(wickr_baseline_ready())
                 wickr_policy._read_baseline.cache_clear()
         self.assertTrue(wickr_baseline_ready())
+
+    def test_baseline_rejects_removed_prohibitions_and_scope_mapping_rules(self):
+        baseline = get_wickr_policy_baseline()
+        baseline["policy"]["post_exploitation"] = "allowed"
+        with tempfile.TemporaryDirectory() as directory:
+            tampered = Path(directory) / "wickr.json"
+            tampered.write_text(json.dumps(baseline), encoding="utf-8")
+            with self.assertRaises(WickrPolicyError):
+                get_wickr_policy_baseline(tampered)
 
     def test_explicitly_ineligible_domains_are_loaded_from_baseline(self):
         self.assertTrue(wickr_host_is_denied("www.wickr.com"))
