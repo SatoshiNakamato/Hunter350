@@ -6,7 +6,6 @@ import gc
 import hashlib
 import os
 import re
-import shutil
 import time
 from datetime import UTC, datetime
 
