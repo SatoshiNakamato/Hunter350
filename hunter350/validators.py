@@ -37,7 +37,7 @@ def validation_checklist(kind: str) -> list[str]:
     if kind not in VALIDATOR_TYPES:
         raise ValueError("Unsupported validator type.")
     common = [
-        "Reconfirm the exact current HackerOne scope asset and program policy.",
+        "Reconfirm the exact current manually supplied scope asset and program policy.",
         "Record the test timestamp, endpoint, method, and account role without storing credentials.",
         "Use only researcher-controlled accounts, resources, and synthetic data.",
         "Capture sanitized request/response or controlled browser/callback evidence.",
