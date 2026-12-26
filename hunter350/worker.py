@@ -308,15 +308,15 @@ def _startup_vault_healthcheck() -> None:
 
 
 def _startup_browser_healthcheck() -> bool:
-    """Verify Chromium can launch with sandbox requested, without network navigation."""
+    """Verify the browser executable exists without launching Chromium at startup."""
     result = browser_runtime_preflight()
     status = str(result.get("status") or "UNKNOWN")
     browser_ready = status == "READY"
     if status == "READY":
         print(
-            f"Browser runtime: status=READY; chromium_version={result.get('version')}; "
+            f"Browser runtime: status=READY; chromium_executable={result.get('browser_executable', 'available')}; "
             f"sandbox_requested={result.get('sandbox_requested') is True}; "
-            f"startup_navigation_probe={result.get('startup_navigation_probe', 'NOT_PERFORMED')}; "
+            f"startup_launch_probe={result.get('startup_navigation_probe', 'DEFERRED_TO_GUARDED_RESEARCH')}; "
             "scoped_navigation=POLICY_GATED; "
             "requests=scope-and-authorization-checked.",
             flush=True,
