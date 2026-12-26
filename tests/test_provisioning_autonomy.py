@@ -6,6 +6,7 @@ import os
 import tempfile
 import unittest
 from pathlib import Path
+from types import SimpleNamespace
 from unittest.mock import patch
 
 from cryptography.fernet import Fernet
@@ -141,7 +142,7 @@ class AutoFieldMapTests(unittest.TestCase):
                  patch.object(registration.ExplicitRestJsonAdapter, "provision",
                               side_effect=fake_provision), \
                  patch("hunter350.registration._eligible_registration_assets",
-                       return_value=[object()]):
+                       return_value=[SimpleNamespace(identifier="admin.example.com")]):
                 result = registration.provision_configured_program_accounts(self.program)
         self.assertEqual(result["status"], "ACCOUNTS_READY")
         self.assertEqual(captured["A"]["field_map"]["email"], "$ENV:" + f"H350_REG_{SAMPLE}_A_EMAIL")
@@ -173,7 +174,7 @@ class AutoFieldMapTests(unittest.TestCase):
                  patch.object(registration.ExplicitRestJsonAdapter, "provision",
                               side_effect=fake_provision), \
                  patch("hunter350.registration._eligible_registration_assets",
-                       return_value=[object()]):
+                       return_value=[SimpleNamespace(identifier="admin.example.com")]):
                 result = registration.provision_configured_program_accounts(
                     self.program,
                     discovered={"endpoint": self.endpoint, "fields": ["email", "password"]})
@@ -272,7 +273,7 @@ class DiscoveryDispatchTests(unittest.TestCase):
         self.assertEqual(result["status"], "DISCOVERY_NOT_AUTHORIZED")
         discover.assert_not_called()
         hourly_program = {
-            "handle": "sample-program", "research_eligible": True, "policy": "1 request per hour",
+            "handle": "sample-program", "research_eligible": True, "policy": "Automated security testing is permitted. 1 request per hour",
             "_scope": [{"id": "admin", "attributes": {
                 "asset_type": "DOMAIN", "asset_identifier": "admin.example.com",
                 "eligible_for_submission": True, "eligible_for_bounty": False,
@@ -297,6 +298,7 @@ class DiscoveryDispatchTests(unittest.TestCase):
 
         program = {
             "handle": "sample-program",
+            "research_eligible": True,
             "policy": "Automated security testing is permitted.",
             "_scope": [{
                 "id": "admin", "attributes": {
