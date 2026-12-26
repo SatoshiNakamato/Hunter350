@@ -410,7 +410,8 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     except (TypeError, ValueError):
         configured_rate = 10
     observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
-    if not isinstance(observations, list):
+    observations_field_valid = isinstance(observations, list)
+    if not observations_field_valid:
         observations = []
     manifests = [item.get("surface_manifest") for item in observations
                  if isinstance(item, dict) and isinstance(item.get("surface_manifest"), dict)]
@@ -419,7 +420,8 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         for manifest in manifests if isinstance(manifest.get("endpoints"), list)
     )
     inventory_truncated = (
-        len([item for item in observations if isinstance(item, dict)]) != len(observations)
+        not observations_field_valid
+        or len([item for item in observations if isinstance(item, dict)]) != len(observations)
         or any(not isinstance(item.get("surface_manifest"), dict) for item in observations if isinstance(item, dict))
         or any(not isinstance(manifest.get("endpoints"), list) for manifest in manifests)
         or inventory_count > 1000
@@ -606,7 +608,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if isinstance(item.get("surface_manifest"), dict)
     ]
     malformed_inventory = (
-        len(valid_observations) != len(observations)
+        not observations_field_valid or len(valid_observations) != len(observations)
         or any(not isinstance(item.get("surface_manifest"), dict) for item in valid_observations)
         or any(not isinstance(manifest.get("endpoints"), list) for manifest in manifests)
     )
@@ -621,7 +623,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             and not manifest.get("endpoints") for manifest in manifests
         )
     )
-    no_scope_targets = not observations and str((scan_result or {}).get("status") or "").upper() == "COMPLETED"
+    no_scope_targets = observations_field_valid and not observations and str((scan_result or {}).get("status") or "").upper() == "COMPLETED"
     if not has_inventory:
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
                 "reportable_findings": 0, "coverage_complete": complete_empty_inventory or no_scope_targets,
