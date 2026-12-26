@@ -2,28 +2,22 @@
 from __future__ import annotations
 
 import argparse
-import os
 
 
 def run_discovery() -> int:
-    """Print discovery results to logs; never email program lists or policy text."""
-    if os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() in {"0", "false", "no", "off"}:
-        print("HackerOne discovery is PAUSED by HUNTER350_HACKERONE_ENABLED.")
-        return 0
+    """List operator-supplied program folders without contacting external platforms."""
     try:
-        from .hackerone import discover_programs
+        from .program_library import load_programs
 
-        programs = discover_programs(page_size=100)
-        eligible = sum(program.get("research_eligible") is True for program in programs)
-        print(f"HackerOne discovery complete: {len(programs)} API-visible programs; {eligible} currently open for submissions.")
-        for index, program in enumerate(programs[:50], 1):
-            minimum = program["minimum_bounty"]
-            bounty = f'{program["currency"]} {minimum:g}' if minimum is not None else "not disclosed"
-            print(f'{index}. {program["name"]} (@{program["handle"]}) — minimum bounty: {bounty}')
+        programs = load_programs()
+        print(f"Manual program library: {len(programs)} enabled program(s).")
+        for index, program in enumerate(programs, 1):
+            print(f'{index}. {program["name"]} ({program["handle"]}) — policy and scope loaded locally.')
+        if not programs:
+            print("No enabled program folders found under programs/.")
         return 0
-    # Discovery is an external boundary; fail closed without crashing the CLI.
-    except Exception as exc:  # noqa: BLE001
-        print(f"Discovery blocked: {type(exc).__name__}: {exc}")
+    except Exception as exc:  # noqa: BLE001 - local configuration boundary
+        print(f"Manual program library blocked: {type(exc).__name__}: {exc}")
         return 1
 
 
@@ -32,13 +26,13 @@ def main() -> None:
     # every minute; eager imports used to load the full browser/research stack
     # for this tiny heartbeat probe, competing with the 512 MB worker.
     parser = argparse.ArgumentParser(
-        description="Hotd0g (Hunter350): autonomous HackerOne research and manual-only reporting"
+        description="Hotd0g (Hunter350): autonomous research from manually supplied program folders"
     )
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument("--once", "--discover", dest="discover", action="store_true",
-                      help="Discover and list open public HackerOne programs in logs only")
+                      help="List enabled local program folders in logs only")
     mode.add_argument("--scan", action="store_true",
-                      help="Run bounded low-impact checks on eligible structured-scope assets")
+                      help="Run bounded low-impact checks on manually supplied in-scope assets")
     mode.add_argument("--test-email", action="store_true", help="Send a Gmail SMTP test")
     mode.add_argument("--test-ai", action="store_true", help="Make one minimal live request to the configured AI provider to verify key and model access")
     mode.add_argument("--hunt", action="store_true",
