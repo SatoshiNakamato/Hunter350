@@ -142,7 +142,7 @@ class StaleStageRestageTests(unittest.TestCase):
         env = {
             "HOME": str(home),
             "HUNTER350_NUCLEI_TEMPLATE_DIR": str(templates),
-            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
             "HUNTER350_NUCLEI_RATE_LIMIT": "1",
             "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "60",
         }
