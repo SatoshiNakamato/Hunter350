@@ -211,9 +211,8 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                 "source": str(endpoint.get("source") or "")[:80],
             })
             seen.add(binding)
-            if len(rows) >= bounded_limit:
-                return rows
-    return rows
+    rows.sort(key=lambda row: (str(row["scope_reference"]), str(row["url"])))
+    return rows[:bounded_limit]
 
 
 def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
