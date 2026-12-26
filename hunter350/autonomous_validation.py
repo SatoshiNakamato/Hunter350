@@ -243,8 +243,14 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
                 continue
             matches = [asset for asset in (assets or [])
                        if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
-            exact = [asset for asset in matches if str(asset.scope_reference) == observed_scope_ref]
-            candidates = exact or matches
+            observed_scope_ref = str(observation.get("scope_reference") or "").strip()
+            exact = (
+                [asset for asset in matches if str(asset.scope_reference) == observed_scope_ref]
+                if observed_scope_ref else []
+            )
+            # A supplied observation reference is authoritative: never silently
+            # rebind an endpoint to a different overlapping scope asset.
+            candidates = exact if observed_scope_ref else matches
             if not candidates:
                 continue
             asset = max(candidates, key=lambda item: len(str(item.identifier)))
