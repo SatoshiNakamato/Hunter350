@@ -4,6 +4,7 @@ import io
 import json
 import urllib.error
 import unittest
+from unittest.mock import patch
 
 from cryptography.fernet import Fernet
 
