@@ -155,34 +155,78 @@ class GitHubEncryptedStateStore:
             ):
                 raise
 
+    def _parse_manifest(self, raw: bytes) -> dict:
+        if len(raw) > _MAX_MANIFEST_BYTES:
+            raise StateRepositoryError("State manifest exceeds the configured size limit.")
+        try:
+            manifest = json.loads(raw.decode("utf-8"))
+            if not isinstance(manifest, dict):
+                raise ValueError("manifest must be an object")
+            schema_version = manifest["schema_version"]
+            generation = manifest["generation"]
+            object_path = manifest["object"]
+            digest = manifest["ciphertext_sha256"]
+            size = manifest["plaintext_bytes"]
+        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            raise StateRepositoryError("State manifest is invalid.") from exc
+        if (
+            type(schema_version) is not int or schema_version != 1
+            or type(generation) is not int or generation < 1
+            or not isinstance(object_path, str)
+            or not isinstance(digest, str)
+            or type(size) is not int or not 0 < size <= _MAX_SNAPSHOT_BYTES
+            or not re.fullmatch(r"state/objects/[0-9a-f]{64}\\.fernet", object_path)
+            or not re.fullmatch(r"[0-9a-f]{64}", digest)
+            or object_path != "state/objects/" + digest + ".fernet"
+        ):
+            raise StateRepositoryError("State manifest failed validation.")
+        return manifest
+
+    def _load_manifest(self, current):
+        manifest = self._parse_manifest(current[0])
+        object_path = manifest["object"]
+        digest = manifest["ciphertext_sha256"]
+        size = manifest["plaintext_bytes"]
+        stored = self._read_file(object_path)
+        if stored is None:
+            raise StateRepositoryError("Manifest references a missing encrypted state object.")
+        ciphertext = stored[0]
+        if hashlib.sha256(ciphertext).hexdigest() != digest:
+            raise StateRepositoryError("Encrypted state object integrity check failed.")
+        try:
+            plaintext = self._fernet.decrypt(ciphertext)
+        except Exception as exc:
+            raise StateRepositoryError("Encrypted state object authentication failed.") from exc
+        if len(plaintext) != size:
+            raise StateRepositoryError("Decrypted state size does not match the manifest.")
+        info = SnapshotInfo(digest, digest, size, manifest["generation"])
+        return plaintext, info
+
     def save(self, snapshot: bytes) -> SnapshotInfo:
         """Encrypt and publish an immutable object, then advance the manifest."""
         if not isinstance(snapshot, bytes) or not snapshot:
             raise ValueError("Snapshot must be non-empty bytes.")
         if len(snapshot) > _MAX_SNAPSHOT_BYTES:
             raise ValueError("Snapshot exceeds the configured size limit.")
-        # A retry after a lost response must not create a fresh Fernet object and
-        # advance the manifest again when the exact same plaintext is already current.
-        current_snapshot = self.load()
-        if current_snapshot is not None and current_snapshot[0] == snapshot:
-            return current_snapshot[1]
+        self._ensure_private_repository()
+        current = self._read_file(self._manifest_path)
+        generation = 0
+        previous_sha = None
+        if current is not None:
+            # Validate and authenticate the current snapshot before replacing it.
+            # A malformed or damaged manifest must never be overwritten by save().
+            existing_plaintext, existing_info = self._load_manifest(current)
+            if existing_plaintext == snapshot:
+                return existing_info
+            prior_manifest = self._parse_manifest(current[0])
+            generation = prior_manifest["generation"]
+            previous_sha = current[1]
         ciphertext = self._fernet.encrypt(snapshot)
         if len(ciphertext) > 900 * 1024:
             raise ValueError("Encrypted snapshot exceeds the GitHub Contents API read limit.")
         digest = hashlib.sha256(ciphertext).hexdigest()
         object_path = "state/objects/" + digest + ".fernet"
         self._publish_immutable_object(object_path, ciphertext, digest)
-        current = self._read_file(self._manifest_path)
-        previous_sha = current[1] if current else None
-        generation = 0
-        if current:
-            try:
-                prior = json.loads(current[0].decode("utf-8"))
-                generation = int(prior["generation"])
-                if generation < 1:
-                    raise ValueError("generation")
-            except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-                raise StateRepositoryError("Existing state manifest is invalid; refusing to overwrite it.") from exc
         manifest = {
             "schema_version": 1,
             "generation": generation + 1,
@@ -208,40 +252,4 @@ class GitHubEncryptedStateStore:
         current = self._read_file(self._manifest_path)
         if current is None:
             return None
-        if len(current[0]) > _MAX_MANIFEST_BYTES:
-            raise StateRepositoryError("State manifest exceeds the configured size limit.")
-        try:
-            manifest = json.loads(current[0].decode("utf-8"))
-            if not isinstance(manifest, dict):
-                raise ValueError("manifest must be an object")
-            schema_version = manifest["schema_version"]
-            generation = manifest["generation"]
-            object_path = manifest["object"]
-            digest = manifest["ciphertext_sha256"]
-            size = manifest["plaintext_bytes"]
-        except (UnicodeDecodeError, json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
-            raise StateRepositoryError("State manifest is invalid.") from exc
-        if (
-            type(schema_version) is not int or schema_version != 1
-            or type(generation) is not int or generation < 1
-            or not isinstance(object_path, str)
-            or not isinstance(digest, str)
-            or type(size) is not int or not 0 < size <= _MAX_SNAPSHOT_BYTES
-            or not re.fullmatch(r"state/objects/[0-9a-f]{64}\.fernet", object_path)
-            or not re.fullmatch(r"[0-9a-f]{64}", digest)
-            or object_path != "state/objects/" + digest + ".fernet"
-        ):
-            raise StateRepositoryError("State manifest failed validation.")
-        stored = self._read_file(object_path)
-        if stored is None:
-            raise StateRepositoryError("Manifest references a missing encrypted state object.")
-        ciphertext = stored[0]
-        if hashlib.sha256(ciphertext).hexdigest() != digest:
-            raise StateRepositoryError("Encrypted state object integrity check failed.")
-        try:
-            plaintext = self._fernet.decrypt(ciphertext)
-        except Exception as exc:
-            raise StateRepositoryError("Encrypted state object authentication failed.") from exc
-        if len(plaintext) != size:
-            raise StateRepositoryError("Decrypted state size does not match the manifest.")
-        return plaintext, SnapshotInfo(digest, digest, size, generation)
+        return self._load_manifest(current)
