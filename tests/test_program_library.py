@@ -102,7 +102,7 @@ class ProgramLibraryTests(unittest.TestCase):
             folder = self._program(root)
             manifest_path = folder / "program.json"
             manifest = json.loads(manifest_path.read_text())
-            manifest["request_user_agent"] = "BadAgent\\r\\nInjected: yes"
+            manifest["request_user_agent"] = "BadAgent\r\nInjected: yes"
             manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
             with self.assertRaises(ProgramLibraryError):
                 load_program("demo", Path(root))
