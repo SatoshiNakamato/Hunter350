@@ -61,6 +61,24 @@ class ProgramLibraryTests(unittest.TestCase):
             with self.assertRaises(ProgramLibraryError):
                 load_program("demo", Path(root))
 
+    def test_bounty_eligibility_must_be_explicit(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            row = json.loads((folder / "scope.json").read_text())
+            del row[0]["eligible_for_bounty"]
+            (folder / "scope.json").write_text(json.dumps(row), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
+    def test_unknown_scope_fields_are_rejected(self):
+        with tempfile.TemporaryDirectory() as root:
+            folder = self._program(root)
+            row = json.loads((folder / "scope.json").read_text())
+            row[0]["wildcard_guess"] = "*.example.com"
+            (folder / "scope.json").write_text(json.dumps(row), encoding="utf-8")
+            with self.assertRaises(ProgramLibraryError):
+                load_program("demo", Path(root))
+
     def test_duplicate_scope_references_are_rejected(self):
         with tempfile.TemporaryDirectory() as root:
             folder = self._program(root)
