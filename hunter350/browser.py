@@ -27,6 +27,21 @@ from .surface import _hints
 
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
+
+
+def _browser_memory_abort_threshold_mb() -> int:
+    """Stop loading a page before Chromium can exhaust a small worker cgroup."""
+    try:
+        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "400"))
+    except (TypeError, ValueError):
+        configured = 400
+    return max(256, min(configured, 480))
+
+
+class _BrowserMemoryPressure(RuntimeError):
+    """Internal control-flow signal when the cgroup memory budget is reached."""
+
+
 _HOST_CACHE: dict[str, bool] = {}
 _BROWSER_TEMP_DIR: str | None = None
 
@@ -672,6 +687,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                          "authorization_revoked": True})
                     break
                 page_state = {"authorization_revoked": False}
+                memory_state = {
+                    "safe_requests": 0,
+                    "exceeded": False,
+                    "threshold_mb": _browser_memory_abort_threshold_mb(),
+                    "current_mb": None,
+                }
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                 page_assets = assets
@@ -680,7 +701,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 console_errors = []
                 page_xss_result = {"status": "NOT_RUN", "proof_status": "NOT_PROVEN"}
 
-                def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state):
+                def route_request(route, request=None, *, guard=authorization_guard, allowed_assets=assets, page_requests=requests, page_state=page_state, memory_state=memory_state):
                     nonlocal blocked_requests, allowed_requests
                     request = request or route.request
                     if not guard():
@@ -696,7 +717,26 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                             and not parsed.username and not parsed.password
                             and parsed.hostname.lower().rstrip(".") in pinned_hosts
                             and _pace_scoped_request(request.url, allowed_assets))
-                    if not safe:
+                    if not safe or memory_state["exceeded"]:
+                        blocked_requests += 1
+                        route.abort()
+                        return
+                    memory_state["safe_requests"] += 1
+                    if memory_state["safe_requests"] == 1 or memory_state["safe_requests"] % 8 == 0:
+                        try:
+                            from .resource_guard import memory_snapshot
+                            memory_state["current_mb"] = memory_snapshot().get("current_mb")
+                        except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
+                            memory_state["current_mb"] = None
+                        if (memory_state["current_mb"] is not None
+                                and memory_state["current_mb"] >= memory_state["threshold_mb"]):
+                            memory_state["exceeded"] = True
+                            blocked_requests += 1
+                            route.abort()
+                            return
+                    # Images, media and fonts are not needed for endpoint discovery;
+                    # dropping them bounds Chromium cache and decoded-resource memory.
+                    if request.resource_type in {"image", "media", "font"}:
                         blocked_requests += 1
                         route.abort()
                         return
@@ -722,6 +762,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                              "authorization_revoked": True})
                         break
+                    if memory_state["exceeded"]:
+                        raise _BrowserMemoryPressure()
                     status_code = response.status if response else None
                     if status_code in {429, 503}:
                         rate_limited = True
@@ -1091,6 +1133,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         "form_submissions": 0,
                         "write_requests_allowed": 0,
                     })
+                except _BrowserMemoryPressure:
+                    page_results.append({
+                        "url": seed, "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
+                        "cgroup_current_mb": memory_state.get("current_mb"),
+                        "abort_threshold_mb": memory_state["threshold_mb"],
+                    })
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
                                          "error_type": type(exc).__name__,
@@ -1100,7 +1148,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 if page_results:
                     observation["browser_manifest"] = page_results[-1]
                     if page_results[-1].get("status") not in {
-                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED"
+                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED",
+                        "BROWSER_MEMORY_PRESSURE_ABORTED",
                     }:
                         processed_pages += 1
                     else:
@@ -1132,7 +1181,12 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     if cycle_complete:
         next_offset = 0
     return {
-        "status": "COMPLETED" if rendered else "NO_PAGES_RENDERED",
+        "status": (
+            "BROWSER_MEMORY_PRESSURE_ABORTED"
+            if any(row.get("status") == "BROWSER_MEMORY_PRESSURE_ABORTED"
+                   for row in page_results)
+            else ("COMPLETED" if rendered else "NO_PAGES_RENDERED")
+        ),
         "pages_rendered": rendered, "endpoints_discovered": discovered,
         "coverage_complete": cycle_complete and rendered == len(pages) and not rate_limited,
         "rate_limited": rate_limited,
