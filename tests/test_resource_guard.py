@@ -187,6 +187,7 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, self._env(
             HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
             HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=64,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=64,
         )):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
