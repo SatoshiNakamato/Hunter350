@@ -787,7 +787,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             })
     all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
-        return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": [],
+        return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": inventory_skips,
                 "reportable_findings": 0, "coverage_complete": False,
                 "candidate_endpoints": inventory_endpoint_count, "safe_candidate_endpoints": 0,
                 "skipped_method_endpoints": len(inventory_skips),
