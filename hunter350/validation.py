@@ -1,7 +1,7 @@
 """Safe, evidence-limited differential authorization validation.
 
 Only performs one GET per researcher-owned test account against one exact,
-currently eligible HackerOne structured-scope URL. No crawling or mutation.
+currently eligible manually supplied in-scope URL. No crawling or mutation.
 """
 from __future__ import annotations
 
