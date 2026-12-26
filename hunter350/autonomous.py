@@ -1,4 +1,4 @@
-"""Sequential, multi-program autonomous HackerOne research."""
+"""Sequential autonomous research over operator-supplied program folders."""
 from __future__ import annotations
 
 import copy
@@ -27,7 +27,7 @@ from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
-from .hackerone import discover_programs
+from .program_library import fetch_structured_scopes, load_programs
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .nuclei_runner import (
     nuclei_scope_fingerprint,
@@ -272,29 +272,12 @@ def _browser_work_cycle_complete(
     )
 
 
-def _hackerone_paused() -> bool:
-    """Whether the optional HackerOne program integration is explicitly paused."""
-    return os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() in {
-        "0", "false", "no", "off",
-    }
-
-
 def _discover_program_inventory() -> list[dict]:
-    """Cache the public HackerOne program index briefly; refresh policy before expiry."""
-    global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
-    ttl = _positive_int("HUNTER350_PROGRAM_DISCOVERY_TTL_SECONDS", 60, 1)
-    now = time.monotonic()
-    if (_PROGRAM_DISCOVERY_CACHE is not None
-            and now - _PROGRAM_DISCOVERY_CACHE_AT < ttl):
-        return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
-    # Never fall back to stale policy/scope eligibility when the API is unavailable.
-    # A failed refresh raises and pauses target work rather than risking stale scope.
-    programs = discover_programs(page_size=100)
+    """Load only operator-supplied program folders; no external platform discovery."""
+    programs = load_programs()
     if not isinstance(programs, list):
-        raise TypeError("HackerOne program discovery returned an invalid inventory.")
-    _PROGRAM_DISCOVERY_CACHE = copy.deepcopy(programs)
-    _PROGRAM_DISCOVERY_CACHE_AT = now
-    return copy.deepcopy(_PROGRAM_DISCOVERY_CACHE)
+        raise TypeError("Manual program library returned an invalid inventory.")
+    return copy.deepcopy(programs)
 
 
 def _program_request_delay(program: dict) -> float:
@@ -2821,7 +2804,6 @@ def _program_policy_digest(program: dict) -> str:
 
 def _current_program_scope_digest(program: dict) -> str:
     """Fetch and fingerprint structured scope using engine.scan_program's digest contract."""
-    from .hackerone import fetch_structured_scopes
     from .scope import observation_targets, safe_scope_identifier, scope_asset_from_api
 
     handle = str(program.get("handle") or "")
@@ -2932,7 +2914,7 @@ def _queue_completed_program_notifications(memory: research_memory.ResearchMemor
         if row.get("no_findings") is not True or row.get("notification_key"):
             continue
         name = str(row.get("program_name") or handle)[:160]
-        url = str(row.get("program_url") or f"https://hackerone.com/{handle}")[:500]
+        url = str(row.get("program_url") or f"programs/{handle}")[:500]
         eligible_targets = int(row.get("eligible_targets", 0) or 0)
         completed_at = str(row.get("completed_at") or "unknown")
         scope_digest = str(row.get("scope_digest") or "")[:16]
@@ -2951,7 +2933,7 @@ def _queue_completed_program_notifications(memory: research_memory.ResearchMemor
             "This is not a guarantee that the program has no vulnerabilities. It means the worker completed its configured research and validation coverage without proving a reportable issue.",
             "Hunter-350 has paused repeated scans of this unchanged completed program so it does not keep cycling through the same work.",
             "",
-            "NEXT STEP: Add another public HackerOne program URL to config/hackerone_program_urls.txt in the Hunter350 repository, then redeploy the updated main branch. The worker will leave this completed program paused and begin researching the newly added eligible program.",
+            "NEXT STEP: Add another program folder under programs/ with program.json, policy.md, and scope.json, then redeploy.",
             "",
             "No HackerOne report was submitted.",
         ])
@@ -3044,26 +3026,18 @@ def run_autonomous_hunt() -> int:
               "; retry_in_seconds=" + str(tips_learning.get("retry_in_seconds", 0)) + ".", flush=True)
     except Exception as exc:  # noqa: BLE001 - optional learning subsystem is isolated from research
         print(f"Public technique-tips refresh failed safely: {type(exc).__name__}.", flush=True)
-    # HackerOne is an optional program source, not the research agent itself.
-    # When paused, keep the worker, learning, durable outbox, and fixture services
-    # alive, but do not fetch programs or perform program-bound target work.
-    if _hackerone_paused():
-        memory.record_run("HACKERONE_PAUSED", {
-            "discovered_programs": 0, "target_requests": 0,
-            "hackerone_submissions": 0,
-        })
-        print(
-            "HackerOne integration PAUSED by HUNTER350_HACKERONE_ENABLED; "
-            "Hotd0g worker remains running; no program discovery or target work.",
-            flush=True,
-        )
-        return 0
-
-    # Enumerate every page visible to this API account; do not truncate inventory.
+    # Program inputs are operator-managed files. No external bounty-platform
+    # discovery, policy retrieval, or account API is contacted.
     programs = _discover_program_inventory()
     if not programs:
-        memory.record_run("NO_OPEN_SUBMISSION_PROGRAMS", {"discovered_programs": len(programs), "target_requests": 0})
-        print(f"Discovery complete: {len(programs)} API-visible programs; none are currently accepting submissions.")
+        memory.record_run("NO_MANUAL_PROGRAMS_CONFIGURED", {
+            "configured_programs": 0, "target_requests": 0,
+        })
+        print(
+            "Manual program library is empty or contains no enabled programs; "
+            "add a program folder under programs/ to begin scoped research.",
+            flush=True,
+        )
         return 0
 
     # Queue every currently research-eligible program. Policy interpretation
