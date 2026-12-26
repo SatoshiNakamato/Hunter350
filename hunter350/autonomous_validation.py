@@ -767,6 +767,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
                         "BLOCKED_MIXED_CREDENTIAL_SCOPE",
+            "SKIPPED_UNSAFE_STATE_CHANGE",
                     }:
                         requests += 6
                 else:
