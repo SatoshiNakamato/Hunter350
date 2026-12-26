@@ -653,6 +653,11 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         if requests >= request_limit:
             break
         url = endpoint["url"]
+        hints = {str(value).strip().lower() for value in endpoint.get("class_hints", [])}
+        methods = {str(value).strip().upper() for value in endpoint.get("declared_methods", [])}
+        can_get = "GET" in methods
+        can_head = bool(methods.intersection({"GET", "HEAD"}))
+        can_post = "POST" in methods
         # The basic endpoint pass is scanner activity. Keep it available to
         # programs that explicitly permit automated scanning, while every
         # payload/canary or state-adjacent check below still requires the
@@ -668,7 +673,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # resource fixture that substitutes a real test identifier.
         if re.search(r"\{[^{}]+\}", urlsplit(url).path):
             auth_result = None
-            if (_has_auth_fixture_hint(endpoint) and permitted(endpoint)):
+            if (_has_auth_fixture_hint(endpoint) and can_get and permitted(endpoint)):
                 if requests + 6 <= request_limit:
                     auth_result = _run_owned_auth_fixture(program, endpoint)
                 else:
@@ -701,7 +706,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0. Passive HTTP security posture: one HEAD request only. This helps
         # identify cache, framing, and file-response review candidates without
         # downloading a response body or changing application state.
-        if requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
+        if can_head and requests < request_limit and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED"):
             head = _request(url, method="HEAD", timeout=6)
             requests += 1
             retry_after_seconds = _retry_after_seconds(head)
@@ -745,7 +750,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # Wordlist paths get a bounded, unauthenticated GET as well as HEAD.
         # The response body is discarded; redirects are never followed.
-        if (endpoint.get("wordlist_candidate") is True and requests < request_limit
+        if (can_get and endpoint.get("wordlist_candidate") is True and requests < request_limit
                 and permitted(endpoint, "AUTOMATED_SCANNING_ALLOWED")):
             discovered = _request(
                 url, method="GET", timeout=8,
@@ -781,7 +786,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 0b. Host-header origin handling: a single unauthenticated HEAD with
         # reserved invalid host values. Redirects are never followed and no
         # password-reset action is triggered. This is a lead, not proof.
-        if requests < request_limit and permitted(endpoint):
+        if can_head and requests < request_limit and permitted(endpoint):
             host_probe = _request(url, method="HEAD", timeout=6, headers={
                 "Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
                 "X-Forwarded-Host": safe_payload_marker("host-header-reset-origin-check", "hunter350.invalid"),
@@ -819,7 +824,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             r"/(?:account|accounts|profile|profiles|dashboard|settings|billing|invoices?|orders?|private)(?:/|$)",
             urlsplit(url).path, re.IGNORECASE,
         )
-        if private_route and requests < request_limit and permitted(endpoint):
+        if private_route and can_head and requests < request_limit and permitted(endpoint):
             parsed_private = urlsplit(url)
             suffix_path = parsed_private.path.rstrip("/") + ".css"
             suffix_url = urlunsplit((parsed_private.scheme, parsed_private.netloc, suffix_path, "", ""))
@@ -895,7 +900,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # 2. Reflected-input canary: only parameters actually seen in the inventory.
         # A random inert marker is sent once; response content is inspected in memory
         # and never retained. Reflection alone is not XSS proof.
-        for param in endpoint["query_parameter_names"][:2]:
+        for param in (endpoint["query_parameter_names"][:2] if can_get else []):
             if requests >= request_limit:
                 break
             if not permitted(endpoint):
@@ -1074,7 +1079,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
 
         # 4. GraphQL read-only query. Never issue mutations or introspection.
         path = urlsplit(url).path.lower()
-        if ("graphql" in path or path.endswith("/gql")) and requests < request_limit and permitted(endpoint):
+        if ("graphql" in path or path.endswith("/gql")) and can_post and requests < request_limit and permitted(endpoint):
             payload = json.dumps({"query": "query Hunter350Probe { __typename }"}).encode()
             observed = _request(url, method="POST", body=payload,
                                 headers={"Content-Type": "application/json"})
