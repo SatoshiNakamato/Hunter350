@@ -368,7 +368,7 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
             ["-H", "User-Agent: " + wickr_user_agent()]
             if is_wickr_handle(asset.program_handle) else []
         )
-    except WickrPolicyError as exc:
+    except ValueError as exc:
         raise UpstreamToolError(
             "Wickr policy or HackerOne User-Agent configuration is unavailable."
         ) from exc
