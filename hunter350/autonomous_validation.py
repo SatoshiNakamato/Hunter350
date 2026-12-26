@@ -787,7 +787,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
         return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0, "results": [],
-                "reportable_findings": 0, "coverage_complete": False, "results": inventory_skips,
+                "reportable_findings": 0, "coverage_complete": False,
                 "candidate_endpoints": inventory_endpoint_count, "safe_candidate_endpoints": 0,
                 "skipped_method_endpoints": len(inventory_skips),
                 "processed_endpoints": 0, "deferred_endpoints": 0,
@@ -863,7 +863,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
             request_budget_hit = True
             return False
         return True
-    for endpoint_index, endpoint in enumerate(endpoints):
+    for endpoint in endpoints:
         if not budget_available():
             break
         url = endpoint["url"]
@@ -911,7 +911,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     if auth_result["status"] not in {
                         "FIXTURE_ENDPOINT_NOT_IN_DISCOVERED_INVENTORY",
                         "BLOCKED_FIXTURE_TEMPLATE", "SKIPPED_REQUEST_BUDGET",
-                        "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
                         "BLOCKED_MIXED_CREDENTIAL_SCOPE", "BLOCKED_SCANNER_POLICY_OR_SCOPE",
                     }:
                         requests += 4
