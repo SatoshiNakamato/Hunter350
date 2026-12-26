@@ -49,12 +49,14 @@ class AccountAccessTests(unittest.TestCase):
         self.assertEqual(account_access.signup_permission_status(
             "No account creation. Multiple accounts are not permitted."),
             "ACCOUNT_CREATION_PROHIBITED")
-        # Wickr's supplied rule permits interaction only with researcher-owned
-        # or program-granted accounts; the operator's standing A/B grant then
-        # supplies the bounded creation workflow without a per-cycle prompt.
+        # Account-use restrictions do not grant permission to create accounts.
         self.assertEqual(account_access.signup_permission_status(
             "Only interact with accounts you own or accounts granted by the program team."),
-            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED")
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR")
+        self.assertEqual(account_access.signup_permission_status(
+            "Only interact with accounts you own or accounts granted by the program team. "
+            "This is not permission to create accounts."),
+            "ACCOUNT_CREATION_PROHIBITED")
 
     def test_signup_accepts_common_explicit_multi_account_phrasings(self):
         for policy_text in (
