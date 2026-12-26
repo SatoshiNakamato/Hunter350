@@ -25,7 +25,7 @@ from .class_validators import coverage_catalog
 from .engine import probe_cors
 from .program_library import fetch_structured_scopes
 from .research_resources import safe_payload_marker
-from .safe_http import safe_https_opener
+from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 
@@ -86,7 +86,7 @@ def _request(url: str, *, method: str = "GET", body: bytes | None = None,
                 "authorization_revoked": True, "response_body_collected": False,
                 "redirects_followed": False}
     request_headers = {
-        "User-Agent": "Hunter-350/3.0 (bounded authorized security validation)",
+        "User-Agent": user_agent_for_url(url, "Hunter-350/3.0 (bounded authorized security validation)"),
         "Accept": "text/html,application/json,text/plain;q=0.9,*/*;q=0.1",
         "Cache-Control": "no-store",
     }
