@@ -1,7 +1,7 @@
 """Standalone synthetic authorization validators must honor live authorization gates."""
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from hunter350.validation import (
     ValidationError,
@@ -12,6 +12,21 @@ from hunter350.validation import (
 
 
 class ValidationAuthorizationTests(unittest.TestCase):
+    def test_live_validation_uses_program_specific_user_agent(self):
+        from hunter350.autonomous_validation import _request
+
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        response.__enter__.return_value.headers = {}
+        response.__enter__.return_value.read.return_value = b""
+        with patch("hunter350.autonomous_validation.user_agent_for_url",
+                   return_value="wickrvrpresearcher_iNeed2p"), \
+             patch("hunter350.autonomous_validation.safe_https_opener") as opener:
+            opener.return_value.open.return_value = response
+            _request("https://admin.wickr.com/api/health")
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.get_header("User-agent"), "wickrvrpresearcher_iNeed2p")
+
     def test_request_is_not_sent_when_authorization_is_revoked(self):
         with patch("hunter350.validation.safe_https_opener") as opener:
             with self.assertRaises(ValidationError):
