@@ -26,14 +26,19 @@ MAX_REQUEST_BYTES = 48000
 class HeavyExecutorError(RuntimeError):
     """Safe heavy-executor boundary error."""
 
-def _credentials():
-    token=os.getenv("HUNTER350_GITHUB_TOKEN","").strip()
+def _result_key():
     key=os.getenv("HUNTER350_HEAVY_RESULT_KEY","").strip().encode()
-    if not token or not key:
-        raise HeavyExecutorError("GitHub heavy executor credentials are not configured.")
+    if not key:
+        raise HeavyExecutorError("Heavy result encryption key is not configured.")
     try: Fernet(key)
     except (ValueError,TypeError): raise HeavyExecutorError("Heavy result encryption key is invalid.") from None
-    return token,key
+    return key
+
+def _credentials():
+    token=os.getenv("HUNTER350_GITHUB_TOKEN","").strip()
+    if not token:
+        raise HeavyExecutorError("GitHub heavy executor token is not configured.")
+    return token,_result_key()
 
 def _api(method,path,token,payload=None,binary=False):
     body=json.dumps(payload).encode() if payload is not None else None
@@ -107,6 +112,10 @@ def poll_nuclei_job(request_id):
     return {"status":"COMPLETED","request_id":request_id,"run_id":int(run["id"]),"result":result}
 
 def execute_nuclei_request(request_path):
+    if os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() not in {
+        "1", "true", "yes", "on",
+    }:
+        raise HeavyExecutorError("HackerOne integration is disabled by configuration.")
     if os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() not in {
         "1", "true", "yes", "on",
     }:
@@ -138,7 +147,7 @@ def execute_nuclei_request(request_path):
             cursor_digest="",
             max_targets=max(1,min(int(request.get("max_targets") or MAX_TARGETS),MAX_TARGETS)),
             template_fingerprint=template_state)
-    _,key=_credentials()
+    key=_result_key()
     result={"schema":1,"request_id":request["request_id"],"handle":handle,
             "scan_digest":str(request.get("scan_digest") or ""),"template_digest":template_digest,"outcome":outcome}
     Path("result.enc").write_bytes(Fernet(key).encrypt(json.dumps(result,separators=(",",":"),sort_keys=True).encode()))
