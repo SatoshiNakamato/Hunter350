@@ -20,7 +20,7 @@ from .alerts import smtp_healthcheck
 from .approved_fixture_validators import fixture_readiness
 from .autonomous import run_autonomous_hunt
 from .branding import AGENT_NAME
-from .browser import browser_runtime_healthcheck
+from .browser import browser_runtime_preflight
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
@@ -308,15 +308,16 @@ def _startup_vault_healthcheck() -> None:
 
 
 def _startup_browser_healthcheck() -> bool:
-    """Verify Chromium can launch with sandbox requested, without network navigation."""
-    result = browser_runtime_healthcheck()
+    """Verify the browser executable exists without launching Chromium at startup."""
+    result = browser_runtime_preflight()
     status = str(result.get("status") or "UNKNOWN")
     browser_ready = status == "READY"
     if status == "READY":
         print(
-            f"Browser runtime: status=READY; chromium_version={result.get('version')}; "
+            f"Browser runtime: status=READY; "
+            f"chromium_executable={result.get('browser_executable', 'available')}; "
             f"sandbox_requested={result.get('sandbox_requested') is True}; "
-            f"startup_navigation_probe={result.get('startup_navigation_probe', 'NOT_PERFORMED')}; "
+            f"startup_launch_probe={result.get('startup_navigation_probe', 'DEFERRED_TO_GUARDED_RESEARCH')}; "
             "scoped_navigation=POLICY_GATED; "
             "requests=scope-and-authorization-checked.",
             flush=True,
@@ -400,16 +401,50 @@ def _run_startup_checks() -> bool:
     )
     browser_ready = False
     for name, check in checks:
+        before = memory_snapshot()
+        error_type = "none"
         try:
             check_result = check()
             if name == "browser":
                 browser_ready = check_result is True
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+            error_type = type(exc).__name__
             if name == "browser":
                 browser_ready = False
             print(
                 f"Startup diagnostic unavailable: component={name}; "
-                f"error_type={type(exc).__name__}; worker_startup=CONTINUES.",
+                f"error_type={error_type}; worker_startup=CONTINUES.",
+                flush=True,
+            )
+        finally:
+            # Attribute startup allocations to the exact diagnostic. This is
+            # cgroup-wide (including child processes and page cache), not just
+            # the Python worker's RSS.
+            after = memory_snapshot()
+            before_mb = before.get("current_mb")
+            after_mb = after.get("current_mb")
+            delta = (
+                after_mb - before_mb
+                if isinstance(before_mb, int) and isinstance(after_mb, int)
+                else "unknown"
+            )
+            stats = after.get("memory_stat_mb") or {}
+            before_peak = before.get("memory_peak_mb")
+            after_peak = after.get("memory_peak_mb")
+            peak_increase = (
+                max(0, after_peak - before_peak)
+                if isinstance(before_peak, int) and isinstance(after_peak, int)
+                else "unknown"
+            )
+            print(
+                f"Startup memory stage [{name}]: "
+                f"cgroup_before={before_mb}MB; cgroup_after={after_mb}MB; "
+                f"delta={delta}MB; cgroup_peak_since_start={after_peak}MB; "
+                f"new_high_water_delta={peak_increase}MB; "
+                f"file_cache={stats.get('file', 'unknown')}MB; "
+                f"anon={stats.get('anon', 'unknown')}MB; "
+                f"kernel={stats.get('kernel', 'unknown')}MB; "
+                f"process_rss_top={process_memory_top(3)}; error={error_type}.",
                 flush=True,
             )
     return browser_ready

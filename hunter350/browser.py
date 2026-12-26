@@ -336,6 +336,71 @@ def browser_runtime_healthcheck() -> dict:
                 process.kill()
                 process.wait()
 
+
+def browser_runtime_preflight() -> dict:
+    """Check Playwright and its Chromium executable without launching Chromium.
+
+    A real browser launch is intentionally deferred to browser_recon, where the
+    cgroup resource guard runs immediately before the heavy child process.
+    """
+    if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
+        return {"status": "DISABLED", "sandbox_requested": True}
+    try:
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            executable = str(playwright.chromium.executable_path)
+
+        # Chromium's headless=True launch selects the revision-matched
+        # chromium-headless-shell executable, not chromium.executable_path.
+        # The production image intentionally installs only that smaller shell.
+        revision_dir = os.path.dirname(os.path.dirname(executable))
+        revision_name = os.path.basename(revision_dir)
+        headless_shell = None
+        if revision_name.startswith("chromium-"):
+            revision = revision_name.removeprefix("chromium-")
+            headless_shell = os.path.join(
+                os.path.dirname(revision_dir),
+                f"chromium_headless_shell-{revision}",
+                "chrome-linux",
+                "headless_shell",
+            )
+        executable_exists = bool(headless_shell and os.path.isfile(headless_shell))
+        executable_ok = executable_exists and os.access(headless_shell, os.X_OK)
+        if not executable_ok:
+            return {
+                "status": "BROWSER_EXECUTABLE_UNAVAILABLE",
+                "error_type": "BrowserExecutableUnavailable",
+                "error_detail": (
+                    "The revision-matched Playwright headless-shell executable "
+                    "is missing or not executable."
+                ),
+                "browser_executable": headless_shell or executable,
+                "browser_executable_exists": executable_exists,
+                "browser_executable_executable": executable_ok,
+                "sandbox_requested": True,
+                "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
+            }
+        return {
+            "status": "READY",
+            "version": "not-launched",
+            "browser_executable": headless_shell,
+            "browser_executable_exists": True,
+            "browser_executable_executable": True,
+            "browser_executable_mode": "headless-shell",
+            "sandbox_requested": True,
+            "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
+        }
+    except Exception as exc:  # noqa: BLE001 - startup diagnostics must not abort the worker
+        return {
+            "status": "BROWSER_PREFLIGHT_FAILED",
+            "error_type": type(exc).__name__,
+            "error_detail": " ".join(str(exc).split())[:500],
+            "sandbox_requested": True,
+            "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
+        }
+
+
 def _public_host(host: str) -> bool:
     host = (host or "").lower().rstrip(".")
     if not host:
