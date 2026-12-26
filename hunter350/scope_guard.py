@@ -112,6 +112,15 @@ class ScopeAuthorizationGuard:
     ) -> dict:
         try:
             from .hackerone import fetch_program_details, fetch_structured_scopes
+            from .wickr_policy import is_wickr_handle, wickr_baseline_ready
+
+            # Wickr's captured policy is a deny-only compliance overlay. It
+            # cannot grant scope, and a missing/corrupt baseline blocks all
+            # Wickr target activity before making any target-facing request.
+            if is_wickr_handle(handle) and not wickr_baseline_ready():
+                return {"checked_at": checked_at, "authorized": False,
+                        "reason": "WICKR_POLICY_BASELINE_UNAVAILABLE",
+                        "program": {}, "assets": []}
 
             # Every target-facing operation must use a freshly fetched public
             # program policy, regardless of permission class. Discovery snapshots
