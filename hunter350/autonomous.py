@@ -9,6 +9,7 @@ import re
 import shutil
 import time
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from . import research_memory
 from .account_access import account_request_summary, retained_auth_request_tasks
@@ -466,7 +467,7 @@ def _discover_registration_configuration(handle: str, account_request: dict,
         allowed_origins = set()
         for origin in origins:
             candidate = origin if "://" in origin else "https://" + origin
-            parsed = __import__("urllib.parse", fromlist=["urlsplit"]).urlsplit(candidate)
+            parsed = urlsplit(candidate)
             if (parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username
                     or parsed.password or parsed.query or parsed.fragment
                     or parsed.path not in {"", "/"} or parsed.port not in (None, 443)):
