@@ -75,6 +75,8 @@ class UpstreamToolTests(unittest.TestCase):
             self.assertIn("-no-redirect", args)
             self.assertIn("-no-fallback-scheme", args)
             self.assertIn("private-ips", args)
+            self.assertIn("-H", args)
+            self.assertTrue(any(value.startswith("User-Agent: ") for value in args))
             return output
         with patch("hunter350.upstream_tools.resolve_public_https_target",
                    return_value=("example.com", "93.184.216.34", 443)), \
@@ -129,6 +131,8 @@ class UpstreamToolTests(unittest.TestCase):
             result = run_katana_crawl(self.domain, "https://example.com/")
         args = run.call_args.args[1]
         self.assertIn("-dr", args)
+        self.assertIn("-H", args)
+        self.assertTrue(any(value.startswith("User-Agent: ") for value in args))
         self.assertEqual(args[args.index("-e") + 1], "private-ips")
         self.assertEqual(result["status"], "COMPLETED")
 
