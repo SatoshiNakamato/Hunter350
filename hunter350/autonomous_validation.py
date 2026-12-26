@@ -514,13 +514,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 "inventory_digest": inventory_digest, "next_offset": 0,
                 "redirector_candidates": len(redirectors)}
     try:
-        try:
-        try:
         offset = max(0, int(start_offset or 0))
-    except (TypeError, ValueError):
-        offset = 0
-    except (TypeError, ValueError):
-        offset = 0
     except (TypeError, ValueError):
         offset = 0
     if cursor_digest and cursor_digest != inventory_digest:
