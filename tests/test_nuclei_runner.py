@@ -81,12 +81,12 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertEqual(result["status"], "DISABLED_BY_CONFIGURATION")
         self.assertEqual(result["checks_run"], 0)
 
-    def test_nuclei_runner_accepts_explicit_enable_values(self):
+    def test_nuclei_runner_cannot_be_enabled_by_environment_switch(self):
         for value in ("1", "true", "yes", "on"):
             with self.subTest(value=value), patch.dict(
                 os.environ, {"HUNTER350_NUCLEI_ENABLED": value}
             ):
-                self.assertTrue(runner._nuclei_enabled())
+                self.assertFalse(runner._nuclei_enabled())
 
     def test_global_approval_env_does_not_block_policy_eligible_nuclei(self):
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
