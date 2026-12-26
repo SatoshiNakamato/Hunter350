@@ -29,10 +29,11 @@ from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .lead_research import followup_scan_result, lead_chain_tasks
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
-from .policy import automation_policy_status
-from .program_library import fetch_structured_scopes, load_programs
+from .policy import activity_policy_allows, automation_policy_status
+from .program_library import fetch_program_details, fetch_structured_scopes, load_programs
 from .rate_policy import effective_rate_limit
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
+from .scope import scope_asset_from_api, url_is_in_scope
 from .resource_guard import (
     heavy_stage_deferred,
     memory_floor_mb,
@@ -446,17 +447,42 @@ def _account_setup_email_suppressed(account_request: dict) -> bool:
 
 
 def _discover_registration_configuration(handle: str, account_request: dict,
-                                         memory=None) -> dict:
-    """Autonomously discover a signup endpoint within the observed in-scope origins.
-
-    Probes are non-creating (no identity fields are ever sent), bounded, and
-    restricted to origins already observed in program scope; the guarded
-    adapter re-validates the discovered endpoint against LIVE scope before
-    any registration submission.
-    """
+                                         memory=None, program: dict | None = None) -> dict:
+    """Discover non-creating signup metadata only on scanner-authorized exact origins."""
     origins = [str(o) for o in (account_request.get("origins") or [])[:10] if str(o).strip()]
     if not origins:
         return {"status": "DISCOVERY_NO_ORIGINS", "endpoint": "", "fields": []}
+    try:
+        current_program = program if isinstance(program, dict) else fetch_program_details(handle)
+        if str(current_program.get("handle") or "") != handle:
+            raise ValueError("manual program identity mismatch")
+        policy_text = str(current_program.get("policy") or "")
+        raw_scope = current_program.get("_scope") or fetch_structured_scopes(handle)
+        assets = [
+            asset for raw in raw_scope
+            if (asset := scope_asset_from_api(raw, handle)) is not None
+            and asset.eligible_for_submission
+        ]
+        allowed_origins = set()
+        for origin in origins:
+            candidate = origin if "://" in origin else "https://" + origin
+            parsed = __import__("urllib.parse", fromlist=["urlsplit"]).urlsplit(candidate)
+            if (parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username
+                    or parsed.password or parsed.query or parsed.fragment
+                    or parsed.path not in {"", "/"} or parsed.port not in (None, 443)):
+                continue
+            asset = next((
+                item for item in assets
+                if item.asset_type == "DOMAIN" and url_is_in_scope(candidate, item)
+                and activity_policy_allows(policy_text, item.instruction, activity="scanner")
+            ), None)
+            if asset is not None:
+                allowed_origins.add(parsed.netloc.lower())
+        if not allowed_origins:
+            return {"status": "DISCOVERY_NOT_AUTHORIZED", "endpoint": "", "fields": [], "requests": 0}
+    except Exception as exc:  # noqa: BLE001 - fail-closed manual scope/policy boundary
+        return {"status": "DISCOVERY_AUTHORIZATION_UNAVAILABLE", "endpoint": "",
+                "fields": [], "requests": 0, "error": type(exc).__name__}
     raw_budget = str(os.getenv("H350_DISCOVERY_MAX_REQUESTS", "") or "").strip()
     budget = max(8, min(int(raw_budget), 96)) if raw_budget.isdigit() else 96
     seeds: list[dict] = []
@@ -467,8 +493,9 @@ def _discover_registration_configuration(handle: str, account_request: dict,
             seeds = []
     try:
         from .registration_discovery import discover_signup_config
-        result = discover_signup_config(set(origins), max_requests=budget, probe_delay=1.0,
-                                        seed_candidates=seeds)
+        probe_delay = max(1.0, _program_request_delay(current_program))
+        result = discover_signup_config(allowed_origins, max_requests=budget,
+                                        probe_delay=probe_delay, seed_candidates=seeds)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "DISCOVERY_ERROR", "endpoint": "", "fields": [],
                 "error": type(exc).__name__}
@@ -1612,7 +1639,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                         }
                     else:
                         discovered = _discover_registration_configuration(
-                            handle, account_request, memory)
+                            handle, account_request, memory, program=selected)
                         if discovered.get("status") == "DISCOVERED":
                             memory.record_registration_discovery(handle, discovered)
                         else:
