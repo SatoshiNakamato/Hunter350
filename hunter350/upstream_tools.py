@@ -1,7 +1,7 @@
 """Pinned upstream reconnaissance adapters for Hunter350.
 
 External tools are signal/inventory producers only. Every target is checked against
-the exact HackerOne ScopedAsset immediately before execution and again on output.
+the exact manually supplied ScopedAsset immediately before execution and again on output.
 No shell is used; raw output is never persisted by this module.
 """
 from __future__ import annotations
@@ -18,7 +18,6 @@ from urllib.parse import urlsplit
 
 from .safe_http import resolve_public_https_target
 from .scope import ScopedAsset, url_is_in_scope
-from .wickr_policy import effective_scanner_rate, is_wickr_handle, wickr_user_agent
 
 TOOL_VERSIONS = {
     "katana": "1.9.0",
@@ -222,16 +221,8 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
                          timeout: int = 180, authorization_check=None) -> dict:
     """Probe exact-scope URLs using ProjectDiscovery's per-target pinned-IP input."""
 
-    try:
-        rate = effective_scanner_rate(asset.program_handle, rate)
-        headers = (
-            ["-H", "User-Agent: " + wickr_user_agent()]
-            if is_wickr_handle(asset.program_handle) else []
-        )
-    except ValueError as exc:
-        raise UpstreamToolError(
-            "Wickr policy or HackerOne User-Agent configuration is unavailable."
-        ) from exc
+    rate = max(1, min(int(rate), 10))
+    headers = []
     targets = sorted({u for u in urls if isinstance(u, str) and url_is_in_scope(u, asset)})
     if not targets:
         return {"status": "NO_IN_SCOPE_TARGETS", "results": []}
@@ -362,16 +353,8 @@ def run_katana_crawl(asset: ScopedAsset, start_url: str, *,
         parsed_scope = urlsplit(asset.identifier if "://" in asset.identifier else "https://" + asset.identifier)
         if parsed_scope.path not in {"", "/"}:
             return {"status": "SKIPPED_PATH_SCOPED_REDIRECT_BOUNDARY", "endpoints": []}
-    try:
-        rate = effective_scanner_rate(asset.program_handle, rate)
-        headers = (
-            ["-H", "User-Agent: " + wickr_user_agent()]
-            if is_wickr_handle(asset.program_handle) else []
-        )
-    except ValueError as exc:
-        raise UpstreamToolError(
-            "Wickr policy or HackerOne User-Agent configuration is unavailable."
-        ) from exc
+    rate = max(1, min(int(rate), 10))
+    headers = []
     scope_regex = _katana_scope_regex(asset)
     raw = _run("katana", ["-u", start_url, "-d", "2", "-jc", "-jsonl",
         "-silent", "-fs", "fqdn", "-cs", scope_regex, "-e", "private-ips", *headers,
