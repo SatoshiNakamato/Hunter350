@@ -53,7 +53,7 @@ FreeAI is an independent hypothesis generator. It is asked to look for overlooke
 - Provider cursors are separate, so one provider's progress does not overwrite the other's.
 - FreeAI's hypotheses are unproven leads, not evidence or proof of a vulnerability.
 - Live program policy, scope, authorization, and asset checks remain authoritative immediately before any permitted validation.
-- Model output cannot initiate network requests, create accounts, bypass protections, approve a finding, send a report, or submit to HackerOne.
+- Model output cannot initiate network requests, create accounts, bypass protections, approve a finding, send a report, or submit reports to external platforms.
 - Nuclei remains disabled unless separately enabled by the operator.
 
 ## 5. Privacy and data handling
@@ -70,7 +70,7 @@ After Northflank deploys the branch containing the FreeAI integration, check the
 - independent FreePI and FreeAI analysis cursors;
 - provider cooldown/error status reported separately.
 
-A configured key does not itself prove the provider is healthy. The provider smoke test should report a successful structured response. Do not treat synthetic fixture evidence as a live vulnerability. Hunter350 emails a PoC only after the existing live evidence gate passes; HackerOne submission remains manual.
+A configured key does not itself prove the provider is healthy. The provider smoke test should report a successful structured response. Do not treat synthetic fixture evidence as a live vulnerability. Hunter350 emails a PoC only after the existing live evidence gate passes; external report submission remains manual.
 
 ## API reference
 
