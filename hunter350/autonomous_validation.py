@@ -1257,7 +1257,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     if cycle_complete:
         next_offset = 0
     deferred_endpoint_count = max(0, total_endpoints - processed_endpoints - offset)
-    request_budget_exhausted = requests >= request_limit and not cycle_complete
+    request_budget_exhausted = requests >= request_limit
     scope_or_budget_skips = any(
         str(row.get("status") or "").upper() in {
             "SKIPPED_SCOPE_OR_REQUEST_BUDGET", "SKIPPED_REQUEST_BUDGET",
