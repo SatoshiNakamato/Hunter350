@@ -19,6 +19,7 @@ from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .program_library import fetch_structured_scopes
+from .rate_policy import request_delay_seconds
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
@@ -590,6 +591,30 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
     allowed_requests = 0
     page_results = []
     processed_pages = 0
+    next_request_at: dict[str, float] = {}
+    try:
+        configured_rate = max(1, int(os.getenv(
+            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+        )))
+    except (TypeError, ValueError):
+        configured_rate = 10
+
+    def _pace_scoped_request(url: str, allowed_assets: list) -> bool:
+        matches = [item for item in allowed_assets if url_is_in_scope(url.split("#", 1)[0], item)]
+        if not matches:
+            return False
+        matched_asset = max(matches, key=lambda item: len(item.identifier))
+        key = str(matched_asset.scope_reference)
+        delay = request_delay_seconds(
+            str(program.get("policy") or ""), matched_asset.instruction, configured_rate
+        )
+        now = time.monotonic()
+        wait_for = max(0.0, next_request_at.get(key, 0.0) - now)
+        if wait_for:
+            time.sleep(wait_for)
+        next_request_at[key] = time.monotonic() + delay
+        return True
+
     _HOST_CACHE.clear()
     pinned_hosts = {}
     dns_failed = False
@@ -670,8 +695,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                             and parsed.hostname and parsed.port in (None, 443 if parsed.scheme == "https" else 80)
                             and not parsed.username and not parsed.password
                             and parsed.hostname.lower().rstrip(".") in pinned_hosts
-                            and any(url_is_in_scope(request.url.split("#", 1)[0], allowed)
-                                    for allowed in allowed_assets))
+                            and _pace_scoped_request(request.url, allowed_assets))
                     if not safe:
                         blocked_requests += 1
                         route.abort()
@@ -871,7 +895,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                                     for current in scoped_assets)
                                             and request_counts["document"] == 0
                                         )
-                                        if safe_document:
+                                        if safe_document and _pace_scoped_request(request.url, scoped_assets):
                                             request_counts["document"] += 1
                                             route.continue_()
                                         else:
