@@ -148,7 +148,8 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     text = str(instruction or "").strip()
     if not text:
         return program_status
-    asset_status = automation_policy_status(text)
+    normalized_asset = re.sub(r"[*_`#]", "", text.lower())
+    asset_status = automation_policy_status(normalized_asset)
 
     # Explicit prohibitions at either level always win.
     if asset_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
@@ -156,9 +157,10 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
     if program_status in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}:
         return program_status
 
-    # Scanner-only asset instructions narrow active validation even when the
-    # broader program policy is missing or ambiguous.
-    if asset_status == "AUTOMATED_SCANNING_ALLOWED":
+    # Asset-level active/passive restrictions narrow a broader program grant.
+    if (any(re.search(pattern, normalized_asset) for pattern in SCANNER_ONLY_RESTRICTIONS)
+            or any(re.search(pattern, normalized_asset) for pattern in SCANNER_LIMIT_PERMISSION)
+            or asset_status == "AUTOMATED_SCANNING_ALLOWED"):
         return asset_status
 
     # An asset note cannot grant broader permission than the program policy.
