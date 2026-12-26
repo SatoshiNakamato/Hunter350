@@ -7,7 +7,10 @@ import unittest
 from unittest import mock
 
 from hunter350 import research_state_sync
-from hunter350.research_memory import MemoryError as ResearchMemoryError, ResearchMemory
+from hunter350.research_memory import (
+    MemoryError as ResearchMemoryError,
+    ResearchMemory,
+)
 
 
 class FakeStateStore:
