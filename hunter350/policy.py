@@ -14,7 +14,7 @@ PROHIBITED = (
     r"automated (?:scanning|testing|tools?|scanners?).{0,120}(?:prohibited|not allowed|not permitted|forbidden)",
     r"(?:prohibited|not allowed|not permitted|forbidden).{0,120}(?:automated (?:scanning|testing|tools?|scanners?)|automation)",
     r"automation.{0,60}(?:is )?(?:prohibited|not allowed|not permitted|forbidden)",
-    r"(?:do|must|may|should) not (?:use|run|perform|conduct|employ) automated (?:scanners?|tools?|scanning|testing)",
+    r"(?:(?:do|must|may|should|will) not|cannot) (?:use|run|perform|conduct|employ) automated (?:scanners?|tools?|scanning|testing)",
     r"(?:don't|do not) (?:use|run|perform|conduct) automated (?:scanners?|tools?|scanning|testing)",
     r"\bmanual(?:ly)?\s+(?:security )?testing\s+only\b",
     r"\bmanual\s+validation\s+only\b",
@@ -82,7 +82,9 @@ def automation_policy_status(policy: str) -> str:
     # Strip common Markdown emphasis so policy wording can be evaluated consistently.
     text = re.sub(r"[*_`#]", "", str(policy or "").lower())
     for contraction, expanded in (("isn't", "is not"), ("aren't", "are not"),
-                                  ("doesn't", "does not"), ("don't", "do not")):
+                                  ("doesn't", "does not"), ("don't", "do not"),
+                                  ("mustn't", "must not"), ("shouldn't", "should not"),
+                                  ("can't", "cannot"), ("won't", "will not")):
         text = text.replace(contraction, expanded)
     text = re.sub(r"\s+", " ", text)
     if not text.strip():
