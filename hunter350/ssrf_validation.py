@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import ssl
@@ -17,10 +18,10 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .policy import activity_policy_allows
 from .program_library import fetch_program_details, fetch_structured_scopes
+from .rate_policy import request_delay_seconds
 from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
-from .rate_policy import request_delay_seconds
 from .validation import ValidationError, _asset_allows_automation
 
 MAX_RESPONSE = 16 * 1024
