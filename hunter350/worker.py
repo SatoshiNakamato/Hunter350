@@ -23,6 +23,7 @@ from .branding import AGENT_NAME
 from .browser import browser_runtime_preflight
 from .capability_audit import build_capability_snapshot
 from .chain_fixture_adapter import chain_fixture_readiness
+from .hackerone import HackerOneError
 from .research_knowledge import KnowledgeStore, KnowledgeStoreError
 from .research_memory import MemoryError as ResearchMemoryError
 from .resource_guard import memory_snapshot, process_memory_top, release_process_memory
@@ -127,6 +128,16 @@ def _exception_location(exc: Exception) -> str:
 
 def _safe_exception_detail(exc: Exception) -> str:
     """Expose only bounded, non-sensitive recovery diagnostics and safe missing keys."""
+    if isinstance(exc, HackerOneError):
+        code = getattr(exc, "diagnostic_code", "")
+        if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,48}", code):
+            code = "public_lookup_failed"
+        detail = getattr(exc, "diagnostic_detail", "")
+        if isinstance(detail, str) and re.fullmatch(
+            r"[A-Za-z0-9_.:,;-]{1,240}", detail
+        ):
+            return f"diagnostic={code}; failed_seeds={detail}"
+        return f"diagnostic={code}"
     if isinstance(exc, ResearchMemoryError):
         # ResearchMemoryError contains only snapshot filenames, byte sizes, and
         # parser/OS failure classes. Never emit arbitrary exception messages.
@@ -172,6 +183,16 @@ def _is_quota_limited(exc: Exception) -> bool:
         "rate limit", "quota", "resource_exhausted", "too many requests",
         "http 429", "http_429", "daily limit", "lebrel_daily_text_limit_reached",
     ))
+
+
+def _discovery_backoff(previous: int) -> int:
+    """Back off repeated public HackerOne discovery failures without a hot loop."""
+    try:
+        configured = int(os.getenv("HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS", "900"))
+    except (TypeError, ValueError):
+        configured = 900
+    maximum = max(60, min(configured, 3600))
+    return min(maximum, max(60, previous * 2 if previous else 60))
 
 
 def _state_recovery_backoff(previous: int) -> int:
@@ -462,6 +483,7 @@ def run_worker(
     stop = threading.Event()
     quota_delay = 0
     state_recovery_delay = 0
+    discovery_delay = 0
 
     def request_stop(signum, frame):
         print(f"Worker received signal {signum}; stopping after the current research cycle.", flush=True)
@@ -528,12 +550,17 @@ def run_worker(
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             state_recovery_failed = False
+            discovery_failed = False
             try:
                 result = hunt_fn()
                 state_recovery_delay = 0
+                discovery_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
             except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                quota_limited = _is_quota_limited(exc)
+                discovery_failed = isinstance(exc, HackerOneError)
+                # Public discovery rate limits use the short discovery retry
+                # window, not the much longer AI/provider quota cooldown.
+                quota_limited = _is_quota_limited(exc) and not discovery_failed
                 state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
@@ -579,9 +606,19 @@ def run_worker(
                     "worker remains running; no state snapshot was overwritten.",
                     flush=True,
                 )
+            elif discovery_failed:
+                discovery_delay = _discovery_backoff(discovery_delay)
+                wait_for = discovery_delay
+                print(
+                    f"{AGENT_NAME} public program discovery unavailable; "
+                    f"retry_in_seconds={wait_for}; worker remains running; "
+                    "no stale policy or scope was substituted.",
+                    flush=True,
+                )
             else:
                 quota_delay = 0
                 state_recovery_delay = 0
+                discovery_delay = 0
                 wait_for = interval
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
             stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)

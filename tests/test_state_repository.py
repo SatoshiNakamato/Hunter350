@@ -14,6 +14,13 @@ class FakeGitHub:
         self.counter = 0
 
     def __call__(self, method, url, headers, body):
+        if "/contents/" not in url:
+            if method == "GET":
+                return 200, json.dumps({
+                    "full_name": "owner/private-state",
+                    "private": True,
+                }).encode()
+            return 404, b"{}"
         path = url.split("/contents/", 1)[1].split("?", 1)[0]
         if method == "GET":
             if path not in self.files:
@@ -23,6 +30,8 @@ class FakeGitHub:
             return 200, json.dumps(response).encode()
         payload = json.loads(body)
         old = self.files.get(path)
+        if path.startswith("state/objects/") and old:
+            return 422, b"{}"
         if path == "state/manifest.json" and (
             (old and payload.get("sha") != old[1]) or (not old and payload.get("sha"))
         ):
@@ -53,10 +62,66 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         self.assertEqual(restored, snapshot)
         self.assertEqual(loaded.generation, 1)
 
+    def test_identical_snapshot_retry_does_not_advance_manifest(self):
+        first = self.store.save(b"same-state")
+        object_count = len(self.fake.files)
+        second = self.store.save(b"same-state")
+        self.assertEqual(second.generation, first.generation)
+        self.assertEqual(second.object_id, first.object_id)
+        self.assertEqual(len(self.fake.files), object_count)
+
     def test_manifest_advances_generations(self):
         self.assertEqual(self.store.save(b"first").generation, 1)
         self.assertEqual(self.store.save(b"second").generation, 2)
         self.assertEqual(self.store.load()[0], b"second")
+
+    def test_save_refuses_to_overwrite_invalid_manifest(self):
+        invalid = {
+            "schema_version": True,
+            "generation": 1,
+            "object": "state/objects/" + ("a" * 64) + ".fernet",
+            "ciphertext_sha256": "a" * 64,
+            "plaintext_bytes": 10,
+        }
+        self.fake.files["state/manifest.json"] = (
+            json.dumps(invalid).encode(),
+            "manifest-invalid",
+        )
+        files_before = dict(self.fake.files)
+        with self.assertRaisesRegex(StateRepositoryError, "manifest failed validation"):
+            self.store.save(b"replacement-must-not-overwrite")
+        self.assertEqual(self.fake.files, files_before)
+
+    def test_load_rejects_unapproved_manifest_metadata_fields(self):
+        invalid = {
+            "schema_version": 1,
+            "generation": 1,
+            "object": "state/objects/" + ("a" * 64) + ".fernet",
+            "ciphertext_sha256": "a" * 64,
+            "plaintext_bytes": 10,
+            "email": "must-not-be-stored@example.invalid",
+        }
+        self.fake.files["state/manifest.json"] = (
+            json.dumps(invalid).encode(),
+            "manifest-invalid",
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "manifest failed validation"):
+            self.store.load()
+
+    def test_load_rejects_non_integer_manifest_generation(self):
+        invalid = {
+            "schema_version": 1,
+            "generation": 1.5,
+            "object": "state/objects/" + ("a" * 64) + ".fernet",
+            "ciphertext_sha256": "a" * 64,
+            "plaintext_bytes": 10,
+        }
+        self.fake.files["state/manifest.json"] = (
+            json.dumps(invalid).encode(),
+            "manifest-invalid",
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "manifest failed validation"):
+            self.store.load()
 
     def test_missing_manifest_returns_none(self):
         self.assertIsNone(self.store.load())
@@ -67,6 +132,56 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         self.fake.files[path] = (b"tampered", self.fake.files[path][1])
         with self.assertRaisesRegex(StateRepositoryError, "integrity"):
             self.store.load()
+
+    def test_rejects_public_repository_before_read_or_write(self):
+        def public_transport(method, url, headers, body):
+            return 200, json.dumps({
+                "full_name": "owner/private-state",
+                "private": False,
+            }).encode()
+
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state",
+            token="test-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=public_transport,
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "not the expected private"):
+            store.save(b"must-not-upload")
+
+    def test_rejects_repository_name_mismatch(self):
+        def wrong_repo_transport(method, url, headers, body):
+            return 200, json.dumps({
+                "full_name": "attacker/other-repo",
+                "private": True,
+            }).encode()
+
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state",
+            token="test-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=wrong_repo_transport,
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "not the expected private"):
+            store.load()
+
+    def test_existing_content_addressed_object_is_verified_not_overwritten(self):
+        info = self.store.save(b"first")
+        object_path = "state/objects/" + info.object_id + ".fernet"
+        stored_before = self.fake.files[object_path]
+        self.store._publish_immutable_object(
+            object_path, stored_before[0], info.ciphertext_sha256
+        )
+        self.assertEqual(self.fake.files[object_path], stored_before)
+
+    def test_existing_object_with_wrong_content_is_rejected(self):
+        info = self.store.save(b"first")
+        object_path = "state/objects/" + info.object_id + ".fernet"
+        self.fake.files[object_path] = (b"wrong", self.fake.files[object_path][1])
+        with self.assertRaisesRegex(StateRepositoryError, "content-address"):
+            self.store._publish_immutable_object(
+                object_path, b"wrong", info.ciphertext_sha256
+            )
 
     def test_invalid_repository_is_rejected(self):
         with self.assertRaisesRegex(StateRepositoryError, "owner/repository"):
