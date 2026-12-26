@@ -14,6 +14,13 @@ class FakeGitHub:
         self.counter = 0
 
     def __call__(self, method, url, headers, body):
+        if "/contents/" not in url:
+            if method == "GET":
+                return 200, json.dumps({
+                    "full_name": "owner/private-state",
+                    "private": True,
+                }).encode()
+            return 404, b"{}"
         path = url.split("/contents/", 1)[1].split("?", 1)[0]
         if method == "GET":
             if path not in self.files:
@@ -23,6 +30,8 @@ class FakeGitHub:
             return 200, json.dumps(response).encode()
         payload = json.loads(body)
         old = self.files.get(path)
+        if path.startswith("state/objects/") and old:
+            return 422, b"{}"
         if path == "state/manifest.json" and (
             (old and payload.get("sha") != old[1]) or (not old and payload.get("sha"))
         ):
@@ -67,6 +76,56 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         self.fake.files[path] = (b"tampered", self.fake.files[path][1])
         with self.assertRaisesRegex(StateRepositoryError, "integrity"):
             self.store.load()
+
+    def test_rejects_public_repository_before_read_or_write(self):
+        def public_transport(method, url, headers, body):
+            return 200, json.dumps({
+                "full_name": "owner/private-state",
+                "private": False,
+            }).encode()
+
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state",
+            token="test-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=public_transport,
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "not the expected private"):
+            store.save(b"must-not-upload")
+
+    def test_rejects_repository_name_mismatch(self):
+        def wrong_repo_transport(method, url, headers, body):
+            return 200, json.dumps({
+                "full_name": "attacker/other-repo",
+                "private": True,
+            }).encode()
+
+        store = GitHubEncryptedStateStore(
+            repository="owner/private-state",
+            token="test-token",
+            encryption_key=Fernet.generate_key().decode(),
+            transport=wrong_repo_transport,
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "not the expected private"):
+            store.load()
+
+    def test_existing_content_addressed_object_is_verified_not_overwritten(self):
+        info = self.store.save(b"first")
+        object_path = "state/objects/" + info.object_id + ".fernet"
+        stored_before = self.fake.files[object_path]
+        self.store._publish_immutable_object(
+            object_path, stored_before[0], info.ciphertext_sha256
+        )
+        self.assertEqual(self.fake.files[object_path], stored_before)
+
+    def test_existing_object_with_wrong_content_is_rejected(self):
+        info = self.store.save(b"first")
+        object_path = "state/objects/" + info.object_id + ".fernet"
+        self.fake.files[object_path] = (b"wrong", self.fake.files[object_path][1])
+        with self.assertRaisesRegex(StateRepositoryError, "content-address"):
+            self.store._publish_immutable_object(
+                object_path, b"wrong", info.ciphertext_sha256
+            )
 
     def test_invalid_repository_is_rejected(self):
         with self.assertRaisesRegex(StateRepositoryError, "owner/repository"):
