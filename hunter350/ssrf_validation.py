@@ -20,6 +20,7 @@ from .program_library import fetch_program_details, fetch_structured_scopes
 from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
+from .rate_policy import request_delay_seconds
 from .validation import ValidationError, _asset_allows_automation
 
 MAX_RESPONSE = 16 * 1024
@@ -116,6 +117,17 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     target_asset = next((asset for asset in assets if url_is_in_scope(candidate, asset)), None)
     if target_asset is None:
         raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+    try:
+        configured_rate = max(1, int(os.getenv(
+            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+        )))
+    except (TypeError, ValueError):
+        configured_rate = 10
+    target_request_delay = request_delay_seconds(
+        str(program.get("policy") or ""), target_asset.instruction, configured_rate
+    )
+    last_target_request_at = 0.0
+
     target_guard = ScopeAuthorizationGuard(program, target_asset, candidate)
     if not target_guard(force=True):
         raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
@@ -168,7 +180,12 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         if not any(url_is_in_scope(target_url, asset) for asset in assets):
             raise ValidationError("Final target URL failed structured scope check; no target contacted.")
 
+        if last_target_request_at:
+            wait_for = target_request_delay - (time.monotonic() - last_target_request_at)
+            if wait_for > 0:
+                time.sleep(wait_for)
         target_status, _ = _get(target_url, authorization_check=authorization_check)
+        last_target_request_at = time.monotonic()
         target_statuses.append(target_status)
         token_verified = False
         matching_events = 0
