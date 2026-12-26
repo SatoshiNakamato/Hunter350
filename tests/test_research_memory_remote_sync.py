@@ -78,7 +78,8 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                  "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
              }), \
              mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
-             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0):
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
             path = os.path.join(directory, "research.json")
             with open(path, "wb") as stream:
                 stream.write(raw)
@@ -223,7 +224,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             memory.save()
             self.assertTrue(os.path.isfile(path))
             self.assertIn(b'"local"', open(path, "rb").read())
-            self.assertEqual(store.save.call_count, 1)
+            self.assertEqual(store.save.call_count, 2)
 
 
 if __name__ == "__main__":
