@@ -381,6 +381,7 @@ def browser_runtime_preflight() -> dict:
             "startup_navigation_probe": "DEFERRED_TO_GUARDED_RESEARCH",
         }
 
+
 def _public_host(host: str) -> bool:
     host = (host or "").lower().rstrip(".")
     if not host:
