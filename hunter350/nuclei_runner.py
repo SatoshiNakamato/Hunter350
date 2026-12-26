@@ -617,7 +617,7 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 for raw in raw_values:
                     if not isinstance(raw, str):
                         return False
-                    if re.search(r"(?im)^\\s*user-agent\\s*:", raw):
+                    if re.search(r"(?im)^\s*user-agent\s*:", raw):
                         return False
                     lines = raw.splitlines()
                     request_lines = []
