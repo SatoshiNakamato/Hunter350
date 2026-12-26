@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -41,9 +42,16 @@ def _acquire_worker_lock():
             lock_path = data_root / "worker.lock"
         else:
             lock_path = Path(tempfile.gettempdir()) / "hunter350-worker.lock"
+    if lock_path.parent.is_symlink():
+        raise OSError("worker lock parent must not be a symlink")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
     try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise OSError("worker lock must be a single-link regular file")
+        os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.ftruncate(descriptor, 0)
         os.write(descriptor, f"{os.getpid()}".encode("ascii"))
@@ -103,15 +111,51 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
         )
 
 
+_MAIN_PROGRESS_LOCK = threading.Lock()
+_MAIN_PROGRESS = time.monotonic()
+
+
+def _mark_worker_progress() -> None:
+    """Record progress by the main worker thread, not by the heartbeat thread."""
+    global _MAIN_PROGRESS
+    with _MAIN_PROGRESS_LOCK:
+        _MAIN_PROGRESS = time.monotonic()
+
+
+def _heartbeat_max_stall_seconds() -> int:
+    try:
+        configured = int(os.getenv("HUNTER350_HEARTBEAT_MAX_STALL_SECONDS", "1800"))
+    except (TypeError, ValueError):
+        configured = 1800
+    return max(300, min(configured, 14400))
+
+
 def _heartbeat_loop(stop_event: threading.Event) -> None:
-    """Refresh heartbeat and periodically sample cgroup memory until shutdown."""
+    """Refresh heartbeat only while the main worker thread is making progress."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    max_stall = _heartbeat_max_stall_seconds()
+    stale_reported = False
     while not stop_event.is_set():
-        try:
-            heartbeat.parent.mkdir(parents=True, exist_ok=True)
-            heartbeat.touch()
-        except OSError as exc:
-            print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+        with _MAIN_PROGRESS_LOCK:
+            last_progress = _MAIN_PROGRESS
+        stale = time.monotonic() - last_progress > max_stall
+        if stale:
+            if not stale_reported:
+                print(f"Worker heartbeat suppressed: main thread stalled beyond {max_stall}s.", flush=True)
+                stale_reported = True
+        else:
+            try:
+                if heartbeat.parent.is_symlink():
+                    raise OSError("heartbeat parent must not be a symlink")
+                heartbeat.parent.mkdir(parents=True, exist_ok=True)
+                descriptor = os.open(
+                    heartbeat, os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600
+                )
+                os.close(descriptor)
+                os.utime(heartbeat, None, follow_symlinks=False)
+                stale_reported = False
+            except OSError as exc:
+                print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
         if stop_event.wait(30):
             break
         _log_cgroup_memory_snapshot("periodic")
