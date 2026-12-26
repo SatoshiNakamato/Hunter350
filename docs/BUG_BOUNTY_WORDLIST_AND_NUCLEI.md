@@ -1,5 +1,15 @@
 # Wordlist-driven discovery and Nuclei workflow
 
+Nuclei is **disabled by default**. It runs only when the Northflank worker has
+`HUNTER350_NUCLEI_ENABLED=true` and an executor is available. For the remote
+GitHub Actions executor, also set the repository Actions variable
+`HUNTER350_NUCLEI_ENABLED=true`; the workflow independently checks that
+variable. Set both values to `false` (or remove them) to keep it paused.
+GitHub credentials alone never enable Nuclei. Every run still passes the
+current exact-scope and program-policy gates and uses the program's scanner
+rate ceiling.
+
+
 Use only for assets explicitly listed as in-scope by the manually configured program. The literal `target.com` in examples is a placeholder, not a target. The operator must derive `IN_SCOPE_HOST` from the current program asset inventory; do not substitute a discovered third-party host or an out-of-scope dependency.
 
 ## 1. Search-engine discovery query
