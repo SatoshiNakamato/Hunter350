@@ -240,12 +240,23 @@ class ResearchMemory:
             self.state["knowledge_sync_pending"] = []
             self.save()
 
+    @staticmethod
+    def _remote_sync_required() -> bool:
+        return os.getenv("HUNTER350_STATE_SYNC_REQUIRED", "false").strip().lower() in {
+            "1", "true", "yes", "on"
+        }
+
     def _remote_store(self):
-        """Build the optional encrypted private-repository adapter once per worker."""
+        """Build the encrypted private-repository adapter once per worker."""
         if self._remote_state_store is not None:
             return self._remote_state_store
+        required = self._remote_sync_required()
         enabled = os.getenv("HUNTER350_STATE_SYNC_ENABLED", "true").strip().lower()
         if enabled in {"0", "false", "no", "off"}:
+            if required:
+                raise MemoryError(
+                    "Encrypted research-memory backup is required but explicitly disabled."
+                )
             return None
         names = (
             "HUNTER350_STATE_REPOSITORY",
@@ -254,9 +265,15 @@ class ResearchMemory:
         )
         configured = [bool(os.getenv(name, "").strip()) for name in names]
         if not any(configured):
+            if required:
+                raise MemoryError(
+                    "Required encrypted research-memory backup is missing repository credentials."
+                )
             return None
         if not all(configured):
-            raise MemoryError("Encrypted research-memory sync is partially configured; refusing an ambiguous state setup.")
+            raise MemoryError(
+                "Encrypted research-memory sync is partially configured; refusing an ambiguous state setup."
+            )
         from .state_repository import GitHubEncryptedStateStore
         self._remote_state_store = GitHubEncryptedStateStore()
         return self._remote_state_store
@@ -321,8 +338,12 @@ class ResearchMemory:
             return
         try:
             store = self._remote_store()
-        except Exception as exc:  # noqa: BLE001 - remote config errors must not block local persistence
-            _REMOTE_SYNC_LAST_MONOTONIC = now
+        except Exception as exc:  # noqa: BLE001 - policy decides whether backup failure is fatal
+            if self._remote_sync_required():
+                raise MemoryError(
+                    "Required encrypted research-memory backup could not initialize; "
+                    f"worker startup/save stopped ({type(exc).__name__})."
+                ) from None
             print(
                 "Encrypted research-memory backup unavailable; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
@@ -341,16 +362,21 @@ class ResearchMemory:
                     source_path = backup_path
                     source_label = "backup"
             raw = source_path.read_bytes()
-            # Throttle failed remote attempts too; the next worker cycle must not
-            # hammer the Contents API when GitHub is unavailable or rejects a write.
-            _REMOTE_SYNC_LAST_MONOTONIC = now
             info = save_remote_snapshot(store, raw)
+            _REMOTE_SYNC_LAST_MONOTONIC = now
             print(
-                "Encrypted research-memory backup verified; "
-                f"source=Northflank/{source_label}; bytes={len(raw)}; manifest_generation={getattr(info, 'generation', 'unknown')}; local state remains authoritative.",
+                "Encrypted research-memory backup VERIFIED by remote read-back; "
+                f"source=Northflank/{source_label}; bytes={len(raw)}; "
+                f"manifest_generation={getattr(info, 'generation', 'unknown')}; "
+                "ciphertext authenticated and restored bytes match; local state remains authoritative.",
                 flush=True,
             )
-        except Exception as exc:  # noqa: BLE001 - local persistence remains authoritative
+        except Exception as exc:  # noqa: BLE001 - policy decides whether backup failure is fatal
+            if self._remote_sync_required():
+                raise MemoryError(
+                    "Required encrypted research-memory backup failed remote read-back; "
+                    f"worker startup/save stopped ({type(exc).__name__})."
+                ) from None
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
