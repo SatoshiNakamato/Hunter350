@@ -18,9 +18,7 @@ from urllib.parse import urlsplit
 
 from .safe_http import resolve_public_https_target
 from .scope import ScopedAsset, url_is_in_scope
-from .wickr_policy import (
-    WickrPolicyError, effective_scanner_rate, is_wickr_handle, wickr_user_agent,
-)
+from .wickr_policy import effective_scanner_rate, is_wickr_handle, wickr_user_agent
 
 TOOL_VERSIONS = {
     "katana": "1.9.0",
@@ -230,7 +228,7 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
             ["-H", "User-Agent: " + wickr_user_agent()]
             if is_wickr_handle(asset.program_handle) else []
         )
-    except WickrPolicyError as exc:
+    except ValueError as exc:
         raise UpstreamToolError(
             "Wickr policy or HackerOne User-Agent configuration is unavailable."
         ) from exc
