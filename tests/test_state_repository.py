@@ -75,6 +75,38 @@ class EncryptedStateRepositoryTests(unittest.TestCase):
         self.assertEqual(self.store.save(b"second").generation, 2)
         self.assertEqual(self.store.load()[0], b"second")
 
+    def test_save_refuses_to_overwrite_invalid_manifest(self):
+        invalid = {
+            "schema_version": True,
+            "generation": 1,
+            "object": "state/objects/" + ("a" * 64) + ".fernet",
+            "ciphertext_sha256": "a" * 64,
+            "plaintext_bytes": 10,
+        }
+        self.fake.files["state/manifest.json"] = (
+            json.dumps(invalid).encode(),
+            "manifest-invalid",
+        )
+        files_before = dict(self.fake.files)
+        with self.assertRaisesRegex(StateRepositoryError, "manifest failed validation"):
+            self.store.save(b"replacement-must-not-overwrite")
+        self.assertEqual(self.fake.files, files_before)
+
+    def test_load_rejects_non_integer_manifest_generation(self):
+        invalid = {
+            "schema_version": 1,
+            "generation": 1.5,
+            "object": "state/objects/" + ("a" * 64) + ".fernet",
+            "ciphertext_sha256": "a" * 64,
+            "plaintext_bytes": 10,
+        }
+        self.fake.files["state/manifest.json"] = (
+            json.dumps(invalid).encode(),
+            "manifest-invalid",
+        )
+        with self.assertRaisesRegex(StateRepositoryError, "manifest failed validation"):
+            self.store.load()
+
     def test_missing_manifest_returns_none(self):
         self.assertIsNone(self.store.load())
 
