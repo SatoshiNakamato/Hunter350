@@ -62,8 +62,8 @@ def _extract_rps_candidates(policy: str) -> list[tuple[Fraction, int, int]]:
         "nineteen": "19", "twenty": "20",
     }
     for word, digit in number_words.items():
-        text = re.sub(rf"\\b{word}\\b", digit, text)
-    text = re.sub(r"\\s+", " ", text)
+        text = re.sub(rf"\b{word}\b", digit, text)
+    text = re.sub(r"\s+", " ", text)
     limits: list[tuple[Fraction, int, int]] = []
     for match in _REQUEST_RATE_RE.finditer(text):
         count = _parse_number(match.group(1))
