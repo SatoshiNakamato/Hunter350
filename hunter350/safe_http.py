@@ -19,7 +19,9 @@ from urllib.request import (
     OpenerDirector,
 )
 
-from .wickr_policy import apply_wickr_request_policy, is_wickr_host
+from .wickr_policy import (
+    WickrPolicyError, apply_wickr_request_policy, is_wickr_host,
+)
 
 
 def _is_public_ip(value: str) -> bool:
@@ -151,7 +153,10 @@ class _WickrPolicyHandler:
     handler_order = 100
 
     def http_request(self, request):
-        return apply_wickr_request_policy(request)
+        try:
+            return apply_wickr_request_policy(request)
+        except WickrPolicyError as exc:
+            raise URLError(str(exc)) from exc
 
     https_request = http_request
 
