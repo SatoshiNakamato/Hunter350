@@ -9,6 +9,8 @@ import re
 import urllib.error
 import urllib.parse
 import urllib.request
+
+from cryptography.fernet import InvalidToken
 from collections.abc import Callable
 from dataclasses import dataclass
 
@@ -220,7 +222,7 @@ class GitHubEncryptedStateStore:
         if existing is not None:
             try:
                 clear = self._fernet.decrypt(existing[0])
-            except Exception:
+            except InvalidToken:
                 raise StateRepositoryError("Existing encrypted state object authentication failed.") from None
             if clear != payload:
                 raise StateRepositoryError("Existing immutable state object failed its content-address check.")
@@ -237,10 +239,10 @@ class GitHubEncryptedStateStore:
                 raise
             try:
                 clear = self._fernet.decrypt(raced[0])
-            except Exception:
+            except InvalidToken:
                 raise StateRepositoryError("Concurrent encrypted state object failed authentication.") from None
             if clear != payload:
-                raise StateRepositoryError("Concurrent immutable state object content did not match.")
+                raise StateRepositoryError("Concurrent immutable state object content did not match.") from None
         return object_id
 
     def get_object(self, object_id: str) -> bytes:
@@ -254,7 +256,7 @@ class GitHubEncryptedStateStore:
             raise StateRepositoryError("Encrypted state object is missing.")
         try:
             plaintext = self._fernet.decrypt(stored[0])
-        except Exception:
+        except InvalidToken:
             raise StateRepositoryError("Encrypted state object authentication failed.") from None
         if (not plaintext or len(plaintext) > 512 * 1024
                 or hashlib.sha256(plaintext).hexdigest() != object_id):
