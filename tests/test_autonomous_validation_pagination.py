@@ -405,6 +405,23 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["status"], "NO_SAFE_METHOD_ENDPOINTS")
         self.assertEqual(result["deferred_endpoints"], 1)
 
+    def test_no_undeclared_post_is_sent_for_push_token_or_graphql_hints(self):
+        scan = {"observations": [{
+            "url": "https://example.com/", "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [
+                {"url": "https://example.com/api/device-token",
+                 "declared_methods": ["GET"], "query_parameter_names": [],
+                 "class_hints": ["push_token_registration"]},
+                {"url": "https://example.com/graphql",
+                 "declared_methods": ["GET"], "query_parameter_names": [],
+                 "class_hints": ["graphql_or_api"]},
+            ]},
+        }]}
+        patches = list(self._patches())
+        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=2, delay=0)
+        self.assertTrue(any(row.get("status") == "SKIPPED_UNSAFE_STATE_CHANGE" for row in result["results"]))
+        self.assertTrue(all(call.kwargs.get("method", "GET") != "POST" for call in request.call_args_list))
     def test_truncated_http_response_cannot_count_as_complete(self):
         patches = list(self._patches())
         patches[3] = patch(
