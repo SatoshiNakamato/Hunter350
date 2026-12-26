@@ -8,6 +8,8 @@ from unittest.mock import MagicMock, patch
 
 from hunter350.browser import (
     _browser_runtime_healthcheck_local,
+    _browser_memory_abort_threshold_mb,
+    _browser_memory_pressure,
     _chromium_launch_options,
     _launch_chromium,
     _stop_healthcheck_process_group,
@@ -17,6 +19,25 @@ from hunter350.browser import (
 
 
 class BrowserRuntimeTests(unittest.TestCase):
+    def test_browser_memory_abort_threshold_is_bounded(self):
+        with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "999"}):
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 480)
+        with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
+
+    def test_browser_memory_pressure_aborts_at_cgroup_threshold(self):
+        state = {"safe_requests": 1, "threshold_mb": 400, "exceeded": False}
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={"current_mb": 401}):
+            self.assertTrue(_browser_memory_pressure(state))
+        self.assertTrue(state["exceeded"])
+        self.assertEqual(state["current_mb"], 401)
+
+    def test_browser_memory_pressure_is_sampled_periodically(self):
+        state = {"safe_requests": 2, "threshold_mb": 400, "exceeded": False}
+        with patch("hunter350.resource_guard.memory_snapshot") as snapshot:
+            self.assertFalse(_browser_memory_pressure(state))
+        snapshot.assert_not_called()
+
     def test_shared_launch_options_keep_sandbox_and_isolated_network_resolver(self):
         with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/usr/bin"}):
             options = _chromium_launch_options(
