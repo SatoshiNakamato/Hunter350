@@ -51,8 +51,6 @@ from .validation_engine import build_validation_queue
 scan_program = serialized_memory_stage("surface_discovery")(scan_program)
 execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execute_chain_revalidation)
 
-_PROGRAM_DISCOVERY_CACHE: list[dict] | None = None
-_PROGRAM_DISCOVERY_CACHE_AT = 0.0
 
 
 def _release_exception_frames(error: BaseException) -> tuple[str, str]:
