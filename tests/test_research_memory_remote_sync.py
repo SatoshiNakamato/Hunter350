@@ -40,6 +40,8 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
         }).encode()
         store = FakeStateStore()
         research_state_sync.save_remote_snapshot(store, raw)
+        descriptor = json.loads(store.manifest[len(b"H350C1\0"):])
+        self.assertGreaterEqual(len(descriptor["chunks"]), 2)
         first_objects = dict(store.objects)
         restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
         self.assertEqual(restored, raw)
@@ -107,6 +109,9 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
             memory = ResearchMemory(path)
             self.assertIn("local", memory.state["programs"])
             self.assertNotIn("remote", memory.state["programs"])
+            # Startup migrates the existing Northflank snapshot to encrypted storage.
+            restored = research_state_sync.decode_remote_snapshot(store, store.manifest)
+            self.assertEqual(restored, local)
 
     def test_remote_restore_failure_fails_closed_without_creating_empty_state(self):
         store = FakeStateStore()
