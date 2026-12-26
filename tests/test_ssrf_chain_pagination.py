@@ -33,6 +33,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "url": f"https://example.com/api/fetch-{i}",
             "scope_reference": "scope-a",
             "query_parameter_names": ["url"],
+            "declared_methods": ["GET"],
             "asset": self.asset,
         } for i in range(3)]
         redirector = {
@@ -43,6 +44,13 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "redirector_destination_owned": True,
             "status": "REDIRECT_SIGNAL_OWNED_CALLBACK",
         }
+        fetchers.append({
+            "url": redirector["url"],
+            "scope_reference": "scope-a",
+            "query_parameter_names": [],
+            "declared_methods": ["GET"],
+            "asset": self.asset,
+        })
         patches = [
             patch("hunter350.autonomous_validation._current_assets",
                   return_value=[self.asset]),
@@ -98,6 +106,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "url": "https://example.com/api/fetch",
             "scope_reference": "scope-a",
             "query_parameter_names": ["url"],
+            "declared_methods": ["GET"],
             "asset": self.asset,
         }]
         oos_redirector = {
@@ -140,6 +149,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "url": "https://example.com/api/fetch",
             "scope_reference": "scope-a",
             "query_parameter_names": ["url"],
+            "declared_methods": ["GET"],
             "asset": self.asset,
         }]
         with (
@@ -166,6 +176,7 @@ class SSRFChainPaginationTests(unittest.TestCase):
             "url": "https://example.com/api/fetch",
             "scope_reference": "scope-a",
             "query_parameter_names": ["url"],
+            "declared_methods": ["GET"],
             "asset": self.asset,
         }]
         unowned_redirector = {

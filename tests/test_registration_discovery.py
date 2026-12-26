@@ -34,8 +34,7 @@ class _FakeOpener:
 
     def open(self, request, timeout=8):
         url = request.full_url
-        self.requests.append({"url": url, "method": request.get_method(),
-                              "data": request.data})
+        self.requests.append({"url": url, "method": request.get_method(), "data": request.data, "user_agent": request.get_header("User-agent")})
         response = self.script(url, request.get_method())
         if isinstance(response, Exception):
             raise response
@@ -50,6 +49,21 @@ def _install_opener(script):
 
 class DiscoveryTests(unittest.TestCase):
     ORIGINS = frozenset({"admin.example.com"})
+
+    def test_fetch_uses_program_specific_user_agent_for_exact_scoped_asset(self):
+        opener = _FakeOpener(lambda _url, _method: _FakeResponse(200, b"{}"))
+        with patch("hunter350.registration_discovery.safe_https_opener", return_value=opener), \
+             patch("hunter350.registration_discovery.user_agent_for_url",
+                   return_value="wickrvrpresearcher_iNeed2p") as user_agent:
+            rd._fetch("https://admin.example.com/openapi.json")
+        user_agent.assert_called_once()
+        self.assertEqual(
+            opener.requests[0]["url"], "https://admin.example.com/openapi.json"
+        )
+        self.assertEqual(
+            opener.requests[0]["method"], "GET"
+        )
+        self.assertEqual(opener.requests[0]["user_agent"], "wickrvrpresearcher_iNeed2p")
 
     def test_openapi_document_yields_endpoint_and_required_fields(self):
         spec = {"paths": {
@@ -213,6 +227,10 @@ class DiscoveryTests(unittest.TestCase):
         self.assertFalse(rd._origin_allowed("https://admin.example.com/x?query=1", self.ORIGINS))
         self.assertFalse(rd._origin_allowed("https://user:pw@admin.example.com/x", self.ORIGINS))
         self.assertFalse(rd._origin_allowed("https://other.example.com/x", self.ORIGINS))
+        self.assertFalse(rd._origin_allowed("https://admin.example.com:444/x", self.ORIGINS))
+        self.assertTrue(rd._origin_allowed("https://ADMIN.EXAMPLE.COM:443/x", self.ORIGINS))
+        self.assertEqual(rd._normalize_allowed_origin("HTTPS://Admin.Example.com:443/"), "admin.example.com")
+        self.assertEqual(rd._normalize_allowed_origin("http://admin.example.com"), "")
 
     def test_verification_probe_reports_missing_enforcement(self):
         def script(url, method):
@@ -349,6 +367,12 @@ class SeedCandidateTests(unittest.TestCase):
                             for c in opener.requests))
         self.assertNotEqual(urlsplit(result["endpoint"]).netloc, "evil.example.net")
 
+    def test_discovery_honors_a_single_request_budget(self):
+        patcher, opener = _install_opener(lambda _url, _method: _FakeResponse(404))
+        with patcher:
+            result = rd.discover_signup_config(self.ORIGINS, probe_delay=0, max_requests=1, include_login=False)
+        self.assertLessEqual(result["requests"], 1)
+        self.assertLessEqual(len(opener.requests), 1)
     def test_candidates_survive_budget_exhaustion(self):
         doc = json.dumps({"paths": {"/api/v1/auth/register": {"post": {"requestBody": {
             "content": {"application/json": {"schema": {"properties": {
@@ -379,12 +403,28 @@ class SeedCandidateTests(unittest.TestCase):
             memory.record_registration_candidates("sample-program", [
                 {"endpoint": "https://seed.example.com/signup", "fields": ["email"]}])
             account_request = {"origins": ["seed.example.com"]}
+            program = {
+                "handle": "sample-program",
+                "research_eligible": True,
+                "policy": "Automated scanning is permitted.",
+                "_scope": [{
+                    "id": "seed-domain",
+                    "attributes": {
+                        "asset_type": "DOMAIN",
+                        "asset_identifier": "seed.example.com",
+                        "eligible_for_submission": True,
+                        "eligible_for_bounty": False,
+                        "reference": "seed-scope",
+                        "instruction": "",
+                    },
+                }],
+            }
             opener = _FakeOpener(lambda url, method: _FakeResponse(200))
             patcher = patch("hunter350.registration_discovery.safe_https_opener",
                             return_value=opener)
             with patcher, patch.dict(os.environ, {"H350_DISCOVERY_MAX_REQUESTS": "96"}):
                 result = _discover_registration_configuration(
-                    "sample-program", account_request, memory)
+                    "sample-program", account_request, memory, program=program)
         self.assertEqual(result["status"], "DISCOVERED")
         self.assertEqual(result["endpoint"], "https://seed.example.com/signup")
 

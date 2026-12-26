@@ -320,7 +320,7 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     Within a stage's cooldown the answer is cached, so repeated calls in one
     cycle never re-sample. Ceiling value 0 disables the corresponding check.
     """
-    now = time.time()
+    now = time.monotonic()
     cached = _COOLDOWNS.get(stage)
     if cached and cached[0] > now:
         return True, cached[1]

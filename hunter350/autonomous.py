@@ -9,6 +9,7 @@ import re
 import shutil
 import time
 from datetime import UTC, datetime
+from urllib.parse import urlsplit
 
 from . import research_memory
 from .account_access import account_request_summary, retained_auth_request_tasks
@@ -28,16 +29,14 @@ from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .lead_research import followup_scan_result, lead_chain_tasks
-from .nuclei_runner import (
-    nuclei_scope_fingerprint,
-    nuclei_template_fingerprint,
-    owned_interactsh_url,
-    run_nuclei_batch,
-)
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
-from .policy import automation_policy_status
-from .program_library import fetch_structured_scopes, load_programs
-from .rate_policy import policy_rate_limit
+from .policy import activity_policy_allows, automation_policy_status
+from .program_library import (
+    fetch_program_details,
+    fetch_structured_scopes,
+    load_programs,
+)
+from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
     heavy_stage_deferred,
@@ -46,6 +45,7 @@ from .resource_guard import (
     raw_memory_floor_mb,
     serialized_memory_stage,
 )
+from .scope import scope_asset_from_api, url_is_in_scope
 from .validation_engine import build_validation_queue
 
 # Surface discovery shares the same one-at-a-time memory budget as other services.
@@ -288,7 +288,7 @@ def _discover_program_inventory() -> list[dict]:
 
 
 def _program_request_delay(program: dict) -> float:
-    """Derive target pacing from the program's published limit, not a hidden fixed cap."""
+    """Apply the strictest program or per-asset request ceiling."""
     configured_rate = _positive_int(
         "HUNTER350_REQUEST_RATE_LIMIT",
         _positive_int("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1),
@@ -300,10 +300,16 @@ def _program_request_delay(program: dict) -> float:
             program.get("policy") if isinstance(program.get("policy"), str) else "",
         ) if value
     )
-    rate, interval = policy_rate_limit(policy_text, configured_rate)
-    match = re.fullmatch(r"(\d+)(s|m)", str(interval).strip().lower())
-    interval_seconds = int(match.group(1)) * (60 if match.group(2) == "m" else 1) if match else 1
-    policy_delay = max(0.1, interval_seconds / max(1, int(rate)))
+    instructions = [
+        str((row.get("attributes") or {}).get("instruction") or "")
+        for row in (program.get("_scope") or [])
+        if isinstance(row, dict) and isinstance(row.get("attributes"), dict)
+    ] or [""]
+    delays = [
+        request_delay_seconds(policy_text, instruction, configured_rate)
+        for instruction in instructions
+    ]
+    policy_delay = max(0.1, max(delays, default=0.1))
     operator_delay = _bounded_float("HUNTER350_REQUEST_DELAY", 0.1, 0.1, 60.0)
     return max(policy_delay, operator_delay)
 
@@ -441,17 +447,44 @@ def _account_setup_email_suppressed(account_request: dict) -> bool:
 
 
 def _discover_registration_configuration(handle: str, account_request: dict,
-                                         memory=None) -> dict:
-    """Autonomously discover a signup endpoint within the observed in-scope origins.
-
-    Probes are non-creating (no identity fields are ever sent), bounded, and
-    restricted to origins already observed in program scope; the guarded
-    adapter re-validates the discovered endpoint against LIVE scope before
-    any registration submission.
-    """
+                                         memory=None, program: dict | None = None) -> dict:
+    """Discover non-creating signup metadata only on scanner-authorized exact origins."""
     origins = [str(o) for o in (account_request.get("origins") or [])[:10] if str(o).strip()]
     if not origins:
         return {"status": "DISCOVERY_NO_ORIGINS", "endpoint": "", "fields": []}
+    try:
+        current_program = program if isinstance(program, dict) else fetch_program_details(handle)
+        if str(current_program.get("handle") or "") != handle:
+            raise ValueError("manual program identity mismatch")
+        if current_program.get("research_eligible") is not True:
+            raise ValueError("manual program is not research eligible")
+        policy_text = str(current_program.get("policy") or "")
+        raw_scope = current_program.get("_scope") or fetch_structured_scopes(handle)
+        assets = [
+            asset for raw in raw_scope
+            if (asset := scope_asset_from_api(raw, handle)) is not None
+            and asset.eligible_for_submission
+        ]
+        allowed_origins = set()
+        for origin in origins:
+            candidate = origin if "://" in origin else "https://" + origin
+            parsed = urlsplit(candidate)
+            if (parsed.scheme.lower() != "https" or not parsed.hostname or parsed.username
+                    or parsed.password or parsed.query or parsed.fragment
+                    or parsed.path not in {"", "/"} or parsed.port not in (None, 443)):
+                continue
+            asset = next((
+                item for item in assets
+                if item.asset_type == "DOMAIN" and url_is_in_scope(candidate, item)
+                and activity_policy_allows(policy_text, item.instruction, activity="scanner")
+            ), None)
+            if asset is not None:
+                allowed_origins.add(parsed.hostname.encode("idna").decode("ascii").lower())
+        if not allowed_origins:
+            return {"status": "DISCOVERY_NOT_AUTHORIZED", "endpoint": "", "fields": [], "requests": 0}
+    except Exception as exc:  # noqa: BLE001 - fail-closed manual scope/policy boundary
+        return {"status": "DISCOVERY_AUTHORIZATION_UNAVAILABLE", "endpoint": "",
+                "fields": [], "requests": 0, "error": type(exc).__name__}
     raw_budget = str(os.getenv("H350_DISCOVERY_MAX_REQUESTS", "") or "").strip()
     budget = max(8, min(int(raw_budget), 96)) if raw_budget.isdigit() else 96
     seeds: list[dict] = []
@@ -462,8 +495,9 @@ def _discover_registration_configuration(handle: str, account_request: dict,
             seeds = []
     try:
         from .registration_discovery import discover_signup_config
-        result = discover_signup_config(set(origins), max_requests=budget, probe_delay=1.0,
-                                        seed_candidates=seeds)
+        probe_delay = max(1.0, _program_request_delay(current_program))
+        result = discover_signup_config(allowed_origins, max_requests=budget,
+                                        probe_delay=probe_delay, seed_candidates=seeds)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "DISCOVERY_ERROR", "endpoint": "", "fields": [],
                 "error": type(exc).__name__}
@@ -924,10 +958,36 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
     return sorted(targets, key=lambda row: (row["scope_reference"], row["url"]))
 
 
+def nuclei_template_fingerprint():
+    """Load the optional Nuclei adapter only when its stage is explicitly run."""
+    from .nuclei_runner import nuclei_template_fingerprint as fingerprint
+
+    return fingerprint()
+
+
+def nuclei_scope_fingerprint(program):
+    """Load the optional Nuclei scope fingerprint only when its stage runs."""
+    from .nuclei_runner import nuclei_scope_fingerprint as fingerprint
+
+    return fingerprint(program)
+
+
+def run_nuclei_batch(program, targets, **kwargs):
+    """Load the optional Nuclei executor only when its stage is explicitly run."""
+    from .nuclei_runner import run_nuclei_batch as run_batch
+
+    return run_batch(program, targets, **kwargs)
+
+
 @serialized_memory_stage("nuclei")
 def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
+    # Keep the optional scanner and PyYAML out of the normal worker import path.
+    # The gate in _research_program() calls this function only after explicit opt-in.
+    from .nuclei_runner import (
+        owned_interactsh_url,
+    )
     handle = str(program.get("handle") or "")
     targets = _nuclei_stage("target_inventory", lambda: _nuclei_target_inventory(scan_result))
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
@@ -1581,7 +1641,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                         }
                     else:
                         discovered = _discover_registration_configuration(
-                            handle, account_request, memory)
+                            handle, account_request, memory, program=selected)
                         if discovered.get("status") == "DISCOVERED":
                             memory.record_registration_discovery(handle, discovered)
                         else:
@@ -1744,7 +1804,11 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "processed_endpoints": 0, "cycle_complete": True,
                 "coverage_complete": False,
             }
-            print("Nuclei validation: hard-disabled in this production release; stage skipped.", flush=True)
+            print(
+                "Nuclei validation: DISABLED_BY_CONFIGURATION; set "
+                "HUNTER350_NUCLEI_ENABLED=true and provide an available executor to opt in.",
+                flush=True,
+            )
         if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],

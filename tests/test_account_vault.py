@@ -33,6 +33,17 @@ class AccountVaultTests(unittest.TestCase):
             self.assertEqual(vault.tokens("sample-program"), ("secret-token-a", "secret-token-b"))
             self.assertEqual(Path(path).stat().st_mode & 0o777, 0o600)
 
+    def test_oversized_vault_update_does_not_replace_existing_credentials(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = str(Path(directory) / "vault.bin")
+            vault = AccountVault(path=path, key=Fernet.generate_key().decode())
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            with self.assertRaisesRegex(AccountVaultError, "size limit"):
+                vault.put("sample-program", "A", {
+                    "status": "CREATED", "access_token": "replacement",
+                    "metadata": "x" * (700 * 1024),
+                })
+            self.assertEqual(vault.get("sample-program", "A")["access_token"], "token-a")
     def test_vault_enforces_hard_cap_of_two_accounts_per_program(self):
         with tempfile.TemporaryDirectory() as directory:
             vault = AccountVault(path=str(Path(directory) / "vault.bin"),
@@ -86,6 +97,54 @@ class AccountVaultTests(unittest.TestCase):
             with self.assertRaisesRegex(AccountVaultError, "regular file"):
                 vault.get("sample-program", "A")
 
+    def test_parent_symlink_is_resolved_before_vault_file_access(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            real_parent = root / "real-parent"
+            real_parent.mkdir()
+            linked_parent = root / "linked-parent"
+            linked_parent.symlink_to(real_parent, target_is_directory=True)
+            path = linked_parent / "vault.bin"
+            vault = AccountVault(path=str(path), key=Fernet.generate_key().decode())
+            self.assertEqual(vault.path, real_parent / "vault.bin")
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            self.assertEqual(vault.get("sample-program", "A")["access_token"], "token-a")
+
+    def test_recovery_lock_symlink_is_not_followed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "vault.bin"
+            lock = root / "vault.bin.recovery.lock"
+            victim = root / "victim.txt"
+            victim.write_text("preserve", encoding="utf-8")
+            lock.symlink_to(victim)
+            with patch.dict(os.environ, {
+                "HUNTER350_ACCOUNT_VAULT_RECOVERY": "ARCHIVE_AND_INITIALIZE",
+            }):
+                with self.assertRaises(OSError):
+                    AccountVault(path=str(path), key=Fernet.generate_key().decode())
+            self.assertEqual(victim.read_text(encoding="utf-8"), "preserve")
+
+    def test_recovery_marker_symlink_is_not_read(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "vault.bin"
+            marker = root / "vault.bin.recovery-complete"
+            victim = root / "victim.json"
+            victim.write_text('{"status":"FAKE"}', encoding="utf-8")
+            marker.symlink_to(victim)
+            vault = AccountVault(path=str(path), key=Fernet.generate_key().decode())
+            self.assertEqual(vault.recovery_info["status"], "RECOVERY_MARKER_UNREADABLE")
+
+    def test_hardlinked_vault_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            path = root / "vault.bin"
+            vault = AccountVault(path=str(path), key=Fernet.generate_key().decode())
+            vault.put("sample-program", "A", {"status": "CREATED", "access_token": "token-a"})
+            os.link(path, root / "vault-copy.bin")
+            with self.assertRaisesRegex(AccountVaultError, "regular file"):
+                vault.get("sample-program", "A")
     def test_health_status_rejects_wrong_key_for_existing_vault(self):
         with tempfile.TemporaryDirectory() as directory:
             path = str(Path(directory) / "vault.bin")
@@ -233,7 +292,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
-            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            asset = SimpleNamespace(identifier="app.example", eligible_for_submission=True, eligible_for_bounty=True, instruction="")
             with patch.dict(os.environ, env, clear=False):
                 with patch("hunter350.program_library.fetch_structured_scopes", return_value=[{}]):
                     with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
@@ -269,7 +328,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
-            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            asset = SimpleNamespace(identifier="app.example", eligible_for_submission=True, eligible_for_bounty=True, instruction="")
             with patch.dict(os.environ, env, clear=False):
                 with patch("hunter350.program_library.fetch_structured_scopes", return_value=[{}]):
                     with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
@@ -303,7 +362,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
-            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            asset = SimpleNamespace(identifier="app.example", eligible_for_submission=True, eligible_for_bounty=True, instruction="")
             with patch.dict(os.environ, env, clear=False), \
                  patch("hunter350.program_library.fetch_structured_scopes", return_value=[{}]), \
                  patch("hunter350.scope.scope_asset_from_api", return_value=asset), \

@@ -299,6 +299,12 @@ class NucleiRunnerTests(unittest.TestCase):
             self.assertEqual(json.loads(marker.read_text(encoding="utf-8"))["updated_at"],
                              previous_updated_at)
 
+    def test_policy_rate_limit_includes_stricter_asset_instruction(self):
+        self.assertEqual(
+            _policy_rate_limit("Maximum 5 requests per second", 10, "1 request per minute"),
+            (1, "1m"),
+        )
+
     def test_policy_rate_limit_honors_per_n_seconds_and_per_minute(self):
         from hunter350.nuclei_runner import _policy_rate_limit
         self.assertEqual(_policy_rate_limit("no more than 1 request every 5 seconds", 10), (1, "5s"))
@@ -538,6 +544,43 @@ http:
       - "{{BaseURL}}/"
 """, encoding="utf-8")
             self.assertFalse(_template_is_scope_safe(path, owned_oast=False, asset=self.asset))
+    def test_templates_cannot_override_the_program_user_agent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            headers_template = Path(directory, "custom-header.yaml")
+            headers_template.write_text("""id: custom-header
+info:
+  name: Custom User-Agent header
+  author: test
+  severity: info
+  tags: intrusive,xss
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    headers:
+      User-Agent: UnapprovedAgent/1.0
+""", encoding="utf-8")
+            raw_template = Path(directory, "custom-raw-header.yaml")
+            raw_template.write_text("""id: custom-raw-header
+info:
+  name: Custom raw User-Agent header
+  author: test
+  severity: info
+  tags: intrusive,xss
+http:
+  - method: GET
+    raw:
+      - |-
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+        User-Agent: UnapprovedAgent/1.0
+""", encoding="utf-8")
+            self.assertFalse(_template_is_scope_safe(
+                headers_template, owned_oast=False, asset=self.asset,
+            ))
+            self.assertFalse(_template_is_scope_safe(
+                raw_template, owned_oast=False, asset=self.asset,
+            ))
     def test_state_changing_webdav_methods_remain_blocked(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "purge.yaml")
@@ -971,6 +1014,8 @@ http:
                 result = run_nuclei_batch(self.program, self.targets, max_targets=1)
                 command = runner.call_args.args[0]
 
+        self.assertIn("-H", command)
+        self.assertTrue(any(value.startswith("User-Agent: ") for value in command))
         self.assertIn("-dast", command)
         self.assertNotIn("-fuzz-aggression", command)
         self.assertIn("-disable-redirects", command)

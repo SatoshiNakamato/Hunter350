@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -45,6 +46,25 @@ def _safe_text(value, limit: int = 2000) -> str:
     text = redact(str(value or ""))
     text = _URL.sub(lambda match: match.group(0).split("?", 1)[0].split("#", 1)[0], text)
     return text[:limit]
+
+def _read_regular_bytes(path: Path, label: str, max_bytes: int) -> bytes:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError as exc:
+        raise EvidencePackageError(f"{label} could not be opened safely.") from exc
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise EvidencePackageError(f"{label} must be a single-link regular file.")
+        if metadata.st_size > max_bytes:
+            raise EvidencePackageError(f"{label} exceeds its configured size limit.")
+        with os.fdopen(os.dup(fd), "rb") as stream:
+            payload = stream.read(max_bytes + 1)
+        if len(payload) > max_bytes:
+            raise EvidencePackageError(f"{label} exceeds its configured size limit.")
+        return payload
+    finally:
+        os.close(fd)
 
 def _evidence_storage_paths() -> tuple[Path, Path]:
     """Resolve private persistent evidence and provenance locations."""
@@ -129,7 +149,7 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
     except FileExistsError as exc:
         if target.is_symlink() or not target.is_file():
             raise EvidencePackageError("Existing evidence record is not a regular file.") from exc
-        existing = target.read_bytes()
+        existing = _read_regular_bytes(target, "Existing evidence record", 64 * 1024)
         if hashlib.sha256(existing).hexdigest() != digest:
             raise EvidencePackageError("Existing evidence record failed its content hash.") from exc
     else:
@@ -167,9 +187,10 @@ def _record_validated_evidence(package: dict, result, duplicate: dict) -> dict:
 
 def load_package(path: str) -> dict:
     try:
-        value = json.loads(Path(path).read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError) as exc:
-        raise EvidencePackageError("Evidence package could not be read.") from exc
+        payload = _read_regular_bytes(Path(path), "Evidence package", 2 * 1024 * 1024)
+        value = json.loads(payload.decode("utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError, EvidencePackageError) as exc:
+        raise EvidencePackageError("Evidence package could not be read safely.") from exc
     if not isinstance(value, dict) or not isinstance(value.get("packages"), list):
         raise EvidencePackageError("Package must contain a packages array.")
     if not value["packages"]:
@@ -177,6 +198,44 @@ def load_package(path: str) -> dict:
     if len(value["packages"]) > 50:
         raise EvidencePackageError("Evidence package exceeds the 50-finding processing limit.")
     return value
+
+def _manual_package_authorization(item: dict) -> tuple[bool, str]:
+    """Rebind imported evidence to the current manual policy, exact scope, and trusted adapter."""
+    handle = str(item.get("program") or "").strip()
+    target = str(item.get("target") or "").strip()
+    scope_reference = str(item.get("scope_reference") or "").strip()
+    adapter_id = str(item.get("proof_adapter") or "").strip()
+    proof_origin = str(item.get("proof_origin") or "").strip()
+    vulnerability_class = str(item.get("validator") or "").strip().lower()
+    if item.get("fixture_only") is True or str(item.get("proof_status") or "").upper() in {
+        "FIXTURE_PROOF_CAPTURED", "APPROVED_FIXTURE_ONLY",
+    }:
+        return False, "FIXTURE_ONLY_EVIDENCE"
+    adapter = LIVE_PROOF_ADAPTERS.get(adapter_id)
+    if (not trusted_live_adapter(adapter_id, vulnerability_class) or adapter is None
+            or adapter.evidence_origin != proof_origin):
+        return False, "UNTRUSTED_PROOF_ADAPTER_ORIGIN"
+    if not handle or not target or not scope_reference:
+        return False, "MISSING_PROGRAM_TARGET_OR_SCOPE_REFERENCE"
+    try:
+        program = fetch_program_details(handle)
+        if program.get("research_eligible") is not True or str(program.get("handle") or "") != handle:
+            return False, "MANUAL_PROGRAM_NOT_ELIGIBLE"
+        policy = str(program.get("policy") or "")
+        if not activity_policy_allows(policy, activity="active_validation"):
+            return False, "CURRENT_PROGRAM_POLICY_DOES_NOT_ALLOW_ACTIVE_VALIDATION"
+        for raw in fetch_structured_scopes(handle):
+            asset = scope_asset_from_api(raw, handle)
+            if (asset is None or asset.scope_reference != scope_reference
+                    or not asset.eligible_for_submission or not url_is_in_scope(target, asset)):
+                continue
+            if not activity_policy_allows(policy, asset.instruction, activity="active_validation"):
+                return False, "CURRENT_ASSET_POLICY_DOES_NOT_ALLOW_ACTIVE_VALIDATION"
+            return True, "CURRENT_MANUAL_POLICY_AND_SCOPE_CONFIRMED"
+    except Exception as exc:  # noqa: BLE001 - imported evidence fails closed
+        return False, "MANUAL_POLICY_SCOPE_UNAVAILABLE_" + type(exc).__name__
+    return False, "TARGET_OR_SCOPE_REFERENCE_NOT_IN_CURRENT_MANUAL_SCOPE"
+
 
 def process_evidence_package(path: str) -> int:
     case = load_package(path)
@@ -186,6 +245,14 @@ def process_evidence_package(path: str) -> int:
         if not isinstance(item, dict):
             raise EvidencePackageError("Every package entry must be an object.")
         result = validate_evidence_package(item)
+        if result.reportable:
+            authorized, authorization_status = _manual_package_authorization(item)
+            if not authorized:
+                pending.append({
+                    "package": item, "result": result,
+                    "authorization_status": authorization_status,
+                })
+                continue
         record = {
             "program": item.get("program"), "target": item.get("target"),
             "root_cause": item.get("root_cause") or item.get("validator"),
@@ -240,7 +307,7 @@ def process_evidence_package(path: str) -> int:
         "possible_duplicates": len(duplicates), "chains": len(chains),
     })
 
-    # Do not email weak leads. Validated packages get one consolidated, redacted PoC email.
+    # Do not email weak or unauthorized leads. Only current, trusted, validated packages are sent.
     if validated:
         lines = [
             "HUNTER350 — IMPACT-VALIDATED EVIDENCE PACKAGE", "",
@@ -278,26 +345,8 @@ def process_evidence_package(path: str) -> int:
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("evidence_artifacts", []))
                 lines.append("**Dependency-edge evidence:**")
                 lines.extend(f"- {_safe_text(artifact, 1600)}" for artifact in chain.get("edge_evidence", []))
-                lines += [
-                    "",
-                    "Severity must be assessed against the current program rubric; chain length and component labels do not independently increase severity.",
-                    "",
-                ]
-        lines += [
-            "## Manual review",
-            "Reconfirm current policy/scope, inspect any separately retained original request/response captures, compare possible duplicates, and submit manually if appropriate. The linked normalized record is not a raw HTTP capture.",
-            "Email content is redacted and excludes URL query values. Do not put credentials or real-user data in evidence packages.",
-        ]
-        program_label = _safe_text(validated[0]["package"].get("program") or "multi-program", 100)
-        subject = f"[Hunter350] {len(validated)} evidence-backed PoC report(s) — {program_label}"
-        delivery = send_detailed_report("\n".join(lines), subject=subject)
-        print(
-            "Evidence report email outbox: "
-            + str(delivery.get("state") if isinstance(delivery, dict) else "UNKNOWN")
-        )
-    print(f"Evidence ingestion complete: {len(validated)} validated, {len(pending)} incomplete, {len(duplicates)} possible duplicates, {len(chains)} chains.")
-    return 0
-
+        send_detailed_report("\n".join(lines))
+    return len(validated)
 
 def process_live_evidence_results(results: list[dict], program_handle: str, *, program: dict | None = None) -> dict:
     """Promote only explicit adapter-produced evidence packages through the full report gate.

@@ -25,6 +25,7 @@ from .policy import (
     automation_policy_status,
 )
 from .program_library import fetch_structured_scopes
+from .safe_http import user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 
 __all__ = ["_current_assets", "_safe_targets", "asset_automation_policy_status",
@@ -579,6 +580,8 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                 if not isinstance(headers, dict):
                     return False
                 for key, value in headers.items():
+                    if str(key).lower() == "user-agent":
+                        return False
                     if str(key).lower() in {"host", ":authority"} and not _is_target_bound_host(value):
                         return False
             body = request.get("body")
@@ -613,6 +616,8 @@ def _template_is_scope_safe(path: Path, *, owned_oast: bool, asset=None) -> bool
                     return False
                 for raw in raw_values:
                     if not isinstance(raw, str):
+                        return False
+                    if re.search(r"(?im)^\s*user-agent\s*:", raw):
                         return False
                     lines = raw.splitlines()
                     request_lines = []
@@ -810,31 +815,10 @@ def nuclei_template_fingerprint(*, cache_ttl_seconds: int = TEMPLATE_FINGERPRINT
     return result
 
 
-def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
-    """Honor explicit RPS/RPM or per-N-second limits without imposing a hidden ceiling."""
-    text = re.sub(r"\s+", " ", str(policy or "").lower())
-    pattern = re.compile(
-        r"(?:(?:rate[\s-]*limit(?:\s*(?:of|:))?\s*)?"
-        r"(?:maximum|max|no more than|not exceed|up to|at most)\s*)?"
-        r"(\d+)\s*(?:http\s*)?(?:requests?|reqs?)\s*"
-        r"(?:per|/|every)\s*(?:(\d+)\s*)?"
-        r"(second|seconds|sec|s|minute|minutes|min|m)\b"
-    )
-    limits = []
-    for match in pattern.finditer(text):
-        count = max(1, int(match.group(1)))
-        interval = max(1, int(match.group(2) or 1))
-        unit = match.group(3)
-        multiplier = 60 if unit in {"minute", "minutes", "min", "m"} else 1
-        duration = interval * multiplier
-        limits.append((count / duration, count, duration))
-    if not limits:
-        return max(1, int(configured_rate)), "1s"
-    _, count, duration = min(limits, key=lambda item: item[0])
-    if count / duration < max(1, int(configured_rate)):
-        duration_text = f"{duration // 60}m" if duration >= 60 and duration % 60 == 0 else f"{duration}s"
-        return count, duration_text
-    return max(1, int(configured_rate)), "1s"
+def _policy_rate_limit(policy: str, configured_rate: int, asset_instruction: str = "") -> tuple[int, str]:
+    """Honor the strictest program and asset request ceiling."""
+    from .rate_policy import effective_rate_limit
+    return effective_rate_limit(policy, asset_instruction, configured_rate)
 
 
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
@@ -1404,7 +1388,7 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": False,
                 "template_update": update}
     configured_rate = _int_setting("HUNTER350_NUCLEI_RATE_LIMIT", 10, 1)
-    rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate)
+    rate, rate_duration = _policy_rate_limit(str(program.get("policy") or ""), configured_rate, page_asset.instruction)
     timeout = _int_setting("HUNTER350_NUCLEI_REQUEST_TIMEOUT", 8, 3, 60)
     process_timeout = _int_setting("HUNTER350_NUCLEI_PROCESS_TIMEOUT", 1800, 60, 7200)
     # Keep the default worker footprint appropriate for small 0.2-vCPU containers;
@@ -1564,8 +1548,10 @@ def run_nuclei_batch(
                     key: value for key, value in template_diagnostics.items()
                     if key.startswith("validation_")
                 }}
+    request_user_agent = user_agent_for_url(page[0]["url"], "Hunter350/4.0 (scope-bound Nuclei validation)")
     command = [
-        binary, "-l", str(target_file),
+        binary, "-H", f"User-Agent: {request_user_agent}",
+        "-l", str(target_file),
         "-templates", str(safe_template_dir),
         "-include-templates", str(safe_template_dir),
         "-resume", str(resume_file),

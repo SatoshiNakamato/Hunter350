@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import os
+import stat
 import tempfile
+import time
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -323,6 +325,70 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(reclaim.call_count, 2)
 
+    def test_worker_lock_refuses_symlink_without_modifying_target(self):
+        with tempfile.TemporaryDirectory() as directory:
+            target = Path(directory) / "target.txt"
+            target.write_text("preserve", encoding="utf-8")
+            link = Path(directory) / "worker.lock"
+            link.symlink_to(target)
+            with patch.dict("os.environ", {"HUNTER350_WORKER_LOCK_PATH": str(link)}):
+                with self.assertRaises(OSError):
+                    worker._acquire_worker_lock()
+            self.assertEqual(target.read_text(encoding="utf-8"), "preserve")
+
+    def test_stalled_main_thread_does_not_refresh_worker_heartbeat(self):
+        class StopAfterWait:
+            stopped = False
+            def is_set(self):
+                return self.stopped
+            def wait(self, _seconds):
+                self.stopped = True
+                return True
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            stop = StopAfterWait()
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
+                 patch.object(worker, "_MAIN_PROGRESS", time.monotonic() - 1000), \
+                 patch.object(worker, "_heartbeat_max_stall_seconds", return_value=300), \
+                 patch.object(worker, "_log_cgroup_memory_snapshot"):
+                worker._heartbeat_loop(stop)
+            self.assertFalse(heartbeat.exists())
+
+    def test_healthy_main_thread_refreshes_worker_heartbeat(self):
+        class StopAfterWait:
+            stopped = False
+            def is_set(self):
+                return self.stopped
+            def wait(self, _seconds):
+                self.stopped = True
+                return True
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            stop = StopAfterWait()
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
+                 patch.object(worker, "_MAIN_PROGRESS", time.monotonic()), \
+                 patch.object(worker, "_heartbeat_max_stall_seconds", return_value=300), \
+                 patch.object(worker, "_log_cgroup_memory_snapshot"):
+                worker._heartbeat_loop(stop)
+            self.assertTrue(heartbeat.exists())
+    def test_heartbeat_rejects_fifo_without_blocking(self):
+        class StopAfterWait:
+            stopped = False
+            def is_set(self):
+                return self.stopped
+            def wait(self, _seconds):
+                self.stopped = True
+                return True
+        with tempfile.TemporaryDirectory() as directory:
+            heartbeat = Path(directory) / "worker.heartbeat"
+            os.mkfifo(heartbeat)
+            stop = StopAfterWait()
+            with patch.dict("os.environ", {"HUNTER350_WORKER_HEARTBEAT": str(heartbeat)}), \
+                 patch.object(worker, "_MAIN_PROGRESS", time.monotonic()), \
+                 patch.object(worker, "_heartbeat_max_stall_seconds", return_value=300), \
+                 patch.object(worker, "_log_cgroup_memory_snapshot"):
+                worker._heartbeat_loop(stop)
+            self.assertTrue(stat.S_ISFIFO(heartbeat.stat().st_mode))
     def test_runtime_identity_covers_security_critical_modules(self):
         seen = []
         original = Path.read_bytes
@@ -337,10 +403,16 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(len(identity["source_sha256"]), 64)
         self.assertTrue({
             "scope.py", "scope_guard.py", "nuclei_runner.py",
-            "autonomous_validation.py", "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
+            "autonomous_validation.py", "browser.py", "upstream_tools.py",
+            "rate_policy.py", "safe_http.py", "registration.py",
+            "registration_discovery.py", "account_access.py", "ssrf_validation.py",
+            "account_vault.py", "resource_guard.py", "capability_audit.py",
+            "chain_executor.py", "class_proof_contracts.py", "reporting.py", "self_evolution.py",
+            "research_knowledge.py", "email_outbox.py", "evidence_pipeline.py",
+            "evidence_provenance.py",
         }.issubset(set(seen)))
 
-    def test_nuclei_stage_is_hard_disabled_even_with_explicit_opt_in(self):
+    def test_nuclei_stage_requires_explicit_opt_in_and_executor(self):
         from hunter350.autonomous import _nuclei_stage_enabled
 
         with patch.dict(os.environ, {}, clear=True):
@@ -350,6 +422,12 @@ class WorkerLifecycleTests(unittest.TestCase):
                 os.environ, {"HUNTER350_NUCLEI_ENABLED": value}, clear=True
             ):
                 self.assertFalse(_nuclei_stage_enabled())
+        with patch.dict(os.environ, {
+            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_GITHUB_TOKEN": "test-token",
+            "HUNTER350_HEAVY_RESULT_KEY": "test-result-key",
+        }, clear=True):
+            self.assertTrue(_nuclei_stage_enabled())
 
     def test_docker_image_defaults_nuclei_off_without_bundling_local_binary(self):
         dockerfile = Path(__file__).resolve().parents[1] / "Dockerfile"
@@ -370,7 +448,15 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertIn('export HOME=/data', source)
         self.assertIn('export XDG_CONFIG_HOME="$RUNTIME_CONFIG_DIR"', source)
         self.assertIn('export XDG_CACHE_HOME="$RUNTIME_CACHE_DIR"', source)
-        self.assertIn('chown 10001:10001 /data', source)
+        self.assertIn('chown -h 10001:10001 /data', source)
+        self.assertIn('chown -hR 10001:10001 /data', source)
+        self.assertIn('for worker_file in /data/worker.heartbeat /data/worker.lock; do', source)
+        self.assertIn('find /data -xdev \\( -type f -o -type l \\) -links +1 -print -quit', source)
+        self.assertLess(source.index("HARDLINK_PATH="), source.index("chown -hR 10001:10001 /data"))
+        self.assertLess(source.index("HARDLINK_PATH="), source.index("chown -h 10001:10001 /data/custom_payloads.json"))
+        self.assertIn('worker runtime files must be regular files', source)
+        self.assertIn('if [ -L \"$runtime_dir\" ]', source)
+        self.assertIn('\"${VAULT_PATH}.recovery.lock\" \"${VAULT_PATH}.lock\"', source)
         self.assertIn('mktemp "$1/.hunter350-write-test.XXXXXX"', source)
         self.assertIn('"${HUNTER350_NUCLEI_ENABLED:-false}"', source)
         self.assertIn("nuclei_configured=$NUCLEI_CONFIGURED", source)
@@ -380,8 +466,9 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertNotIn("NUCLEI_STATE_DIR", source)
         self.assertNotIn("NUCLEI_VALIDATION_DIR", source)
         self.assertNotIn("/data/nuclei-templates", source)
+        self.assertNotIn('chown -R ', source)
         self.assertLess(
-            source.index('chown -R 10001:10001 "$RUNTIME_CONFIG_DIR" "$RUNTIME_CACHE_DIR"'),
+            source.index('chown -hR 10001:10001 "$runtime_dir"'),
             source.index('exec gosu 10001:10001 "$@"'),
         )
 

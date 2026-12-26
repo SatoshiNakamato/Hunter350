@@ -77,12 +77,18 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
         status = str(row.get("status") or "UNKNOWN").upper()[:100]
         proof = str(row.get("proof_status") or "NOT_PROVEN").upper()[:80]
         adapter = str(row.get("proof_adapter") or row.get("adapter") or row.get("check") or "unknown")
-        is_fixture = "fixture" in adapter.lower() or status.startswith("FIXTURE_")
+        is_fixture = (
+            "fixture" in adapter.lower() or status.startswith("FIXTURE_")
+            or proof.startswith("FIXTURE_") or proof == "APPROVED_FIXTURE_ONLY"
+            or row.get("fixture_only") is True or str(row.get("channel") or "").lower() == "fixture"
+        )
         signal = bool(row.get("signals")) or any(row.get(key) is True for key in (
             "marker_reflected", "database_error_signal", "arithmetic_result_observed",
             "external_location", "typename_returned", "callback_observed",
         ))
-        if status.startswith("SKIPPED"):
+        if is_fixture:
+            outcome = "hypothesis"
+        elif status.startswith("SKIPPED"):
             outcome = "not_tested"
         elif status.startswith("BLOCKED") or "ERROR" in status or status.endswith("_FAILED"):
             outcome = "blocked"
@@ -103,7 +109,7 @@ def prepare_validation_events(program: str, results: list[dict] | None) -> list[
             "outcome": outcome,
             "status": status,
             "proof_status": proof,
-            "evidence_tier": "observed" if signal or proof == "EVIDENCE_CAPTURED" else "hypothesis",
+            "evidence_tier": "hypothesis" if is_fixture else ("observed" if signal or proof == "EVIDENCE_CAPTURED" else "hypothesis"),
             "channel": "fixture" if is_fixture else "live",
             "endpoint_fingerprint": _endpoint_fingerprint(row.get("endpoint") or row.get("target_url") or row.get("url")),
             "occurred_at": _now(),
@@ -242,6 +248,29 @@ class KnowledgeStore:
             except sqlite3.OperationalError:
                 # LIKE search remains available on SQLite builds without FTS5.
                 pass
+            lifecycle_title = "Authorized researcher-owned account deletion lifecycle validation"
+            lifecycle_body = (
+                "Use only disposable accounts created and controlled by the researcher or explicitly granted by the program. "
+                "Before any deletion, re-check current program policy and exact in-scope account/API assets; deletion and re-registration are state-changing and must not run unless the program explicitly permits them. "
+                "Record only synthetic markers and minimal metadata for resources, memberships, invitations, shared links, and files created by the researcher. "
+                "Delete only the disposable researcher-owned test account through the supported product flow; never use administrative bypasses or target another person's account. "
+                "After deletion, verify old session cookies and API tokens are rejected using read-only requests, and verify the deleted account no longer accesses its own synthetic resources or memberships. "
+                "If policy permits re-registration, reuse only the researcher's own email and verify that old data, roles, team memberships, invitations, shared links, and files are not improperly restored or inherited. "
+                "If the researcher controls the OAuth/SSO identity provider, verify sign-in does not unexpectedly resurrect deleted application state. "
+                "Capture status codes, marker-presence booleans, timestamps, and hashes; do not retain credentials or raw response bodies. "
+                "Stop on unexpected access to third-party data, service impact, account lockout, or any behavior outside the approved test boundary. "
+                "Deletion is not reversible by default: do not automate it or proceed without explicit operator opt-in, a cleanup plan, and current policy authorization. "
+                "This is a test methodology, not evidence or proof of a vulnerability."
+            )
+            lifecycle_digest = hashlib.sha256(
+                (lifecycle_title + "\n" + lifecycle_body).encode("utf-8")
+            ).hexdigest()
+            connection.execute("""
+                INSERT OR IGNORE INTO knowledge_documents
+                (kind,title,body,vulnerability_class,program,source_url,source_revision,
+                 content_sha256,trust_tier,created_at)
+                VALUES('reference',?,?, 'account_lifecycle', '', '', 'hunter350-methodology-v1', ?, 'unverified', ?)
+            """, (lifecycle_title, lifecycle_body, lifecycle_digest, _now()))
             connection.commit()
         except sqlite3.Error as exc:
             raise KnowledgeStoreError("Research knowledge schema could not be initialized.") from exc
@@ -400,7 +429,11 @@ class KnowledgeStore:
         try:
             rows = connection.execute("""
                 SELECT DISTINCT endpoint_fingerprint FROM test_ledger
-                WHERE program=? AND channel=? AND outcome IN ('evidence_captured','signal','no_signal')
+                WHERE program=? AND channel=?
+                  AND (
+                    outcome IN ('evidence_captured','signal','no_signal')
+                    OR (channel='fixture' AND outcome='hypothesis')
+                  )
                   AND endpoint_fingerprint<>''
             """, (_clean(program, 160), channel)).fetchall()
             return {str(row["endpoint_fingerprint"]) for row in rows if row["endpoint_fingerprint"]}

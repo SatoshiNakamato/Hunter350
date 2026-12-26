@@ -1,5 +1,6 @@
 """Regression tests for original-evidence hashes and chronology integrity."""
 import json
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -62,6 +63,47 @@ class EvidenceProvenanceTests(unittest.TestCase):
                     root, ["response.txt"], link_ledger, event_type="VALIDATION"
                 )
 
+    def test_hardlinked_provenance_ledger_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            artifact = root / "proof.txt"
+            artifact.write_text("proof", encoding="utf-8")
+            ledger = Path(tmp) / "provenance.jsonl"
+            ledger.write_text("preserve", encoding="utf-8")
+            os.link(ledger, Path(tmp) / "ledger-copy.jsonl")
+            with self.assertRaisesRegex(ProvenanceError, "single-link regular file"):
+                record_evidence_event(root, [artifact], ledger, event_type="VALIDATION")
+
+    def test_hardlinked_artifact_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            outside = Path(tmp) / "outside.txt"
+            outside.write_text("proof", encoding="utf-8")
+            os.link(outside, root / "linked-proof.txt")
+            with self.assertRaisesRegex(ProvenanceError, "regular file"):
+                record_evidence_event(root, ["linked-proof.txt"], Path(tmp) / "ledger.jsonl", event_type="VALIDATION")
+
+    def test_symlink_evidence_root_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            real_root = Path(tmp) / "real-evidence"
+            real_root.mkdir()
+            (real_root / "proof.txt").write_text("proof", encoding="utf-8")
+            linked_root = Path(tmp) / "evidence-link"
+            linked_root.symlink_to(real_root, target_is_directory=True)
+            with self.assertRaisesRegex(ProvenanceError, "Evidence root"):
+                record_evidence_event(linked_root, ["proof.txt"], Path(tmp) / "ledger.jsonl", event_type="VALIDATION")
+
+    def test_oversized_provenance_ledger_is_rejected(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / "evidence"
+            root.mkdir()
+            (root / "proof.txt").write_text("proof", encoding="utf-8")
+            ledger = Path(tmp) / "ledger.jsonl"
+            ledger.write_bytes(b"x" * (16 * 1024 * 1024 + 1))
+            with self.assertRaisesRegex(ProvenanceError, "size limit"):
+                record_evidence_event(root, ["proof.txt"], ledger, event_type="VALIDATION")
     def test_modified_original_evidence_is_detected(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp) / "evidence"

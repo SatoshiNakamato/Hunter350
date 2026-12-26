@@ -112,8 +112,10 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
 
     def _call(self, **overrides):
         args = {"program_handle": "sample-program", "account_label": "A",
-                "endpoint": self.endpoint, "policy_status": "AUTOMATION_ALLOWED",
+                "endpoint": self.endpoint, "policy_status": "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
                 "signup_permission": "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                "program_policy": "Automated security testing is permitted. Researchers may create multiple test accounts.",
+                "asset_instruction": "",
                 "multiple_accounts_allowed": True, "consent": True,
                 "scope_check": lambda url: url == self.endpoint}
         args.update(overrides)
@@ -124,6 +126,13 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
         with self.assertRaises(RegistrationBlocked):
             self._call(policy_status="POLICY_PERMISSION_UNCLEAR")
 
+    def test_blocks_when_program_policy_prohibits_automation_even_if_signup_is_explicit(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(program_policy="Automated testing is prohibited. Researchers may create multiple test accounts.")
+
+    def test_blocks_when_policy_only_allows_scanning_even_if_signup_is_explicit(self):
+        with self.assertRaises(RegistrationBlocked):
+            self._call(program_policy="Automated scanning only. Researchers may create multiple test accounts.")
     def test_blocks_when_signup_permission_unclear(self):
         with self.assertRaises(RegistrationBlocked):
             self._call(signup_permission="ACCOUNT_CREATION_PERMISSION_UNCLEAR")
@@ -352,11 +361,11 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
 class SignupAttestationTests(unittest.TestCase):
     NOTE = "triage confirmed test accounts 2026-12-20"
 
-    def test_program_owned_account_rule_allows_bounded_researcher_accounts(self):
+    def test_program_owned_account_rule_does_not_grant_account_creation(self):
         policy = "Only interact with accounts you own or granted by the program team."
         self.assertEqual(
             account_access.signup_permission_status(policy),
-            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
         )
 
     def test_explicit_account_prohibition_overrides_owned_account_rule(self):

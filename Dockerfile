@@ -53,7 +53,7 @@ COPY --from=upstream-tools /licenses/ /usr/share/licenses/hunter350-upstream/
 RUN --mount=type=cache,target=/var/cache/apt,sharing=locked \
     --mount=type=cache,target=/var/lib/apt/lists,sharing=locked \
     apt-get update \
-    && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu curl unzip
+    && apt-get install -y --no-install-recommends ca-certificates bind9-dnsutils openssl gosu curl unzip findutils
 
 # Dependency changes invalidate only this layer; BuildKit reuses pip downloads.
 COPY requirements.txt ./

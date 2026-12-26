@@ -9,6 +9,19 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 class ScopeError(ValueError):
     pass
 
+_COMMON_SINGLE_PUBLIC_SUFFIXES = {
+    "com", "org", "net", "edu", "gov", "io", "co", "dev", "app", "ai", "uk", "de",
+    "fr", "jp", "in", "ru", "cn", "br", "au", "ca", "nl", "se", "ch", "es", "it",
+}
+_COMMON_MULTI_LABEL_PUBLIC_SUFFIXES = {
+    "co.uk", "org.uk", "ac.uk", "gov.uk", "com.au", "net.au", "org.au",
+    "co.nz", "org.nz", "govt.nz", "co.jp", "ne.jp", "or.jp", "com.br",
+    "com.cn", "net.cn", "org.cn", "com.sg", "com.mx", "co.in", "firm.in",
+    "net.in", "org.in", "gen.in", "ind.in", "co.za", "org.za", "com.tr",
+    "com.tw", "com.hk", "com.my", "com.ar", "com.pl", "com.ua",
+    "github.io", "appspot.com", "pages.dev", "vercel.app", "netlify.app",
+}
+
 
 def safe_scope_identifier(value: object, limit: int = 200) -> str:
     """Return a display-safe scope identifier without credentials or URL secrets."""
@@ -99,27 +112,48 @@ def _scope_asset_from_api(item: dict, handle: str) -> ScopedAsset | None:
         return None
     kind = str(attrs.get("asset_type") or "").upper()
     ident = str(attrs.get("asset_identifier") or "").strip()
-    if not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}:
+    if (not ident or kind not in {"URL", "DOMAIN", "WILDCARD"}
+            or "\\" in ident
+            or any(ord(char) <= 32 or ord(char) == 127 for char in ident)):
         return None
     if kind == "WILDCARD":
-        if not ident.startswith("*.") or "/" in ident:
+        if (not ident.startswith("*.")
+                or any(ch in ident for ch in ("/", "?", "#", ":", "@"))):
             return None
-        _host(ident[2:])
+        root = _host(ident[2:])
+        labels = root.split(".")
+        if (len(labels) < 2 or root in _COMMON_SINGLE_PUBLIC_SUFFIXES
+                or root in _COMMON_MULTI_LABEL_PUBLIC_SUFFIXES):
+            return None
+        try:
+            import ipaddress
+            ipaddress.ip_address(root)
+            return None
+        except ValueError:
+            pass
+        ident = "*." + root
     elif kind == "DOMAIN":
-        if "*" in ident or "/" in ident or "://" in ident:
+        if any(ch in ident for ch in ("*", "/", "?", "#", ":", "@")) or "://" in ident:
             return None
-        _host(ident)
+        ident = _host(ident)
     else:
         if "*" in ident:
             return None
         parsed = urlsplit(ident if "://" in ident else "https://" + ident)
-        if parsed.scheme not in {"https", "http"} or not parsed.hostname or parsed.username or parsed.password:
+        scheme = parsed.scheme.lower()
+        if (scheme not in {"https", "http"} or not parsed.hostname
+                or "@" in parsed.netloc):
             return None
-        if parsed.port not in (None, 443 if parsed.scheme == "https" else 80):
+        port = parsed.port
+        if port not in (None, 443 if scheme == "https" else 80):
             return None
+        host = _host(parsed.hostname)
+        netloc = f"[{host}]" if ":" in host else host
+        if port is not None:
+            netloc = f"{netloc}:{port}"
         # Query strings may contain signed URLs, session tokens, or other secrets.
         # Scope authorization is path-based, so never persist or request them.
-        ident = urlunsplit((parsed.scheme, parsed.netloc, parsed.path or "/", "", ""))
+        ident = urlunsplit((scheme, netloc, parsed.path or "/", "", ""))
     scope_reference = str(attrs.get("reference") or item.get("id") or "").strip()
     if not scope_reference:
         return None
@@ -185,7 +219,13 @@ def url_is_in_scope(url: str, asset: ScopedAsset) -> bool:
             return False
         candidate = _host(parsed.hostname)
         if asset.asset_type == "WILDCARD":
+            if not asset.identifier.startswith("*."):
+                return False
             root = _host(asset.identifier[2:])
+            labels = root.split(".") if root else []
+            if (len(labels) < 2 or root in _COMMON_SINGLE_PUBLIC_SUFFIXES
+                    or root in _COMMON_MULTI_LABEL_PUBLIC_SUFFIXES):
+                return False
             return candidate.endswith("." + root) and candidate != root
         base = urlsplit(target_url(asset))
         if candidate != (base.hostname or "").lower():

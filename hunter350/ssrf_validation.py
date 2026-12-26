@@ -4,6 +4,7 @@ from __future__ import annotations
 import hashlib
 import ipaddress
 import json
+import os
 import secrets
 import socket
 import ssl
@@ -17,7 +18,8 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .policy import activity_policy_allows
 from .program_library import fetch_program_details, fetch_structured_scopes
-from .safe_http import safe_https_opener
+from .rate_policy import request_delay_seconds
+from .safe_http import safe_https_opener, user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .validation import ValidationError, _asset_allows_automation
@@ -52,7 +54,7 @@ class RateLimitedError(ValidationError):
 def _get(url: str, json_expected: bool = False, authorization_check=None) -> tuple[int, bytes]:
     if callable(authorization_check) and not authorization_check():
         raise ValidationError("Current authorization was revoked; request stopped.")
-    req = Request(url, method="GET", headers={"User-Agent":"Hunter-350/2.2 (owned SSRF callback)", "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
+    req = Request(url, method="GET", headers={"User-Agent": user_agent_for_url(url, "Hunter-350/2.2 (owned SSRF callback)"), "Accept":"application/json" if json_expected else "*/*", "Cache-Control":"no-store"})
     try:
         with safe_https_opener(url, _NoRedirect()).open(req, timeout=8) as response:
             status, body = response.status, response.read(MAX_RESPONSE + 1)
@@ -116,6 +118,17 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
     target_asset = next((asset for asset in assets if url_is_in_scope(candidate, asset)), None)
     if target_asset is None:
         raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
+    try:
+        configured_rate = max(1, int(os.getenv(
+            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+        )))
+    except (TypeError, ValueError):
+        configured_rate = 10
+    target_request_delay = request_delay_seconds(
+        str(program.get("policy") or ""), target_asset.instruction, configured_rate
+    )
+    last_target_request_at = 0.0
+
     target_guard = ScopeAuthorizationGuard(program, target_asset, candidate)
     if not target_guard(force=True):
         raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
@@ -168,7 +181,12 @@ def run_ssrf_plan(path: str, *, return_evidence: bool = False) -> int | dict:
         if not any(url_is_in_scope(target_url, asset) for asset in assets):
             raise ValidationError("Final target URL failed structured scope check; no target contacted.")
 
+        if last_target_request_at:
+            wait_for = target_request_delay - (time.monotonic() - last_target_request_at)
+            if wait_for > 0:
+                time.sleep(wait_for)
         target_status, _ = _get(target_url, authorization_check=authorization_check)
+        last_target_request_at = time.monotonic()
         target_statuses.append(target_status)
         token_verified = False
         matching_events = 0

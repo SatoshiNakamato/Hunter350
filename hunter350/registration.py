@@ -12,6 +12,7 @@ import json
 import os
 import re
 import secrets
+import time
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from datetime import UTC, datetime
@@ -238,13 +239,18 @@ class ExplicitRestJsonAdapter:
 
     def provision(self, *, program_handle: str, account_label: str,
                   endpoint: str, policy_status: str, signup_permission: str,
-                  multiple_accounts_allowed: bool, consent: bool,
-                  scope_check: Callable[[str], bool], timeout: int = 10,
+                  program_policy: str, multiple_accounts_allowed: bool, consent: bool,
+                  scope_check: Callable[[str], bool], asset_instruction: str = "",
+                  timeout: int = 10,
                   idempotency_key: str = "",
                   field_map: dict | None = None,
                   sibling_map: dict | None = None) -> RegistrationResult:
-        if policy_status != "AUTOMATION_ALLOWED":
-            raise RegistrationBlocked("Program policy does not explicitly allow automated testing.")
+        from .policy import activity_policy_allows
+        if (policy_status != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+                or not activity_policy_allows(
+                    program_policy, asset_instruction, activity="account_creation",
+                )):
+            raise RegistrationBlocked("Current program policy does not explicitly allow this account-creation action.")
         if signup_permission != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
             raise RegistrationBlocked("Registration and multiple-account permission must both be explicit.")
         if multiple_accounts_allowed is not True or consent is not True:
@@ -427,7 +433,7 @@ def registration_capability_summary(workflows: list[RegistrationWorkflow]) -> di
 
 
 def _eligible_registration_assets(program_handle: str, policy: str, endpoint: str):
-    from .account_access import signup_permission_resolved
+    from .policy import activity_policy_allows
     from .program_library import fetch_structured_scopes
     from .scope import scope_asset_from_api, url_is_in_scope
     assets = []
@@ -436,7 +442,7 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
         if not asset or not asset.eligible_for_submission:
             continue
 
-        if signup_permission_resolved(policy, str(asset.instruction or "")) != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED":
+        if not activity_policy_allows(policy, str(asset.instruction or ""), activity="account_creation"):
             continue
         if url_is_in_scope(endpoint, asset):
             assets.append(asset)
@@ -445,15 +451,15 @@ def _eligible_registration_assets(program_handle: str, policy: str, endpoint: st
 
 def _registration_endpoint_is_currently_allowed(endpoint: str, program_handle: str, policy: str) -> bool:
     try:
-        from .account_access import signup_permission_status
+        from .policy import activity_policy_allows
         from .program_library import fetch_program_details
         from .scope_guard import ScopeAuthorizationGuard
 
         current_program = fetch_program_details(program_handle)
         current_policy = str(current_program.get("policy") or "")
-        if (current_program.get("research_eligible") is not True
-                or signup_permission_status(current_policy)
-                   != "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"):
+        if current_program.get("research_eligible") is not True:
+            return False
+        if not activity_policy_allows(current_policy, activity="account_creation"):
             return False
         assets = _eligible_registration_assets(program_handle, current_policy, endpoint)
         return any(
@@ -625,6 +631,16 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         return {"status": "BLOCKED_SCOPE_REFRESH_FAILED", "error_type": type(exc).__name__, "created": 0}
     if not eligible_assets:
         return {"status": "BLOCKED_ENDPOINT_NOT_IN_CURRENT_ELIGIBLE_SCOPE", "created": 0}
+    target_asset = max(eligible_assets, key=lambda item: len(item.identifier))
+    from .rate_policy import request_delay_seconds
+    try:
+        configured_rate = max(1, int(os.getenv(
+            "HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")
+        )))
+    except (TypeError, ValueError):
+        configured_rate = 10
+    provision_delay = request_delay_seconds(policy, target_asset.instruction, configured_rate)
+    last_provision_request_at = 0.0
 
     from .account_vault import ACCOUNT_LABELS, MAX_RESEARCHER_TEST_ACCOUNTS
     if len(ACCOUNT_LABELS) != MAX_RESEARCHER_TEST_ACCOUNTS or set(ACCOUNT_LABELS) != {"A", "B"}:
@@ -656,6 +672,13 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         previous = vault.get(handle, label)
         if previous.get("status") == "CREATED" and previous.get("access_token"):
             outcomes[label] = "ALREADY_CREATED"
+            created_at = str(previous.get("created_at") or "")
+            try:
+                created_time = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                age = max(0.0, (datetime.now(UTC) - created_time).total_seconds())
+            except (TypeError, ValueError):
+                age = 0.0
+            last_provision_request_at = time.monotonic() - age
             continue
         if previous:
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
@@ -666,10 +689,15 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
             "idempotency_key": idempotency_key,
         })
         try:
+            if last_provision_request_at:
+                wait_for = provision_delay - (time.monotonic() - last_provision_request_at)
+                if wait_for > 0:
+                    time.sleep(wait_for)
             result = adapter.provision(
                 program_handle=handle, account_label=label, endpoint=endpoint,
-                policy_status="AUTOMATION_ALLOWED",
+                policy_status="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
                 signup_permission="ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+                program_policy=policy, asset_instruction=target_asset.instruction,
                 multiple_accounts_allowed=True, consent=True,
                 scope_check=lambda candidate: (
                     candidate == endpoint
@@ -679,6 +707,7 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
                 field_map=computed_maps.get(label),
                 sibling_map=computed_maps.get("B" if label == "A" else "A"),
             )
+            last_provision_request_at = time.monotonic()
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
             return {"status": "MANUAL_RECONCILIATION_REQUIRED", "created": created,

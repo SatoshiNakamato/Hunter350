@@ -1,12 +1,24 @@
 """Standalone SSRF plans must honor current program policy and exact scope."""
 import os
 import unittest
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from hunter350.ssrf_validation import ValidationError, _get, run_ssrf_plan
 
 
 class SSRFPlanAuthorizationTests(unittest.TestCase):
+    def test_ssrf_target_request_uses_program_specific_user_agent(self):
+        response = MagicMock()
+        response.__enter__.return_value.status = 200
+        response.__enter__.return_value.read.return_value = b""
+        with patch("hunter350.ssrf_validation.user_agent_for_url",
+                   return_value="wickrvrpresearcher_iNeed2p"), \
+             patch("hunter350.ssrf_validation.safe_https_opener") as opener:
+            opener.return_value.open.return_value = response
+            _get("https://admin.wickr.com/api/fetch")
+        request = opener.return_value.open.call_args.args[0]
+        self.assertEqual(request.get_header("User-agent"), "wickrvrpresearcher_iNeed2p")
+
     def test_request_is_not_sent_when_authorization_callback_denies(self):
         with patch("hunter350.ssrf_validation.safe_https_opener") as opener:
             with self.assertRaises(ValidationError):

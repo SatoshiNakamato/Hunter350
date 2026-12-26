@@ -1,4 +1,5 @@
 """Regression tests for resumable live endpoint validation."""
+import os
 import unittest
 from unittest.mock import patch
 
@@ -58,6 +59,13 @@ class LiveValidationPaginationTests(unittest.TestCase):
                   side_effect=lambda *args, **kwargs: (lambda: True)),
         )
 
+    def test_inert_expression_expected_result_uses_bounded_arithmetic_only(self):
+        from hunter350.autonomous_validation import _expected_inert_expression_result
+        self.assertEqual(_expected_inert_expression_result("{{7*7}}"), "49")
+        self.assertEqual(_expected_inert_expression_result("{{6*8+1}}"), "49")
+        self.assertEqual(_expected_inert_expression_result("{{8/2}}"), "4")
+        self.assertEqual(_expected_inert_expression_result("{{1/0}}"), "")
+        self.assertEqual(_expected_inert_expression_result("{{__import__('os')}}"), "")
     def test_query_values_are_removed_before_live_validation(self):
         rows = _safe_endpoints({
             "observations": [{
@@ -75,6 +83,35 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertNotIn("secret123", repr(rows))
         self.assertNotIn("user%40example.com", repr(rows))
 
+    def test_safe_endpoint_inventory_is_deterministically_sorted(self):
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://example.com/z", "declared_methods": ["GET"]},
+                {"url": "https://example.com/a", "declared_methods": ["GET"]},
+            ]},
+        }]}
+        rows = _safe_endpoints(scan, [self.asset], 10)
+        self.assertEqual([row["url"] for row in rows], ["https://example.com/a", "https://example.com/z"])
+
+    def test_safe_endpoint_inventory_rejects_userinfo_and_invalid_ports(self):
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"endpoints": [
+                {"url": "https://user@example.com/api", "declared_methods": ["GET"]},
+                {"url": "https://example.com:99999/api", "declared_methods": ["GET"]},
+            ]},
+        }]}
+        self.assertEqual(_safe_endpoints(scan, [self.asset], 10), [])
+
+    def test_malformed_inventory_is_not_reported_as_complete_empty(self):
+        result = run_autonomous_live_checks(
+            self.program, {"status": "COMPLETED", "observations": [{"surface_manifest": "bad"}]},
+            max_checks=1, delay=0,
+        )
+        self.assertFalse(result["coverage_complete"])
+        self.assertFalse(result["cycle_complete"])
+        self.assertTrue(result["inventory_truncated"])
     def test_unknown_or_missing_methods_are_not_assumed_to_be_get(self):
         for methods in (None, [], ["TRACE"], ["POST"]):
             with self.subTest(methods=methods):
@@ -335,6 +372,30 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["candidate_endpoints"], 0)
 
+    def test_owned_auth_fixture_never_mixes_program_tokens_with_global_config(self):
+        from hunter350.autonomous_validation import _run_owned_auth_fixture
+        names = {
+            "resource_id": "H350_PROGRAM_SAMPLE_RESOURCE_ID",
+            "marker": "H350_PROGRAM_SAMPLE_MARKER",
+            "target_template": "H350_PROGRAM_SAMPLE_TARGET_TEMPLATE",
+            "account_a": "H350_PROGRAM_SAMPLE_ACCOUNT_A_TOKEN",
+            "account_b": "H350_PROGRAM_SAMPLE_ACCOUNT_B_TOKEN",
+            "owner": "H350_PROGRAM_SAMPLE_OWNER_TOKEN",
+        }
+        env = {
+            "H350_SYNTHETIC_RESOURCE_ID": "global-resource",
+            "H350_SYNTHETIC_MARKER": "global-marker",
+            "H350_AUTH_TARGET_TEMPLATE": "https://example.com/api/resources/{{resource_id_b}}",
+            names["account_a"]: "program-account-a-token",
+        }
+        with patch.dict(os.environ, env, clear=True), \
+             patch("hunter350.account_access.credential_env_names", return_value=names), \
+             patch("hunter350.account_access.load_program_bearer_tokens",
+                   return_value=("program-account-a-token", "")):
+            result = _run_owned_auth_fixture(
+                self.program, {"url": "https://example.com/api/resources/123"}
+            )
+        self.assertEqual(result["status"], "BLOCKED_MIXED_CREDENTIAL_SCOPE")
     def test_missing_owned_auth_fixture_cannot_be_counted_as_complete(self):
         scan = {
             "observations": [{
@@ -378,8 +439,82 @@ class LiveValidationPaginationTests(unittest.TestCase):
             )
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["status"], "NO_SAFE_METHOD_ENDPOINTS")
-        self.assertEqual(result["deferred_endpoints"], 1)
+        self.assertEqual(result["deferred_endpoints"], 0)
+        self.assertEqual(result["skipped_method_endpoints"], 1)
+        self.assertEqual(result["results"][0]["status"], "SKIPPED_UNSAFE_METHODS")
 
+    def test_no_undeclared_post_is_sent_for_push_token_or_graphql_hints(self):
+        scan = {"observations": [{
+            "url": "https://example.com/", "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [
+                {"url": "https://example.com/api/device-token",
+                 "declared_methods": ["GET"], "query_parameter_names": [],
+                 "class_hints": ["push_token_registration"]},
+                {"url": "https://example.com/graphql",
+                 "declared_methods": ["GET"], "query_parameter_names": [],
+                 "class_hints": ["graphql_or_api"]},
+            ]},
+        }]}
+        patches = list(self._patches())
+        with patches[0], patches[1], patches[2], patches[3] as request, patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=2, delay=0)
+        self.assertTrue(any(row.get("status") == "SKIPPED_UNSAFE_STATE_CHANGE" for row in result["results"]))
+        self.assertTrue(all(call.kwargs.get("method", "GET") != "POST" for call in request.call_args_list))
+    def test_exact_request_budget_exhaustion_never_marks_last_endpoint_complete(self):
+        scan = {"observations": [{
+            "url": "https://example.com/", "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/admin/graphql",
+                "declared_methods": ["GET", "POST"],
+                "query_parameter_names": ["q", "url", "next"],
+                "class_hints": ["xss", "sqli", "ssti", "open_redirect", "authorization"],
+                "wordlist_candidate": True,
+            }]},
+        }]}
+        patches = list(self._patches())
+        with patch("hunter350.autonomous_validation.REQUESTS_PER_ENDPOINT_BUDGET", 10), \
+             patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
+        self.assertEqual(result["request_budget"], 10)
+        self.assertEqual(result["checks_run"], 10)
+        self.assertTrue(result["request_budget_exhausted"])
+        self.assertFalse(result["coverage_complete"])
+    def test_http_only_in_scope_endpoint_is_not_sent_by_https_validator(self):
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "http://example.com/read", "declared_methods": ["GET"],
+            }]},
+        }]}
+        domain_asset = ScopedAsset(
+            identifier="example.com", asset_type="DOMAIN",
+            eligible_for_submission=True, eligible_for_bounty=True,
+            instruction="", max_severity="critical",
+            scope_reference="scope-a", program_handle="sample-program",
+        )
+        patches = list(self._patches())
+        patches[0] = patch("hunter350.autonomous_validation._current_assets",
+                           return_value=[domain_asset])
+        patches[2] = patch("hunter350.autonomous_validation._current_assets",
+                           return_value=[domain_asset])
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
+        self.assertEqual(result["checks_run"], 0)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["results"][0]["status"], "SKIPPED_UNSUPPORTED_SCHEME")
+
+    def test_options_only_endpoint_remains_available_for_safe_cors_check(self):
+        scan = {"observations": [{
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/options", "declared_methods": ["OPTIONS"],
+            }]},
+        }]}
+        patches = list(self._patches())
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
+        self.assertEqual(result["checks_run"], 1)
+        self.assertTrue(result["coverage_complete"])
     def test_truncated_http_response_cannot_count_as_complete(self):
         patches = list(self._patches())
         patches[3] = patch(

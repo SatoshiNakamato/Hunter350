@@ -7,6 +7,7 @@ import os
 import pathlib
 import re
 import signal
+import stat
 import sys
 import tempfile
 import threading
@@ -41,9 +42,16 @@ def _acquire_worker_lock():
             lock_path = data_root / "worker.lock"
         else:
             lock_path = Path(tempfile.gettempdir()) / "hunter350-worker.lock"
+    if lock_path.parent.is_symlink():
+        raise OSError("worker lock parent must not be a symlink")
     lock_path.parent.mkdir(parents=True, exist_ok=True)
-    descriptor = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    descriptor = os.open(lock_path, flags, 0o600)
     try:
+        metadata = os.fstat(descriptor)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise OSError("worker lock must be a single-link regular file")
+        os.fchmod(descriptor, 0o600)
         fcntl.flock(descriptor, fcntl.LOCK_EX | fcntl.LOCK_NB)
         os.ftruncate(descriptor, 0)
         os.write(descriptor, f"{os.getpid()}".encode("ascii"))
@@ -60,15 +68,9 @@ def _runtime_build_identity() -> dict:
         "SOURCE_COMMIT", "GIT_COMMIT", "GITHUB_SHA", "VCS_REF",
     ) if os.getenv(name, "").strip()), "")
     digest = hashlib.sha256()
-    for filename in (
-        "worker.py", "autonomous.py", "policy.py", "scope.py", "scope_guard.py",
-        "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
-        "research_memory.py", "research_knowledge.py", "ai_analysis.py",
-        "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
-        "terminal.py", "program_library.py",
-    ):
-        path = Path(__file__).with_name(filename)
-        digest.update(filename.encode("utf-8"))
+    module_paths = sorted(Path(__file__).parent.glob("*.py"), key=lambda path: path.name)
+    for path in module_paths:
+        digest.update(path.name.encode("utf-8"))
         try:
             digest.update(path.read_bytes())
         except OSError:
@@ -76,6 +78,7 @@ def _runtime_build_identity() -> dict:
     return {
         "revision": revision[:80] if revision else "not-provided-by-platform",
         "source_sha256": digest.hexdigest(),
+        "python_module_count": len(module_paths),
         "python": sys.version.split()[0],
     }
 
@@ -103,15 +106,59 @@ def _log_cgroup_memory_snapshot(label: str) -> None:
         )
 
 
+_MAIN_PROGRESS_LOCK = threading.Lock()
+_MAIN_PROGRESS = time.monotonic()
+
+
+def _mark_worker_progress() -> None:
+    """Record progress by the main worker thread, not by the heartbeat thread."""
+    global _MAIN_PROGRESS
+    with _MAIN_PROGRESS_LOCK:
+        _MAIN_PROGRESS = time.monotonic()
+
+
+def _heartbeat_max_stall_seconds() -> int:
+    try:
+        configured = int(os.getenv("HUNTER350_HEARTBEAT_MAX_STALL_SECONDS", "1800"))
+    except (TypeError, ValueError):
+        configured = 1800
+    return max(300, min(configured, 14400))
+
+
 def _heartbeat_loop(stop_event: threading.Event) -> None:
-    """Refresh heartbeat and periodically sample cgroup memory until shutdown."""
+    """Refresh heartbeat only while the main worker thread is making progress."""
     heartbeat = Path(os.getenv("HUNTER350_WORKER_HEARTBEAT", "/data/worker.heartbeat"))
+    max_stall = _heartbeat_max_stall_seconds()
+    stale_reported = False
     while not stop_event.is_set():
-        try:
-            heartbeat.parent.mkdir(parents=True, exist_ok=True)
-            heartbeat.touch()
-        except OSError as exc:
-            print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
+        with _MAIN_PROGRESS_LOCK:
+            last_progress = _MAIN_PROGRESS
+        stale = time.monotonic() - last_progress > max_stall
+        if stale:
+            if not stale_reported:
+                print(f"Worker heartbeat suppressed: main thread stalled beyond {max_stall}s.", flush=True)
+                stale_reported = True
+        else:
+            try:
+                if heartbeat.parent.is_symlink():
+                    raise OSError("heartbeat parent must not be a symlink")
+                heartbeat.parent.mkdir(parents=True, exist_ok=True)
+                descriptor = os.open(
+                    heartbeat,
+                    os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                    0o600,
+                )
+                try:
+                    metadata = os.fstat(descriptor)
+                    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                        raise OSError("heartbeat must be a single-link regular file")
+                    os.fchmod(descriptor, 0o600)
+                finally:
+                    os.close(descriptor)
+                os.utime(heartbeat, None, follow_symlinks=False)
+                stale_reported = False
+            except OSError as exc:
+                print("Worker heartbeat write failed: error_type=" + type(exc).__name__ + ".", flush=True)
         if stop_event.wait(30):
             break
         _log_cgroup_memory_snapshot("periodic")
@@ -512,6 +559,7 @@ def run_worker(
         except OSError as exc:
             print(f"Worker lock unavailable: error_type={type(exc).__name__}; refusing concurrent execution.", flush=True)
             return 1
+        _mark_worker_progress()
         heartbeat_thread.start()
         identity = _runtime_build_identity()
         print(
@@ -538,6 +586,7 @@ def run_worker(
             print("Worker cgroup memory diagnostic unavailable: error_type="
                   + type(exc).__name__ + ".", flush=True)
         browser_ready = _run_startup_checks()
+        _mark_worker_progress()
         if (os.getenv("HUNTER350_BROWSER_REQUIRED", "false").strip().lower() == "true"
                 and not browser_ready):
             print(
@@ -548,12 +597,14 @@ def run_worker(
             return 1
         while not stop.is_set() and (max_cycles is None or cycles < max_cycles):
             cycles += 1
+            _mark_worker_progress()
             print(f"{AGENT_NAME} research cycle {cycles} starting; autonomous queue enabled.", flush=True)
             quota_limited = False
             state_recovery_failed = False
             program_library_failed = False
             try:
                 result = hunt_fn()
+                _mark_worker_progress()
                 state_recovery_delay = 0
                 program_library_delay = 0
                 print(f"{AGENT_NAME} research cycle {cycles} finished with status {result}.", flush=True)
@@ -565,10 +616,12 @@ def run_worker(
                 state_recovery_failed = isinstance(exc, ResearchMemoryError)
                 detail = _safe_exception_detail(exc)
                 suffix = f"; {detail}" if detail else ""
+                _mark_worker_progress()
                 print(f"{AGENT_NAME} research cycle {cycles} failed: {type(exc).__name__}; "
                       f"error_at={_exception_location(exc)}{suffix}.", flush=True)
             try:
                 reclaimed = release_process_memory()
+                _mark_worker_progress()
                 pressure = memory_snapshot()
                 print(
                     f"Worker cgroup memory after cycle {cycles}: "
@@ -622,7 +675,17 @@ def run_worker(
                 program_library_delay = 0
                 wait_for = interval
             # A short yield prevents a hot loop while keeping the continuous worker responsive.
-            stop.wait(wait_for) if sleep_fn is time.sleep else sleep_fn(wait_for)
+            _mark_worker_progress()
+            if sleep_fn is time.sleep:
+                deadline = time.monotonic() + wait_for
+                while not stop.is_set():
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        break
+                    _mark_worker_progress()
+                    stop.wait(min(30.0, remaining))
+            else:
+                sleep_fn(wait_for)
     finally:
         heartbeat_stop.set()
         if heartbeat_thread.is_alive():
