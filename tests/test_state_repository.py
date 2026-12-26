@@ -9,7 +9,11 @@ from unittest.mock import patch
 from cryptography.fernet import Fernet
 
 from hunter350.research_state_sync import decode_remote_snapshot, save_remote_snapshot
-from hunter350.state_repository import GitHubEncryptedStateStore, StateRepositoryError, _NoRedirect
+from hunter350.state_repository import (
+    GitHubEncryptedStateStore,
+    StateRepositoryError,
+    _NoRedirect,
+)
 
 
 class FakeGitHub:
