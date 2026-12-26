@@ -5,14 +5,14 @@ from hunter350 import autonomous
 
 
 class NucleiTargetInventoryTests(unittest.TestCase):
-    def test_remote_credentials_allow_default_enabled_setting(self):
+    def test_remote_credentials_do_not_enable_nuclei_by_default(self):
         from unittest.mock import patch
 
         with patch.dict("os.environ", {
             "HUNTER350_GITHUB_TOKEN": "configured",
             "HUNTER350_HEAVY_RESULT_KEY": "configured",
         }, clear=True), patch("hunter350.autonomous.shutil.which", return_value="/usr/bin/nuclei"):
-            self.assertTrue(autonomous._nuclei_stage_enabled())
+            self.assertFalse(autonomous._nuclei_stage_enabled())
 
     def test_explicit_disable_overrides_remote_credentials(self):
         from unittest.mock import patch
