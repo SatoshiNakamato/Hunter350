@@ -29,20 +29,20 @@ class NucleiScopeRevocationTests(unittest.TestCase):
         self.digest = hashlib.sha256(material.encode("utf-8")).hexdigest()
 
     def test_current_scope_and_policy_allow_scan_to_continue(self):
-        with patch("hunter350.hackerone.fetch_program_details", return_value=self.program), \
+        with patch("hunter350.program_library.fetch_program_details", return_value=self.program), \
              patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.nuclei_runner._safe_targets",
                    return_value=(self.page, [self.asset])):
             self.assertTrue(_scope_snapshot_matches(self.program, self.page, self.digest))
 
     def test_scope_revocation_stops_scan(self):
-        with patch("hunter350.hackerone.fetch_program_details", return_value=self.program), \
+        with patch("hunter350.program_library.fetch_program_details", return_value=self.program), \
              patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.nuclei_runner._safe_targets", return_value=([], [])):
             self.assertFalse(_scope_snapshot_matches(self.program, self.page, self.digest))
 
     def test_policy_revocation_stops_scan(self):
-        with patch("hunter350.hackerone.fetch_program_details",
+        with patch("hunter350.program_library.fetch_program_details",
                    return_value=dict(self.program, policy="manual testing only")), \
              patch("hunter350.nuclei_runner.automation_policy_status", return_value="AUTOMATION_BLOCKED"), \
              patch("hunter350.nuclei_runner._safe_targets",
@@ -51,7 +51,7 @@ class NucleiScopeRevocationTests(unittest.TestCase):
 
     def test_global_approval_toggle_does_not_replace_live_scope_revalidation(self):
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
-             patch("hunter350.hackerone.fetch_program_details", return_value=self.program) as details, \
+             patch("hunter350.program_library.fetch_program_details", return_value=self.program) as details, \
              patch("hunter350.nuclei_runner.automation_policy_status",
                    return_value="AUTOMATION_ALLOWED"), \
              patch("hunter350.nuclei_runner._safe_targets",
@@ -60,7 +60,7 @@ class NucleiScopeRevocationTests(unittest.TestCase):
             details.assert_called_once_with("sample-program")
 
     def test_scope_api_error_stops_scan(self):
-        with patch("hunter350.hackerone.fetch_program_details", side_effect=RuntimeError("unavailable")):
+        with patch("hunter350.program_library.fetch_program_details", side_effect=RuntimeError("unavailable")):
             self.assertFalse(_scope_snapshot_matches(self.program, self.page, self.digest))
 
 
