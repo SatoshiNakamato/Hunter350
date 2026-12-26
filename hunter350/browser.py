@@ -23,9 +23,7 @@ from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
-from .wickr_policy import (
-    WickrPolicyError, is_wickr_host, pace_wickr_request, wickr_user_agent,
-)
+from .wickr_policy import WickrPolicyError, is_wickr_host, pace_wickr_request, wickr_user_agent
 
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
