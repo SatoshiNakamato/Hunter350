@@ -71,6 +71,9 @@ def _runtime_build_identity() -> dict:
     for filename in (
         "worker.py", "autonomous.py", "policy.py", "scope.py", "scope_guard.py",
         "engine.py", "nuclei_runner.py", "validation.py", "autonomous_validation.py",
+        "browser.py", "upstream_tools.py", "rate_policy.py", "safe_http.py",
+        "registration.py", "registration_discovery.py", "account_access.py", "ssrf_validation.py",
+        "account_vault.py", "resource_guard.py",
         "research_memory.py", "research_knowledge.py", "ai_analysis.py",
         "alerts.py", "email_outbox.py", "evidence_pipeline.py", "evidence_provenance.py",
         "terminal.py", "program_library.py",
