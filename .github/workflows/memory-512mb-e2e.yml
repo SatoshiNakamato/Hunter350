@@ -52,6 +52,8 @@ jobs:
               python -m unittest -v \
                 tests.test_research_memory_bounded_state \
                 tests.test_research_memory_recovery_diagnostics \
+                tests.test_research_memory_remote_sync \
+                tests.test_state_repository \
                 tests.test_autonomous_memory_recovery \
                 tests.test_resource_guard \
                 tests.test_worker \
