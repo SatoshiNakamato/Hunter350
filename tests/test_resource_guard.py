@@ -134,10 +134,10 @@ class ResourceGuardTests(unittest.TestCase):
         with patch.dict(os.environ, self._env()), \
              patch("hunter350.resource_guard._meminfo_available_mb", return_value=400):
             snapshot = resource_guard.memory_snapshot()
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertIsNone(snapshot["current_mb"])
         self.assertEqual(snapshot["limit_mb"], 512)
         self.assertIsNone(snapshot["available_mb"])
-        deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
         self.assertIn("cgroup_current_unavailable", reason)
 
