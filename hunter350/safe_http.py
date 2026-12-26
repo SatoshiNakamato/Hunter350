@@ -19,6 +19,8 @@ from urllib.request import (
     OpenerDirector,
 )
 
+from .wickr_policy import apply_wickr_request_policy, is_wickr_host
+
 
 def _is_public_ip(value: str) -> bool:
     """Reject special-use and tunneled addresses even when platform flags say global."""
@@ -143,6 +145,17 @@ class _PinnedHTTPHandler(HTTPHandler):
         )
 
 
+class _WickrPolicyHandler:
+    """Apply required Wickr request identity and per-host pacing."""
+
+    handler_order = 100
+
+    def http_request(self, request):
+        return apply_wickr_request_policy(request)
+
+    https_request = http_request
+
+
 class _PinnedHTTPSHandler(HTTPSHandler):
     def __init__(self, host: str, pinned_ip: str):
         super().__init__()
@@ -184,9 +197,13 @@ def safe_https_opener(url: str, *handlers):
     # the one-host DNS pin. Register only the handlers needed for urllib's
     # response/error processing and this pinned scheme.
     opener = OpenerDirector()
+    request_handlers = (
+        (_WickrPolicyHandler(),) if is_wickr_host(host) else ()
+    )
     for handler in (
         HTTPDefaultErrorHandler(),
         HTTPErrorProcessor(),
+        *request_handlers,
         pinned_handler,
         *handlers,
     ):
