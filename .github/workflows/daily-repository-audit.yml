@@ -210,6 +210,7 @@ jobs:
       - name: Start production container and complete an isolated worker cycle
         run: |
           docker run --rm --init \
+            --memory=488m --memory-swap=488m --cpus=0.2 \
             --security-opt seccomp=.github/seccomp/chromium-userns.json \
             --tmpfs /data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001 \
             -e HUNTER350_SMTP_PROBE=false \
@@ -219,6 +220,41 @@ jobs:
             -e HUNTER350_WORKER_HEARTBEAT=/data/worker.heartbeat \
             hunter350:ci \
             python -c 'from hunter350.worker import run_worker; raise SystemExit(run_worker(max_cycles=1, hunt_fn=lambda: 0))'
+
+          # Exercise the real sandboxed headless-shell launch only after the
+          # same cgroup admission guard used by browser research approves it.
+          # The healthcheck navigates only a local data URL; it makes no target
+          # or external network requests.
+          docker run --rm --init \
+            --memory=488m --memory-swap=488m --cpus=0.2 \
+            --security-opt seccomp=.github/seccomp/chromium-userns.json \
+            --tmpfs /data:rw,nosuid,nodev,size=256m,uid=10001,gid=10001 \
+            hunter350:ci \
+            python -c '
+          from hunter350.browser import _browser_runtime_healthcheck_local
+          from hunter350.resource_guard import heavy_stage_deferred, memory_snapshot
+          deferred, reason = heavy_stage_deferred("browser_recon")
+          if deferred:
+              print(f"Guarded browser smoke deferred unexpectedly: {reason}", flush=True)
+              raise SystemExit(2)
+          result = _browser_runtime_healthcheck_local()
+          snapshot = memory_snapshot()
+          events = snapshot.get("memory_events") or {}
+          print(
+              "Guarded browser smoke: "
+              f"status={result.get('status')}; "
+              f"peak={snapshot.get('memory_peak_mb')}MB; "
+              f"limit={snapshot.get('limit_mb')}MB; "
+              f"current={snapshot.get('current_mb')}MB; "
+              f"file_cache={snapshot.get('file_cache_mb')}MB; "
+              f"anon={snapshot.get('memory_stat_mb', {}).get('anon')}MB; "
+              f"kernel={snapshot.get('memory_stat_mb', {}).get('kernel')}MB; "
+              f"oom_kill={events.get('oom_kill', 0)}.",
+              flush=True,
+          )
+          if result.get("status") != "READY" or events.get("oom_kill", 0) != 0:
+              raise SystemExit(1)
+          '
 
   fixture-docker-build:
     name: Cached approved fixture Docker build
