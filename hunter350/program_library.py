@@ -81,6 +81,10 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
     url = str(manifest.get("program_url") or "").strip()
     if not name or len(name) > 160 or not url.startswith("https://") or len(url) > 500:
         raise ProgramLibraryError("Program name or HTTPS program_url is invalid.")
+    request_user_agent = manifest.get("request_user_agent", "")
+    if (not isinstance(request_user_agent, str) or len(request_user_agent) > 200
+            or any(ord(char) < 32 or ord(char) == 127 for char in request_user_agent)):
+        raise ProgramLibraryError("request_user_agent must be a safe HTTP header value.")
     policy_name = manifest.get("policy_file", "policy.md")
     scope_name = manifest.get("scope_file", "scope.json")
     if policy_name != "policy.md" or scope_name != "scope.json":
@@ -155,6 +159,7 @@ def load_program(program_id: str, root: Path | None = None) -> dict:
         "name": name,
         "url": url,
         "program_url": url,
+        "request_user_agent": request_user_agent,
         "currency": "N/A",
         "minimum_bounty": None,
         "offers_bounties": False,
