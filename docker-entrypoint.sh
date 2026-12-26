@@ -54,7 +54,7 @@ done
 # Keep the mount root traversable by the worker.
 chown -h 10001:10001 /data
 chmod 0700 /data
-HARDLINK_PATH=$(find /data -xdev -type f -links +1 -print -quit)
+HARDLINK_PATH=$(find /data -xdev \( -type f -o -type l \) -links +1 -print -quit)
 if [ -n "$HARDLINK_PATH" ]; then
     echo "FATAL: persistent data contains hardlinked files; refusing recursive ownership repair." >&2
     exit 1
