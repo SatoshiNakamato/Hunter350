@@ -225,6 +225,9 @@ class ResearchMemory:
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
+        self._remote_state_store = None
+        self._remote_last_sync = 0.0
+        self._restore_remote_if_local_missing()
         self.state = self._load()
         # Move legacy in-memory backlog to an independently durable, bounded-read
         # spool before any further research can append to the state snapshot.
@@ -233,6 +236,91 @@ class ResearchMemory:
             self._queue_knowledge_events(legacy_pending)
             self.state["knowledge_sync_pending"] = []
             self.save()
+
+    def _remote_store(self):
+        """Build the optional encrypted private-repository adapter once per worker."""
+        if self._remote_state_store is not None:
+            return self._remote_state_store
+        enabled = os.getenv("HUNTER350_STATE_SYNC_ENABLED", "true").strip().lower()
+        if enabled in {"0", "false", "no", "off"}:
+            return None
+        names = (
+            "HUNTER350_STATE_REPOSITORY",
+            "HUNTER350_STATE_GITHUB_TOKEN",
+            "HUNTER350_STATE_ENCRYPTION_KEY",
+        )
+        configured = [bool(os.getenv(name, "").strip()) for name in names]
+        if not any(configured):
+            return None
+        if not all(configured):
+            raise MemoryError("Encrypted research-memory sync is partially configured; refusing an ambiguous state setup.")
+        from .state_repository import GitHubEncryptedStateStore
+        self._remote_state_store = GitHubEncryptedStateStore()
+        return self._remote_state_store
+
+    def _restore_remote_if_local_missing(self) -> None:
+        """Restore only into an absent local path; never overwrite an existing volume."""
+        backup = self.path.with_suffix(self.path.suffix + ".bak")
+        if self.path.exists() or backup.exists():
+            return
+        store = self._remote_store()
+        if store is None:
+            return
+        try:
+            from .research_state_sync import decode_remote_snapshot
+            loaded = store.load()
+            if loaded is None:
+                return
+            compressed, _ = loaded
+            raw = decode_remote_snapshot(compressed)
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            fd, temporary = tempfile.mkstemp(
+                prefix="research-restore-", suffix=".tmp", dir=str(self.path.parent)
+            )
+            try:
+                with os.fdopen(fd, "wb") as stream:
+                    stream.write(raw)
+                    stream.flush()
+                    os.fsync(stream.fileno())
+                os.link(temporary, self.path)
+                directory_fd = os.open(self.path.parent, os.O_RDONLY | getattr(os, "O_DIRECTORY", 0))
+                try:
+                    os.fsync(directory_fd)
+                finally:
+                    os.close(directory_fd)
+            except FileExistsError:
+                pass
+            finally:
+                if os.path.exists(temporary):
+                    os.unlink(temporary)
+        except Exception as exc:
+            raise MemoryError(
+                "Local research memory is absent and encrypted remote restore failed; "
+                f"worker startup stopped ({type(exc).__name__})."
+            ) from None
+
+    def _sync_remote_snapshot(self) -> None:
+        """Back up the already-durable local snapshot; remote failures never undo it."""
+        store = self._remote_store()
+        if store is None:
+            return
+        import time
+        now = time.monotonic()
+        interval = max(60, min(3600, int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))))
+        if self._remote_last_sync and now - self._remote_last_sync < interval:
+            return
+        try:
+            from .research_state_sync import encode_remote_snapshot
+            raw = self.path.read_bytes()
+            compressed = encode_remote_snapshot(raw)
+            store.save(compressed)
+            self._remote_last_sync = now
+        except Exception as exc:
+            print(
+                "Encrypted research-memory backup deferred; local Northflank state remains safe "
+                f"({type(exc).__name__}).",
+                flush=True,
+            )
 
     def _queue_knowledge_events(self, events: list[dict]) -> int:
         """Atomically persist one validation batch outside the growing JSON state.
@@ -509,6 +597,8 @@ class ResearchMemory:
                 os.fsync(directory_fd)
             finally:
                 os.close(directory_fd)
+            # Northflank remains the live source of truth. Publish only after local durability.
+            self._sync_remote_snapshot()
         finally:
             for temporary in (tmp, backup_tmp):
                 if temporary and os.path.exists(temporary):
