@@ -458,6 +458,24 @@ class LiveValidationPaginationTests(unittest.TestCase):
             result = run_autonomous_live_checks(self.program, scan, max_checks=2, delay=0)
         self.assertTrue(any(row.get("status") == "SKIPPED_UNSAFE_STATE_CHANGE" for row in result["results"]))
         self.assertTrue(all(call.kwargs.get("method", "GET") != "POST" for call in request.call_args_list))
+    def test_exact_request_budget_exhaustion_never_marks_last_endpoint_complete(self):
+        scan = {"observations": [{
+            "url": "https://example.com/", "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/admin/graphql",
+                "declared_methods": ["GET", "POST"],
+                "query_parameter_names": ["q", "url", "next"],
+                "class_hints": ["xss", "sqli", "ssti", "open_redirect"],
+                "wordlist_candidate": True,
+            }]},
+        }]}
+        patches = list(self._patches())
+        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
+            result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
+        self.assertEqual(result["request_budget"], 12)
+        self.assertEqual(result["checks_run"], 12)
+        self.assertTrue(result["request_budget_exhausted"])
+        self.assertFalse(result["coverage_complete"])
     def test_truncated_http_response_cannot_count_as_complete(self):
         patches = list(self._patches())
         patches[3] = patch(
