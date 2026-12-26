@@ -37,7 +37,7 @@ class SafeExceptionDetailTests(unittest.TestCase):
         error = HackerOneError(
             "remote response contains private data",
             diagnostic_code="all_programs_unavailable",
-            diagnostic_detail="wickr[http_403]",
+            diagnostic_detail="wickr:http_403",
         )
         self.assertEqual(
             _safe_exception_detail(error),
