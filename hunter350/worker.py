@@ -144,9 +144,17 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
                     raise OSError("heartbeat parent must not be a symlink")
                 heartbeat.parent.mkdir(parents=True, exist_ok=True)
                 descriptor = os.open(
-                    heartbeat, os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0), 0o600
+                    heartbeat,
+                    os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
+                    0o640,
                 )
-                os.close(descriptor)
+                try:
+                    metadata = os.fstat(descriptor)
+                    if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+                        raise OSError("heartbeat must be a single-link regular file")
+                    os.fchmod(descriptor, 0o640)
+                finally:
+                    os.close(descriptor)
                 os.utime(heartbeat, None, follow_symlinks=False)
                 stale_reported = False
             except OSError as exc:
