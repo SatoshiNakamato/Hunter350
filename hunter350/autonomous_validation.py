@@ -230,7 +230,7 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             except ValueError:
                 continue
             scheme = parsed.scheme.lower()
-            if (scheme not in {"https", "http"} or not parsed.hostname
+            if (scheme != "https" or not parsed.hostname
                     or "@" in parsed.netloc or parsed.username or parsed.password
                     or port not in (None, 443 if scheme == "https" else 80)):
                 continue
