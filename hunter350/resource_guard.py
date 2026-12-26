@@ -342,6 +342,8 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
     raw_current = pressure.get("current_mb")
     effective_current = pressure.get("effective_current_mb")
     admission_current = effective_current if effective_current is not None else raw_current
+    if pressure.get("limit_mb") is not None and raw_current is None:
+        reasons.append("memory=unknown(cgroup_current_unavailable)")
     if ceiling and admission_current is not None and admission_current >= ceiling:
         suffix = (
             f"(raw={raw_current}MB)"
