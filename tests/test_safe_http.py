@@ -145,6 +145,14 @@ class SafeHttpTests(unittest.TestCase):
         context.wrap_socket.assert_called_once_with(raw_socket, server_hostname="target.example")
         self.assertIs(connection.sock, wrapped_socket)
 
+    def test_required_program_user_agent_configuration_error_is_not_silenced(self):
+        from hunter350.program_library import ProgramLibraryError
+
+        with patch("hunter350.program_library.load_programs",
+                   side_effect=ProgramLibraryError("required User-Agent missing")):
+            with self.assertRaises(ProgramLibraryError):
+                user_agent_for_url("https://admin.wickr.com/", "generic-fallback")
+
     def test_program_user_agent_is_selected_only_for_exact_eligible_scope(self):
         program = {
             "handle": "wickr",
