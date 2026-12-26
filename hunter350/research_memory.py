@@ -344,6 +344,7 @@ class ResearchMemory:
                     "Required encrypted research-memory backup could not initialize; "
                     f"worker startup/save stopped ({type(exc).__name__})."
                 ) from None
+            _REMOTE_SYNC_LAST_MONOTONIC = now
             print(
                 "Encrypted research-memory backup unavailable; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
@@ -377,6 +378,7 @@ class ResearchMemory:
                     "Required encrypted research-memory backup failed remote read-back; "
                     f"worker startup/save stopped ({type(exc).__name__})."
                 ) from None
+            _REMOTE_SYNC_LAST_MONOTONIC = now
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
