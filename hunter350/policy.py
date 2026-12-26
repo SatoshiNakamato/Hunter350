@@ -76,6 +76,25 @@ def automation_policy_status(policy: str) -> str:
 
 
 
+def _operator_autonomous_testing_granted() -> bool:
+    """Read the operator's standing in-scope autonomy grant without weakening program bans."""
+    try:
+        from .registration import operator_authorization
+        authorization = operator_authorization()
+    except Exception:  # noqa: BLE001 - absent or unreadable authorization stays closed
+        return False
+    grants = {
+        str(value).strip().lower()
+        for value in (authorization or {}).get("grants", [])
+        if isinstance(value, str)
+    }
+    return (
+        isinstance(authorization, dict)
+        and authorization.get("scope") == "all_in_scope_targets"
+        and "autonomous_testing" in grants
+    )
+
+
 def activity_policy_allows(
     program_policy: str, asset_instruction: str = "", *, activity: str,
 ) -> bool:
@@ -105,7 +124,22 @@ def activity_policy_allows(
     if selected == "scanner":
         return status in {"AUTOMATION_ALLOWED", "AUTOMATED_SCANNING_ALLOWED"}
     if selected in {"browser_automation", "active_validation"}:
-        return status == "AUTOMATION_ALLOWED"
+        if status == "AUTOMATION_ALLOWED":
+            return True
+        # The operator's standing grant removes unnecessary per-action approval
+        # gates only on exact in-scope assets. Explicit program/asset bans,
+        # prior-approval requirements, and scanner-only clauses always win.
+        normalized_policy = re.sub(r"[*_`#]", "", str(program_policy or "").lower())
+        normalized_instruction = re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
+        scanner_only = any(
+            re.search(pattern, normalized_policy + " " + normalized_instruction)
+            for pattern in SCANNER_ONLY_RESTRICTIONS
+        )
+        return (
+            status in {"POLICY_PERMISSION_UNCLEAR", "AUTOMATED_SCANNING_ALLOWED"}
+            and not scanner_only
+            and _operator_autonomous_testing_granted()
+        )
     raise ValueError(f"Unsupported policy activity: {selected}")
 
 def asset_automation_policy_status(instruction: str, program_policy: str) -> str:
