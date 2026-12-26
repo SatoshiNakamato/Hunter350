@@ -16,7 +16,7 @@ from urllib.error import HTTPError, URLError
 from urllib.parse import quote, urlparse
 from urllib.request import HTTPRedirectHandler, Request
 
-from .hackerone import fetch_program_details, fetch_structured_scopes
+from .program_library import fetch_program_details, fetch_structured_scopes
 from .policy import activity_policy_allows
 from .safe_http import safe_https_opener
 from .scope import scope_asset_from_api, url_is_in_scope
@@ -236,7 +236,7 @@ def run_auth_plan(path: str) -> int:
         "title": "Unauthenticated access to researcher-owned synthetic API resource",
         "program": program["handle"], "target": target,
         "scope_reference": plan["scope_reference"],
-        "program_policy_url": f"https://hackerone.com/{program['handle']}",
+        "program_policy_url": f"{program.get('url') or 'programs/' + program['handle']}",
         "scope_snapshot_at": datetime.now(UTC).isoformat(),
         "root_cause": "unauthenticated-api-resource-access",
         "root_cause_explanation": "The endpoint returned a private synthetic resource marker to a request with no Authorization header while the owner-authenticated control returned the same marker.",
@@ -244,7 +244,7 @@ def run_auth_plan(path: str) -> int:
         "preconditions": [
             "A private synthetic resource created and controlled by the researcher.",
             "The owner token is configured as a deployment secret and is never included in the report.",
-            "The exact resource URL is currently eligible in structured HackerOne scope, and no explicit program restriction blocks this non-destructive validation.",
+            "The exact resource URL is currently eligible in manually supplied structured scope, and no explicit program restriction blocks this non-destructive validation.",
         ],
         "impact_boundaries": [
             "Only the researcher's synthetic resource was tested.",
@@ -387,7 +387,7 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             "program": program["handle"],
             "target": target,
             "scope_reference": plan["scope_reference"],
-            "program_policy_url": f"https://hackerone.com/{program['handle']}",
+            "program_policy_url": f"{program.get('url') or 'programs/' + program['handle']}",
             "scope_snapshot_at": datetime.now(UTC).isoformat(),
             "root_cause": "cross-account-object-authorization",
             "root_cause_explanation": "The same private object identifier returned Account B's unique synthetic marker when requested using a distinct researcher-owned Account A token. The owner account is the control and confirms the marker belongs to Account B.",
@@ -483,5 +483,5 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
         json.dump(package, handle)
         handle.flush()
         process_evidence_package(handle.name)
-    print(f"Validation finished: {result['status']}; evidence pipeline processed; no HackerOne submission.")
+    print(f"Validation finished: {result['status']}; evidence pipeline processed; no external submission.")
     return 0
