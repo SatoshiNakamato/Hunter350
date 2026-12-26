@@ -243,11 +243,12 @@ def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
 
 def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     """Use researcher-owned synthetic fixture secrets when supplied; never invent records."""
-    from .account_access import credential_env_names
+    from .account_access import credential_env_names, load_program_bearer_tokens
     names = credential_env_names(str(program.get("handle") or ""))
     program_config = {key: os.getenv(names[key], "").strip()
                       for key in ("resource_id", "marker", "target_template")}
-    if any(program_config.values()):
+    use_program_scope = any(program_config.values())
+    if use_program_scope:
         resource_id, marker, template = (
             program_config["resource_id"], program_config["marker"], program_config["target_template"]
         )
@@ -266,11 +267,13 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     has_program_token_config = bool(
         os.getenv(token_names["account_a"], "").strip()
         or os.getenv(token_names["account_b"], "").strip()
-        or (account_a and account_b)
+        or os.getenv(token_names["owner"], "").strip()
+        or account_a or account_b
     )
-    # Use legacy global tokens only when no program-specific token was supplied;
-    # never mix credentials from different target applications.
-    if not has_program_token_config:
+    # Never mix program-scoped configuration/credentials with legacy global tokens.
+    if not use_program_scope and has_program_token_config:
+        return {"status": "BLOCKED_MIXED_CREDENTIAL_SCOPE", "proof_status": "NOT_PROVEN"}
+    if not use_program_scope and not has_program_token_config:
         account_a = os.getenv("H350_ACCOUNT_A_TOKEN", "").strip()
         account_b = os.getenv("H350_ACCOUNT_B_TOKEN", "").strip()
     if account_a and account_b:
@@ -288,8 +291,8 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
                     str(value).strip().lower() for value in endpoint.get("class_hints", [])
                 } else "authorization"
             ),
-            "account_a_token_env": token_names["account_a"] if has_program_token_config else "H350_ACCOUNT_A_TOKEN",
-            "account_b_token_env": token_names["account_b"] if has_program_token_config else "H350_ACCOUNT_B_TOKEN",
+            "account_a_token_env": token_names["account_a"] if use_program_scope else "H350_ACCOUNT_A_TOKEN",
+            "account_b_token_env": token_names["account_b"] if use_program_scope else "H350_ACCOUNT_B_TOKEN",
             "accounts_are_distinct_researcher_owned": True,
         }
         try:
@@ -301,7 +304,7 @@ def _run_owned_auth_fixture(program: dict, endpoint: dict) -> dict | None:
     from .account_access import credential_env_names
     owner_name = credential_env_names(str(program.get("handle") or ""))["owner"]
     owner_token_env = (
-        owner_name if os.getenv(owner_name, "").strip() else "H350_OWNER_TOKEN"
+        owner_name if use_program_scope else "H350_OWNER_TOKEN"
     )
     owner_token = os.getenv(owner_token_env, "").strip()
     if owner_token and "{{resource_id}}" in template:
