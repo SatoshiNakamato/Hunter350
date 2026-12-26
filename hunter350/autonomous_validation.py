@@ -402,15 +402,25 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 "coverage_complete": False, "cycle_complete": False,
                 "error_type": type(exc).__name__}
 
+    from .rate_policy import request_delay_seconds
+    observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
+    if not isinstance(observations, list):
+        observations = []
+    manifests = [item.get("surface_manifest") for item in observations
+                 if isinstance(item, dict) and isinstance(item.get("surface_manifest"), dict)]
     inventory_count = sum(
-        len((observation.get("surface_manifest") or {}).get("endpoints", []))
-        for observation in scan_result.get("observations", [])
-        if isinstance(observation, dict)
-        and isinstance((observation.get("surface_manifest") or {}).get("endpoints", []), list)
+        len(manifest.get("endpoints", []))
+        for manifest in manifests if isinstance(manifest.get("endpoints"), list)
     )
-    endpoints = _safe_endpoints(scan_result, assets, max(1, inventory_count))
+    inventory_truncated = (inventory_count > 1000 or any(
+        manifest.get("inventory_truncated") is True for manifest in manifests
+    ))
+    endpoints = _safe_endpoints(scan_result, assets, 1000)
+    safe_get_endpoints = [row for row in endpoints if "GET" in row.get("declared_methods", [])
+                          and not re.search(r"\\{[^{}]+\\}", urlsplit(row["url"]).path)]
+    safe_endpoint_keys = {(row["url"], row["scope_reference"]) for row in safe_get_endpoints}
     fetchers = [
-        row for row in endpoints
+        row for row in safe_get_endpoints
         if any(str(param).lower() in SSRF_PARAMS for param in row.get("query_parameter_names", []))
     ]
     fetchers.sort(key=lambda row: (row["url"], row["scope_reference"]))
@@ -423,7 +433,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         url = str(row.get("url") or row.get("target_url") or "")
         scope_ref = str(row.get("scope_reference") or "")
         parameter = str(row.get("parameter") or "")
-        if not url or not scope_ref or parameter.lower() not in REDIRECT_PARAMS:
+        if not url or not scope_ref or (url, scope_ref) not in safe_endpoint_keys or parameter.lower() not in REDIRECT_PARAMS:
             continue
         key = (url, scope_ref, parameter)
         if key not in redirect_seen:
@@ -440,7 +450,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     }, sort_keys=True, separators=(",", ":")).encode()).hexdigest()
     if not fetchers:
         return {"status": "NO_SSRF_FETCHER_CANDIDATES", "checks_run": 0,
-                "results": [], "coverage_complete": True, "cycle_complete": True,
+                "results": [], "coverage_complete": not inventory_truncated, "cycle_complete": True,
                 "candidate_fetchers": 0, "processed_fetchers": 0,
                 "inventory_digest": inventory_digest, "next_offset": 0}
     if not callback or not verifier:
@@ -458,12 +468,13 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         offset = 0 if not fetchers else offset
 
     def current_asset(url: str, scope_ref: str):
-        return next((
+        matches = [
             asset for asset in assets
             if asset.scope_reference == scope_ref
             and asset.eligible_for_submission
             and url_is_in_scope(url, asset)
-        ), None)
+        ]
+        return max(matches, key=lambda asset: len(str(asset.identifier))) if matches else None
 
     limit = max(1, min(int(max_checks), 4))
     page = fetchers[offset:offset + limit]
@@ -529,8 +540,11 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
                 **outcome,
             })
         processed += 1
-        if delay:
-            time.sleep(max(1.0, min(float(delay), 10.0)))
+        policy_pause = request_delay_seconds(
+            str(program.get("policy") or ""), fetcher_asset.instruction,
+            max(1, int(os.getenv("HUNTER350_REQUEST_RATE_LIMIT", os.getenv("HUNTER350_NUCLEI_RATE_LIMIT", "10")))),
+        )
+        time.sleep(max(MIN_DELAY, float(delay), policy_pause))
 
     next_offset = offset + processed
     cycle_complete = next_offset >= len(fetchers)
@@ -551,9 +565,9 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
         "status": "COMPLETED" if results else "PENDING",
         "checks_run": requests, "results": results,
         "candidate_fetchers": len(fetchers), "processed_fetchers": processed,
-        "inventory_digest": inventory_digest, "start_offset": offset,
+        "inventory_digest": inventory_digest, "inventory_truncated": inventory_truncated, "start_offset": offset,
         "next_offset": next_offset, "cycle_complete": cycle_complete,
-        "coverage_complete": cycle_complete and not skipped and not rate_limited,
+        "coverage_complete": cycle_complete and not inventory_truncated and not skipped and not rate_limited,
         "rate_limited": rate_limited,
         "retry_after_seconds": retry_after_seconds,
         "redirector_candidates": len(redirectors),
