@@ -59,6 +59,13 @@ class LiveValidationPaginationTests(unittest.TestCase):
                   side_effect=lambda *args, **kwargs: (lambda: True)),
         )
 
+    def test_inert_expression_expected_result_uses_bounded_arithmetic_only(self):
+        from hunter350.autonomous_validation import _expected_inert_expression_result
+        self.assertEqual(_expected_inert_expression_result("{{7*7}}"), "49")
+        self.assertEqual(_expected_inert_expression_result("{{6*8+1}}"), "49")
+        self.assertEqual(_expected_inert_expression_result("{{8/2}}"), "4")
+        self.assertEqual(_expected_inert_expression_result("{{1/0}}"), "")
+        self.assertEqual(_expected_inert_expression_result("{{__import__('os')}}"), "")
     def test_query_values_are_removed_before_live_validation(self):
         rows = _safe_endpoints({
             "observations": [{
