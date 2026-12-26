@@ -275,7 +275,8 @@ def run_httpx_inventory(asset: ScopedAsset, urls: list[str], *, rate: int = 1,
 
 
 def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
-                       timeout: int = 180, authorization_check=None) -> dict:
+                       delay_seconds: float = 1.0, timeout: int = 180,
+                       authorization_check=None) -> dict:
     """Collect TLS metadata against DNS-pinned IPs while preserving hostname SNI."""
 
     if asset.asset_type == "URL":
@@ -304,7 +305,10 @@ def run_tlsx_inventory(asset: ScopedAsset, urls: list[str], *,
         try:
             raw = _run("tlsx", ["-u", pinned_ip, "-sni", host, "-j", "-silent", "-nc",
                 "-san", "-cn", "-tv", "-cipher", "-c", "1", "-timeout", "8",
-                "-retry", "0", "-delay", "1s", "-vc", "-duc"], timeout=timeout, authorization_check=authorization_check)
+                "-retry", "0", "-delay",
+                (f"{max(1, int(float(delay_seconds) * 1000))}ms"
+                 if float(delay_seconds) < 1 else f"{float(delay_seconds):g}s"),
+                "-vc", "-duc"], timeout=timeout, authorization_check=authorization_check)
         except UpstreamToolError:
             errors += 1
             continue
