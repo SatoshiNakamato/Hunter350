@@ -81,6 +81,9 @@ def _prior_approval_required(text: str) -> bool:
 def automation_policy_status(policy: str) -> str:
     # Strip common Markdown emphasis so policy wording can be evaluated consistently.
     text = re.sub(r"[*_`#]", "", str(policy or "").lower())
+    for contraction, expanded in (("isn't", "is not"), ("aren't", "are not"),
+                                  ("doesn't", "does not"), ("don't", "do not")):
+        text = text.replace(contraction, expanded)
     text = re.sub(r"\s+", " ", text)
     if not text.strip():
         return "POLICY_MISSING"
