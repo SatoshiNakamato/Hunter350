@@ -710,7 +710,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     )
     if not has_inventory:
         return {"status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0, "results": [],
-                "reportable_findings": 0, "coverage_complete": complete_empty_inventory or no_scope_targets,
+                "reportable_findings": 0, "coverage_complete": complete_empty_inventory,
                 "candidate_endpoints": 0, "processed_endpoints": 0,
                 "deferred_endpoints": 0, "next_offset": 0, "inventory_digest": "",
                 "inventory_truncated": (malformed_inventory or any(manifest.get("inventory_truncated") is True for manifest in manifests)),
