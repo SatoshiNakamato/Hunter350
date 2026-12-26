@@ -25,6 +25,7 @@ from .policy import (
     automation_policy_status,
 )
 from .program_library import fetch_structured_scopes
+from .safe_http import user_agent_for_url
 from .scope import scope_asset_from_api, url_is_in_scope
 
 __all__ = ["_current_assets", "_safe_targets", "asset_automation_policy_status",
@@ -1564,8 +1565,10 @@ def run_nuclei_batch(
                     key: value for key, value in template_diagnostics.items()
                     if key.startswith("validation_")
                 }}
+    request_user_agent = user_agent_for_url(page[0]["url"], "Hunter350/4.0 (scope-bound Nuclei validation)")
     command = [
-        binary, "-l", str(target_file),
+        binary, "-H", f"User-Agent: {request_user_agent}",
+        "-l", str(target_file),
         "-templates", str(safe_template_dir),
         "-include-templates", str(safe_template_dir),
         "-resume", str(resume_file),
