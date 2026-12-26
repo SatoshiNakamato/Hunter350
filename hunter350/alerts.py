@@ -146,7 +146,7 @@ def send_detailed_report(
 
 def send_scan_digest(body: str) -> None:
     """Suppress low-confidence posture-only digests; these are not report candidates."""
-    print("Low-confidence posture digest suppressed; no email sent and no HackerOne report created.")
+    print("Low-confidence posture digest suppressed; no email sent and no external platform report created.")
 
 def send_account_setup_request(request: dict) -> None:
     """Ask the researcher for target-app setup; never email credentials."""
@@ -196,7 +196,7 @@ def send_account_setup_request(request: dict) -> None:
         "CAPTCHA, MFA, email/phone verification, rate limits and program restrictions are never bypassed. Interrupted registration is held for manual reconciliation to avoid duplicate accounts.",
         "",
         "Never email credentials or put them in GitHub source, research.json, logs or report content. Runtime token variables are bootstrap inputs only; when the vault key is configured, the worker imports the complete pair into the encrypted persistent vault. Remove bootstrap variables after confirming import.",
-        "These are accounts on the target application, NOT additional HackerOne accounts.",
+        "These are accounts on the target application, NOT additional bounty-platform accounts.",
     ])
 
     msg = EmailMessage()
