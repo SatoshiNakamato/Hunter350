@@ -76,6 +76,34 @@ def _read_baseline(path: str) -> dict:
     }
     if not required_denies.issubset(denied):
         raise WickrPolicyError("Wickr explicit scope exclusions are missing.")
+    software_rows = [
+        row for row in rows if isinstance(row, dict) and row.get("type") == "OTHER"
+    ]
+    if (len(software_rows) != 11
+            or any(row.get("eligible_for_submission") is not True
+                   or "No hostname inference" not in str(row.get("mapping_rule") or "")
+                   for row in software_rows)):
+        raise WickrPolicyError("Wickr software assets must remain unmapped and unresolved by default.")
+    required_prohibitions = (
+        "social_engineering", "post_exploitation",
+        "data_modification_or_destruction", "service_interruption_or_degradation",
+        "unauthorized_data_access",
+    )
+    if any(policy.get(key) != "prohibited" for key in required_prohibitions):
+        raise WickrPolicyError("Wickr prohibited-activity rules are incomplete.")
+    identity = policy.get("test_identity")
+    callbacks = str(policy.get("callbacks") or "").casefold()
+    aliases = str(policy.get("common_email_aliases") or "").casefold()
+    if (not isinstance(identity, dict)
+            or identity.get("email_and_network_names_must_begin_or_end_with") != "H1"
+            or not str(identity.get("user_agent_format") or "").startswith("wickrvrpresearcher_")
+            or "no third-party" not in callbacks
+            or "owned and controlled" not in callbacks
+            or not all(alias in aliases for alias in ("support@", "sales@", "info@"))
+            or not str(policy.get("disclosure") or "").strip()
+            or runtime.get("automatic_hackerone_submission") is not False
+            or runtime.get("human_review_before_submission") is not True):
+        raise WickrPolicyError("Wickr identity, callback, disclosure, or submission rules are incomplete.")
     return value
 
 
