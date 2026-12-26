@@ -7,7 +7,7 @@ import unittest
 from unittest import mock
 
 from hunter350 import research_state_sync
-from hunter350.research_memory import ResearchMemory
+from hunter350.research_memory import MemoryError as ResearchMemoryError, ResearchMemory
 
 
 class FakeStateStore:
@@ -124,7 +124,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
              }), \
              mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store):
             path = os.path.join(directory, "research.json")
-            with self.assertRaisesRegex(MemoryError, "remote restore failed"):
+            with self.assertRaisesRegex(ResearchMemoryError, "remote restore failed"):
                 ResearchMemory(path)
             self.assertFalse(os.path.exists(path))
 
