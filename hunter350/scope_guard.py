@@ -41,7 +41,7 @@ def clear_scope_guard_cache(handle: str | None = None) -> None:
 
 
 class ScopeAuthorizationGuard:
-    """Recheck discovered program policy and refresh exact structured scope."""
+    """Recheck operator-supplied policy and refresh exact local structured scope."""
 
     def __init__(
         self, program: dict, asset, url: str, *,
@@ -111,20 +111,10 @@ class ScopeAuthorizationGuard:
         program: dict, required_permission: str,
     ) -> dict:
         try:
-            from .hackerone import fetch_program_details, fetch_structured_scopes
-            from .wickr_policy import is_wickr_handle, wickr_baseline_ready
+            from .program_library import fetch_program_details, fetch_structured_scopes
 
-            # Wickr's captured policy is a deny-only compliance overlay. It
-            # cannot grant scope, and a missing/corrupt baseline blocks all
-            # Wickr target activity before making any target-facing request.
-            if is_wickr_handle(handle) and not wickr_baseline_ready():
-                return {"checked_at": checked_at, "authorized": False,
-                        "reason": "WICKR_POLICY_BASELINE_UNAVAILABLE",
-                        "program": {}, "assets": []}
-
-            # Every target-facing operation must use a freshly fetched public
-            # program policy, regardless of permission class. Discovery snapshots
-            # are never an authorization source.
+            # Re-read the manually supplied policy and scope files on every
+            # authorization refresh. Cached discovery data never grants access.
             current_program = fetch_program_details(handle)
 
             if (current_program.get("handle") != handle
@@ -141,9 +131,9 @@ class ScopeAuthorizationGuard:
             return {"checked_at": checked_at, "authorized": True, "reason": "AUTHORIZED",
                     "program": current_program, "assets": current_assets}
         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-            # HackerOneError messages are deliberately sanitized in hackerone.py
+            # ProgramLibraryError messages are deliberately bounded in program_library.py
             # and contain only safe configuration/HTTP status diagnostics.
-            detail = (": " + str(exc)[:240]) if type(exc).__name__ == "HackerOneError" else ""
+            detail = (": " + str(exc)[:240]) if type(exc).__name__ == "ProgramLibraryError" else ""
             return {"checked_at": checked_at, "authorized": False,
                     "reason": "AUTHORIZATION_REFRESH_" + type(exc).__name__ + detail,
                     "program": {}, "assets": [], "retry_interval_seconds": 5.0}
