@@ -54,6 +54,20 @@ done
 # Keep the mount root traversable by the worker.
 chown -h 10001:10001 /data
 chmod 0700 /data
+for worker_file in /data/worker.heartbeat /data/worker.lock; do
+    if [ -L "$worker_file" ]; then
+        echo "FATAL: worker runtime files must not be symlinks." >&2
+        exit 1
+    fi
+    if [ -f "$worker_file" ]; then
+        chown -h 10001:10001 "$worker_file"
+        if [ "$worker_file" = "/data/worker.lock" ]; then
+            chmod 0600 "$worker_file"
+        else
+            chmod 0640 "$worker_file"
+        fi
+    fi
+done
 # Keep vault ciphertext, recovery markers, locks and archived ciphertext private
 # after persistent-volume ownership repair/remounts, before dropping privileges.
 VAULT_PATH="${HUNTER350_ACCOUNT_VAULT_PATH:-/data/account_vault.bin}"
