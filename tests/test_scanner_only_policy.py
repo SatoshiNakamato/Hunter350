@@ -23,6 +23,18 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
                     "AUTOMATED_SCANNING_ALLOWED",
                 )
 
+    def test_published_numeric_scanner_cap_is_scanner_permission_only(self):
+        policy = (
+            "Scanners must not send more than five requests per second to any "
+            "particular asset."
+        )
+        self.assertEqual(
+            automation_policy_status(policy), "AUTOMATED_SCANNING_ALLOWED",
+        )
+        self.assertTrue(activity_policy_allows(policy, activity="scanner"))
+        self.assertFalse(activity_policy_allows(policy, activity="browser_automation"))
+        self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+
     def test_asset_instruction_cannot_broaden_scanner_only_program(self):
         self.assertEqual(
             asset_automation_policy_status(
