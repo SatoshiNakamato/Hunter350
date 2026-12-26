@@ -32,7 +32,7 @@ from .lead_research import followup_scan_result, lead_chain_tasks
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import activity_policy_allows, automation_policy_status
 from .program_library import fetch_program_details, fetch_structured_scopes, load_programs
-from .rate_policy import effective_rate_limit
+from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .scope import scope_asset_from_api, url_is_in_scope
 from .resource_guard import (
@@ -301,15 +301,10 @@ def _program_request_delay(program: dict) -> float:
         for row in (program.get("_scope") or [])
         if isinstance(row, dict) and isinstance(row.get("attributes"), dict)
     ] or [""]
-    delays = []
-    for instruction in instructions:
-        count, duration = effective_rate_limit(policy_text, instruction, configured_rate)
-        match = re.fullmatch(r"(\d+)(s|m|h)", str(duration).strip().lower())
-        if not match:
-            interval_seconds = 1
-        else:
-            interval_seconds = int(match.group(1)) * {"s": 1, "m": 60, "h": 3600}[match.group(2)]
-        delays.append(interval_seconds / max(1, int(count)))
+    delays = [
+        request_delay_seconds(policy_text, instruction, configured_rate)
+        for instruction in instructions
+    ]
     policy_delay = max(0.1, max(delays, default=0.1))
     operator_delay = _bounded_float("HUNTER350_REQUEST_DELAY", 0.1, 0.1, 60.0)
     return max(policy_delay, operator_delay)
