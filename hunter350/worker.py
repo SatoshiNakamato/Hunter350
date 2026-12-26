@@ -130,9 +130,14 @@ def _safe_exception_detail(exc: Exception) -> str:
     """Expose only bounded, non-sensitive recovery diagnostics and safe missing keys."""
     if isinstance(exc, HackerOneError):
         code = getattr(exc, "diagnostic_code", "")
-        if isinstance(code, str) and re.fullmatch(r"[a-z0-9_]{1,48}", code):
-            return f"diagnostic={code}"
-        return "diagnostic=public_lookup_failed"
+        if not isinstance(code, str) or not re.fullmatch(r"[a-z0-9_]{1,48}", code):
+            code = "public_lookup_failed"
+        detail = getattr(exc, "diagnostic_detail", "")
+        if isinstance(detail, str) and re.fullmatch(
+            r"[A-Za-z0-9_.,\\[\\]-]{1,240}", detail
+        ):
+            return f"diagnostic={code}; failed_seeds={detail}"
+        return f"diagnostic={code}"
     if isinstance(exc, ResearchMemoryError):
         # ResearchMemoryError contains only snapshot filenames, byte sizes, and
         # parser/OS failure classes. Never emit arbitrary exception messages.
