@@ -745,6 +745,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
     method_discovery = []
     method_discovery_budget = min(12, max(0, limit))
     method_discovery_requests = 0
+    method_discovery_blocked_hosts = set()
     for observation in valid_observations:
         manifest = observation.get("surface_manifest")
         if not isinstance(manifest, dict) or not isinstance(manifest.get("endpoints"), list):
@@ -767,6 +768,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                         or parsed.port not in (None, 443)):
                     continue
             except ValueError:
+                continue
+            if parsed.hostname.lower().rstrip(".") in method_discovery_blocked_hosts:
                 continue
             safe_url = urlunsplit(("https", parsed.netloc, parsed.path or "/", "", ""))
             matches = [
@@ -795,6 +798,19 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 _ACTIVE_AUTHORIZATION_CHECK.reset(token)
             method_discovery_requests += 1
             status = response.get("status")
+            if status == 403:
+                method_discovery_blocked_hosts.add(parsed.hostname.lower().rstrip("."))
+                method_discovery.append({
+                    "url": safe_url, "status": "ACCESS_DENIED",
+                    "http_status": 403, "proof_status": "NOT_PROVEN",
+                })
+                continue
+            if status in {429, 503}:
+                method_discovery.append({
+                    "url": safe_url, "status": "RATE_LIMITED",
+                    "http_status": status, "proof_status": "NOT_PROVEN",
+                })
+                break
             allow_header = str((response.get("headers") or {}).get("Allow") or "")
             advertised = {
                 method.strip().upper() for method in allow_header.split(",")
