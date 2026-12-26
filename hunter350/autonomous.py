@@ -189,7 +189,7 @@ def _nuclei_stage_enabled() -> bool:
 
     Remote credentials provide transport capability, never authorization to
     run the scanner. Live execution still requires the worker's current
-    HackerOne policy and scope gates.
+    manually supplied policy and scope gates.
     """
     enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() in {
         "1", "true", "yes", "on",
@@ -2935,7 +2935,7 @@ def _queue_completed_program_notifications(memory: research_memory.ResearchMemor
             "",
             "NEXT STEP: Add another program folder under programs/ with program.json, policy.md, and scope.json, then redeploy.",
             "",
-            "No HackerOne report was submitted.",
+            "No report was submitted to any external platform.",
         ])
         try:
             key = enqueue_report(subject, body)
@@ -3070,7 +3070,7 @@ def run_autonomous_hunt() -> int:
         if waiting_status == "ALL_CONFIGURED_PROGRAMS_COMPLETED":
             print(
                 f"All {completed_program_count} configured eligible program(s) have completed coverage. "
-                "No repeat scans will run; add another program URL to config/hackerone_program_urls.txt "
+                "No repeat scans will run; add another enabled program folder under programs/ "
                 "and redeploy to continue research.",
                 flush=True,
             )
