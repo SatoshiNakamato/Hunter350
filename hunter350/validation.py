@@ -245,14 +245,14 @@ def run_auth_plan(path: str) -> int:
             )):
         raise ValidationError("Current program policy explicitly restricts this validation activity; no target contacted.")
     target = plan["target_url"].replace("{{resource_id}}", quote(plan["resource_id"], safe=""))
-    asset = next((
-        scope_asset_from_api(raw, plan["program_handle"])
-        for raw in fetch_structured_scopes(plan["program_handle"])
+    matching_assets = []
+    for raw in fetch_structured_scopes(plan["program_handle"]):
+        candidate_asset = scope_asset_from_api(raw, plan["program_handle"])
         if _asset_matches_submission_scope(
-            scope_asset_from_api(raw, plan["program_handle"]), target,
-            plan["scope_reference"], str(program.get("policy") or "")
-        )
-    ), None)
+            candidate_asset, target, plan["scope_reference"], str(program.get("policy") or "")
+        ):
+            matching_assets.append(candidate_asset)
+    asset = max(matching_assets, key=lambda item: len(str(item.identifier))) if matching_assets else None
     if asset is None:
         raise ValidationError("Target is not in current eligible structured scope; no target contacted.")
     authorization_check = ScopeAuthorizationGuard(program, asset, target)
@@ -400,14 +400,15 @@ def run_validation_plan_data(plan: dict, token_a_override: str | None = None,
             assets.append(asset)
     if not assets:
         raise ValidationError("Target is not in the current eligible structured scope; no target contacted.")
-    authorization_check = ScopeAuthorizationGuard(program, assets[0], target)
+    asset = max(assets, key=lambda item: len(str(item.identifier)))
+    authorization_check = ScopeAuthorizationGuard(program, asset, target)
     if not authorization_check(force=True):
         raise ValidationError("Current program policy or scope refresh failed; no target contacted.")
 
     token_a = token_a_override if token_a_override is not None else os.getenv(plan["account_a_token_env"], "")
     token_b = token_b_override if token_b_override is not None else os.getenv(plan["account_b_token_env"], "")
     result = differential_check(target, token_a, token_b, plan["expected_synthetic_marker"], authorization_check,
-                               delay_seconds=_program_request_delay(program, assets[0]))
+                               delay_seconds=_program_request_delay(program, asset))
     confirmed = result["status"] == "CONFIRMED_CROSS_ACCOUNT_READ"
     validator_kind = str(plan.get("vulnerability_class") or "authorization").strip().lower()
     if validator_kind not in {"authorization", "idor"}:
