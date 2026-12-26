@@ -239,9 +239,9 @@ class ExplicitRestJsonAdapter:
 
     def provision(self, *, program_handle: str, account_label: str,
                   endpoint: str, policy_status: str, signup_permission: str,
-                  program_policy: str, asset_instruction: str = "",
-                  multiple_accounts_allowed: bool, consent: bool,
-                  scope_check: Callable[[str], bool], timeout: int = 10,
+                  program_policy: str, multiple_accounts_allowed: bool, consent: bool,
+                  scope_check: Callable[[str], bool], asset_instruction: str = "",
+                  timeout: int = 10,
                   idempotency_key: str = "",
                   field_map: dict | None = None,
                   sibling_map: dict | None = None) -> RegistrationResult:
