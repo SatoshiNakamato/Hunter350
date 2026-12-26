@@ -71,12 +71,22 @@ def _strip_negated_prohibition_phrases(text: str) -> str:
     return text
 
 
-def _prior_approval_required(text: str) -> bool:
+def _strip_negated_approval_phrases(text: str) -> str:
     negative = re.sub(r"\bno\s+(?:prior\s+)?(?:written\s+)?(?:approval|permission)\s+(?:is\s+)?(?:required|needed|necessary)\b", " ", text)
     negative = re.sub(r"\b(?:prior\s+)?(?:written\s+)?(?:approval|permission)\s+(?:is\s+)?not\s+(?:required|needed|necessary)\b", " ", negative)
     negative = re.sub(r"\b(?:does|do|did)\s+not\s+require\s+(?:prior\s+)?(?:written\s+)?(?:approval|permission)\b", " ", negative)
     negative = re.sub(r"\bno\s+need\s+for\s+(?:prior\s+)?(?:approval|permission)\b", " ", negative)
-    return any(re.search(pattern, negative) for pattern in PRIOR_APPROVAL)
+    return negative
+
+
+def _prior_approval_required(text: str) -> bool:
+    return any(re.search(pattern, _strip_negated_approval_phrases(text)) for pattern in PRIOR_APPROVAL)
+
+
+def _has_scanner_only_restriction(text: str) -> bool:
+    normalized = _strip_negated_prohibition_phrases(text)
+    normalized = _strip_negated_approval_phrases(normalized)
+    return any(re.search(pattern, normalized) for pattern in SCANNER_ONLY_RESTRICTIONS)
 
 def automation_policy_status(policy: str) -> str:
     # Strip common Markdown emphasis so policy wording can be evaluated consistently.
@@ -95,7 +105,7 @@ def automation_policy_status(policy: str) -> str:
     if _prior_approval_required(text):
         return "PRIOR_APPROVAL_REQUIRED"
     if any(re.search(p, text) for p in EXPLICIT_PERMISSION):
-        if any(re.search(p, text) for p in SCANNER_ONLY_RESTRICTIONS):
+        if _has_scanner_only_restriction(text):
             return "AUTOMATED_SCANNING_ALLOWED"
         return "AUTOMATION_ALLOWED"
     if (any(re.search(p, text) for p in SCANNING_PERMISSION)
@@ -148,7 +158,7 @@ def activity_policy_allows(
             re.sub(r"[*_`#]", "", str(program_policy or "").lower()) + " "
             + re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
         )
-        scanner_only = any(re.search(pattern, normalized) for pattern in SCANNER_ONLY_RESTRICTIONS)
+        scanner_only = _has_scanner_only_restriction(normalized)
         return (
             signup_permission_resolved(program_policy, asset_instruction)
             == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
@@ -169,10 +179,7 @@ def activity_policy_allows(
         # prior-approval requirements, and scanner-only clauses always win.
         normalized_policy = re.sub(r"[*_`#]", "", str(program_policy or "").lower())
         normalized_instruction = re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
-        scanner_only = any(
-            re.search(pattern, normalized_policy + " " + normalized_instruction)
-            for pattern in SCANNER_ONLY_RESTRICTIONS
-        )
+        scanner_only = _has_scanner_only_restriction(normalized_policy + " " + normalized_instruction)
         return (
             status == "POLICY_PERMISSION_UNCLEAR"
             and not scanner_only
@@ -197,7 +204,7 @@ def asset_automation_policy_status(instruction: str, program_policy: str) -> str
 
     # Explicit scanner-only wording narrows a broader program grant. A numeric
     # rate ceiling alone is a pacing rule, not an active-testing prohibition.
-    if (any(re.search(pattern, normalized_asset) for pattern in SCANNER_ONLY_RESTRICTIONS)
+    if (_has_scanner_only_restriction(normalized_asset)
             or any(re.search(pattern, normalized_asset) for pattern in SCANNING_PERMISSION)):
         return "AUTOMATED_SCANNING_ALLOWED"
     if asset_status == "AUTOMATED_SCANNING_ALLOWED" and program_status != "AUTOMATION_ALLOWED":
