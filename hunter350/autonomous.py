@@ -2766,7 +2766,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"chain hypotheses={len(chain_plans)}; disposition={research_disposition}; "
         f"coverage={coverage_status}; isolated XSS PoCs={int((browser_result or {}).get('xss_proof_packages', 0) or 0)}. "
         "No reportable finding means no issue was proven in the completed in-scope coverage; retained leads remain eligible for continued research. "
-        "Only independently evidenced impact findings are emailed; no HackerOne submission."
+        "Only independently evidenced impact findings are emailed; no external platform submission."
     )
     return {"status": "PROCESSED", "disposition": research_disposition,
             "coverage_status": coverage_status,
