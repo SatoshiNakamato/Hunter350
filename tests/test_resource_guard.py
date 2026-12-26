@@ -202,7 +202,7 @@ class ResourceGuardTests(unittest.TestCase):
             deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertTrue(deferred)
         self.assertIn("memory_available=38MB", reason)
-        self.assertIn("cache_adjusted=", reason)
+        self.assertIn("raw_floor=64MB", reason)
 
     def test_shmem_is_not_credited_as_reclaimable_file_cache(self):
         self.cgroup.set_memory(current_mb=488, limit_mb=488)
