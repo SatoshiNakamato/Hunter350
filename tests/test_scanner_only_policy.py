@@ -51,6 +51,8 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
         self.assertEqual(automation_policy_status("Automated testing is not prohibited."), "POLICY_PERMISSION_UNCLEAR")
         self.assertEqual(automation_policy_status("No prior approval is required for automated testing."), "POLICY_PERMISSION_UNCLEAR")
         self.assertEqual(automation_policy_status("Prior approval is not required before active testing."), "POLICY_PERMISSION_UNCLEAR")
+        self.assertEqual(automation_policy_status("Automated testing isn't prohibited."), "POLICY_PERMISSION_UNCLEAR")
+        self.assertEqual(automation_policy_status("Active testing doesn't require prior approval."), "POLICY_PERMISSION_UNCLEAR")
         self.assertEqual(automation_policy_status("Automated testing requires prior approval."), "PRIOR_APPROVAL_REQUIRED")
         self.assertEqual(automation_policy_status("Approval required before automated testing."), "PRIOR_APPROVAL_REQUIRED")
     def test_scanner_only_qualifiers_narrow_broad_permission(self):
@@ -124,7 +126,7 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
 
     def test_negated_prior_approval_does_not_trigger_scanner_only_gate(self):
         from unittest.mock import patch
-        policy = "No prior approval is required for active testing."
+        policy = "Active testing doesn't require prior approval."
         grant = {"scope": "all_in_scope_targets", "grants": ["autonomous_testing"]}
         with patch("hunter350.registration.operator_authorization", return_value=grant):
             self.assertTrue(activity_policy_allows(policy, activity="active_validation"))
