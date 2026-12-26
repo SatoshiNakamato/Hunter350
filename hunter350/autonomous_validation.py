@@ -950,7 +950,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # discovered query parameter. No boolean extraction, time delay, stacked
         # query, write, or data retrieval is attempted. Server errors are signals,
         # never proof.
-        if endpoint["query_parameter_names"] and requests < request_limit:
+        if can_get and endpoint["query_parameter_names"] and requests < request_limit:
             param = endpoint["query_parameter_names"][0]
             if permitted(endpoint):
                 parsed = urlsplit(url)
@@ -1024,8 +1024,8 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         # destination so only this verified signal can feed the SSRF chain.
         # Without callback ownership, retain the inert .invalid canary but never
         # reuse that redirector in an active chain.
-        redirect_params = [p for p in endpoint["query_parameter_names"]
-                           if p.lower() in REDIRECT_PARAMS][:1]
+        redirect_params = ([p for p in endpoint["query_parameter_names"]
+                            if p.lower() in REDIRECT_PARAMS][:1] if can_get else [])
         for param in redirect_params:
             if requests >= request_limit or not permitted(endpoint):
                 break
