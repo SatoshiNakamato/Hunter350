@@ -23,7 +23,7 @@ from urllib.parse import urljoin, urlsplit
 from urllib.request import HTTPRedirectHandler, Request
 
 from .safe_http import safe_https_opener
-from .wickr_policy import wickr_test_identity_has_h1_marker
+from .wickr_policy import is_wickr_handle, wickr_test_identity_has_h1_marker
 
 
 class RegistrationBlocked(RuntimeError):
@@ -255,6 +255,7 @@ class ExplicitRestJsonAdapter:
             raise RegistrationBlocked("Signup endpoint must be a clean HTTPS URL.")
         if not callable(scope_check) or not scope_check(endpoint):
             raise RegistrationBlocked("Signup endpoint is not confirmed in current eligible scope.")
+        wickr_program = is_wickr_handle(program_handle)
         handle = _program_env_handle(program_handle)
         if not handle or account_label not in {"A", "B"}:
             raise RegistrationBlocked("Invalid program or account label.")
@@ -313,7 +314,7 @@ class ExplicitRestJsonAdapter:
         generated_password = secrets.token_urlsafe(32)
         generated_username = (
             f"H1-h350-{account_label.lower()}-{secrets.token_hex(8)}"
-            if handle.casefold() == "wickr"
+            if wickr_program
             else f"h350-{account_label.lower()}-{secrets.token_hex(8)}"
         )
         for field_name, source in field_map.items():
