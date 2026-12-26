@@ -59,6 +59,10 @@ for worker_file in /data/worker.heartbeat /data/worker.lock; do
         echo "FATAL: worker runtime files must not be symlinks." >&2
         exit 1
     fi
+    if [ -e "$worker_file" ] && [ ! -f "$worker_file" ]; then
+        echo "FATAL: worker runtime files must be regular files." >&2
+        exit 1
+    fi
     if [ -f "$worker_file" ]; then
         chown -h 10001:10001 "$worker_file"
         if [ "$worker_file" = "/data/worker.lock" ]; then
