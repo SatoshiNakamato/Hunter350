@@ -6,9 +6,9 @@ from hunter350 import autonomous
 
 
 class HackerOnePauseTests(unittest.TestCase):
-    def test_pause_switch_defaults_to_enabled(self):
+    def test_pause_switch_defaults_to_paused(self):
         with patch.dict("os.environ", {}, clear=True):
-            self.assertFalse(autonomous._hackerone_paused())
+            self.assertTrue(autonomous._hackerone_paused())
 
     def test_pause_switch_accepts_false_values(self):
         for value in ("0", "false", "no", "off"):
