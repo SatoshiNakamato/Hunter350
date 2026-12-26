@@ -217,14 +217,21 @@ def discover_programs(
     for handle in handles:
         try:
             program = fetch_program_details(handle)
-        except HackerOneError:
+        except HackerOneError as exc:
             # A transient failure for one public seed must not starve the others.
             # Never substitute cached policy/scope for a failed current retrieval.
-            failures.append(handle)
+            # Log partial failures too, so a successful seed cannot hide a skipped one.
+            detail = " ".join(str(exc).split())[:180] or type(exc).__name__
+            failures.append(f"{handle}: {detail}")
+            print(
+                f"HackerOne public discovery: seed=@{handle}; status=FAILED; "
+                f"reason={detail}; continuing with remaining seeds.",
+                flush=True,
+            )
             continue
         programs[program["handle"].casefold()] = program
     if handles and not programs:
-        failed = ", ".join(failures)
+        failed = "; ".join(failures)
         raise HackerOneError(
             "Unable to retrieve any configured public HackerOne programs "
             f"(failed: {failed})."

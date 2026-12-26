@@ -103,7 +103,7 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
             ["shopify", "stripchat"],
         )
 
-    def test_all_unavailable_seeds_raise_clear_discovery_error(self):
+    def test_all_unavailable_seeds_raise_error_with_bounded_root_cause(self):
         with (
             patch.object(
                 hackerone,
@@ -118,9 +118,36 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
         ):
             with self.assertRaisesRegex(
                 hackerone.HackerOneError,
-                "Unable to retrieve any configured public HackerOne programs",
+                r"Unable to retrieve any configured public HackerOne programs.*wickr: temporary failure",
             ):
                 hackerone.discover_programs()
+
+    def test_partial_seed_failure_is_logged_without_blocking_successful_seeds(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        output = StringIO()
+        with (
+            patch.object(
+                hackerone,
+                "configured_program_handles",
+                return_value=["wickr", "shopify"],
+            ),
+            patch.object(
+                hackerone,
+                "fetch_program_details",
+                side_effect=[
+                    hackerone.HackerOneError("HTTP 503; temporary failure"),
+                    public_team("shopify"),
+                ],
+            ),
+            redirect_stdout(output),
+        ):
+            rows = hackerone.discover_programs()
+
+        self.assertEqual([row["handle"] for row in rows], ["shopify"])
+        self.assertIn("seed=@wickr", output.getvalue())
+        self.assertIn("HTTP 503; temporary failure", output.getvalue())
 
     def test_private_or_closed_program_is_not_research_eligible(self):
         private = hackerone._program(
