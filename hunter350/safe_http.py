@@ -15,6 +15,7 @@ from urllib.request import (
     HTTPDefaultErrorHandler,
     HTTPErrorProcessor,
     HTTPHandler,
+    BaseHandler,
     HTTPSHandler,
     OpenerDirector,
 )
@@ -147,7 +148,7 @@ class _PinnedHTTPHandler(HTTPHandler):
         )
 
 
-class _WickrPolicyHandler:
+class _WickrPolicyHandler(BaseHandler):
     """Apply required Wickr request identity and per-host pacing."""
 
     handler_order = 100
