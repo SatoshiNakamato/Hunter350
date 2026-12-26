@@ -37,6 +37,13 @@ class HackerOnePublicDiscoveryTests(unittest.TestCase):
         self.assertNotIn("https://hackerone.com/stripchat", content)
         self.assertNotIn("https://hackerone.com/shopify", content)
 
+    def test_normalized_program_url_preserves_team_page_selector(self):
+        program = hackerone._program(public_team("wickr"))
+        self.assertEqual(
+            program["url"],
+            "https://hackerone.com/wickr?type=team",
+        )
+
     def test_configured_urls_are_deduplicated_and_sorted(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory) / "programs.txt"
