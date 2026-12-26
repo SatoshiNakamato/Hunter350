@@ -1,2 +1,0 @@
-# ACTIVE: only explicitly configured programs are discovered; live policy and exact scope are rechecked before every active action.
-https://hackerone.com/wickr?type=team
