@@ -33,6 +33,17 @@ class SafeExceptionDetailTests(unittest.TestCase):
         )
         self.assertEqual(_safe_exception_detail(error), "diagnostic=http_429")
 
+    def test_hackerone_all_seed_error_logs_only_safe_failure_labels(self):
+        error = HackerOneError(
+            "remote response contains private data",
+            diagnostic_code="all_programs_unavailable",
+            diagnostic_detail="wickr[http_403]",
+        )
+        self.assertEqual(
+            _safe_exception_detail(error),
+            "diagnostic=all_programs_unavailable; failed_seeds=wickr[http_403]",
+        )
+
     def test_hackerone_error_rejects_untrusted_diagnostic_text(self):
         error = HackerOneError(
             "remote response contained secret data", diagnostic_code="token=secret"
