@@ -88,8 +88,9 @@ def _request_once(url: str, token: str | None, authorization_check=None) -> dict
             headers = response.headers
             body = response.read(MAX_BODY + 1)
     except HTTPError as exc:
-        status, headers = exc.code, exc.headers
-        body = exc.read(MAX_BODY + 1)
+        with exc:
+            status, headers = exc.code, exc.headers
+            body = exc.read(MAX_BODY + 1)
     except (URLError, TimeoutError, ssl.SSLError) as exc:
         raise ValidationError(f"Target request failed: {type(exc).__name__}") from exc
     if len(body) > MAX_BODY:
