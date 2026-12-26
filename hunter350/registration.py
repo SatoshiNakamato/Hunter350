@@ -341,11 +341,21 @@ class ExplicitRestJsonAdapter:
             # Wickr requires test identities to begin or end with H1.
             # For email addresses, validate the local part rather than the domain.
             for field_name, value in payload.items():
-                if "email" not in field_name.casefold():
+                normalized_field = field_name.casefold().replace("-", "_")
+                if "email" in normalized_field:
+                    valid_identity = wickr_test_identity_has_h1_marker(value, email=True)
+                    identity_label = "email local parts"
+                elif normalized_field in {
+                    "username", "user_name", "network_name", "device_name",
+                    "hostname", "host_name",
+                }:
+                    valid_identity = wickr_test_identity_has_h1_marker(value)
+                    identity_label = "network/account names"
+                else:
                     continue
-                if not wickr_test_identity_has_h1_marker(value, email=True):
+                if not valid_identity:
                     raise RegistrationBlocked(
-                        "Wickr test-account email local parts must begin or end with H1."
+                        f"Wickr test-account {identity_label} must begin or end with H1."
                     )
         body = json.dumps(payload).encode("utf-8")
         request = Request(endpoint, data=body, method="POST", headers={
