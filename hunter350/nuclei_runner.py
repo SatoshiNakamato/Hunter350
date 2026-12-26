@@ -1316,6 +1316,13 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
     return len(sanitized)
 
 
+def _nuclei_enabled() -> bool:
+    """Return true by default unless Nuclei is explicitly disabled."""
+    return os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+
+
 def run_nuclei_batch(
     program: dict, targets: list[dict], *, start_offset: int = 0,
     cursor_digest: str = "", max_targets: int = 25,
@@ -1375,7 +1382,7 @@ def run_nuclei_batch(
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,
                 "cycle_complete": True, "coverage_complete": False}
-    if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() != "true":
+    if not _nuclei_enabled():
         return {"status": "DISABLED_BY_CONFIGURATION", "results": [], "checks_run": 0,
                 "candidate_endpoints": total, "processed_endpoints": 0,
                 "next_offset": offset, "inventory_digest": digest,

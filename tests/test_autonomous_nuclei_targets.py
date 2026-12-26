@@ -5,6 +5,34 @@ from hunter350 import autonomous
 
 
 class NucleiTargetInventoryTests(unittest.TestCase):
+    def test_remote_credentials_allow_default_enabled_setting(self):
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {
+            "HUNTER350_GITHUB_TOKEN": "configured",
+            "HUNTER350_HEAVY_RESULT_KEY": "configured",
+        }, clear=True), patch("hunter350.autonomous.shutil.which", return_value="/usr/bin/nuclei"):
+            self.assertTrue(autonomous._nuclei_stage_enabled())
+
+    def test_explicit_disable_overrides_remote_credentials(self):
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {
+            "HUNTER350_NUCLEI_ENABLED": "false",
+            "HUNTER350_GITHUB_TOKEN": "configured",
+            "HUNTER350_HEAVY_RESULT_KEY": "configured",
+        }, clear=True):
+            self.assertFalse(autonomous._nuclei_stage_enabled())
+
+    def test_local_nuclei_requires_explicit_enable_and_binary(self):
+        from unittest.mock import patch
+
+        with (
+            patch.dict("os.environ", {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True),
+            patch("hunter350.autonomous.shutil.which", return_value=None),
+        ):
+            self.assertFalse(autonomous._nuclei_stage_enabled())
+
     def test_nuclei_failure_reports_safe_stage_and_cause_type(self):
         def fail():
             raise ValueError("sensitive runtime detail must not be logged")

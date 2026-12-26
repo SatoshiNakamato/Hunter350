@@ -43,7 +43,10 @@ class NucleiRunnerTests(unittest.TestCase):
             "url": "https://example.com/api/users",
             "scope_reference": "scope-a",
         }]
-        self._approval_patcher = patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "true"})
+        self._approval_patcher = patch.dict(os.environ, {
+            "HUNTER350_AUTOMATION_APPROVED": "true",
+            "HUNTER350_NUCLEI_ENABLED": "true",
+        })
         self._approval_patcher.start()
         self.addCleanup(self._approval_patcher.stop)
         self._fresh_program_patcher = patch(
@@ -66,6 +69,24 @@ class NucleiRunnerTests(unittest.TestCase):
             '      - "{{BaseURL}}/"',
             "",
         ]), encoding="utf-8")
+
+    def test_nuclei_runner_is_enabled_when_setting_is_absent(self):
+        with (
+            patch.dict(os.environ, {}, clear=True),
+            patch("hunter350.nuclei_runner._safe_targets", return_value=(self.targets, [self.asset])),
+            patch("hunter350.nuclei_runner.activity_policy_allows", return_value=True),
+            patch("hunter350.nuclei_runner.shutil.which", return_value=None),
+        ):
+            result = run_nuclei_batch(self.program, self.targets)
+        self.assertEqual(result["status"], "NUCLEI_BINARY_UNAVAILABLE")
+        self.assertEqual(result["checks_run"], 0)
+
+    def test_nuclei_runner_accepts_explicit_enable_values(self):
+        for value in ("1", "true", "yes", "on"):
+            with self.subTest(value=value), patch.dict(
+                os.environ, {"HUNTER350_NUCLEI_ENABLED": value}
+            ):
+                self.assertTrue(runner._nuclei_enabled())
 
     def test_global_approval_env_does_not_block_policy_eligible_nuclei(self):
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \

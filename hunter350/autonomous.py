@@ -185,21 +185,22 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Enable remote Nuclei when the encrypted GitHub executor is configured.
+    """Honor an explicit disable switch; Nuclei is enabled by default.
 
-    Northflank never needs the Nuclei binary: local execution remains explicitly
-    opt-in and is used only when the remote credentials are absent.
+    Remote credentials provide transport capability, never authorization to
+    run the scanner. Live execution still requires the worker's current
+    HackerOne policy and scope gates.
     """
+    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if not enabled:
+        return False
     remote_ready = bool(
         os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
         and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()
     )
-    if remote_ready:
-        return True
-    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-    return enabled and shutil.which("nuclei") is not None
+    return remote_ready or shutil.which("nuclei") is not None
 
 
 class _NucleiStageError(RuntimeError):

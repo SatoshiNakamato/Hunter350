@@ -19,12 +19,13 @@ concurrency:
   cancel-in-progress: false
 jobs:
   nuclei:
+    if: ${{ vars.HUNTER350_NUCLEI_ENABLED != 'false' && vars.HUNTER350_HACKERONE_ENABLED == 'true' }}
     name: Scope-rechecked Nuclei scan
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
           python-version: "3.12"
       - name: Install project dependencies
@@ -33,7 +34,7 @@ jobs:
           python -m pip install -r requirements.txt
       - name: Install pinned Nuclei
         run: |
-          go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.4.10
+          go install github.com/projectdiscovery/nuclei/v3/cmd/nuclei@v3.7.1
           echo "$(go env GOPATH)/bin" >> "$GITHUB_PATH"
       - name: Materialize bounded request
         env:
@@ -50,7 +51,8 @@ jobs:
       - name: Execute policy- and scope-rechecked scan
         env:
           HUNTER350_HEAVY_RESULT_KEY: ${{ secrets.HUNTER350_HEAVY_RESULT_KEY }}
-          HUNTER350_NUCLEI_ENABLED: "true"
+          HUNTER350_HACKERONE_ENABLED: ${{ vars.HUNTER350_HACKERONE_ENABLED || 'false' }}
+          HUNTER350_NUCLEI_ENABLED: ${{ vars.HUNTER350_NUCLEI_ENABLED || 'true' }}
           HUNTER350_NUCLEI_CONCURRENCY: "1"
           HUNTER350_NUCLEI_BULK_SIZE: "1"
           HUNTER350_NUCLEI_RETRIES: "1"
