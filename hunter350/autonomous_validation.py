@@ -471,7 +471,7 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     )
     endpoints = _safe_endpoints(scan_result, assets, 1000)
     safe_get_endpoints = [row for row in endpoints if "GET" in row.get("declared_methods", [])
-                          and not re.search(r"\\{[^{}]+\\}", urlsplit(row["url"]).path)]
+                          and not re.search(r"\{[^{}]+\}", urlsplit(row["url"]).path)]
     safe_endpoint_keys = {(row["url"], row["scope_reference"]) for row in safe_get_endpoints}
     fetchers = [
         row for row in safe_get_endpoints
