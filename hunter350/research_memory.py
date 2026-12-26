@@ -307,10 +307,22 @@ class ResearchMemory:
             ) from None
 
     def _sync_remote_snapshot(self) -> None:
-        """Back up the already-durable local snapshot; remote failures never undo it."""
+        """Back up the durable local snapshot with process-wide retry throttling."""
+        global _REMOTE_SYNC_LAST_MONOTONIC
+        import time
+
+        now = time.monotonic()
+        try:
+            interval = int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))
+        except (TypeError, ValueError):
+            interval = 900
+        interval = max(60, min(3600, interval))
+        if _REMOTE_SYNC_LAST_MONOTONIC and now - _REMOTE_SYNC_LAST_MONOTONIC < interval:
+            return
         try:
             store = self._remote_store()
         except Exception as exc:  # noqa: BLE001 - remote config errors must not block local persistence
+            _REMOTE_SYNC_LAST_MONOTONIC = now
             print(
                 "Encrypted research-memory backup unavailable; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
@@ -319,21 +331,12 @@ class ResearchMemory:
             return
         if store is None:
             return
-        import time
-        now = time.monotonic()
         try:
-            interval = int(os.getenv("HUNTER350_STATE_SYNC_INTERVAL_SECONDS", "900"))
-        except (TypeError, ValueError):
-            interval = 900
-        interval = max(60, min(3600, interval))
-        global _REMOTE_SYNC_LAST_MONOTONIC
-        if _REMOTE_SYNC_LAST_MONOTONIC and now - _REMOTE_SYNC_LAST_MONOTONIC < interval:
-            return
-        try:
-            from .research_state_sync import save_remote_snapshot
             raw = self.path.read_bytes()
-            info = save_remote_snapshot(store, raw)
+            # Throttle failed remote attempts too; the next worker cycle must not
+            # hammer the Contents API when GitHub is unavailable or rejects a write.
             _REMOTE_SYNC_LAST_MONOTONIC = now
+            info = save_remote_snapshot(store, raw)
             print(
                 "Encrypted research-memory backup verified; "
                 f"source=Northflank; bytes={len(raw)}; manifest_generation={getattr(info, 'generation', 'unknown')}; local state remains authoritative.",
