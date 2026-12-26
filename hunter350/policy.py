@@ -116,9 +116,18 @@ def activity_policy_allows(
         return True
     if selected == "account_creation":
         from .account_access import signup_permission_resolved
-        return signup_permission_resolved(
-            program_policy, asset_instruction,
-        ) == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+        status = asset_automation_policy_status(asset_instruction, program_policy)
+        normalized = (
+            re.sub(r"[*_`#]", "", str(program_policy or "").lower()) + " "
+            + re.sub(r"[*_`#]", "", str(asset_instruction or "").lower())
+        )
+        scanner_only = any(re.search(pattern, normalized) for pattern in SCANNER_ONLY_RESTRICTIONS)
+        return (
+            signup_permission_resolved(program_policy, asset_instruction)
+            == "ACCOUNT_CREATION_EXPLICITLY_ALLOWED"
+            and status not in {"AUTOMATION_PROHIBITED", "PRIOR_APPROVAL_REQUIRED"}
+            and not scanner_only
+        )
 
     status = asset_automation_policy_status(asset_instruction, program_policy)
     if selected == "passive_recon":
