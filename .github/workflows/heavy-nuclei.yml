@@ -19,7 +19,7 @@ concurrency:
   cancel-in-progress: false
 jobs:
   nuclei:
-    if: ${{ vars.HUNTER350_NUCLEI_ENABLED == 'true' && vars.HUNTER350_HACKERONE_ENABLED == 'true' }}
+    if: ${{ vars.HUNTER350_NUCLEI_ENABLED != 'false' && vars.HUNTER350_HACKERONE_ENABLED == 'true' }}
     name: Scope-rechecked Nuclei scan
     runs-on: ubuntu-latest
     timeout-minutes: 90
