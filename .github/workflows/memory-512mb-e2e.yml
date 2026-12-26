@@ -47,4 +47,14 @@ jobs:
             --workdir /validation \
             --entrypoint /bin/sh \
             hunter350:memory-e2e \
-            -ec 'export PYTHONPATH=/validation; python -m unittest -v tests.test_research_memory_bounded_state tests.test_research_memory_recovery_diagnostics tests.test_autonomous_memory_recovery tests.test_resource_guard tests.test_worker tests.test_browser_runtime; python -c "import hunter350.worker; print(1)"'
+            -ec '
+              export PYTHONPATH=/validation
+              python -m unittest -v \
+                tests.test_research_memory_bounded_state \
+                tests.test_research_memory_recovery_diagnostics \
+                tests.test_autonomous_memory_recovery \
+                tests.test_resource_guard \
+                tests.test_worker \
+                tests.test_browser_runtime
+              python -c "import hunter350.worker; print(1)"
+            '
