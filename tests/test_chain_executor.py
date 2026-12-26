@@ -448,5 +448,47 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(result["next_offset"], 0, "resume exactly at the limited component")
 
 
+    def test_component_revalidation_cursor_resumes_without_restarting_page_zero(self):
+        components = [{
+            "endpoint": f"https://api-{index}.example.test/v1/resource",
+            "scope_reference": f"scope-{index}",
+            "class": "authorization",
+            "severity": "medium",
+        } for index in range(7)]
+        visited = []
+        cursor_digest = ""
+        cursor_state = None
+        offset = 0
+        result = None
+
+        def validator(program, inventory, *, max_checks, delay):
+            url = inventory["observations"][0]["url"]
+            visited.append(url)
+            return {
+                "status": "CHECKS_COMPLETED", "checks_run": 1,
+                "results": [], "coverage_complete": True,
+            }
+
+        for _ in range(5):
+            result = execute_chain_revalidation(
+                {"handle": "sample-program"}, [], validator,
+                component_inventory=components, delay=0,
+                start_offset=offset, cursor_digest=cursor_digest,
+                cursor_state=cursor_state, max_components=2,
+            )
+            offset = result["next_offset"]
+            cursor_digest = result["inventory_digest"]
+            cursor_state = result["cursor_state"]
+            if result["cycle_complete"]:
+                break
+
+        expected = {row["endpoint"] for row in components}
+        self.assertEqual(set(visited), expected)
+        self.assertEqual(len(visited), len(expected))
+        self.assertTrue(result["cycle_complete"])
+        self.assertTrue(result["coverage_complete"])
+        self.assertEqual(result["components_revalidated"], 7)
+
+
 if __name__ == "__main__":
     unittest.main()

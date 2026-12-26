@@ -1317,7 +1317,7 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
 
 
 def _nuclei_enabled() -> bool:
-    """Return true by default unless Nuclei is explicitly disabled."""
+    """Return true only when the scanner is explicitly enabled."""
     return os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
         "1", "true", "yes", "on",
     }

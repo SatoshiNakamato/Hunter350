@@ -194,10 +194,13 @@ def memory_ceiling_mb() -> int:
 
 
 def memory_floor_mb() -> int:
-    """Keep a small emergency headroom reserve before launching heavy stages."""
-    # Retain a modest 64 MB emergency reserve on small containers. The
-    # arbitrary 350 MB usage ceiling is disabled; this reserve only avoids OOM.
+    """Minimum cache-adjusted headroom required for a heavy stage."""
     return _int_setting("HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB", 64, 0, 4096)
+
+
+def raw_memory_floor_mb() -> int:
+    """Hard reserve that must remain even if page cache is reclaimable."""
+    return _int_setting("HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB", 64, 0, 4096)
 
 
 def cpu_ceiling() -> float:
@@ -330,32 +333,46 @@ def heavy_stage_deferred(stage: str, *, sample: bool = True) -> tuple[bool, str]
         pressure = {}
     reasons: list[str] = []
     ceiling = memory_ceiling_mb()
-    # Admission must use the kernel-enforced cgroup counters, not an estimate
-    # of cache reclaimability. File cache can be dirty, active, or slow to
-    # reclaim; discounting it here can launch Chromium with only a few MB free.
+    # Use the conservative cache-adjusted estimate for the configurable soft
+    # ceiling/floor. cgroup v2 charges inactive page cache to memory.current even
+    # though the kernel can reclaim much of it; comparing only raw counters
+    # starved Chromium indefinitely on the 512-MiB worker. The estimate credits
+    # only 75% of inactive file cache and reclaimable slab (never shmem, active
+    # cache, or anonymous memory).
     raw_current = pressure.get("current_mb")
     effective_current = pressure.get("effective_current_mb")
-    if ceiling and raw_current is not None and raw_current >= ceiling:
+    admission_current = effective_current if effective_current is not None else raw_current
+    if pressure.get("limit_mb") is not None and raw_current is None:
+        reasons.append("memory=unknown(cgroup_current_unavailable)")
+    if ceiling and admission_current is not None and admission_current >= ceiling:
         suffix = (
-            f"(cache_adjusted={effective_current}MB)"
-            if effective_current is not None and effective_current != raw_current else ""
+            f"(raw={raw_current}MB)"
+            if raw_current is not None and raw_current != admission_current else ""
         )
-        reasons.append(f"memory={raw_current}MB{suffix}>=ceiling={ceiling}MB")
+        reasons.append(f"memory={admission_current}MB{suffix}>=ceiling={ceiling}MB")
     floor = memory_floor_mb()
-    # Use cgroup-aware headroom after conservatively discounting only inactive
-    # file cache and reclaimable slab. Raw headroom is still logged because it
-    # includes cache pages the kernel can reclaim under pressure. Never credit
-    # shmem/tmpfs, active file pages, or anonymous memory.
     raw_available = pressure.get("available_mb")
     effective_available = pressure.get("effective_available_mb")
-    # The emergency reserve is deliberately based on actual cgroup headroom.
-    # effective_available remains diagnostic only and never authorizes a stage.
-    if floor and raw_available is not None and raw_available < floor:
+    admission_available = (
+        effective_available if effective_available is not None else raw_available
+    )
+    if floor and admission_available is not None and admission_available < floor:
         suffix = (
-            f"(cache_adjusted={effective_available}MB)"
-            if effective_available is not None and effective_available != raw_available else ""
+            f"(raw={raw_available}MB)"
+            if raw_available is not None and raw_available != admission_available else ""
         )
-        reasons.append(f"memory_available={raw_available}MB{suffix}<floor={floor}MB")
+        reasons.append(
+            f"memory_available={admission_available}MB{suffix}<floor={floor}MB"
+        )
+    # Cache credit never removes the kernel-headroom backstop. This independent
+    # raw reserve protects against a sudden allocation spike or non-reclaimable
+    # pages being misclassified by a container/runtime.
+    raw_floor = raw_memory_floor_mb()
+    if raw_floor and raw_available is not None and raw_available < raw_floor:
+        reasons.append(
+            f"memory_available={raw_available}MB(raw_floor={raw_floor}MB)"
+            f"<raw_floor={raw_floor}MB"
+        )
     cpu_ceiling_value = cpu_ceiling()
     cpu = pressure.get("cpu_fraction")
     if cpu_ceiling_value and cpu is not None and cpu >= cpu_ceiling_value:

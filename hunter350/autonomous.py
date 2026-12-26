@@ -6,7 +6,6 @@ import gc
 import hashlib
 import os
 import re
-import shutil
 import time
 from datetime import UTC, datetime
 
@@ -43,6 +42,7 @@ from .resource_guard import (
     heavy_stage_deferred,
     memory_floor_mb,
     memory_snapshot,
+    raw_memory_floor_mb,
     serialized_memory_stage,
 )
 from .validation_engine import build_validation_queue
@@ -99,8 +99,16 @@ def _schedule_memory_pressure_retry(
         return fallback
     try:
         pressure = memory_snapshot()
-        available = pressure.get("available_mb")
-        if available is not None and available >= memory_floor_mb():
+        raw_available = pressure.get("available_mb")
+        effective_available = pressure.get("effective_available_mb")
+        if effective_available is None:
+            effective_available = raw_available
+        if (
+            effective_available is not None
+            and effective_available >= memory_floor_mb()
+            and raw_available is not None
+            and raw_available >= raw_memory_floor_mb()
+        ):
             memory.save()
     except Exception:  # noqa: BLE001 - keep in-memory retry; never overwrite last valid snapshot
         pass
@@ -183,22 +191,14 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Honor an explicit enable switch; Nuclei is disabled by default.
+    """Hard-disable Nuclei in the production worker.
 
-    Remote credentials provide transport capability, never authorization to
-    run the scanner. Live execution still requires the worker's current
-    manually supplied policy and scope gates.
+    The environment switch and GitHub credentials previously allowed a stale
+    Northflank variable to dispatch remote scans even though the operator had
+    paused Nuclei. Re-enabling requires a reviewed code change; credentials
+    and environment variables cannot turn the scanner on.
     """
-    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
-        "1", "true", "yes", "on",
-    }
-    if not enabled:
-        return False
-    remote_ready = bool(
-        os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
-        and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()
-    )
-    return remote_ready or shutil.which("nuclei") is not None
+    return False
 
 
 class _NucleiStageError(RuntimeError):
@@ -387,6 +387,28 @@ def _provisioning_readiness_line(handle: str, memory) -> str:
     return (
         f"Provisioning readiness @{handle}: opt_in={opted_in}; operator_auth={operator_auth}; "
         f"vault={vault}; emails={emails}; endpoint={endpoint}; field_maps={fields}."
+    )
+
+
+def _persist_scope_cursor(memory, handle: str, coverage: dict) -> dict | None:
+    """Persist the scope-page frontier so every eligible asset is reached.
+
+    scan_program returns a durable continuation token, but failing to write it
+    made every worker cycle start at page zero and starved later scope rows.
+    """
+    if not isinstance(coverage, dict):
+        return None
+    digest = str(coverage.get("scope_digest") or "").strip()
+    if not digest:
+        return None
+    try:
+        next_offset = int(coverage.get("next_offset", 0) or 0)
+        total_assets = int(coverage.get("total_eligible_targets", 0) or 0)
+    except (TypeError, ValueError):
+        return None
+    return memory.set_scope_cursor(
+        handle, digest, next_offset, total_assets,
+        cycle_complete=coverage.get("cycle_complete") is True,
     )
 
 
@@ -1291,6 +1313,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                     scope_reference=str(surface_row.get("scope_reference") or ""),
                 )
         coverage = scan_result.get("scope_coverage") or {}
+        _persist_scope_cursor(memory, handle, coverage)
         for scope_ref, cursor_row in (coverage.get("wildcard_cursor_updates") or {}).items():
             if isinstance(cursor_row, dict):
                 memory.set_wildcard_cursor(handle, scope_ref, cursor_row)
@@ -1712,7 +1735,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "processed_endpoints": 0, "cycle_complete": True,
                 "coverage_complete": False,
             }
-            print("Nuclei validation: disabled by configuration; stage skipped.", flush=True)
+            print("Nuclei validation: hard-disabled in this production release; stage skipped.", flush=True)
         if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],
@@ -2230,6 +2253,20 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
     component_cursor = memory.work_cursor_for(handle, "chain_components")
     component_inventory = chain_queue.get("component_inventory", [])
     component_digest = str(chain_queue.get("candidate_digest") or "")
+    prior_component_state = component_cursor.get("cursor_state") or {}
+    prior_executor_state = (
+        prior_component_state.get("executor_cursor_state")
+        if isinstance(prior_component_state, dict) else None
+    )
+    prior_executor_digest = (
+        str(prior_component_state.get("executor_inventory_digest") or "")
+        if isinstance(prior_component_state, dict) else ""
+    )
+    component_start_offset = (
+        int(component_cursor.get("next_offset", 0) or 0)
+        if str(component_cursor.get("inventory_digest") or "") == component_digest
+        else 0
+    )
     same_completed_component_cycle = (
         component_cursor.get("cycle_complete") is True
         and str(component_cursor.get("inventory_digest") or "") == component_digest
@@ -2240,7 +2277,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "components_revalidated": 0,
             "candidate_components": len(component_inventory),
             "pending_components": component_inventory,
-            "next_offset": int(component_cursor.get("next_offset", 0) or 0),
+            "next_offset": component_start_offset,
             "cycle_complete": False, "coverage_complete": False,
         }
     elif same_completed_component_cycle:
@@ -2261,11 +2298,6 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         }
     else:
         chain_deferred, chain_guard_reason = heavy_stage_deferred("chain_component_revalidation")
-        component_start_offset = (
-            int(component_cursor.get("next_offset", 0) or 0)
-            if str(component_cursor.get("inventory_digest") or "") == component_digest
-            else 0
-        )
         if chain_deferred:
             chain_execution = {
                 "status": "RESOURCE_GUARD_DEFERRED", "reason": chain_guard_reason,
@@ -2282,6 +2314,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 delay=delay,
                 component_inventory=component_inventory,
                 start_offset=component_start_offset,
+                cursor_digest=prior_executor_digest,
+                cursor_state=prior_executor_state,
                 max_components=min(
                     _positive_int("HUNTER350_MAX_CHAIN_COMPONENTS_PER_CYCLE", 5, 1), 8
                 ),
@@ -2310,15 +2344,23 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 int(chain_execution.get("retry_after_seconds", 60) or 60),
                 "HTTP_CHAIN_COMPONENT_RATE_LIMIT",
             )
+    executor_inventory_digest = str(
+        chain_execution.get("inventory_digest") or prior_executor_digest
+    )
+    executor_cursor_state = chain_execution.get("cursor_state")
+    if not isinstance(executor_cursor_state, dict):
+        executor_cursor_state = prior_executor_state if isinstance(prior_executor_state, dict) else {}
     memory.set_work_cursor(
         handle, "chain_components", str(chain_queue.get("candidate_digest") or ""),
-        int(chain_execution.get("next_offset", 0) or 0),
+        int(chain_execution.get("next_offset", component_start_offset) or 0),
         int(chain_execution.get("candidate_components", 0) or 0),
         cycle_complete=chain_execution.get("cycle_complete") is True,
         cursor_state={
             "coverage_complete": chain_execution.get("coverage_complete") is True,
             "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
             "status": str(chain_execution.get("status") or "")[:80],
+            "executor_inventory_digest": executor_inventory_digest,
+            "executor_cursor_state": executor_cursor_state,
         },
     )
     chain_component_results = [
