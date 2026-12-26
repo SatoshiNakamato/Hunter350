@@ -220,6 +220,38 @@ class WorkerLifecycleTests(unittest.TestCase):
         self.assertEqual(waits, [60, 120])
         self.assertEqual(len(calls), 3)
 
+    def test_public_discovery_429_uses_discovery_backoff_not_provider_quota_backoff(self):
+        waits = []
+        calls = []
+
+        def hunt():
+            calls.append("cycle")
+            if len(calls) == 1:
+                raise HackerOneError(
+                    "Unable to retrieve configured public programs (failed: wickr:http_429).",
+                    diagnostic_code="all_programs_unavailable",
+                    diagnostic_detail="wickr:http_429",
+                )
+            return 0
+
+        with (
+            tempfile.TemporaryDirectory() as directory,
+            patch.object(worker, "_run_startup_checks"),
+            patch.object(worker, "_heartbeat_loop", side_effect=lambda stop: stop.wait()),
+            patch.dict(os.environ, {
+                "HUNTER350_WORKER_HEARTBEAT": str(Path(directory) / "heartbeat"),
+                "HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "900",
+                "HUNTER350_QUOTA_MAX_BACKOFF_SECONDS": "86400",
+            }),
+        ):
+            worker.run_worker(
+                max_cycles=2,
+                sleep_fn=waits.append,
+                hunt_fn=hunt,
+            )
+
+        self.assertEqual(waits, [60])
+
     def test_hackerone_exception_detail_contains_only_fixed_codes(self):
         error = HackerOneError(
             "public discovery failed",
