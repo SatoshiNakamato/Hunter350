@@ -12,10 +12,10 @@ import socket
 from urllib.error import URLError
 from urllib.parse import urlsplit
 from urllib.request import (
+    BaseHandler,
     HTTPDefaultErrorHandler,
     HTTPErrorProcessor,
     HTTPHandler,
-    BaseHandler,
     HTTPSHandler,
     OpenerDirector,
 )
