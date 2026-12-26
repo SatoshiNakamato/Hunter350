@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from hunter350.worker import _safe_exception_detail
+from hunter350.worker import _discovery_backoff, _safe_exception_detail
 from hunter350.hackerone import HackerOneError
 
 
@@ -40,6 +40,19 @@ class SafeExceptionDetailTests(unittest.TestCase):
         self.assertEqual(
             _safe_exception_detail(error), "diagnostic=public_lookup_failed"
         )
+
+    def test_discovery_backoff_is_bounded_and_exponential(self):
+        self.assertEqual(_discovery_backoff(0), 60)
+        self.assertEqual(_discovery_backoff(60), 120)
+        self.assertEqual(_discovery_backoff(120), 240)
+
+    def test_discovery_backoff_respects_safe_maximum(self):
+        from unittest.mock import patch
+
+        with patch.dict("os.environ", {
+            "HUNTER350_DISCOVERY_MAX_BACKOFF_SECONDS": "120"
+        }):
+            self.assertEqual(_discovery_backoff(120), 120)
 
     def test_other_exceptions_have_no_detail(self):
         self.assertEqual(_safe_exception_detail(RuntimeError("failure with secret")), "")
