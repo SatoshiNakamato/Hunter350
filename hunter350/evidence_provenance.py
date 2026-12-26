@@ -20,6 +20,10 @@ from pathlib import Path
 class ProvenanceError(ValueError):
     """Invalid or unstable evidence/manifest input."""
 
+_MAX_LEDGER_BYTES = 16 * 1024 * 1024
+_MAX_LEDGER_EVENTS = 10000
+_MAX_ARTIFACTS_PER_EVENT = 100
+
 _SENSITIVE_KEY = re.compile(r"(?i)(authorization|cookie|password|passwd|token|secret|credential|api.?key)")
 _SENSITIVE_VALUE = re.compile(r"(?i)(bearer\s+\S+|https?://[^\s?#]+[^\s]*[?#]|(?:authorization|cookie|set-cookie)\s*[:=])")
 
@@ -54,7 +58,7 @@ def _digest_file(path: Path) -> tuple[str, int, os.stat_result]:
     size = 0
     try:
         before = os.fstat(fd)
-        if not stat.S_ISREG(before.st_mode):
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
             raise ProvenanceError("Evidence path must be a regular file.")
         with os.fdopen(fd, "rb", closefd=False) as stream:
             while chunk := stream.read(1024 * 1024):
@@ -66,6 +70,25 @@ def _digest_file(path: Path) -> tuple[str, int, os.stat_result]:
         ) or size != after.st_size:
             raise ProvenanceError("Evidence file changed while it was being hashed.")
         return digest.hexdigest(), size, after
+    finally:
+        os.close(fd)
+
+def _read_ledger(path: Path) -> list[bytes]:
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+    except OSError as exc:
+        raise ProvenanceError("Provenance ledger could not be opened safely.") from exc
+    try:
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise ProvenanceError("Provenance ledger must be a single-link regular file.")
+        if metadata.st_size > _MAX_LEDGER_BYTES:
+            raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
+        with os.fdopen(os.dup(fd), "rb") as reader:
+            payload = reader.read(_MAX_LEDGER_BYTES + 1)
+        if len(payload) > _MAX_LEDGER_BYTES:
+            raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
+        return payload.splitlines()
     finally:
         os.close(fd)
 
@@ -92,7 +115,12 @@ def record_evidence_event(
     details: dict | None = None,
 ) -> dict:
     """Append one hash-linked event with hashes for every supplied original file."""
-    root = Path(evidence_root).resolve(strict=True)
+    root_input = Path(evidence_root)
+    if root_input.is_symlink():
+        raise ProvenanceError("Evidence root must not be a symbolic link.")
+    root = root_input.resolve(strict=True)
+    if not root.is_dir():
+        raise ProvenanceError("Evidence root must be a directory.")
     manifest_input = Path(manifest_path)
     if manifest_input.is_symlink():
         raise ProvenanceError("Symbolic-link provenance ledgers are not accepted.")
@@ -167,7 +195,12 @@ def record_evidence_event(
 
 def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> dict:
     """Verify ledger hash chain and each referenced file's current SHA-256."""
-    root = Path(evidence_root).resolve(strict=True)
+    root_input = Path(evidence_root)
+    if root_input.is_symlink():
+        raise ProvenanceError("Evidence root must not be a symbolic link.")
+    root = root_input.resolve(strict=True)
+    if not root.is_dir():
+        raise ProvenanceError("Evidence root must be a directory.")
     manifest_input = Path(manifest_path)
     if manifest_input.is_symlink():
         raise ProvenanceError("Symbolic-link provenance ledgers are not accepted.")
