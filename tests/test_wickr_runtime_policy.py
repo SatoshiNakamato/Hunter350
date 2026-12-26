@@ -9,8 +9,8 @@ from urllib.request import Request
 from hunter350.scope import scope_asset_from_api, url_is_in_scope
 from hunter350.scope_guard import ScopeAuthorizationGuard, clear_scope_guard_cache
 from hunter350.wickr_policy import (
-    WickrPolicyError,
     _LAST_REQUEST,
+    WickrPolicyError,
     apply_wickr_request_policy,
     get_wickr_policy_baseline,
     pace_wickr_request,
