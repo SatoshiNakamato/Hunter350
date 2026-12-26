@@ -36,12 +36,14 @@ class HackerOneError(RuntimeError):
         super().__init__(message)
         self.diagnostic_code = (
             diagnostic_code
-            if re.fullmatch(r"[a-z0-9_]{1,48}", diagnostic_code)
+            if isinstance(diagnostic_code, str)
+            and re.fullmatch(r"[a-z0-9_]{1,48}", diagnostic_code)
             else "public_lookup_failed"
         )
         self.diagnostic_detail = (
             diagnostic_detail
-            if re.fullmatch(r"[A-Za-z0-9_.:,;-]{1,240}", diagnostic_detail)
+            if isinstance(diagnostic_detail, str)
+            and re.fullmatch(r"[A-Za-z0-9_.:,;-]{1,240}", diagnostic_detail)
             else ""
         )
 
