@@ -213,17 +213,12 @@ def verify_provenance(evidence_root: str | Path, manifest_path: str | Path) -> d
     if not root.is_dir():
         raise ProvenanceError("Evidence root must be a directory.")
     manifest_input = Path(manifest_path)
-    if manifest_input.is_symlink():
-        raise ProvenanceError("Symbolic-link provenance ledgers are not accepted.")
-    manifest = manifest_input.resolve(strict=True)
+    if manifest_input.is_symlink() or not manifest_input.name or manifest_input.name in {".", ".."}:
+        raise ProvenanceError("Symbolic-link or invalid provenance ledger paths are not accepted.")
+    manifest = manifest_input.parent.resolve(strict=True) / manifest_input.name
     if manifest == root or root in manifest.parents:
         raise ProvenanceError("Provenance ledger must be outside the evidence root.")
-    if not manifest.is_file():
-        raise ProvenanceError("Provenance ledger must be a regular file.")
-    try:
-        lines = manifest.read_text(encoding="utf-8").splitlines()
-    except OSError as exc:
-        raise ProvenanceError("Provenance ledger could not be read.") from exc
+    lines = [line.decode("utf-8") for line in _read_ledger(manifest)]
     previous = ""
     issues = []
     verified_events = 0
