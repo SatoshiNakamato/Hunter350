@@ -3,8 +3,8 @@ from __future__ import annotations
 
 import unittest
 
-from hunter350.worker import _discovery_backoff, _safe_exception_detail
 from hunter350.hackerone import HackerOneError
+from hunter350.worker import _discovery_backoff, _safe_exception_detail
 
 
 class SafeExceptionDetailTests(unittest.TestCase):
