@@ -79,13 +79,19 @@ def _read_ledger(path: Path) -> list[bytes]:
     except OSError as exc:
         raise ProvenanceError("Provenance ledger could not be opened safely.") from exc
     try:
-        metadata = os.fstat(fd)
-        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+        fcntl.flock(fd, fcntl.LOCK_SH)
+        before = os.fstat(fd)
+        if not stat.S_ISREG(before.st_mode) or before.st_nlink != 1:
             raise ProvenanceError("Provenance ledger must be a single-link regular file.")
-        if metadata.st_size > _MAX_LEDGER_BYTES:
+        if before.st_size > _MAX_LEDGER_BYTES:
             raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
         with os.fdopen(os.dup(fd), "rb") as reader:
             payload = reader.read(_MAX_LEDGER_BYTES + 1)
+        after = os.fstat(fd)
+        if (before.st_dev, before.st_ino, before.st_size, before.st_mtime_ns) != (
+            after.st_dev, after.st_ino, after.st_size, after.st_mtime_ns
+        ):
+            raise ProvenanceError("Provenance ledger changed while it was being read.")
         if len(payload) > _MAX_LEDGER_BYTES:
             raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
         return payload.splitlines()
@@ -169,6 +175,11 @@ def record_evidence_event(
             raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
         os.fchmod(fd, 0o600)
         fcntl.flock(fd, fcntl.LOCK_EX)
+        metadata = os.fstat(fd)
+        if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
+            raise ProvenanceError("Provenance ledger must be a single-link regular file.")
+        if metadata.st_size > _MAX_LEDGER_BYTES:
+            raise ProvenanceError("Provenance ledger exceeds its configured size limit.")
         with os.fdopen(os.dup(fd), "rb") as reader:
             existing_bytes = reader.read(_MAX_LEDGER_BYTES + 1)
         if len(existing_bytes) > _MAX_LEDGER_BYTES:
