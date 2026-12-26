@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlsplit, urlunsplit
 
 import yaml
 
-from .hackerone import fetch_structured_scopes
+from .program_library import fetch_structured_scopes
 from .policy import (
     activity_policy_allows,
     asset_automation_policy_status,
@@ -840,7 +840,7 @@ def _policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
 def _scope_snapshot_matches(program: dict, page: list[dict], expected_digest: str) -> bool:
     """Fail closed when current program policy or exact structured scope changes."""
     try:
-        from .hackerone import fetch_program_details
+        from .program_library import fetch_program_details
         handle = str(program.get("handle") or "").strip()
         fresh_program = fetch_program_details(handle)
         if (fresh_program.get("handle") != handle
@@ -1350,7 +1350,7 @@ def run_nuclei_batch(
                 "cycle_complete": True, "coverage_complete": True}
     page_size = max(1, int(max_targets))
     page = rows[offset:offset + page_size]
-    # A single template set is filtered against one exact HackerOne scope
+    # A single template set is filtered against one exact manually supplied scope
     # record at a time, so URL-path scopes cannot inherit another asset's paths.
     page_scope_ref = page[0]["scope_reference"]
     page = [row for row in page if row["scope_reference"] == page_scope_ref]
