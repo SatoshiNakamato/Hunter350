@@ -925,6 +925,13 @@ def nuclei_template_fingerprint():
     return fingerprint()
 
 
+def nuclei_scope_fingerprint(program):
+    """Load the optional Nuclei scope fingerprint only when its stage runs."""
+    from .nuclei_runner import nuclei_scope_fingerprint as fingerprint
+
+    return fingerprint(program)
+
+
 @serialized_memory_stage("nuclei")
 def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
@@ -932,7 +939,6 @@ def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
     # Keep the optional scanner and PyYAML out of the normal worker import path.
     # The gate in _research_program() calls this function only after explicit opt-in.
     from .nuclei_runner import (
-        nuclei_scope_fingerprint,
         owned_interactsh_url,
         run_nuclei_batch,
     )
