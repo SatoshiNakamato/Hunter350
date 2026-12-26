@@ -116,7 +116,7 @@ def execute_nuclei_request(request_path):
         "1", "true", "yes", "on",
     }:
         raise HeavyExecutorError("HackerOne integration is disabled by configuration.")
-    if os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() not in {
+    if os.getenv("HUNTER350_NUCLEI_ENABLED", "true").strip().lower() not in {
         "1", "true", "yes", "on",
     }:
         raise HeavyExecutorError("Nuclei is disabled by configuration.")
