@@ -3,7 +3,11 @@ import os
 import unittest
 from unittest.mock import patch
 
-from hunter350.rate_policy import effective_rate_limit, policy_rate_limit, request_delay_seconds
+from hunter350.rate_policy import (
+    effective_rate_limit,
+    policy_rate_limit,
+    request_delay_seconds,
+)
 
 
 class RatePolicyTests(unittest.TestCase):
