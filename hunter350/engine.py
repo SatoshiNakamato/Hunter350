@@ -15,12 +15,12 @@ from urllib.request import HTTPRedirectHandler, Request
 
 from .alerts import send_scan_digest
 from .correlation import format_correlation_summary, record_observations
-from .program_library import fetch_structured_scopes
 from .policy import (
     activity_policy_allows,
     asset_automation_policy_status,
     automation_policy_status,
 )
+from .program_library import fetch_structured_scopes
 from .research_resources import safe_payload_marker
 from .resource_guard import heavy_stage_deferred
 from .safe_http import safe_https_opener
