@@ -34,8 +34,7 @@ class _FakeOpener:
 
     def open(self, request, timeout=8):
         url = request.full_url
-        self.requests.append({"url": url, "method": request.get_method(),
-                              "data": request.data})
+        self.requests.append({"url": url, "method": request.get_method(), "data": request.data, "user_agent": request.get_header("User-agent")})
         response = self.script(url, request.get_method())
         if isinstance(response, Exception):
             raise response
@@ -64,9 +63,7 @@ class DiscoveryTests(unittest.TestCase):
         self.assertEqual(
             opener.requests[0]["method"], "GET"
         )
-        # Request header is captured separately by urllib's Request object below.
-        request = opener.script
-        self.assertIsNotNone(request)
+        self.assertEqual(opener.requests[0]["user_agent"], "wickrvrpresearcher_iNeed2p")
 
     def test_openapi_document_yields_endpoint_and_required_fields(self):
         spec = {"paths": {
