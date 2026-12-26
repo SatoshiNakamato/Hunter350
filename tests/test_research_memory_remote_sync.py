@@ -143,7 +143,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                  "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
              }), \
              mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
-             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \\
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
              mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
             path = os.path.join(directory, "research.json")
             with open(path, "wb") as stream:
@@ -180,7 +180,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                  "HUNTER350_STATE_SYNC_INTERVAL_SECONDS": "60",
              }), \
              mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
-             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \\
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
              mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
             path = os.path.join(directory, "research.json")
             memory = ResearchMemory(path)
@@ -201,7 +201,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                  "HUNTER350_STATE_SYNC_INTERVAL_SECONDS": "900",
              }), \
              mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
-             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \\
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
              mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
             path = os.path.join(directory, "research.json")
             first = ResearchMemory(path)
@@ -221,7 +221,7 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
                  "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
              }), \
              mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
-             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \\
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0), \
              mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_DIGEST", ""):
             path = os.path.join(directory, "research.json")
             memory = ResearchMemory(path)
