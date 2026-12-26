@@ -146,13 +146,13 @@ def _heartbeat_loop(stop_event: threading.Event) -> None:
                 descriptor = os.open(
                     heartbeat,
                     os.O_CREAT | os.O_WRONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0),
-                    0o640,
+                    0o600,
                 )
                 try:
                     metadata = os.fstat(descriptor)
                     if not stat.S_ISREG(metadata.st_mode) or metadata.st_nlink != 1:
                         raise OSError("heartbeat must be a single-link regular file")
-                    os.fchmod(descriptor, 0o640)
+                    os.fchmod(descriptor, 0o600)
                 finally:
                     os.close(descriptor)
                 os.utime(heartbeat, None, follow_symlinks=False)
