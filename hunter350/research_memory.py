@@ -291,6 +291,10 @@ class ResearchMemory:
                     os.fsync(directory_fd)
                 finally:
                     os.close(directory_fd)
+                print(
+                    f"Encrypted research-memory restore verified; source=private repository; bytes={len(raw)}; local Northflank state created only because no local snapshot existed.",
+                    flush=True,
+                )
             except FileExistsError:
                 pass
             finally:
@@ -328,8 +332,13 @@ class ResearchMemory:
         try:
             from .research_state_sync import save_remote_snapshot
             raw = self.path.read_bytes()
-            save_remote_snapshot(store, raw)
+            info = save_remote_snapshot(store, raw)
             _REMOTE_SYNC_LAST_MONOTONIC = now
+            print(
+                "Encrypted research-memory backup verified; "
+                f"source=Northflank; bytes={len(raw)}; manifest_generation={getattr(info, 'generation', 'unknown')}; local state remains authoritative.",
+                flush=True,
+            )
         except Exception as exc:  # noqa: BLE001 - local persistence remains authoritative
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
