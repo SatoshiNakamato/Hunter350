@@ -63,6 +63,38 @@ class WorkerLifecycleTests(unittest.TestCase):
 
         self.assertEqual(calls, ["ai", "vault", "browser", "notifications"])
 
+    def test_startup_memory_log_labels_lifetime_peak_and_stage_increase(self):
+        from contextlib import redirect_stdout
+        from io import StringIO
+
+        before = {
+            "current_mb": 20,
+            "memory_peak_mb": 40,
+            "memory_stat_mb": {"file": 2, "anon": 16, "kernel": 1},
+        }
+        after = {
+            "current_mb": 25,
+            "memory_peak_mb": 55,
+            "memory_stat_mb": {"file": 3, "anon": 19, "kernel": 2},
+        }
+        snapshots = [before, after] + [after, after] * 3
+        output = StringIO()
+        with (
+            patch.object(worker, "memory_snapshot", side_effect=snapshots),
+            patch.object(worker, "process_memory_top", return_value=[]),
+            patch.object(worker, "_startup_ai_healthcheck"),
+            patch.object(worker, "_startup_vault_healthcheck"),
+            patch.object(worker, "_startup_browser_healthcheck", return_value=True),
+            patch.object(worker, "_startup_notification_healthcheck"),
+            redirect_stdout(output),
+        ):
+            worker._run_startup_checks()
+
+        log = output.getvalue()
+        self.assertIn("cgroup_peak_since_start=55MB", log)
+        self.assertIn("new_high_water_delta=15MB", log)
+        self.assertNotIn("peak=55MB", log)
+
     def test_vault_startup_log_distinguishes_key_rotation_mismatch(self):
         from contextlib import redirect_stdout
         from io import StringIO
