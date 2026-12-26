@@ -538,6 +538,43 @@ http:
       - "{{BaseURL}}/"
 """, encoding="utf-8")
             self.assertFalse(_template_is_scope_safe(path, owned_oast=False, asset=self.asset))
+    def test_templates_cannot_override_the_program_user_agent(self):
+        with tempfile.TemporaryDirectory() as directory:
+            headers_template = Path(directory, "custom-header.yaml")
+            headers_template.write_text("""id: custom-header
+info:
+  name: Custom User-Agent header
+  author: test
+  severity: info
+  tags: intrusive,xss
+http:
+  - method: GET
+    path:
+      - "{{BaseURL}}/"
+    headers:
+      User-Agent: UnapprovedAgent/1.0
+""", encoding="utf-8")
+            raw_template = Path(directory, "custom-raw-header.yaml")
+            raw_template.write_text("""id: custom-raw-header
+info:
+  name: Custom raw User-Agent header
+  author: test
+  severity: info
+  tags: intrusive,xss
+http:
+  - method: GET
+    raw:
+      - |-
+        GET / HTTP/1.1
+        Host: {{Hostname}}
+        User-Agent: UnapprovedAgent/1.0
+""", encoding="utf-8")
+            self.assertFalse(_template_is_scope_safe(
+                headers_template, owned_oast=False, asset=self.asset,
+            ))
+            self.assertFalse(_template_is_scope_safe(
+                raw_template, owned_oast=False, asset=self.asset,
+            ))
     def test_state_changing_webdav_methods_remain_blocked(self):
         with tempfile.TemporaryDirectory() as directory:
             path = Path(directory, "purge.yaml")
