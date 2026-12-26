@@ -2268,7 +2268,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "components_revalidated": 0,
             "candidate_components": len(component_inventory),
             "pending_components": component_inventory,
-            "next_offset": int(component_cursor.get("next_offset", 0) or 0),
+            "next_offset": component_start_offset,
             "cycle_complete": False, "coverage_complete": False,
         }
     elif same_completed_component_cycle:
