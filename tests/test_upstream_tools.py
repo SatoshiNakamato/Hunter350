@@ -77,11 +77,12 @@ class UpstreamToolTests(unittest.TestCase):
             self.assertIn("private-ips", args)
             self.assertIn("-H", args)
             self.assertTrue(any(value.startswith("User-Agent: ") for value in args))
+            self.assertEqual(args[args.index("-delay") + 1], "200ms")
             return output
         with patch("hunter350.upstream_tools.resolve_public_https_target",
                    return_value=("example.com", "93.184.216.34", 443)), \
              patch("hunter350.upstream_tools._run", side_effect=fake_run):
-            result = run_httpx_inventory(self.domain, ["https://example.com/api"])
+            result = run_httpx_inventory(self.domain, ["https://example.com/api"], rate=5, delay_seconds=0.2)
         self.assertEqual(result["results"][0]["url"], "https://example.com/api")
 
     def test_manual_program_httpx_uses_policy_rate_without_platform_identity(self):
@@ -94,9 +95,10 @@ class UpstreamToolTests(unittest.TestCase):
         with patch("hunter350.upstream_tools.resolve_public_https_target",
                    return_value=("target.example", "93.184.216.34", 443)), \
              patch("hunter350.upstream_tools._run", return_value="") as run:
-            run_httpx_inventory(asset, ["https://target.example/"], rate=7)
+            run_httpx_inventory(asset, ["https://target.example/"], rate=1, delay_seconds=2.0)
         args = run.call_args.args[1]
-        self.assertEqual(args[args.index("-rate-limit") + 1], "7")
+        self.assertEqual(args[args.index("-rate-limit") + 1], "1")
+        self.assertEqual(args[args.index("-delay") + 1], "2s")
         self.assertNotIn("H1", " ".join(args))
         self.assertNotIn("User-Agent: wickr", " ".join(args))
 
@@ -108,9 +110,10 @@ class UpstreamToolTests(unittest.TestCase):
             "manual-domain", "manual-program",
         )
         with patch("hunter350.upstream_tools._run", return_value="") as run:
-            run_katana_crawl(asset, "https://target.example/", rate=7)
+            run_katana_crawl(asset, "https://target.example/", rate=1, delay_seconds=1.5)
         args = run.call_args.args[1]
-        self.assertEqual(args[args.index("-rl") + 1], "7")
+        self.assertEqual(args[args.index("-rl") + 1], "1")
+        self.assertEqual(args[args.index("-delay") + 1], "2")
         self.assertNotIn("H1", " ".join(args))
         self.assertNotIn("User-Agent: wickr", " ".join(args))
 
