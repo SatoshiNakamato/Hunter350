@@ -7,6 +7,9 @@ import os
 
 def run_discovery() -> int:
     """Print discovery results to logs; never email program lists or policy text."""
+    if os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() in {"0", "false", "no", "off"}:
+        print("HackerOne discovery is PAUSED by HUNTER350_HACKERONE_ENABLED.")
+        return 0
     try:
         from .hackerone import discover_programs
 

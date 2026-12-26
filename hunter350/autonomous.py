@@ -271,6 +271,13 @@ def _browser_work_cycle_complete(
     )
 
 
+def _hackerone_paused() -> bool:
+    """Whether the optional HackerOne program integration is explicitly paused."""
+    return os.getenv("HUNTER350_HACKERONE_ENABLED", "false").strip().lower() in {
+        "0", "false", "no", "off",
+    }
+
+
 def _discover_program_inventory() -> list[dict]:
     """Cache the public HackerOne program index briefly; refresh policy before expiry."""
     global _PROGRAM_DISCOVERY_CACHE, _PROGRAM_DISCOVERY_CACHE_AT
@@ -3036,6 +3043,21 @@ def run_autonomous_hunt() -> int:
               "; retry_in_seconds=" + str(tips_learning.get("retry_in_seconds", 0)) + ".", flush=True)
     except Exception as exc:  # noqa: BLE001 - optional learning subsystem is isolated from research
         print(f"Public technique-tips refresh failed safely: {type(exc).__name__}.", flush=True)
+    # HackerOne is an optional program source, not the research agent itself.
+    # When paused, keep the worker, learning, durable outbox, and fixture services
+    # alive, but do not fetch programs or perform program-bound target work.
+    if _hackerone_paused():
+        memory.record_run("HACKERONE_PAUSED", {
+            "discovered_programs": 0, "target_requests": 0,
+            "hackerone_submissions": 0,
+        })
+        print(
+            "HackerOne integration PAUSED by HUNTER350_HACKERONE_ENABLED; "
+            "Hotd0g worker remains running; no program discovery or target work.",
+            flush=True,
+        )
+        return 0
+
     # Enumerate every page visible to this API account; do not truncate inventory.
     programs = _discover_program_inventory()
     if not programs:
