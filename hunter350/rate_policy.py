@@ -123,7 +123,7 @@ def policy_rate_limit(policy: str, configured_rate: int) -> tuple[int, str]:
 def request_delay_seconds(program_policy: str, asset_instruction: str, configured_rate: int) -> float:
     """Return the minimum spacing between requests for the strictest applicable limit."""
     count, duration = effective_rate_limit(program_policy, asset_instruction, configured_rate)
-    match = re.fullmatch(r"(\\d+)([smh])", str(duration).strip().lower())
+    match = re.fullmatch(r"(\d+)([smh])", str(duration).strip().lower())
     if not match:
         return 1.0
     multiplier = {"s": 1, "m": 60, "h": 3600}[match.group(2)]
