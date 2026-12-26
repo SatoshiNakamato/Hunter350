@@ -741,7 +741,6 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         manifest = observation.get("surface_manifest")
         if not isinstance(manifest, dict) or not isinstance(manifest.get("endpoints"), list):
             continue
-        observed_scope_ref = str(observation.get("scope_reference") or "")
         for endpoint in manifest.get("endpoints", []):
             if not isinstance(endpoint, dict):
                 continue
