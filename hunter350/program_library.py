@@ -132,7 +132,7 @@ def load_programs(root: Path | None = None) -> list[dict]:
         raise ProgramLibraryError("Programs path exists but is not a directory.")
     programs = []
     for directory in sorted(base.iterdir(), key=lambda item: item.name.casefold()):
-        if directory.name.startswith("."):
+        if not directory.is_dir() or directory.name.startswith("."):
             continue
         if not _ID.fullmatch(directory.name):
             raise ProgramLibraryError(f"Invalid program directory name: {directory.name[:80]}")
