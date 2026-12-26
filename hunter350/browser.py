@@ -357,16 +357,16 @@ def browser_runtime_preflight() -> dict:
         # intentionally absent in that image. Headless launch selects the
         # revision-matched chromium_headless_shell binary instead.
         candidates = [executable]
-        executable_path = __import__("pathlib").Path(executable)
-        revision_dir = executable_path.parent.parent
-        if revision_dir.name.startswith("chromium-"):
-            revision = revision_dir.name.removeprefix("chromium-")
+        revision_dir = os.path.dirname(os.path.dirname(executable))
+        revision_name = os.path.basename(revision_dir)
+        if revision_name.startswith("chromium-"):
+            revision = revision_name.removeprefix("chromium-")
             candidates.append(
-                str(
-                    revision_dir.parent
-                    / f"chromium_headless_shell-{revision}"
-                    / "chrome-linux"
-                    / "headless_shell"
+                os.path.join(
+                    os.path.dirname(revision_dir),
+                    f"chromium_headless_shell-{revision}",
+                    "chrome-linux",
+                    "headless_shell",
                 )
             )
         selected = next(
