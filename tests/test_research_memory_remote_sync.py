@@ -48,6 +48,45 @@ class RemoteResearchMemorySyncTests(unittest.TestCase):
         research_state_sync.save_remote_snapshot(store, raw)
         self.assertEqual(store.objects, first_objects)
 
+    def test_backup_publication_requires_successful_remote_readback(self):
+        store = FakeStateStore()
+        store.load = mock.Mock(return_value=(b"not-a-valid-envelope", object()))
+        with self.assertRaises(research_state_sync.RemoteSnapshotError):
+            research_state_sync.save_remote_snapshot(store, b'{"state":"synthetic"}')
+
+    def test_required_sync_fails_closed_when_credentials_are_missing(self):
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+             }, clear=True):
+            path = os.path.join(directory, "research.json")
+            with self.assertRaisesRegex(RuntimeError, "missing repository credentials"):
+                ResearchMemory(path)
+            self.assertFalse(os.path.exists(path))
+
+    def test_required_sync_fails_closed_when_remote_readback_is_missing(self):
+        raw = json.dumps({
+            "schema_version": 1, "programs": {}, "findings": {}, "runs": []
+        }).encode()
+        store = FakeStateStore()
+        store.load = mock.Mock(return_value=None)
+        with tempfile.TemporaryDirectory() as directory, \
+             mock.patch.dict(os.environ, {
+                 "HUNTER350_STATE_SYNC_REQUIRED": "true",
+                 "HUNTER350_STATE_REPOSITORY": "owner/private-state",
+                 "HUNTER350_STATE_GITHUB_TOKEN": "synthetic-token",
+                 "HUNTER350_STATE_ENCRYPTION_KEY": "synthetic-key",
+             }), \
+             mock.patch("hunter350.state_repository.GitHubEncryptedStateStore", return_value=store), \
+             mock.patch("hunter350.research_memory._REMOTE_SYNC_LAST_MONOTONIC", 0.0):
+            path = os.path.join(directory, "research.json")
+            with open(path, "wb") as stream:
+                stream.write(raw)
+            with self.assertRaisesRegex(RuntimeError, "failed remote read-back"):
+                ResearchMemory(path)
+            with open(path, "rb") as stream:
+                self.assertEqual(stream.read(), raw)
+
     def test_rejects_bad_magic_truncated_and_trailing_data(self):
         with self.assertRaises(research_state_sync.RemoteSnapshotError):
             research_state_sync.decode_remote_snapshot(FakeStateStore(), b"not-a-snapshot")
