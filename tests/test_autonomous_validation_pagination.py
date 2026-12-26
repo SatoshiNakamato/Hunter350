@@ -130,6 +130,71 @@ class LiveValidationPaginationTests(unittest.TestCase):
                 }, [self.asset], 10)
                 self.assertEqual(rows, [])
 
+    def test_methodless_javascript_route_uses_only_options_advertised_safe_methods(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/api/discovered-route",
+                "source": "javascript",
+                "query_parameter_names": ["q"],
+                "class_hints": ["search"],
+            }]},
+        }]}
+        response = {
+            "status": 204, "headers": {"Allow": "GET, HEAD, OPTIONS"},
+            "body": "", "has_set_cookie": False,
+        }
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request", return_value=response) as request,
+            patch("hunter350.autonomous_validation.probe_cors", return_value={"status": 204}),
+            patch("hunter350.autonomous_validation.time.sleep"),
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
+        ):
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        self.assertEqual(request.call_args_list[0].kwargs.get("method"), "OPTIONS")
+        self.assertTrue(any(
+            row.get("status") == "SAFE_METHODS_CONFIRMED"
+            and row.get("methods") == ["GET", "HEAD", "OPTIONS"]
+            for row in result["results"]
+        ))
+        self.assertGreaterEqual(result["checks_run"], 1)
+
+    def test_methodless_javascript_route_is_not_guessed_when_allow_header_missing(self):
+        scan = {"observations": [{
+            "url": "https://example.com/",
+            "scope_reference": "scope-a",
+            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
+                "url": "https://example.com/api/unknown-route",
+                "source": "javascript",
+                "query_parameter_names": [],
+                "class_hints": [],
+            }]},
+        }]}
+        response = {"status": 403, "headers": {}, "body": "",
+                    "has_set_cookie": False}
+        with (
+            patch("hunter350.autonomous_validation._current_assets", return_value=[self.asset]),
+            patch("hunter350.autonomous_validation._request", return_value=response) as request,
+            patch("hunter350.autonomous_validation.ScopeAuthorizationGuard",
+                  side_effect=lambda *args, **kwargs: (lambda: True)),
+        ):
+            result = run_autonomous_live_checks(
+                self.program, scan, max_checks=1, delay=0,
+            )
+        request.assert_called_once()
+        self.assertEqual(request.call_args.kwargs.get("method"), "OPTIONS")
+        self.assertEqual(result["status"], "NO_SAFE_METHOD_ENDPOINTS")
+        self.assertTrue(any(
+            row.get("status") == "NO_SAFE_METHOD_ADVERTISED"
+            and row.get("http_status") == 403
+            for row in result["results"]
+        ))
+
     def test_stale_scope_reference_rebinds_only_to_current_eligible_asset(self):
         rows = _safe_endpoints({
             "observations": [{
