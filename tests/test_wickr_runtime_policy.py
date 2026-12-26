@@ -7,6 +7,7 @@ from unittest.mock import patch
 from urllib.request import Request
 
 from hunter350.scope import scope_asset_from_api, url_is_in_scope
+from hunter350.scope_guard import ScopeAuthorizationGuard, clear_scope_guard_cache
 from hunter350.wickr_policy import (
     WickrPolicyError,
     _LAST_REQUEST,
@@ -61,6 +62,32 @@ class WickrRuntimePolicyTests(unittest.TestCase):
         self.assertIsNotNone(asset)
         with patch("hunter350.scope.wickr_baseline_ready", return_value=False):
             self.assertFalse(url_is_in_scope("https://admin.wickr.com/", asset))
+
+    def test_scope_guard_checks_baseline_before_live_hackerone_refresh(self):
+        from hunter350 import wickr_policy
+
+        clear_scope_guard_cache()
+        asset = scope_asset_from_api(
+            {"id": "admin-scope", "attributes": {
+                "asset_type": "DOMAIN", "asset_identifier": "admin.wickr.com",
+                "eligible_for_submission": True, "eligible_for_bounty": True,
+                "reference": "admin-scope",
+            }}, "wickr",
+        )
+        guard = ScopeAuthorizationGuard(
+            {"handle": "wickr", "research_eligible": True},
+            asset, "https://admin.wickr.com/",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            missing = Path(directory) / "missing.json"
+            with patch("hunter350.wickr_policy._DEFAULT_BASELINE", missing):
+                wickr_policy._read_baseline.cache_clear()
+                with patch("hunter350.hackerone.fetch_program_details") as fetch:
+                    self.assertFalse(guard(force=True))
+                    fetch.assert_not_called()
+                self.assertEqual(guard.reason, "WICKR_POLICY_BASELINE_UNAVAILABLE")
+                wickr_policy._read_baseline.cache_clear()
+        clear_scope_guard_cache()
 
     def test_required_hackerone_username_builds_exact_user_agent(self):
         with patch.dict(os.environ, {"HUNTER350_HACKERONE_USERNAME": "Researcher_1"}):
