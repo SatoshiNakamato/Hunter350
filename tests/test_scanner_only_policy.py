@@ -53,6 +53,7 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
 
         policy = (
             "The program accepts technical security vulnerabilities. "
+            "Scanners must not send more than five requests per second to any particular asset. "
             "Only interact with accounts you own or accounts granted by the program team."
         )
         grant = {
@@ -78,6 +79,18 @@ class ScannerOnlyPolicyTests(unittest.TestCase):
                 activity="browser_automation",
             ))
 
+    def test_rate_cap_without_broad_permission_is_not_promoted_by_operator_grant(self):
+        from unittest.mock import patch
+        policy = "Scanners must not send more than five requests per second to any particular asset."
+        grant = {"scope": "all_in_scope_targets", "grants": ["autonomous_testing"]}
+        with patch("hunter350.registration.operator_authorization", return_value=grant):
+            self.assertTrue(activity_policy_allows(policy, activity="scanner"))
+            self.assertFalse(activity_policy_allows(policy, activity="active_validation"))
+
+    def test_asset_rate_cap_does_not_cancel_explicit_program_permission(self):
+        policy = "Automated security testing is permitted."
+        instruction = "Scanners must not send more than five requests per second to this asset."
+        self.assertTrue(activity_policy_allows(policy, instruction, activity="active_validation"))
     def test_missing_operator_autonomy_grant_keeps_ambiguous_policy_blocked(self):
         from unittest.mock import patch
 
