@@ -6,6 +6,7 @@ import gc
 import hashlib
 import os
 import re
+import shutil
 import time
 from datetime import UTC, datetime
 
@@ -191,14 +192,22 @@ def _browser_evidence_row(package: dict, canary: dict) -> dict | None:
 
 
 def _nuclei_stage_enabled() -> bool:
-    """Hard-disable Nuclei in the production worker.
+    """Require explicit runtime opt-in and an available local or remote executor.
 
-    The environment switch and GitHub credentials previously allowed a stale
-    Northflank variable to dispatch remote scans even though the operator had
-    paused Nuclei. Re-enabling requires a reviewed code change; credentials
-    and environment variables cannot turn the scanner on.
+    Nuclei remains off when the setting is absent. Remote credentials alone
+    never enable it; the heavy GitHub workflow also independently requires
+    the repository variable HUNTER350_NUCLEI_ENABLED=true.
     """
-    return False
+    enabled = os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
+    if not enabled:
+        return False
+    remote_ready = bool(
+        os.getenv("HUNTER350_GITHUB_TOKEN", "").strip()
+        and os.getenv("HUNTER350_HEAVY_RESULT_KEY", "").strip()
+    )
+    return remote_ready or shutil.which("nuclei") is not None
 
 
 class _NucleiStageError(RuntimeError):
