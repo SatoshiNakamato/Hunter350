@@ -45,7 +45,7 @@ class NucleiRunnerTests(unittest.TestCase):
         }]
         self._approval_patcher = patch.dict(os.environ, {
             "HUNTER350_AUTOMATION_APPROVED": "true",
-            "HUNTER350_NUCLEI_ENABLED": "true",
+            "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
         })
         self._approval_patcher.start()
         self.addCleanup(self._approval_patcher.stop)
@@ -82,11 +82,18 @@ class NucleiRunnerTests(unittest.TestCase):
         self.assertEqual(result["checks_run"], 0)
 
     def test_nuclei_runner_accepts_explicit_enable_values(self):
-        for value in ("1", "true", "yes", "on"):
-            with self.subTest(value=value), patch.dict(
-                os.environ, {"HUNTER350_NUCLEI_ENABLED": value}
-            ):
-                self.assertTrue(runner._nuclei_enabled())
+        for variable in ("HUNTER350_NUCLEI_LOCAL_ENABLED", "HUNTER350_NUCLEI_REMOTE_ENABLED"):
+            for value in ("1", "true", "yes", "on"):
+                with self.subTest(variable=variable, value=value), patch.dict(
+                    os.environ, {variable: value}, clear=True
+                ):
+                    self.assertTrue(runner._nuclei_enabled())
+
+    def test_legacy_nuclei_flag_is_ignored(self):
+        with patch.dict(
+            os.environ, {"HUNTER350_NUCLEI_ENABLED": "true"}, clear=True
+        ):
+            self.assertFalse(runner._nuclei_enabled())
 
     def test_global_approval_env_does_not_block_policy_eligible_nuclei(self):
         with patch.dict(os.environ, {"HUNTER350_AUTOMATION_APPROVED": "false"}), \
@@ -808,7 +815,7 @@ http:
             self._write_safe_template(template_directory)
             env = {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
             }
@@ -892,7 +899,7 @@ http:
             self._write_safe_template(template_directory)
             env = {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_RATE_LIMIT": "20",
                 "HUNTER350_NUCLEI_CONCURRENCY": "3",
                 "HUNTER350_NUCLEI_BULK_SIZE": "2",
@@ -924,7 +931,7 @@ http:
             self._write_safe_template(template_directory)
             with patch.dict(os.environ, {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
             }, clear=False), \
@@ -956,7 +963,7 @@ http:
             self._write_safe_template(template_directory)
             with patch.dict(os.environ, {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
             }, clear=False), \
@@ -994,7 +1001,7 @@ http:
             self._write_safe_template(template_directory, "unsafe-post.yaml", "POST", "test")
             env = {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_RATE_LIMIT": "1",
                 "HUNTER350_NUCLEI_REQUEST_TIMEOUT": "8",
                 "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "600",
@@ -1043,7 +1050,7 @@ http:
             env = {
                 "HOME": home,
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "60",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
             }
@@ -1212,7 +1219,7 @@ http:
             env = {
                 "HOME": home,
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_PROCESS_TIMEOUT": "60",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
@@ -1248,7 +1255,7 @@ http:
             self._write_safe_template(template_directory)
             env = {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
             }
@@ -1275,7 +1282,7 @@ http:
             self._write_safe_template(template_directory)
             env = {
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
                 "HUNTER350_NUCLEI_INTERACTSH_TOKEN": "",
             }
@@ -1328,7 +1335,7 @@ http:
                 "HOME": home,
                 "HUNTER350_NUCLEI_STATE_DIR": str(Path(home) / "persistent-state"),
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_URL": "",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
             }
@@ -1402,7 +1409,7 @@ http:
                 "HOME": home,
                 "HUNTER350_NUCLEI_STATE_DIR": str(Path(home) / "state"),
                 "HUNTER350_NUCLEI_TEMPLATE_DIR": template_directory,
-                "HUNTER350_NUCLEI_ENABLED": "true",
+                "HUNTER350_NUCLEI_LOCAL_ENABLED": "true",
                 "HUNTER350_NUCLEI_INTERACTSH_OWNED": "false",
             }
             supplied = {"status": "READY", "digest": "test-template-digest",
