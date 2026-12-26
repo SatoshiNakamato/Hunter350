@@ -7,6 +7,13 @@ if [ -L /data ]; then
     exit 1
 fi
 mkdir -p /data
+
+# Reject hardlinks before any ownership or mode changes can affect paths outside /data.
+HARDLINK_PATH=$(find /data -xdev \( -type f -o -type l \) -links +1 -print -quit)
+if [ -n "$HARDLINK_PATH" ]; then
+    echo "FATAL: persistent data contains hardlinked files; refusing recursive ownership repair." >&2
+    exit 1
+fi
 if [ -L /data/custom_payloads.json ]; then
     echo "FATAL: custom_payloads.json must not be a symlink." >&2
     exit 1
@@ -54,11 +61,6 @@ done
 # Keep the mount root traversable by the worker.
 chown -h 10001:10001 /data
 chmod 0700 /data
-HARDLINK_PATH=$(find /data -xdev \( -type f -o -type l \) -links +1 -print -quit)
-if [ -n "$HARDLINK_PATH" ]; then
-    echo "FATAL: persistent data contains hardlinked files; refusing recursive ownership repair." >&2
-    exit 1
-fi
 for worker_file in /data/worker.heartbeat /data/worker.lock; do
     if [ -L "$worker_file" ]; then
         echo "FATAL: worker runtime files must not be symlinks." >&2
