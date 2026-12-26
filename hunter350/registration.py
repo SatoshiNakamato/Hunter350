@@ -672,6 +672,13 @@ def provision_configured_program_accounts(program: dict, *, discovered: dict | N
         previous = vault.get(handle, label)
         if previous.get("status") == "CREATED" and previous.get("access_token"):
             outcomes[label] = "ALREADY_CREATED"
+            created_at = str(previous.get("created_at") or "")
+            try:
+                created_time = datetime.fromisoformat(created_at.replace("Z", "+00:00"))
+                age = max(0.0, (datetime.now(UTC) - created_time).total_seconds())
+            except (TypeError, ValueError):
+                age = 0.0
+            last_provision_request_at = time.monotonic() - age
             continue
         if previous:
             outcomes[label] = "MANUAL_RECONCILIATION_REQUIRED"
