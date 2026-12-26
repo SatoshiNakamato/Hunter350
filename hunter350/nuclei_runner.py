@@ -1317,12 +1317,10 @@ def _append_sanitized_nuclei_output(raw_path: Path, safe_path: Path) -> int:
 
 
 def _nuclei_enabled() -> bool:
-    """Hard-disable the scanner while Nuclei is paused for this production release.
-
-    This second gate protects direct adapter/CLI invocation as well as the
-    autonomous worker. Re-enabling requires a reviewed code change.
-    """
-    return False
+    """Return true only when the scanner is explicitly enabled."""
+    return os.getenv("HUNTER350_NUCLEI_ENABLED", "false").strip().lower() in {
+        "1", "true", "yes", "on",
+    }
 
 
 def run_nuclei_batch(
