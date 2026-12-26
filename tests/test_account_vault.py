@@ -292,7 +292,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
-            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            asset = SimpleNamespace(identifier="app.example", eligible_for_submission=True, eligible_for_bounty=True, instruction="")
             with patch.dict(os.environ, env, clear=False):
                 with patch("hunter350.program_library.fetch_structured_scopes", return_value=[{}]):
                     with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
@@ -328,7 +328,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
-            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            asset = SimpleNamespace(identifier="app.example", eligible_for_submission=True, eligible_for_bounty=True, instruction="")
             with patch.dict(os.environ, env, clear=False):
                 with patch("hunter350.program_library.fetch_structured_scopes", return_value=[{}]):
                     with patch("hunter350.scope.scope_asset_from_api", return_value=asset):
@@ -362,7 +362,7 @@ class AutomaticProvisioningTests(unittest.TestCase):
             }
             program = {"handle": "sample-program", "research_eligible": True,
                        "policy": "Automated testing is allowed. Account registration is allowed. Multiple test accounts are allowed."}
-            asset = SimpleNamespace(eligible_for_submission=True, eligible_for_bounty=True, instruction="")
+            asset = SimpleNamespace(identifier="app.example", eligible_for_submission=True, eligible_for_bounty=True, instruction="")
             with patch.dict(os.environ, env, clear=False), \
                  patch("hunter350.program_library.fetch_structured_scopes", return_value=[{}]), \
                  patch("hunter350.scope.scope_asset_from_api", return_value=asset), \
