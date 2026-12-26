@@ -241,15 +241,18 @@ jobs:
           snapshot = memory_snapshot()
           events = snapshot.get("memory_events") or {}
           print(
-              "Guarded browser smoke: "
-              f"status={result.get('status')}; "
-              f"peak={snapshot.get('memory_peak_mb')}MB; "
-              f"limit={snapshot.get('limit_mb')}MB; "
-              f"current={snapshot.get('current_mb')}MB; "
-              f"file_cache={snapshot.get('file_cache_mb')}MB; "
-              f"anon={snapshot.get('memory_stat_mb', {}).get('anon')}MB; "
-              f"kernel={snapshot.get('memory_stat_mb', {}).get('kernel')}MB; "
-              f"oom_kill={events.get('oom_kill', 0)}.",
+              "Guarded browser smoke: status={}; peak={}MB; limit={}MB; "
+              "current={}MB; file_cache={}MB; anon={}MB; kernel={}MB; "
+              "oom_kill={}.".format(
+                  result.get("status"),
+                  snapshot.get("memory_peak_mb"),
+                  snapshot.get("limit_mb"),
+                  snapshot.get("current_mb"),
+                  snapshot.get("file_cache_mb"),
+                  (snapshot.get("memory_stat_mb") or {}).get("anon"),
+                  (snapshot.get("memory_stat_mb") or {}).get("kernel"),
+                  events.get("oom_kill", 0),
+              ),
               flush=True,
           )
           if result.get("status") != "READY" or events.get("oom_kill", 0) != 0:
