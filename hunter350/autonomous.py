@@ -28,12 +28,6 @@ from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
 from .evidence_pipeline import process_live_evidence_results
 from .lead_research import followup_scan_result, lead_chain_tasks
-from .nuclei_runner import (
-    nuclei_scope_fingerprint,
-    nuclei_template_fingerprint,
-    owned_interactsh_url,
-    run_nuclei_batch,
-)
 from .poc_intelligence import public_poc_patterns, refresh_public_poc_intelligence
 from .policy import automation_policy_status
 from .program_library import fetch_structured_scopes, load_programs
@@ -928,6 +922,14 @@ def _nuclei_target_inventory(scan_result: dict) -> list[dict]:
 def _run_resumable_nuclei(memory: research_memory.ResearchMemory, program: dict,
                           scan_result: dict, *, max_targets: int = 5) -> dict:
     """Resume target pages and rescan when templates change or the refresh interval expires."""
+    # Keep the optional scanner and PyYAML out of the normal worker import path.
+    # The gate in _research_program() calls this function only after explicit opt-in.
+    from .nuclei_runner import (
+        nuclei_scope_fingerprint,
+        nuclei_template_fingerprint,
+        owned_interactsh_url,
+        run_nuclei_batch,
+    )
     handle = str(program.get("handle") or "")
     targets = _nuclei_stage("target_inventory", lambda: _nuclei_target_inventory(scan_result))
     targets.sort(key=lambda item: (item["scope_reference"], item["url"]))
@@ -1744,7 +1746,11 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "processed_endpoints": 0, "cycle_complete": True,
                 "coverage_complete": False,
             }
-            print("Nuclei validation: hard-disabled in this production release; stage skipped.", flush=True)
+            print(
+                "Nuclei validation: DISABLED_BY_CONFIGURATION; set "
+                "HUNTER350_NUCLEI_ENABLED=true and provide an available executor to opt in.",
+                flush=True,
+            )
         if memory.work_rate_limited(handle, "ssrf_chain"):
             ssrf_chain_validation = {"status": "DEFERRED_SERVER_RATE_LIMIT",
                                      "checks_run": 0, "results": [],
