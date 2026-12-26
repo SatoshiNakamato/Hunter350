@@ -190,6 +190,23 @@ def _retry_after_seconds(response: dict, default: int = 60) -> int:
     return max(1, min(int(default), 86400))
 
 
+def _endpoint_inventory_entry_valid(endpoint: object) -> bool:
+    if not isinstance(endpoint, dict):
+        return False
+    url = str(endpoint.get("url") or "").strip()
+    try:
+        parsed = urlsplit(url)
+        port = parsed.port
+    except (TypeError, ValueError):
+        return False
+    scheme = parsed.scheme.lower()
+    if (scheme != "https" or not parsed.hostname
+            or "@" in parsed.netloc or parsed.username or parsed.password
+            or port not in (None, 443 if scheme == "https" else 80)):
+        return False
+    methods = endpoint.get("declared_methods")
+    return isinstance(methods, list) and bool(methods)
+
 def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     rows, seen = [], set()
     observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
@@ -223,7 +240,7 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             if not isinstance(methods, list) or not methods:
                 continue
             normalized_methods = {str(method).strip().upper() for method in methods if str(method).strip()}
-            if not normalized_methods.intersection({"GET", "HEAD"}):
+            if not normalized_methods.intersection({"GET", "HEAD", "OPTIONS"}):
                 continue
             matches = [asset for asset in (assets or [])
                        if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
