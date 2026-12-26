@@ -439,7 +439,9 @@ class LiveValidationPaginationTests(unittest.TestCase):
             )
         self.assertFalse(result["coverage_complete"])
         self.assertEqual(result["status"], "NO_SAFE_METHOD_ENDPOINTS")
-        self.assertEqual(result["deferred_endpoints"], 1)
+        self.assertEqual(result["deferred_endpoints"], 0)
+        self.assertEqual(result["skipped_method_endpoints"], 1)
+        self.assertEqual(result["results"][0]["status"], "SKIPPED_UNSAFE_METHODS")
 
     def test_no_undeclared_post_is_sent_for_push_token_or_graphql_hints(self):
         scan = {"observations": [{
@@ -477,20 +479,6 @@ class LiveValidationPaginationTests(unittest.TestCase):
         self.assertEqual(result["checks_run"], 10)
         self.assertTrue(result["request_budget_exhausted"])
         self.assertFalse(result["coverage_complete"])
-    def test_post_only_in_scope_endpoint_is_reported_as_unvalidated(self):
-        scan = {"observations": [{
-            "scope_reference": "scope-a",
-            "surface_manifest": {"inventory_truncated": False, "endpoints": [{
-                "url": "https://example.com/write", "declared_methods": ["POST"],
-            }]},
-        }]}
-        patches = list(self._patches())
-        with patches[0], patches[1], patches[2], patches[3], patches[4], patches[5], patches[6]:
-            result = run_autonomous_live_checks(self.program, scan, max_checks=1, delay=0)
-        self.assertEqual(result["checks_run"], 0)
-        self.assertFalse(result["coverage_complete"])
-        self.assertEqual(result["results"][0]["status"], "SKIPPED_UNSAFE_METHODS")
-
     def test_http_only_in_scope_endpoint_is_not_sent_by_https_validator(self):
         scan = {"observations": [{
             "scope_reference": "scope-a",
