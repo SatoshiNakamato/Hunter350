@@ -352,11 +352,11 @@ class ExplicitRestProvisioningTests(unittest.TestCase):
 class SignupAttestationTests(unittest.TestCase):
     NOTE = "triage confirmed test accounts 2026-12-20"
 
-    def test_program_owned_account_rule_allows_bounded_researcher_accounts(self):
+    def test_program_owned_account_rule_does_not_grant_account_creation(self):
         policy = "Only interact with accounts you own or granted by the program team."
         self.assertEqual(
             account_access.signup_permission_status(policy),
-            "ACCOUNT_CREATION_EXPLICITLY_ALLOWED",
+            "ACCOUNT_CREATION_PERMISSION_UNCLEAR",
         )
 
     def test_explicit_account_prohibition_overrides_owned_account_rule(self):
