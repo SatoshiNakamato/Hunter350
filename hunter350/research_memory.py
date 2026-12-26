@@ -296,7 +296,7 @@ class ResearchMemory:
             finally:
                 if os.path.exists(temporary):
                     os.unlink(temporary)
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - remote restore must fail closed
             raise MemoryError(
                 "Local research memory is absent and encrypted remote restore failed; "
                 f"worker startup stopped ({type(exc).__name__})."
@@ -306,7 +306,7 @@ class ResearchMemory:
         """Back up the already-durable local snapshot; remote failures never undo it."""
         try:
             store = self._remote_store()
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - remote config errors must not block local persistence
             print(
                 "Encrypted research-memory backup unavailable; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
@@ -329,7 +329,7 @@ class ResearchMemory:
             raw = self.path.read_bytes()
             save_remote_snapshot(store, raw)
             self._remote_last_sync = now
-        except Exception as exc:
+        except Exception as exc:  # noqa: BLE001 - local persistence remains authoritative
             print(
                 "Encrypted research-memory backup deferred; local Northflank state remains safe "
                 f"({type(exc).__name__}).",
