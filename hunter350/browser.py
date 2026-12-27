@@ -478,7 +478,6 @@ def _browser_runtime_healthcheck_local() -> dict:
                 )
                 version = str(browser.version)
                 page = browser.new_page()
-                # This data URL makes no request to any program or third-party service.
                 page.goto(
                     "data:text/html,<title>Hunter350%20local%20probe</title>"
                     "<main id='hunter350-probe'>ready</main>",
@@ -990,10 +989,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         flush=True,
     )
     cleanup = {"clean": True, "remaining": 0, "terminated": 0}
-    session_cleanup = {
-        "page_closed": True, "context_closed": True,
-        "browser_closed": True, "clean": True,
-    }
     browser = None
     context = None
     page = None
@@ -1466,67 +1461,66 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     }
                             except _BrowserMemoryPressure:
                                 raise
-                                    finally:
-                session_cleanup = _close_browser_session(page, context, browser)
-    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                            if memory_state.get("exceeded") is True:
-                                raise _BrowserMemoryPressure() from exc
-                            xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
-                                          "proof_status": "NOT_PROVEN"}
-                    page_xss_result = xss_result
-                    assets = page_assets
-                    registration_candidates = discover_browser_form_metadata(seed, dom.get("forms", []))
-                    for form in dom.get("forms", []):
-                        item = _candidate(form.get("action", ""), "browser_form",
-                                          form.get("method", "GET"), assets)
-                        if item:
-                            item["form_fields"] = [
-                                {"name": str(field.get("name", ""))[:80],
-                                 "type": str(field.get("type", ""))[:30]}
-                                for field in form.get("fields", [])[:30]
-                            ]
-                            item["form_field_names"] = [x["name"] for x in item["form_fields"] if x["name"]]
-                            item["form_field_types"] = [x["type"] for x in item["form_fields"] if x["type"]]
-                            item["file_upload"] = any(x["type"] == "file" for x in item["form_fields"])
-                            endpoints.append(item)
-                    endpoints.extend(requests)
-                    count = _merge_endpoints(observation, endpoints)
-                    discovered += count
-                    rendered += 1
-                    page_results.append({
-                        "url": seed, "status": status_code, "endpoints_added": count,
-                        "xss_canary": page_xss_result,
-                        "registration_candidates": registration_candidates,
-                        "network_requests_allowed": allowed_requests,
-                        "xhr_fetch_requests": len(requests),
-                        "console_error_count": len(console_errors),
-                        "console_error_hashes": console_errors[:20],
-                        "response_body_persisted": False,
-                        "form_submissions": 0,
-                        "write_requests_allowed": 0,
-                    })
-                except _BrowserMemoryPressure:
-                    page_results.append(_browser_memory_abort_result(seed, memory_state))
-                except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                    if memory_state.get("exceeded") is True:
-                        # route.abort() causes Playwright navigation to raise a
-                        # generic error; preserve the actual memory-pressure cause.
+                            except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                                if memory_state.get("exceeded") is True:
+                                    raise _BrowserMemoryPressure() from exc
+                                xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
+                                              "proof_status": "NOT_PROVEN"}
+                        page_xss_result = xss_result
+                        assets = page_assets
+                        registration_candidates = discover_browser_form_metadata(seed, dom.get("forms", []))
+                        for form in dom.get("forms", []):
+                            item = _candidate(form.get("action", ""), "browser_form",
+                                              form.get("method", "GET"), assets)
+                            if item:
+                                item["form_fields"] = [
+                                    {"name": str(field.get("name", ""))[:80],
+                                     "type": str(field.get("type", ""))[:30]}
+                                    for field in form.get("fields", [])[:30]
+                                ]
+                                item["form_field_names"] = [x["name"] for x in item["form_fields"] if x["name"]]
+                                item["form_field_types"] = [x["type"] for x in item["form_fields"] if x["type"]]
+                                item["file_upload"] = any(x["type"] == "file" for x in item["form_fields"])
+                                endpoints.append(item)
+                        endpoints.extend(requests)
+                        count = _merge_endpoints(observation, endpoints)
+                        discovered += count
+                        rendered += 1
+                        page_results.append({
+                            "url": seed, "status": status_code, "endpoints_added": count,
+                            "xss_canary": page_xss_result,
+                            "registration_candidates": registration_candidates,
+                            "network_requests_allowed": allowed_requests,
+                            "xhr_fetch_requests": len(requests),
+                            "console_error_count": len(console_errors),
+                            "console_error_hashes": console_errors[:20],
+                            "response_body_persisted": False,
+                            "form_submissions": 0,
+                            "write_requests_allowed": 0,
+                        })
+                    except _BrowserMemoryPressure:
                         page_results.append(_browser_memory_abort_result(seed, memory_state))
-                    else:
-                        page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
-                                             "error_type": type(exc).__name__,
-                                             "error": _safe_browser_error_detail(exc)})
-                finally:
-                    page.close()
-                if page_results:
-                    observation["browser_manifest"] = page_results[-1]
-                    if page_results[-1].get("status") not in {
-                        "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED",
-                        "BROWSER_MEMORY_PRESSURE_ABORTED",
-                    }:
-                        processed_pages += 1
-                    else:
-                        break
+                    except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                        if memory_state.get("exceeded") is True:
+                            # route.abort() causes Playwright navigation to raise a
+                            # generic error; preserve the actual memory-pressure cause.
+                            page_results.append(_browser_memory_abort_result(seed, memory_state))
+                        else:
+                            page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
+                                                 "error_type": type(exc).__name__,
+                                                 "error": _safe_browser_error_detail(exc)})
+                    finally:
+                        page.close()
+                    if page_results:
+                        observation["browser_manifest"] = page_results[-1]
+                        if page_results[-1].get("status") not in {
+                            "BROWSER_NAVIGATION_FAILED", "BROWSER_RATE_LIMITED",
+                            "BROWSER_MEMORY_PRESSURE_ABORTED",
+                        }:
+                            processed_pages += 1
+                        else:
+                            break            finally:
+                session_cleanup = _close_browser_session(page, context, browser)
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": _safe_browser_error_detail(exc),
@@ -1536,6 +1530,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
+        session_cleanup = _close_browser_session(page, context, browser)
         _cleanup_browser_temp_dir()
         process_cleanup = _reap_browser_processes(browser_baseline)
         cleanup = {**process_cleanup, **session_cleanup}
