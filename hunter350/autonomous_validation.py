@@ -207,11 +207,33 @@ def _endpoint_inventory_entry_valid(endpoint: object) -> bool:
     methods = endpoint.get("declared_methods")
     return isinstance(methods, list) and bool(methods)
 
+def _https_variant_for_domain_asset(url: str, asset) -> str | None:
+    """Upgrade HTTP discovery to HTTPS only for a currently eligible DOMAIN asset.
+
+    URL scope entries bind their scheme exactly and are never rewritten. DOMAIN
+    entries authorize both default web schemes, so the HTTPS origin is an
+    independently in-scope candidate; no HTTP request is sent.
+    """
+    try:
+        parsed = urlsplit(str(url or "").strip())
+        if (parsed.scheme.lower() != "http" or not parsed.hostname
+                or parsed.port not in (None, 80)
+                or asset is None or getattr(asset, "asset_type", "") != "DOMAIN"
+                or not asset.eligible_for_submission
+                or not url_is_in_scope(url, asset)):
+            return None
+        host = parsed.hostname
+        netloc = f"[{host}]" if ":" in host and not host.startswith("[") else host
+        upgraded = urlunsplit(("https", netloc, parsed.path or "/", "", ""))
+        return upgraded if url_is_in_scope(upgraded, asset) else None
+    except (TypeError, ValueError):
+        return None
+
+
 def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
     rows, seen = [], set()
     observations = scan_result.get("observations") if isinstance(scan_result, dict) else None
-    observations_field_valid = isinstance(observations, list)
-    if not observations_field_valid:
+    if not isinstance(observations, list):
         return rows
     bounded_limit = max(1, min(int(limit), 1000))
     for observation in observations:
@@ -227,41 +249,48 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             try:
                 parsed = urlsplit(url)
                 port = parsed.port
-            except ValueError:
+            except (TypeError, ValueError):
                 continue
             scheme = parsed.scheme.lower()
-            if (scheme != "https" or not parsed.hostname
+            if (scheme not in {"https", "http"} or not parsed.hostname
                     or "@" in parsed.netloc or parsed.username or parsed.password
                     or port not in (None, 443 if scheme == "https" else 80)):
                 continue
-            safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
             methods = endpoint.get("declared_methods")
             if not isinstance(methods, list) or not methods:
                 continue
-            normalized_methods = {str(method).strip().upper() for method in methods if str(method).strip()}
+            normalized_methods = {
+                str(method).strip().upper() for method in methods if str(method).strip()
+            }
             if not normalized_methods.intersection({"GET", "HEAD", "OPTIONS"}):
                 continue
+            # Bind against the original observed URL first, preferring its exact
+            # scope reference. Only then consider a scheme upgrade for DOMAIN.
+            raw_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
             matches = [asset for asset in (assets or [])
-                       if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
+                       if asset.eligible_for_submission and url_is_in_scope(raw_url, asset)]
             observed_scope_ref = str(observation.get("scope_reference") or "").strip()
             exact = (
                 [asset for asset in matches if str(asset.scope_reference) == observed_scope_ref]
                 if observed_scope_ref else []
             )
-            # Prefer the observation's exact scope binding. If that reference
-            # is stale, rebind only against currently eligible assets that still
-            # match the exact endpoint URL.
             candidates = exact or matches
             if not candidates:
                 continue
             asset = max(candidates, key=lambda item: len(str(item.identifier)))
+            safe_url = raw_url
+            if scheme == "http":
+                safe_url = _https_variant_for_domain_asset(raw_url, asset)
+                if not safe_url:
+                    continue
+                parsed = urlsplit(safe_url)
             asset_scope_ref = str(asset.scope_reference)
             binding = (safe_url, asset_scope_ref)
             if binding in seen:
                 continue
             params = endpoint.get("query_parameter_names")
             if not isinstance(params, list) or not params:
-                params = [name for name, _value in parse_qsl(parsed.query, keep_blank_values=True)]
+                params = [name for name, _value in parse_qsl(urlsplit(url).query, keep_blank_values=True)]
             params = [str(value).strip()[:80] for value in params if str(value).strip()]
             class_hints = endpoint.get("class_hints")
             if not isinstance(class_hints, list):
@@ -278,7 +307,6 @@ def _safe_endpoints(scan_result: dict, assets: list, limit: int) -> list:
             seen.add(binding)
     rows.sort(key=lambda row: (str(row["scope_reference"]), str(row["url"])))
     return rows[:bounded_limit]
-
 
 def _matches_inventory_endpoint(resolved_url: str, inventory_url: str) -> bool:
     """Match a concrete synthetic-resource URL to an observed OpenAPI path template."""
@@ -898,13 +926,24 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 if method not in {"GET", "HEAD", "OPTIONS"}
                 and not (method == "POST" and read_only_graphql_post)
             )
-            if scheme != "https":
-                skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
-                skip_reason = "The generic validator requires HTTPS; no HTTP request was sent."
-            elif unsupported_methods:
+            if scheme == "http":
+                upgraded = _https_variant_for_domain_asset(safe_url, asset)
+                if upgraded:
+                    safe_url = upgraded
+                    scheme = "https"
+                else:
+                    skip_status = "SKIPPED_UNSUPPORTED_SCHEME"
+                    skip_reason = (
+                        "The exact eligible scope entry does not authorize an HTTPS variant; "
+                        "no HTTP request was sent."
+                    )
+            if scheme == "https" and unsupported_methods:
                 skip_status = "SKIPPED_UNSAFE_METHODS"
-                skip_reason = "Non-read-only methods require a separately authorized researcher-owned fixture workflow; they were not sent."
-            else:
+                skip_reason = (
+                    "Non-read-only methods require a separately authorized researcher-owned "
+                    "fixture workflow; they were not sent."
+                )
+            elif scheme == "https":
                 continue
             inventory_skips.append({
                 "url": safe_url, "scope_reference": str(asset.scope_reference),
