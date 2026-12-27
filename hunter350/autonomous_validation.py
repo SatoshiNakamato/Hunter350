@@ -659,7 +659,8 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
 
 
 def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
-                                malformed: bool, endpoint_count: int) -> dict:
+                                malformed: bool, endpoint_count: int,
+                                safe_https_count: int) -> dict:
     """Explain why inventory rows were not tested without weakening scheme policy."""
     scheme_skips = sum(
         1 for row in skips if row.get("status") == "SKIPPED_UNSUPPORTED_SCHEME"
@@ -684,7 +685,7 @@ def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
         "unsupported_scheme_endpoint_count": scheme_skips,
         "http_endpoints_skipped_https_required": scheme_skips,
         "unsafe_method_endpoint_count": unsafe_method_skips,
-        "safe_https_endpoint_count": max(0, endpoint_count - scheme_skips - unsafe_method_skips),
+        "safe_https_endpoint_count": max(0, int(safe_https_count or 0)),
     }
 
 
@@ -911,10 +912,11 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "methods_not_run": unsupported_methods, "reason": skip_reason,
                 "proof_status": "NOT_PROVEN",
             })
+    all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     inventory_diagnostics = _inventory_skip_diagnostics(
         inventory_skips, manifests, malformed_inventory, inventory_endpoint_count,
+        len(all_endpoints),
     )
-    all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
         return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0,
                 "results": inventory_skips + method_discovery,
