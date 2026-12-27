@@ -14,6 +14,7 @@ import signal
 import subprocess
 import tempfile
 import time
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from urllib.parse import urlsplit
 
@@ -400,20 +401,35 @@ def enrich_scoped_asset(asset: ScopedAsset, surface_manifest: dict,
     results = {"httpx": {"status": "NOT_RUN", "results": []},
                "tlsx": {"status": "NOT_RUN", "results": []},
                "katana": {"status": "NOT_RUN", "endpoints": []}}
-    if shutil.which("httpx"):
-        try:
-            results["httpx"] = run_httpx_inventory(asset, urls, rate=rate, delay_seconds=delay_seconds, authorization_check=authorization_check)
-        except UpstreamToolError as exc:
-            results["httpx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
-    if shutil.which("tlsx"):
-        try:
-            results["tlsx"] = run_tlsx_inventory(asset, urls, authorization_check=authorization_check)
-        except UpstreamToolError as exc:
-            results["tlsx"] = {"status": "ERROR", "error": str(exc)[:160], "results": []}
-    if shutil.which("katana") and base:
-        try:
-            results["katana"] = run_katana_crawl(asset, base, rate=rate, delay_seconds=delay_seconds, authorization_check=authorization_check)
-        except UpstreamToolError as exc:
-            results["katana"] = {"status": "ERROR", "error": str(exc)[:160], "endpoints": []}
+    # These three bounded inventory adapters are independent and have modest
+    # individual RSS. Run at most one of each concurrently; the enclosing
+    # surface-discovery stage holds a shared scheduler slot, while Chromium's
+    # exclusive slot waits until every adapter process has exited and been reaped.
+    jobs = {}
+    with ThreadPoolExecutor(max_workers=3, thread_name_prefix="h350-discovery") as pool:
+        if shutil.which("httpx"):
+            jobs[pool.submit(
+                run_httpx_inventory, asset, urls, rate=rate,
+                delay_seconds=delay_seconds, authorization_check=authorization_check,
+            )] = ("httpx", "results")
+        if shutil.which("tlsx"):
+            jobs[pool.submit(
+                run_tlsx_inventory, asset, urls,
+                authorization_check=authorization_check,
+            )] = ("tlsx", "results")
+        if shutil.which("katana") and base:
+            jobs[pool.submit(
+                run_katana_crawl, asset, base, rate=rate,
+                delay_seconds=delay_seconds, authorization_check=authorization_check,
+            )] = ("katana", "endpoints")
+        for future in as_completed(jobs):
+            name, empty_key = jobs[future]
+            try:
+                results[name] = future.result()
+            except UpstreamToolError as exc:
+                results[name] = {
+                    "status": "ERROR", "error": str(exc)[:160],
+                    empty_key: [],
+                }
     return {"status": "COMPLETED", "tools": results,
             "signal_only": True, "scope_reference": asset.scope_reference}
