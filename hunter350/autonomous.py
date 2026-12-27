@@ -23,7 +23,7 @@ from .autonomous_validation import (
 )
 from .browser import run_browser_recon
 from .chain_edge_evidence import assess_chain_edges
-from .chain_executor import execute_chain_revalidation
+from .chain_executor import completed_cycle_summary, execute_chain_revalidation
 from .chain_fixture_adapter import run_approved_chain_edge_fixtures
 from .chain_planner import build_chain_validation_queue
 from .engine import scan_program
@@ -2376,21 +2376,10 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "cycle_complete": False, "coverage_complete": False,
         }
     elif same_completed_component_cycle:
-        prior_state = component_cursor.get("cursor_state") or {}
-        prior_coverage = prior_state.get("coverage_complete") is True
-        chain_execution = {
-            "status": "COMPONENT_REVALIDATION_CYCLE_ALREADY_COMPLETE",
-            "results": ([] if prior_coverage else [{
-                "status": "COMPONENT_REVALIDATION_INCOMPLETE",
-                "coverage_complete": False,
-            }]),
-            "components_revalidated": int(prior_state.get("components_revalidated", 0) or 0),
-            "components_processed": len(component_inventory),
-            "candidate_components": len(component_inventory),
-            "pending_components": [],
-            "next_offset": 0, "cycle_complete": True,
-            "coverage_complete": prior_coverage,
-        }
+        chain_execution = completed_cycle_summary(
+            component_cursor.get("cursor_state") or {},
+            len(component_inventory),
+        )
     else:
         chain_deferred, chain_guard_reason = heavy_stage_deferred("chain_component_revalidation")
         if chain_deferred:
@@ -2453,6 +2442,13 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         cursor_state={
             "coverage_complete": chain_execution.get("coverage_complete") is True,
             "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+            "historical_components_revalidated": int(
+                chain_execution.get("historical_components_revalidated",
+                                    (component_cursor.get("cursor_state") or {}).get(
+                                        "historical_components_revalidated",
+                                        (component_cursor.get("cursor_state") or {}).get("components_revalidated", 0)
+                                    )) or 0
+            ),
             "status": str(chain_execution.get("status") or "")[:80],
             "executor_inventory_digest": executor_inventory_digest,
             "executor_cursor_state": executor_cursor_state,
@@ -2603,7 +2599,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"candidate_components={chain_execution.get('candidate_components', 0)}; "
         f"component_cycle_complete={chain_execution.get('cycle_complete') is True}; "
         f"component_revalidation={chain_execution.get('status', 'none')}; "
-        f"components_revalidated={chain_execution.get('components_revalidated', 0)}; "
+        f"components_revalidated_this_cycle={chain_execution.get('components_revalidated', 0)}; "
+        f"historical_components_revalidated={chain_execution.get('historical_components_revalidated', 0)}; "
+        f"components_processed_this_cycle={chain_execution.get('components_processed', 0)}; "
         f"components_with_executed_checks={chain_execution.get('components_with_executed_checks', 0)}; "
         f"components_without_executed_checks={chain_execution.get('components_without_executed_checks', 0)}; "
         f"pending_components={len(chain_execution.get('pending_components') or [])}; "
