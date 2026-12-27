@@ -412,41 +412,46 @@ def serialized_memory_stage(name: str):
                         str(row.get("pid") or row.get("name") or "unknown"): dict(row)
                         for row in process_memory_top(8)
                     },
+                    "sample_error": "",
                 }
 
                 def sample_stage_memory() -> None:
                     while not stop_sampling.wait(0.5):
-                        snapshot = memory_snapshot()
-                        current = snapshot.get("current_mb")
-                        if isinstance(current, int):
-                            peak["current_mb"] = max(
-                                current, peak["current_mb"] or 0
-                            )
-                        for key in ("file_cache_mb",):
-                            value = snapshot.get(key)
+                        try:
+                            snapshot = memory_snapshot()
+                            current = snapshot.get("current_mb")
+                            if isinstance(current, int):
+                                peak["current_mb"] = max(
+                                    current, peak["current_mb"] or 0
+                                )
+                            value = snapshot.get("file_cache_mb")
                             if isinstance(value, int):
-                                peak[key] = max(value, peak.get(key, 0))
-                        anon = snapshot.get("memory_stat_mb", {}).get("anon")
-                        if isinstance(anon, int):
-                            peak["anon_mb"] = max(anon, peak.get("anon_mb", 0))
-                        for row in process_memory_top(8):
-                            pid = str(row.get("pid") or row.get("name") or "unknown")
-                            previous = peak["processes"].get(pid)
-                            if previous is None or int(row["rss_mb"]) > int(previous["rss_mb"]):
-                                peak["processes"][pid] = dict(row)
-                        # Keep attribution bounded during long-running discovery;
-                        # retain the largest observed processes, including short-lived
-                        # Chromium children, rather than every PID seen in the stage.
-                        if len(peak["processes"]) > 12:
-                            largest = sorted(
-                                peak["processes"].values(),
-                                key=lambda item: int(item["rss_mb"]),
-                                reverse=True,
-                            )[:12]
-                            peak["processes"] = {
-                                str(item.get("pid") or item.get("name") or "unknown"): item
-                                for item in largest
-                            }
+                                peak["file_cache_mb"] = max(
+                                    value, peak.get("file_cache_mb", 0)
+                                )
+                            anon = snapshot.get("memory_stat_mb", {}).get("anon")
+                            if isinstance(anon, int):
+                                peak["anon_mb"] = max(anon, peak.get("anon_mb", 0))
+                            for row in process_memory_top(8):
+                                pid = str(row.get("pid") or row.get("name") or "unknown")
+                                previous = peak["processes"].get(pid)
+                                if previous is None or int(row["rss_mb"]) > int(previous["rss_mb"]):
+                                    peak["processes"][pid] = dict(row)
+                            # Keep attribution bounded during long-running discovery;
+                            # retain the largest observed processes, including short-lived
+                            # Chromium children, rather than every PID seen in the stage.
+                            if len(peak["processes"]) > 12:
+                                largest = sorted(
+                                    peak["processes"].values(),
+                                    key=lambda item: int(item["rss_mb"]),
+                                    reverse=True,
+                                )[:12]
+                                peak["processes"] = {
+                                    str(item.get("pid") or item.get("name") or "unknown"): item
+                                    for item in largest
+                                }
+                        except Exception as sample_exc:  # noqa: BLE001 - diagnostics must not fail the stage
+                            peak["sample_error"] = type(sample_exc).__name__
 
                 sampler = threading.Thread(
                     target=sample_stage_memory,
@@ -461,11 +466,17 @@ def serialized_memory_stage(name: str):
                     raise
                 finally:
                     stop_sampling.set()
-                    sampler.join(timeout=1.0)
+                    sampler.join()
                     release_process_memory()
                     after = memory_snapshot()
                     before_mb = before.get("current_mb")
                     after_mb = after.get("current_mb")
+                    events_before = before.get("memory_events", {})
+                    events_after = after.get("memory_events", {})
+                    events_delta = {
+                        key: max(0, int(events_after.get(key, 0)) - int(events_before.get(key, 0)))
+                        for key in set(events_before) | set(events_after)
+                    }
                     delta = (after_mb - before_mb
                              if isinstance(before_mb, int) and isinstance(after_mb, int)
                              else "unknown")
@@ -484,7 +495,10 @@ def serialized_memory_stage(name: str):
                         f"available={after.get('available_mb')}MB; "
                         f"peak_process_rss_top={peak_processes}; "
                         f"process_rss_after={process_memory_top(4)}; "
-                        f"memory_events={after.get('memory_events', {})}; error={error_type}.",
+                        f"memory_events_before={events_before}; "
+                        f"memory_events_after={events_after}; "
+                        f"memory_events_delta={events_delta}; "
+                        f"sampler_error={peak.get('sample_error') or 'none'}; error={error_type}.",
                         flush=True,
                     )
         return measured
