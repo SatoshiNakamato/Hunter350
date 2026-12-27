@@ -67,6 +67,17 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
         or (available is not None and available <= 96)
     ):
         memory_state["exceeded"] = True
+        memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
+    # Check the active profile periodically rather than walking its files on
+    # every request. This is a real per-task storage guard, not only stale-file
+    # cleanup; persistent research state is outside this disposable directory.
+    temp_dir = _BROWSER_TEMP_DIR
+    safe_requests = int(memory_state.get("safe_requests", 0) or 0)
+    if (not memory_state.get("exceeded") and temp_dir and safe_requests
+            and safe_requests % 4 == 0
+            and _directory_size_at_least(temp_dir, _browser_temp_max_bytes())):
+        memory_state["exceeded"] = True
+        memory_state["pressure_reason"] = "BROWSER_TEMP_STORAGE_LIMIT"
     return memory_state.get("exceeded") is True
 
 
@@ -1273,6 +1284,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         "url": seed, "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
                         "cgroup_current_mb": memory_state.get("current_mb"),
                         "abort_threshold_mb": memory_state["threshold_mb"],
+                        "abort_reason": memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
+                        "browser_temp_limit_mb": _browser_temp_max_bytes() // (1024 * 1024),
                     })
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
                     page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
