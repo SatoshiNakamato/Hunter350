@@ -155,7 +155,12 @@ def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
                         or info.st_uid != os.geteuid()):
                     continue
                 stale = info.st_mtime <= cutoff
-                oversized = _directory_size_at_least(entry.path, max_bytes)
+                # Never size-prune a profile that may belong to an active browser
+                # process; oversized cleanup requires at least ten minutes of age.
+                oversized = (
+                    info.st_mtime <= time.time() - 600
+                    and _directory_size_at_least(entry.path, max_bytes)
+                )
                 if not (stale or oversized):
                     continue
                 shutil.rmtree(entry.path)
