@@ -3,8 +3,8 @@ import os
 import shlex
 import shutil
 import subprocess
-import tempfile
 import sys
+import tempfile
 import time
 import unittest
 from contextlib import nullcontext
