@@ -733,10 +733,6 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     offset = max(0, int(start_offset or 0))
     if cursor_digest and cursor_digest != inventory_digest:
         offset = 0
-    try:
-        configured_page_limit = int(os.getenv("HUNTER350_BROWSER_MAX_PAGES", "1"))
-    except (TypeError, ValueError):
-        configured_page_limit = 1
     page_limit = 1  # One page maximum per browser session on the 512-MB worker.
     if eligible_pages:
         offset %= len(eligible_pages)
