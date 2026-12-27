@@ -71,6 +71,25 @@ class ChainExecutorTests(unittest.TestCase):
         self.assertEqual(len(set(calls)), 260)
 
 
+    def test_empty_validator_inventory_is_not_counted_as_revalidated(self):
+        def validator(program, inventory, *, max_checks, delay):
+            return {
+                "status": "NO_ELIGIBLE_ENDPOINTS", "checks_run": 0,
+                "coverage_complete": True, "results": [],
+            }
+
+        result = execute_chain_revalidation(
+            {"handle": "sample-program"}, [], validator,
+            component_inventory=[{
+                "endpoint": "https://api.example.test/v1/resource",
+                "scope_reference": "scope-a", "class": "authorization",
+            }],
+        )
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["components_processed"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["pending_components"][0]["status"], "NO_ELIGIBLE_ENDPOINTS")
+
     def test_validator_and_nested_statuses_are_reported_separately_from_proof(self):
         def validator(program, inventory, *, max_checks, delay):
             return {
