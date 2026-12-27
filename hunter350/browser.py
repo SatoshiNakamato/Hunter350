@@ -86,7 +86,6 @@ def _reap_browser_processes(baseline_pids: set[int], *, timeout: float = 2.0) ->
     deadline = time.monotonic() + max(0.1, timeout)
     remaining = {}
     while time.monotonic() < deadline:
-        snapshot = _browser_process_snapshot()
         remaining = {
             pid: name for pid, name in _browser_process_details().items()
             if pid not in baseline_pids
@@ -115,6 +114,11 @@ def _reap_browser_processes(baseline_pids: set[int], *, timeout: float = 2.0) ->
             pass
     final = _browser_process_details()
     leftovers = [pid for pid in final if pid not in baseline_pids]
+    final_deadline = time.monotonic() + 1.0
+    while leftovers and time.monotonic() < final_deadline:
+        time.sleep(0.05)
+        final = _browser_process_details()
+        leftovers = [pid for pid in final if pid not in baseline_pids]
     return {"clean": not leftovers, "remaining": len(leftovers), "terminated": terminated}
 
 
@@ -1062,6 +1066,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 try:
                     response = page.goto(seed, wait_until="domcontentloaded",
                                          timeout=NAVIGATION_TIMEOUT_MS)
+                    _browser_memory_pressure(memory_state)
                     if page_state["authorization_revoked"]:
                         page_results.append({"url": seed, "status": "BLOCKED_AUTHORIZATION",
                                              "authorization_revoked": True})
