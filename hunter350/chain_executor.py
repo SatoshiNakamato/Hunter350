@@ -113,6 +113,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         if callable(rate_limit_checker) and rate_limit_checker(endpoint, scope_ref):
             pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                             "status": "DEFERRED_ASSET_RATE_LIMIT"})
+            retryable_pending = True
             results.append({
                 "endpoint": endpoint, "scope_reference": scope_ref,
                 "class": str(component.get("class") or ""),
@@ -154,7 +155,22 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
                 retry_after_seconds = int(outcome.get("retry_after_seconds", 60) or 60)
             # A completed empty validator inventory is not a revalidated
             # component: no request/check ran, so it cannot count as coverage.
-            is_complete = outcome.get("coverage_complete") is True and checks_run > 0
+            nested_checks = [
+                row for row in outcome.get("results", [])
+                if isinstance(row, dict)
+            ] if isinstance(outcome.get("results"), list) else []
+            non_execution_prefixes = (
+                "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
+            )
+            skipped_only = bool(nested_checks) and not any(
+                not str(row.get("status") or "").upper().startswith(non_execution_prefixes)
+                for row in nested_checks
+            )
+            is_complete = (
+                outcome.get("coverage_complete") is True
+                and checks_run > 0
+                and not skipped_only
+            )
             if not is_complete:
                 pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                                 "status": validator_status})
