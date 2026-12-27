@@ -1818,8 +1818,8 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                 "coverage_complete": False,
             }
             print(
-                "Nuclei validation: DISABLED_BY_CONFIGURATION; set "
-                "HUNTER350_NUCLEI_ENABLED=true and provide an available executor to opt in.",
+                "Nuclei validation: DISABLED_BY_CONFIGURATION; Nuclei is intentionally "
+                "paused and no Nuclei requests were made.",
                 flush=True,
             )
         if memory.work_rate_limited(handle, "ssrf_chain"):

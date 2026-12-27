@@ -29,6 +29,16 @@ API_PATH = re.compile(
     re.IGNORECASE,
 )
 JS_ROUTE = re.compile(r"""["'`]((?:/|https?://)[^"'\s`<>]{1,500})["'`]""")
+_KNOWN_SECRET_VALUE_RE = re.compile(
+    r"(?<![A-Za-z0-9_])(?:"
+    r"sk_live_[A-Za-z0-9]{8,}|rk_live_[A-Za-z0-9]{8,}|"
+    r"xox[baprs]-[A-Za-z0-9-]{10,}|"
+    r"(?:ghp|gho|ghu|ghs|ghr)_[A-Za-z0-9]{20,}|"
+    r"github_pat_[A-Za-z0-9_]{20,}|"
+    r"(?:AKIA|ASIA)[A-Z0-9]{16}|"
+    r"sk-(?!ant-)[A-Za-z0-9_-]{20,}"
+    r")(?![A-Za-z0-9_-])"
+)
 HINTS = (
     ("authorization", re.compile(r"/(?:users?|accounts?|admin|roles?|permissions?)(?:/|$)", re.IGNORECASE)),
     ("authentication", re.compile(r"/(?:auth|oauth|sso|session|login|token)(?:/|$)", re.IGNORECASE)),
@@ -221,7 +231,7 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
     patterns = (
         ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.IGNORECASE)),
         ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.IGNORECASE)),
-        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['\"]\*['\"]", re.IGNORECASE)),
+        ("wildcard_postmessage", re.compile(r"""\.postMessage\s*\([^;\n]{0,500},\s*['"]\*['"]""", re.IGNORECASE)),
     )
     results = []
     for line_number, line in enumerate(source.splitlines(), 1):
@@ -232,14 +242,25 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
                     "line": line_number, "status": "STATIC_SIGNAL_ONLY",
                     "line_sha256": hashlib.sha256(line.encode("utf-8", errors="replace")).hexdigest(),
                 })
+        # Catch both semantically named assignments and known provider-token
+        # formats that appear as ordinary literals in minified production bundles.
+        candidates: dict[str, str] = {}
         for match in re.finditer(
-            r"(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['\"]([^'\"]{12,})['\"]",
+            r"""(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['"]([^'"]{12,})['"]""",
             line,
         ):
-            value = match.group(2)
+            candidates.setdefault(match.group(2), match.group(1)[:80])
+        for match in _KNOWN_SECRET_VALUE_RE.finditer(line):
+            candidates.setdefault(match.group(0), "")
+        for value, key_name in candidates.items():
+            from .secret_impact import classify
+
             row = {
-                "type": "possible_client_secret", "key_name": match.group(1)[:80],
-                "script_url": script_url[:500], "line": line_number,
+                "type": "possible_client_secret",
+                "key_name": key_name,
+                "credential_family": classify(value) or "unclassified",
+                "script_url": script_url[:500],
+                "line": line_number,
                 "value_sha256": hashlib.sha256(value.encode()).hexdigest(),
                 "status": "STATIC_SIGNAL_ONLY_VALUE_REDACTED",
             }
@@ -250,7 +271,6 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
                     row["impact_probe"] = {"status": "PROBE_ERROR_" + type(exc).__name__}
             results.append(row)
     return results
-
 
 def discover_surface(seed_url: str, asset: ScopedAsset, max_scripts: int = 20,
                      max_endpoints: int = 250, delay: float = 1.0,

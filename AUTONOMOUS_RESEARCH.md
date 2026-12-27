@@ -98,3 +98,38 @@ Run the complete offline suite:
     python -m unittest discover -s tests -v
 
 GitHub Actions runs the same compile and unit-test checks on pushes and pull requests. CI proves code behavior under mocks/fixtures, not that any live bounty target contains a vulnerability. Confirm the deployed Northflank image/commit in its worker logs before assuming the latest code is running.
+
+
+## Advanced research playbooks
+
+These playbooks are methodology guidance, not permission to perform a test. Re-read the selected program's current policy and scope first. The paywall playbook is methodology only; no automated subscription/account-lifecycle validator is claimed. JavaScript credential-family detection is passive static analysis only and does not confirm that a key is live or establish customer-data impact.
+
+### Entitlement and paywall enforcement
+
+Treat a UI-only paywall as a hypothesis: hiding a button does not itself prove an authorization flaw. With program permission and researcher-controlled accounts/workspaces only, compare the same feature across free, paid/trial, downgraded, expired-trial, and workspace-membership states.
+
+1. **Direct API authorization:** identify the feature request from an account and application flow you are authorized to use. Replay only against your own test tenant and test records. Verify the server-side response and resulting state, not just whether the UI exposes a control.
+2. **Plan quotas:** use controlled test resources to test configured boundaries (for example, seats, projects, exports). Check whether the server enforces limits on create, update, and export operations. Stay within documented test limits; do not create billable usage or disrupt shared workspaces.
+3. **Downgrade:** exercise a paid-to-free transition on a researcher-owned subscription/account. Verify that premium operations are denied after the downgrade and that existing data is handled as documented.
+4. **Trial expiry:** use a test trial or an owner-controlled fixture with a known expiry. Verify that server-side entitlement checks stop granting trial-only operations after expiry; do not manipulate production billing or clocks.
+5. **Workspace membership:** use two researcher-controlled identities and a workspace created for the test. Verify that leaving/removal revokes inherited entitlements and access to workspace-owned resources, invitations, exports, and shared links as documented.
+
+Evidence should include the test identities' plan/membership states, timestamps, sanitized request/response status and relevant entitlement fields, plus a harmless synthetic object showing the access boundary. Demonstrate unauthorized access only to researcher-created test data. Never inspect another customer's records, consume another customer's quota, or retain sensitive response bodies. A report should explain the business consequence (such as unauthorized premium functionality or quota bypass) and the exact server-side control that failed.
+
+### Live credentials embedded in public JavaScript
+
+Static JavaScript review may identify strings that resemble API keys, tokens, or other credentials. A client-visible identifier is not automatically a secret: classify the provider, credential type, intended client-side use, privilege, environment, and documented restrictions before claiming exposure.
+
+- Record the public script URL, version/hash, minimal redacted code location, and credential fingerprint (for example, a short prefix/suffix or hash); never publish or email the full secret.
+- Determine whether the value is explicitly designed for public/browser use (such as a restricted publishable key) or is a server-side secret. Check vendor documentation and owner-provided context where available.
+- Never send the exposed credential to a third-party provider API. Seek owner/vendor confirmation of its status and privileges. If a controlled test is needed, use a synthetic tenant/project and credentials explicitly issued for that test; do not use the leaked production credential.
+- If the credential is confirmed live, report its likely privilege and exposure path, request owner/vendor confirmation or rotation, and preserve only redacted evidence. Do not use a leaked credential to access customer data to make the report appear more severe.
+- Demonstrate downstream impact with an owner-controlled synthetic project and credentials issued for that test, or with written owner/vendor confirmation. Never use the exposed production credential against a third-party provider. If no safe proof path exists, report the credential exposure as an unverified lead with clear limitations rather than claiming customer-data compromise.
+
+A finding is reportable only when the program's rules permit the validation performed and evidence supports the claimed impact. "Do not stop at a safe read check" is not authorization to access real customer data: use a controlled synthetic tenant or stop at the strongest permitted proof and disclose the remaining uncertainty.
+
+
+Credential triage safety defaults:
+- Static JavaScript credential classification stores only a SHA-256 fingerprint and a redacted indicator.
+- Live credential validation is disabled by default. If an operator deliberately enables it, it additionally requires an explicit synthetic-fixture acknowledgement and an exact HTTPS endpoint allowlist containing only researcher-owned synthetic data; the caller still rechecks current scope and policy.
+- Response bodies are never read or retained, and credentials are never sent to third-party provider APIs. If no authorized synthetic proof path exists, retain the credential as a lead and seek owner/vendor confirmation rather than accessing customer data.
