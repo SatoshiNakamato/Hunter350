@@ -2,6 +2,7 @@
 import ast
 import inspect
 import io
+import os
 import threading
 import time
 import unittest
@@ -63,10 +64,13 @@ class BrowserResourceLimitTests(unittest.TestCase):
         self.assertEqual(browser._browser_page_limit(0), 0)
 
     def test_512mb_admission_requires_384mb_of_raw_headroom(self):
-        with patch("hunter350.resource_guard.memory_snapshot", return_value={
-            "limit_mb": 512, "current_mb": 69, "available_mb": 443,
-            "effective_current_mb": 69, "effective_available_mb": 443,
-        }):
+        with (
+            patch.dict(os.environ, {"HUNTER350_BROWSER_MIN_RAW_HEADROOM_MB": "384"}),
+            patch("hunter350.resource_guard.memory_snapshot", return_value={
+                "limit_mb": 512, "current_mb": 69, "available_mb": 443,
+                "effective_current_mb": 69, "effective_available_mb": 443,
+            }),
+        ):
             admitted, reason, snapshot = browser._browser_memory_admission()
         self.assertTrue(admitted)
         self.assertEqual(reason, "ADMITTED")
@@ -175,6 +179,8 @@ class BrowserResourceLimitTests(unittest.TestCase):
         self.assertGreaterEqual(kill.call_count, 1)
 
     def test_exclusive_browser_tasks_never_overlap_each_other(self):
+        self.assertTrue(hasattr(browser.run_browser_recon, "__wrapped__"))
+        self.assertTrue(hasattr(browser.browser_runtime_healthcheck, "__wrapped__"))
         coordinator = resource_guard._StageCoordinator()
         lock = threading.Lock()
         active = 0
