@@ -12,10 +12,10 @@ from unittest.mock import MagicMock, patch
 
 from hunter350.browser import (
     _browser_memory_abort_result,
-    _browser_memory_admission,
     _browser_memory_abort_threshold_mb,
-    _browser_process_counts,
+    _browser_memory_admission,
     _browser_memory_pressure,
+    _browser_process_counts,
     _browser_runtime_healthcheck_local,
     _browser_temp_max_bytes,
     _browser_temp_over_limit,
@@ -307,51 +307,65 @@ class BrowserRuntimeTests(unittest.TestCase):
         process.wait.assert_called_once()
 
     def test_512mb_browser_process_budget_and_process_group_cleanup(self):
-        """Run named browser/driver stand-ins under the 512-MB cgroup and reap them."""
-        snapshot = memory_snapshot()
-        self.assertEqual(snapshot.get("limit_mb"), 512)
-        self.assertTrue(_browser_memory_admission())
-
+        """Count browser/driver processes under a simulated 512-MB cgroup and reap them."""
         sleep_binary = shutil.which("sleep")
         if not sleep_binary:
             self.skipTest("sleep executable is unavailable for process lifecycle fixture")
 
+        mib = 1024 * 1024
         with tempfile.TemporaryDirectory() as temporary:
-            headless_shell = os.path.join(temporary, "headless_shell")
-            node_driver = os.path.join(temporary, "node")
-            shutil.copy2(sleep_binary, headless_shell)
-            shutil.copy2(sleep_binary, node_driver)
-            baseline = _browser_process_counts()
-            command = " ".join((
-                f"{shlex.quote(headless_shell)} 30 &",
-                f"{shlex.quote(headless_shell)} 30 &",
-                f"{shlex.quote(node_driver)} 30 &",
-                "wait",
-            ))
-            process = subprocess.Popen(
-                ["/bin/sh", "-c", command],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
-            )
-            peak = dict(baseline)
-            try:
-                deadline = time.monotonic() + 3
-                while time.monotonic() < deadline:
-                    current = _browser_process_counts()
-                    for name in peak:
-                        peak[name] = max(peak[name], current[name])
-                    if (peak["headless_shell"] - baseline["headless_shell"] >= 2
-                            and peak["node"] - baseline["node"] >= 1):
-                        break
-                    time.sleep(0.02)
-                self.assertEqual(peak["headless_shell"] - baseline["headless_shell"], 2)
-                self.assertEqual(peak["node"] - baseline["node"], 1)
-            finally:
-                _stop_healthcheck_process_group(process)
-                process.wait(timeout=3)
+            for filename, value in (
+                ("memory.current", 64 * mib),
+                ("memory.max", 512 * mib),
+                ("memory.stat", (
+                    f"anon {32 * mib}\\nfile 0\\ninactive_file 0\\n"
+                    "active_file 0\\nshmem 0\\nslab_reclaimable 0\\n"
+                )),
+                ("memory.events", "low 0\\nhigh 0\\nmax 0\\noom 0\\noom_kill 0\\n"),
+            ):
+                with open(os.path.join(temporary, filename), "w", encoding="utf-8") as handle:
+                    handle.write(str(value) if isinstance(value, int) else value)
 
-            self.assertEqual(_browser_process_counts(), baseline)
+            with patch.dict("os.environ", {"HUNTER350_CGROUP_ROOT": temporary}):
+                snapshot = memory_snapshot()
+                self.assertEqual(snapshot.get("limit_mb"), 512)
+                self.assertTrue(_browser_memory_admission())
+
+                headless_shell = os.path.join(temporary, "headless_shell")
+                node_driver = os.path.join(temporary, "node")
+                shutil.copy2(sleep_binary, headless_shell)
+                shutil.copy2(sleep_binary, node_driver)
+                baseline = _browser_process_counts()
+                command = " ".join((
+                    f"{shlex.quote(headless_shell)} 30 &",
+                    f"{shlex.quote(headless_shell)} 30 &",
+                    f"{shlex.quote(node_driver)} 30 &",
+                    "wait",
+                ))
+                process = subprocess.Popen(
+                    ["/bin/sh", "-c", command],
+                    stdout=subprocess.DEVNULL,
+                    stderr=subprocess.DEVNULL,
+                    start_new_session=True,
+                )
+                peak = dict(baseline)
+                try:
+                    deadline = time.monotonic() + 3
+                    while time.monotonic() < deadline:
+                        current = _browser_process_counts()
+                        for name in peak:
+                            peak[name] = max(peak[name], current[name])
+                        if (peak["headless_shell"] - baseline["headless_shell"] >= 2
+                                and peak["node"] - baseline["node"] >= 1):
+                            break
+                        time.sleep(0.02)
+                    self.assertEqual(peak["headless_shell"] - baseline["headless_shell"], 2)
+                    self.assertEqual(peak["node"] - baseline["node"], 1)
+                finally:
+                    _stop_healthcheck_process_group(process)
+                    process.wait(timeout=3)
+
+                self.assertEqual(_browser_process_counts(), baseline)
 
     def test_healthcheck_process_group_cleanup_escalates_to_kill(self):
         process = SimpleNamespace(pid=4321)
