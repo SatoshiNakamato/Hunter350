@@ -1,4 +1,7 @@
 """Hard 512-MiB browser resource budget and teardown regression tests."""
+import ast
+import inspect
+import io
 import threading
 import time
 import unittest
@@ -8,6 +11,52 @@ from hunter350 import browser, resource_guard
 
 
 class BrowserResourceLimitTests(unittest.TestCase):
+    def test_recon_creates_exactly_one_context_and_one_page(self):
+        source = inspect.getsource(browser.run_browser_recon.__wrapped__)
+        tree = ast.parse(source)
+        calls = [
+            node.func.attr for node in ast.walk(tree)
+            if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+        ]
+        self.assertEqual(calls.count("new_context"), 1)
+        self.assertEqual(calls.count("new_page"), 1)
+
+    def test_chromium_renderer_process_limit_is_one(self):
+        with patch("hunter350.browser._browser_process_env", return_value={}):
+            options = browser._chromium_launch_options(resolver_rules="MAP * ~NOTFOUND")
+        self.assertEqual(
+            sum(arg == "--renderer-process-limit=1" for arg in options["args"]),
+            1,
+        )
+
+    def test_process_snapshot_counts_live_browser_and_driver_pids(self):
+        class FakeScandir:
+            def __enter__(self):
+                return iter([type("Entry", (), {"name": value})()
+                             for value in ("101", "102", "103", "self")])
+
+            def __exit__(self, *_args):
+                return False
+
+        statuses = {
+            "101": "Name:\\theadless_shell\\nState:\\tS (sleeping)\\n",
+            "102": "Name:\\tnode\\nState:\\tS (sleeping)\\n",
+            "103": "Name:\\tchrome\\nState:\\tZ (zombie)\\n",
+        }
+
+        def fake_open(path, encoding=None):
+            pid = path.split("/")[2]
+            return io.StringIO(statuses[pid])
+
+        with (
+            patch("hunter350.browser.os.scandir", return_value=FakeScandir()),
+            patch("builtins.open", side_effect=fake_open),
+        ):
+            snapshot = browser._browser_process_snapshot()
+        self.assertTrue(snapshot["available"])
+        self.assertEqual(snapshot["count"], 2)
+        self.assertEqual(snapshot["pids"], [101, 102])
+
     def test_page_limit_is_hard_capped_at_one(self):
         self.assertEqual(browser._browser_page_limit(3), 1)
         self.assertEqual(browser._browser_page_limit(1), 1)
