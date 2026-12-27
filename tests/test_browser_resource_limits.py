@@ -111,6 +111,46 @@ class BrowserResourceLimitTests(unittest.TestCase):
             self.assertTrue(browser._browser_memory_pressure(state))
         self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_METRICS_UNAVAILABLE")
 
+    @unittest.skipUnless(
+        os.getenv("HUNTER350_BROWSER_512MB_INTEGRATION") == "1",
+        "requires an explicitly enabled 512 MiB Chromium integration runner",
+    )
+    def test_live_chromium_512mb_process_count_and_cleanup(self):
+        snapshot = resource_guard.memory_snapshot()
+        if snapshot.get("limit_mb") != 512:
+            self.skipTest("test runner is not constrained by a 512 MiB cgroup")
+        baseline = browser._browser_process_snapshot()
+        if not baseline.get("available"):
+            self.skipTest("procfs process accounting is unavailable")
+        admitted, reason, _snapshot = browser._browser_memory_admission()
+        if not admitted:
+            self.skipTest(f"insufficient safe browser headroom: {reason}")
+
+        from playwright.sync_api import sync_playwright
+
+        with sync_playwright() as playwright:
+            browser_instance = browser._launch_chromium(
+                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
+            )
+            context = browser_instance.new_context()
+            page = context.new_page()
+            page.goto(
+                "data:text/html,<title>Hunter350%20512MiB%20regression</title>"
+                "<main id='probe'>ready</main>",
+                wait_until="domcontentloaded",
+                timeout=5000,
+            )
+            self.assertEqual(page.locator("#probe").inner_text(), "ready")
+            active = browser._browser_process_snapshot()
+            self.assertLessEqual(active["count"] - baseline["count"], 4)
+            session = browser._close_browser_session(page, context, browser_instance)
+            self.assertTrue(session["clean"])
+
+        cleanup = browser._reap_browser_processes(set(baseline["pids"]))
+        after = browser._browser_process_snapshot()
+        self.assertTrue(cleanup["clean"])
+        self.assertEqual(set(after["pids"]) - set(baseline["pids"]), set())
+
     def test_512mb_abort_and_process_count_cleanup_regression(self):
         state = {
             "safe_requests": 1, "exceeded": False, "threshold_mb": 220,
