@@ -125,6 +125,38 @@ def _reap_browser_processes(baseline_pids: set[int], *, timeout: float = 2.0) ->
     return {"clean": not leftovers, "remaining": len(leftovers), "terminated": terminated}
 
 
+def _close_browser_session(page, context, browser) -> dict:
+    """Close the sole page, context, and browser independently on every exit path."""
+    page_closed = page is None
+    context_closed = context is None
+    browser_closed = browser is None
+    if page is not None:
+        try:
+            if not page.is_closed():
+                page.close()
+            page_closed = page.is_closed()
+        except Exception:  # noqa: BLE001 - continue closing parent resources
+            page_closed = False
+    if context is not None:
+        try:
+            context.close()
+            context_closed = True
+        except Exception:  # noqa: BLE001 - browser close remains the final fallback
+            context_closed = False
+    if browser is not None:
+        try:
+            browser.close()
+            browser_closed = True
+        except Exception:  # noqa: BLE001 - Playwright stop also reaps its driver
+            browser_closed = False
+    return {
+        "page_closed": page_closed,
+        "context_closed": context_closed,
+        "browser_closed": browser_closed,
+        "clean": page_closed and context_closed and browser_closed,
+    }
+
+
 def _browser_process_details() -> dict[int, str]:
     """Return PID/name pairs for Chromium processes, used only during teardown."""
     snapshot = _browser_process_snapshot()
@@ -1487,8 +1519,6 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         processed_pages += 1
                     else:
                         break
-            context.close()
-            browser.close()
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
                 "error": _safe_browser_error_detail(exc),
@@ -1498,23 +1528,11 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
-        try:
-            if page is not None and not page.is_closed():
-                page.close()
-        except Exception:  # noqa: BLE001 - continue teardown after page-close failure
-            pass
-        try:
-            if context is not None:
-                context.close()
-        except Exception:  # noqa: BLE001 - browser close remains the final fallback
-            pass
-        try:
-            if browser is not None:
-                browser.close()
-        except Exception:  # noqa: BLE001 - Playwright stop below also reaps its driver
-            pass
+        session_cleanup = _close_browser_session(page, context, browser)
         _cleanup_browser_temp_dir()
         cleanup = _reap_browser_processes(browser_baseline)
+        cleanup.update(session_cleanup)
+        cleanup["clean"] = cleanup["clean"] and session_cleanup["clean"]
         if not cleanup["clean"]:
             page_results.append({
                 "status": "BROWSER_PROCESS_CLEANUP_FAILED",
