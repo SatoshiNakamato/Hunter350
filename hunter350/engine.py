@@ -204,6 +204,13 @@ def observe_url(url: str, timeout: int = 10, authorization_check=None) -> dict:
             "observed_at": datetime.now(UTC).isoformat()}
 
 
+def _surface_batch_limits() -> tuple[int, int]:
+    """Keep each 512-MiB discovery cycle to a small resumable surface page."""
+    scripts = min(_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 3), 4)
+    endpoints = min(_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 25), 50)
+    return scripts, endpoints
+
+
 def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                  asset_offset: int = 0, asset_cursor_digest: str = "",
                  surface_cursors: dict | None = None,
@@ -529,10 +536,11 @@ def scan_program(program: dict, max_assets: int = 100, delay: float = 0.1,
                 secret_value, authorized_urls, authorization_check=_guard
             )
 
+        script_batch_limit, endpoint_batch_limit = _surface_batch_limits()
         result["surface_manifest"] = discover_surface(
             url, asset,
-            max_scripts=min(_positive_int_env("HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE", 8), 12),
-            max_endpoints=min(_positive_int_env("HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE", 100), 150),
+            max_scripts=script_batch_limit,
+            max_endpoints=endpoint_batch_limit,
             delay=delay,
             surface_cursor=surface_cursor_row, program_assets=program_assets,
             authorization_check=authorization_guard,
