@@ -7,11 +7,16 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from hunter350.browser import (
+    _browser_memory_abort_result,
     _browser_memory_abort_threshold_mb,
     _browser_memory_pressure,
     _browser_runtime_healthcheck_local,
+    _browser_temp_max_bytes,
+    _browser_temp_over_limit,
     _chromium_launch_options,
+    _directory_size_at_least,
     _launch_chromium,
+    _safe_browser_error_detail,
     _stop_healthcheck_process_group,
     browser_runtime_healthcheck,
     browser_runtime_preflight,
@@ -20,10 +25,29 @@ from hunter350.browser import (
 
 class BrowserRuntimeTests(unittest.TestCase):
     def test_browser_memory_abort_threshold_is_bounded(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 260)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "999"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 400)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 256)
+
+    def test_browser_error_detail_redacts_target_urls_and_query_tokens(self):
+        detail = _safe_browser_error_detail(
+            "Navigation failed at https://scope.invalid/private?token=secret"
+        )
+        self.assertIn("Navigation failed", detail)
+        self.assertNotIn("scope.invalid", detail)
+        self.assertNotIn("token=secret", detail)
+
+    def test_browser_memory_abort_result_preserves_pressure_reason(self):
+        result = _browser_memory_abort_result("https://scope.invalid/", {
+            "current_mb": 440, "threshold_mb": 260,
+            "pressure_reason": "BROWSER_TEMP_STORAGE_LIMIT",
+        })
+        self.assertEqual(result["status"], "BROWSER_MEMORY_PRESSURE_ABORTED")
+        self.assertEqual(result["abort_reason"], "BROWSER_TEMP_STORAGE_LIMIT")
+        self.assertEqual(result["cgroup_current_mb"], 440)
 
     def test_browser_memory_pressure_aborts_at_cgroup_threshold(self):
         state = {"safe_requests": 1, "threshold_mb": 400, "exceeded": False}
@@ -31,6 +55,41 @@ class BrowserRuntimeTests(unittest.TestCase):
             self.assertTrue(_browser_memory_pressure(state))
         self.assertTrue(state["exceeded"])
         self.assertEqual(state["current_mb"], 401)
+
+    def test_browser_temp_over_limit_checks_active_profile_budget(self):
+        from hunter350 import browser
+
+        with (
+            patch.object(browser, "_BROWSER_TEMP_DIR", "/tmp/hunter350-browser-test"),
+            patch("hunter350.browser._directory_size_at_least", return_value=True) as size_check,
+        ):
+            self.assertTrue(_browser_temp_over_limit())
+        size_check.assert_called_once_with(
+            "/tmp/hunter350-browser-test", _browser_temp_max_bytes()
+        )
+
+    def test_browser_temp_over_limit_is_false_without_profile(self):
+        from hunter350 import browser
+
+        with patch.object(browser, "_BROWSER_TEMP_DIR", None):
+            self.assertFalse(_browser_temp_over_limit())
+
+    def test_browser_temp_budget_aborts_active_profile_when_exceeded(self):
+        from hunter350 import browser
+
+        state = {
+            "safe_requests": 4, "threshold_mb": 260, "exceeded": False,
+        }
+        with (
+            patch.object(browser, "_BROWSER_TEMP_DIR", "/tmp/hunter350-browser-test"),
+            patch("hunter350.browser._directory_size_at_least", return_value=True) as size_check,
+            patch("hunter350.resource_guard.memory_snapshot", return_value={
+                "current_mb": 100, "effective_current_mb": 100, "available_mb": 388,
+            }),
+        ):
+            self.assertTrue(_browser_memory_pressure(state))
+        self.assertEqual(state["pressure_reason"], "BROWSER_TEMP_STORAGE_LIMIT")
+        size_check.assert_called_once()
 
     def test_browser_memory_pressure_is_sampled_on_every_request(self):
         state = {"safe_requests": 2, "threshold_mb": 400, "exceeded": False}
@@ -60,6 +119,8 @@ class BrowserRuntimeTests(unittest.TestCase):
             "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE localhost",
             options["args"],
         )
+        self.assertIn("--disk-cache-size=16777216", options["args"])
+        self.assertIn("--media-cache-size=8388608", options["args"])
         self.assertFalse(any("no-sandbox" in arg for arg in options["args"]))
 
     def test_research_launcher_uses_shared_hardened_options(self):
@@ -248,6 +309,24 @@ class BrowserRuntimeTests(unittest.TestCase):
             _stop_healthcheck_process_group(process)
         self.assertEqual(killpg.call_args_list[-1].args, (4321, __import__("signal").SIGKILL))
 
+    def test_browser_temp_size_limit_is_bounded(self):
+        with patch.dict("os.environ", {"HUNTER350_BROWSER_TEMP_MAX_MB": "999"}):
+            self.assertEqual(_browser_temp_max_bytes(), 256 * 1024 * 1024)
+        with patch.dict("os.environ", {"HUNTER350_BROWSER_TEMP_MAX_MB": "1"}):
+            self.assertEqual(_browser_temp_max_bytes(), 16 * 1024 * 1024)
+
+    def test_browser_temp_size_walk_stops_at_limit_and_ignores_symlinks(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / "profile"
+            profile.mkdir()
+            (profile / "cache.bin").write_bytes(b"x" * 1024)
+            with patch("hunter350.browser.os.scandir", wraps=__import__("os").scandir):
+                self.assertTrue(_directory_size_at_least(str(profile), 512))
+                self.assertFalse(_directory_size_at_least(str(profile), 2048))
+
     def test_browser_temp_cleanup_removes_only_old_owned_browser_dirs(self):
         import os
         import tempfile
@@ -269,6 +348,27 @@ class BrowserRuntimeTests(unittest.TestCase):
             self.assertFalse(old_dir.exists())
             self.assertTrue(recent_dir.exists())
             self.assertTrue(unrelated_dir.exists())
+
+    def test_browser_temp_cleanup_preserves_recent_oversized_profile(self):
+        import os
+        import tempfile
+        from pathlib import Path
+
+        from hunter350.browser import _prune_stale_browser_temp_dirs
+
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / "hunter350-browser-active"
+            profile.mkdir()
+            (profile / "cache.bin").write_bytes(b"x" * 32)
+            aged = __import__("time").time() - 1200
+            os.utime(profile, (aged, aged))
+            with (
+                patch("tempfile.gettempdir", return_value=root),
+                patch("hunter350.browser._browser_temp_max_bytes", return_value=16),
+            ):
+                removed = _prune_stale_browser_temp_dirs(older_than_seconds=21600)
+            self.assertEqual(removed, 0)
+            self.assertTrue(profile.exists())
 
     def test_browser_temp_cleanup_releases_only_its_own_profile(self):
         import tempfile

@@ -106,6 +106,7 @@ def memory_snapshot() -> dict:
     # remain fully charged in the effective estimate.
     reclaimable_credit = reclaimable_bytes * 3 // 4
     effective_current = max(0, current - reclaimable_credit) if current is not None else None
+    memory_peak = _read_int_file(f"{root}/memory.peak")
     snapshot: dict = {
         "current_mb": current // (1024 * 1024) if current is not None else None,
         "limit_mb": limit // (1024 * 1024) if limit is not None else None,
@@ -115,9 +116,10 @@ def memory_snapshot() -> dict:
             key: value // (1024 * 1024) for key, value in stats.items()
             if key in {
                 "anon", "file", "kernel", "slab", "shmem", "sock", "pagetables",
-                "active_file", "inactive_file",
+                "active_file", "inactive_file", "slab_reclaimable",
             }
         },
+        "slab_reclaimable_mb": stats.get("slab_reclaimable", 0) // (1024 * 1024),
         # File cache is reported separately, never treated as guaranteed free
         # memory. shmem/tmpfs is included in file accounting but is not ordinary
         # reclaimable page cache, so expose it rather than subtracting it.
@@ -128,8 +130,7 @@ def memory_snapshot() -> dict:
         "effective_current_mb": effective_current // (1024 * 1024) if effective_current is not None else None,
         "effective_available_mb": None,
         "memory_peak_mb": (
-            _read_int_file(f"{root}/memory.peak") // (1024 * 1024)
-            if _read_int_file(f"{root}/memory.peak") is not None else None
+            memory_peak // (1024 * 1024) if memory_peak is not None else None
         ),
         "memory_events": _memory_events(root),
     }
@@ -403,26 +404,112 @@ def serialized_memory_stage(name: str):
                 before = memory_snapshot()
                 started = time.monotonic()
                 error_type = "none"
+                stop_sampling = threading.Event()
+                peak = {
+                    "current_mb": before.get("current_mb"),
+                    "file_cache_mb": before.get("file_cache_mb", 0),
+                    "inactive_file_mb": before.get("inactive_file_mb", 0),
+                    "active_file_mb": before.get("active_file_mb", 0),
+                    "shmem_mb": before.get("shmem_mb", 0),
+                    "slab_reclaimable_mb": before.get("slab_reclaimable_mb", 0),
+                    "anon_mb": before.get("memory_stat_mb", {}).get("anon", 0),
+                    "processes": {
+                        str(row.get("pid") or row.get("name") or "unknown"): dict(row)
+                        for row in process_memory_top(8)
+                    },
+                    "sample_error": "",
+                }
+
+                def sample_stage_memory() -> None:
+                    while not stop_sampling.wait(0.5):
+                        try:
+                            snapshot = memory_snapshot()
+                            current = snapshot.get("current_mb")
+                            if isinstance(current, int):
+                                peak["current_mb"] = max(
+                                    current, peak["current_mb"] or 0
+                                )
+                            for key in (
+                                "file_cache_mb", "inactive_file_mb", "active_file_mb",
+                                "shmem_mb", "slab_reclaimable_mb",
+                            ):
+                                value = snapshot.get(key)
+                                if isinstance(value, int):
+                                    peak[key] = max(value, peak.get(key, 0))
+                            anon = snapshot.get("memory_stat_mb", {}).get("anon")
+                            if isinstance(anon, int):
+                                peak["anon_mb"] = max(anon, peak.get("anon_mb", 0))
+                            for row in process_memory_top(8):
+                                pid = str(row.get("pid") or row.get("name") or "unknown")
+                                previous = peak["processes"].get(pid)
+                                if previous is None or int(row["rss_mb"]) > int(previous["rss_mb"]):
+                                    peak["processes"][pid] = dict(row)
+                            # Keep attribution bounded during long-running discovery;
+                            # retain the largest observed processes, including short-lived
+                            # Chromium children, rather than every PID seen in the stage.
+                            if len(peak["processes"]) > 12:
+                                largest = sorted(
+                                    peak["processes"].values(),
+                                    key=lambda item: int(item["rss_mb"]),
+                                    reverse=True,
+                                )[:12]
+                                peak["processes"] = {
+                                    str(item.get("pid") or item.get("name") or "unknown"): item
+                                    for item in largest
+                                }
+                        except Exception as sample_exc:  # noqa: BLE001 - diagnostics must not fail the stage
+                            peak["sample_error"] = type(sample_exc).__name__
+
+                sampler = threading.Thread(
+                    target=sample_stage_memory,
+                    name=f"h350-memory-{stage[:24]}",
+                    daemon=True,
+                )
+                sampler.start()
                 try:
                     return function(*args, **kwargs)
                 except BaseException as exc:
                     error_type = type(exc).__name__
                     raise
                 finally:
+                    stop_sampling.set()
+                    sampler.join()
                     release_process_memory()
                     after = memory_snapshot()
                     before_mb = before.get("current_mb")
                     after_mb = after.get("current_mb")
+                    events_before = before.get("memory_events", {})
+                    events_after = after.get("memory_events", {})
+                    events_delta = {
+                        key: max(0, int(events_after.get(key, 0)) - int(events_before.get(key, 0)))
+                        for key in set(events_before) | set(events_after)
+                    }
                     delta = (after_mb - before_mb
                              if isinstance(before_mb, int) and isinstance(after_mb, int)
                              else "unknown")
+                    peak_processes = sorted(
+                        peak["processes"].values(),
+                        key=lambda row: int(row["rss_mb"]),
+                        reverse=True,
+                    )[:6]
                     print(
                         f"Memory stage [{stage}]: elapsed={time.monotonic() - started:.1f}s; "
                         f"cgroup_before={before_mb}MB; cgroup_after={after_mb}MB; "
-                        f"delta={delta}MB; peak={after.get('memory_peak_mb')}MB; "
+                        f"delta={delta}MB; sampled_peak={peak.get('current_mb')}MB; "
+                        f"peak_file_cache={peak.get('file_cache_mb')}MB; "
+                        f"peak_inactive_file={peak.get('inactive_file_mb')}MB; "
+                        f"peak_active_file={peak.get('active_file_mb')}MB; "
+                        f"peak_shmem={peak.get('shmem_mb')}MB; "
+                        f"peak_slab_reclaimable={peak.get('slab_reclaimable_mb')}MB; "
+                        f"peak_anon={peak.get('anon_mb')}MB; "
                         f"limit={after.get('limit_mb')}MB; "
                         f"available={after.get('available_mb')}MB; "
-                        f"process_rss_top={process_memory_top(4)}; error={error_type}.",
+                        f"peak_process_rss_top={peak_processes}; "
+                        f"process_rss_after={process_memory_top(4)}; "
+                        f"memory_events_before={events_before}; "
+                        f"memory_events_after={events_after}; "
+                        f"memory_events_delta={events_delta}; "
+                        f"sampler_error={peak.get('sample_error') or 'none'}; error={error_type}.",
                         flush=True,
                     )
         return measured

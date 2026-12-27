@@ -5,10 +5,21 @@ import unittest
 from pathlib import Path
 
 from hunter350 import browser
-from hunter350.autonomous import _browser_work_cycle_complete
+from hunter350.autonomous import (
+    _browser_work_cycle_complete,
+    _safe_browser_error_detail,
+)
 
 
 class BrowserWorkCycleCoverageTests(unittest.TestCase):
+
+    def test_browser_error_detail_is_actionable_without_target_urls(self):
+        detail = _safe_browser_error_detail(
+            "net::ERR_CERT_AUTHORITY_INVALID at https://example.test/private?token=secret"
+        )
+        self.assertIn("net::ERR_CERT_AUTHORITY_INVALID", detail)
+        self.assertNotIn("example.test", detail)
+        self.assertNotIn("token=secret", detail)
 
     def test_playwright_route_callbacks_accept_route_and_request_arguments(self):
         source = Path(browser.__file__).read_text(encoding="utf-8")

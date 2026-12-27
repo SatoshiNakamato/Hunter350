@@ -12,6 +12,7 @@ import json
 import os
 import shutil
 import tempfile
+import time
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from urllib.parse import urlsplit
@@ -222,12 +223,50 @@ def fingerprint_finding(item: dict) -> str:
     ]
     return hashlib.sha256("\n".join(parts).encode()).hexdigest()
 
+def _prune_stale_research_temp_files(
+    state_path: Path, knowledge_spool: Path, *, older_than_seconds: int = 86400,
+) -> int:
+    """Remove only old, owned, incomplete atomic-write temp files; keep durable batches."""
+    cutoff = time.time() - max(3600, int(older_than_seconds))
+    targets = (
+        (state_path.parent, ("research-", "research-backup-", "research-restore-")),
+        (knowledge_spool, ("batch-",)),
+    )
+    removed = 0
+    owner = os.geteuid() if hasattr(os, "geteuid") else None
+    for directory, prefixes in targets:
+        try:
+            entries = os.scandir(directory)
+        except OSError:
+            continue
+        with entries:
+            for entry in entries:
+                if (not entry.name.endswith(".tmp")
+                        or not entry.name.startswith(prefixes)
+                        or entry.is_symlink()):
+                    continue
+                try:
+                    info = entry.stat(follow_symlinks=False)
+                    if (not entry.is_file(follow_symlinks=False)
+                            or (owner is not None and info.st_uid != owner)
+                            or info.st_mtime > cutoff):
+                        continue
+                    os.unlink(entry.path)
+                    removed += 1
+                except OSError:
+                    continue
+    return removed
+
+
 class ResearchMemory:
     def __init__(self, path: str | None = None):
         self.path = Path(path or os.getenv("HUNTER350_RESEARCH_STATE", DEFAULT_PATH))
         self._recovered_from_backup = False
         self._knowledge_spool = self.path.with_name(self.path.name + ".knowledge-pending")
         self._remote_state_store = None
+        # Remove only abandoned atomic-write .tmp files older than one day.
+        # Durable .json knowledge batches and primary/backup snapshots are never pruned.
+        _prune_stale_research_temp_files(self.path, self._knowledge_spool)
         self._restore_remote_if_local_missing()
         self.state = self._load()
         # A brand-new volume still needs a durable initial snapshot before the

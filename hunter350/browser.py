@@ -32,9 +32,9 @@ NAVIGATION_TIMEOUT_MS = 15000
 def _browser_memory_abort_threshold_mb() -> int:
     """Keep Chromium below the effective-memory ceiling on a 512-MiB worker."""
     try:
-        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "320"))
+        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "260"))
     except (TypeError, ValueError):
-        configured = 320
+        configured = 260
     return max(256, min(configured, 400))
 
 
@@ -64,9 +64,20 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
     if (
         (effective is not None and effective >= int(memory_state["threshold_mb"]))
         or (current is not None and current >= 440)
-        or (available is not None and available <= 64)
+        or (available is not None and available <= 96)
     ):
         memory_state["exceeded"] = True
+        memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
+    # Check the active profile periodically rather than walking its files on
+    # every request. This is a real per-task storage guard, not only stale-file
+    # cleanup; persistent research state is outside this disposable directory.
+    temp_dir = _BROWSER_TEMP_DIR
+    safe_requests = int(memory_state.get("safe_requests", 0) or 0)
+    if (not memory_state.get("exceeded") and temp_dir and safe_requests
+            and safe_requests % 4 == 0
+            and _directory_size_at_least(temp_dir, _browser_temp_max_bytes())):
+        memory_state["exceeded"] = True
+        memory_state["pressure_reason"] = "BROWSER_TEMP_STORAGE_LIMIT"
     return memory_state.get("exceeded") is True
 
 
@@ -101,10 +112,69 @@ def _xss_candidates(endpoints: list[dict]) -> list[dict]:
     ]
 
 
+def _browser_temp_max_bytes() -> int:
+    """Bound disposable browser profiles without touching persistent research data."""
+    try:
+        configured = int(os.getenv("HUNTER350_BROWSER_TEMP_MAX_MB", "96"))
+    except (TypeError, ValueError):
+        configured = 96
+    return max(16, min(configured, 256)) * 1024 * 1024
+
+
+def _directory_size_at_least(path: str, limit_bytes: int) -> bool:
+    """Walk a private temp tree only until its configured size ceiling is reached."""
+    total = 0
+    pending = [path]
+    while pending and total <= limit_bytes:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                            if total > limit_bytes:
+                                return True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total > limit_bytes
+
+
+def _safe_browser_error_detail(value: object) -> str:
+    """Keep actionable browser errors without persisting target URLs or query tokens."""
+    detail = re.sub(r"https?://[^\s\"'<>]+", "<url>", str(value or ""))
+    return " ".join(detail.replace("\r", " ").replace("\n", " ").split())[:160]
+
+def _browser_memory_abort_result(seed_url: str, memory_state: dict) -> dict:
+    """Normalize memory-pressure aborts, including navigation errors from route.abort()."""
+    return {
+        "url": seed_url,
+        "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
+        "cgroup_current_mb": memory_state.get("current_mb"),
+        "abort_threshold_mb": memory_state.get("threshold_mb"),
+        "abort_reason": memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
+        "browser_temp_limit_mb": _browser_temp_max_bytes() // (1024 * 1024),
+    }
+
+
+def _browser_temp_over_limit() -> bool:
+    """Check the active disposable profile against its hard on-disk budget."""
+    return bool(
+        _BROWSER_TEMP_DIR
+        and _directory_size_at_least(_BROWSER_TEMP_DIR, _browser_temp_max_bytes())
+    )
+
+
 def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
-    """Remove only old, current-UID Hunter350 browser temp directories."""
+    """Remove only aged, current-UID Hunter350 browser temp directories left by crashes."""
     root = tempfile.gettempdir()
-    cutoff = __import__("time").time() - max(3600, int(older_than_seconds))
+    cutoff = time.time() - max(3600, int(older_than_seconds))
     removed = 0
     try:
         entries = os.scandir(root)
@@ -116,7 +186,13 @@ def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
                 continue
             try:
                 info = entry.stat(follow_symlinks=False)
-                if (not entry.is_dir(follow_symlinks=False) or info.st_uid != os.geteuid() or info.st_mtime > cutoff):
+                if (not entry.is_dir(follow_symlinks=False)
+                        or info.st_uid != os.geteuid()):
+                    continue
+                # Profile size is enforced against the active browser by
+                # _browser_temp_over_limit(). Only age-prune crash leftovers here:
+                # directory mtime alone cannot prove a nested profile is inactive.
+                if info.st_mtime > cutoff:
                     continue
                 shutil.rmtree(entry.path)
                 removed += 1
@@ -171,6 +247,7 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
             "--disable-background-networking", "--disable-extensions",
             "--disable-sync", "--disable-default-apps",
             "--no-first-run", "--no-default-browser-check",
+            "--disk-cache-size=16777216", "--media-cache-size=8388608",
             f"--host-resolver-rules={resolver_rules}",
         ],
     }
@@ -853,6 +930,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         break
                     if memory_state["exceeded"]:
                         raise _BrowserMemoryPressure()
+                    if _browser_temp_over_limit():
+                        memory_state["exceeded"] = True
+                        memory_state["pressure_reason"] = "BROWSER_TEMP_STORAGE_LIMIT"
+                        raise _BrowserMemoryPressure()
                     status_code = response.status if response else None
                     if status_code in {429, 503}:
                         rate_limited = True
@@ -1223,15 +1304,16 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         "write_requests_allowed": 0,
                     })
                 except _BrowserMemoryPressure:
-                    page_results.append({
-                        "url": seed, "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
-                        "cgroup_current_mb": memory_state.get("current_mb"),
-                        "abort_threshold_mb": memory_state["threshold_mb"],
-                    })
+                    page_results.append(_browser_memory_abort_result(seed, memory_state))
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                    page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
-                                         "error_type": type(exc).__name__,
-                                         "error": str(exc)[:180]})
+                    if memory_state.get("exceeded") is True:
+                        # route.abort() causes Playwright navigation to raise a
+                        # generic error; preserve the actual memory-pressure cause.
+                        page_results.append(_browser_memory_abort_result(seed, memory_state))
+                    else:
+                        page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
+                                             "error_type": type(exc).__name__,
+                                             "error": _safe_browser_error_detail(exc)})
                 finally:
                     page.close()
                 if page_results:
@@ -1247,7 +1329,7 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
             browser.close()
     except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
         return {"status": "BROWSER_LAUNCH_OR_RUNTIME_FAILED", "error_type": type(exc).__name__,
-                "error": str(exc)[:180],
+                "error": _safe_browser_error_detail(exc),
                 "pages_rendered": rendered, "endpoints_discovered": discovered,
                 "blocked_requests": blocked_requests, "allowed_requests": allowed_requests,
                 "pages": page_results, "coverage_complete": False,

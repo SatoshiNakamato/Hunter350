@@ -54,6 +54,12 @@ execute_chain_revalidation = serialized_memory_stage("chain_revalidation")(execu
 
 
 
+def _safe_browser_error_detail(value: object) -> str:
+    """Keep useful browser failure diagnostics without logging target URLs."""
+    detail = re.sub(r"https?://[^\s\"'<>]+", "<url>", str(value or ""))
+    return " ".join(detail.replace("\r", " ").replace("\n", " ").split())[:160]
+
+
 def _release_exception_frames(error: BaseException) -> tuple[str, str]:
     """Capture a minimal location, then release every traceback reference."""
     error_type = type(error).__name__
@@ -2882,7 +2888,12 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
     # Emit actionable failure classes without logging target URLs, response bodies,
     # query strings, cookies, or other potentially sensitive request data.
     browser_page_failures = [
-        "{}:{}".format(str(row.get("status", "unknown")), str(row.get("error_type", "unknown")))
+        "{}:{}{}".format(
+            str(row.get("status", "unknown")),
+            str(row.get("error_type", "unknown")),
+            (":" + _safe_browser_error_detail(row.get("error"))
+             if _safe_browser_error_detail(row.get("error")) else ""),
+        )
         for row in (browser_result.get("pages", []) or [])[:5]
         if isinstance(row, dict) and (
             row.get("status") in {
