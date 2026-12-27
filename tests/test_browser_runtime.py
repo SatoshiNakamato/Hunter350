@@ -11,6 +11,7 @@ from hunter350.browser import (
     _browser_memory_pressure,
     _browser_runtime_healthcheck_local,
     _browser_temp_max_bytes,
+    _browser_temp_over_limit,
     _chromium_launch_options,
     _directory_size_at_least,
     _launch_chromium,
@@ -35,6 +36,24 @@ class BrowserRuntimeTests(unittest.TestCase):
             self.assertTrue(_browser_memory_pressure(state))
         self.assertTrue(state["exceeded"])
         self.assertEqual(state["current_mb"], 401)
+
+    def test_browser_temp_over_limit_checks_active_profile_budget(self):
+        from hunter350 import browser
+
+        with (
+            patch.object(browser, "_BROWSER_TEMP_DIR", "/tmp/hunter350-browser-test"),
+            patch("hunter350.browser._directory_size_at_least", return_value=True) as size_check,
+        ):
+            self.assertTrue(_browser_temp_over_limit())
+        size_check.assert_called_once_with(
+            "/tmp/hunter350-browser-test", _browser_temp_max_bytes()
+        )
+
+    def test_browser_temp_over_limit_is_false_without_profile(self):
+        from hunter350 import browser
+
+        with patch.object(browser, "_BROWSER_TEMP_DIR", None):
+            self.assertFalse(_browser_temp_over_limit())
 
     def test_browser_temp_budget_aborts_active_profile_when_exceeded(self):
         from hunter350 import browser
