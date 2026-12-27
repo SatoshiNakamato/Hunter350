@@ -912,10 +912,18 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                     or port not in (None, 443 if scheme == "https" else 80)):
                 continue
             safe_url = urlunsplit((scheme, parsed.netloc, parsed.path or "/", "", ""))
-            matches = [asset for asset in assets if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)]
+            matches = [
+                asset for asset in assets
+                if asset.eligible_for_submission and url_is_in_scope(safe_url, asset)
+            ]
             if not matches:
                 continue
-            asset = max(matches, key=lambda item: len(str(item.identifier)))
+            observed_scope_ref = str(observation.get("scope_reference") or "").strip()
+            exact = [
+                asset for asset in matches
+                if observed_scope_ref and str(asset.scope_reference) == observed_scope_ref
+            ]
+            asset = max(exact or matches, key=lambda item: len(str(item.identifier)))
             raw_methods = endpoint.get("declared_methods")
             if not isinstance(raw_methods, list):
                 continue
