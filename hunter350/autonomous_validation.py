@@ -658,6 +658,36 @@ def run_autonomous_ssrf_chain_checks(program: dict, scan_result: dict,
     }
 
 
+def _inventory_skip_diagnostics(skips: list[dict], manifests: list[dict],
+                                malformed: bool, endpoint_count: int) -> dict:
+    """Explain why inventory rows were not tested without weakening scheme policy."""
+    scheme_skips = sum(
+        1 for row in skips if row.get("status") == "SKIPPED_UNSUPPORTED_SCHEME"
+    )
+    unsafe_method_skips = sum(
+        1 for row in skips if row.get("status") == "SKIPPED_UNSAFE_METHODS"
+    )
+    reasons = []
+    if malformed:
+        reasons.append("MALFORMED_OR_INCOMPLETE_ENDPOINT_INVENTORY")
+    if endpoint_count > 1000:
+        reasons.append("ENDPOINT_INVENTORY_LIMIT_EXCEEDED")
+    if any(manifest.get("inventory_truncated") is True for manifest in manifests):
+        reasons.append("MANIFEST_MARKED_INVENTORY_TRUNCATED")
+    if any(manifest.get("pagination_complete") is False
+           or manifest.get("cycle_complete") is False
+           or manifest.get("has_more") is True
+           or bool(manifest.get("next_cursor")) for manifest in manifests):
+        reasons.append("SCOPE_PAGINATION_NOT_COMPLETE")
+    return {
+        "inventory_truncation_reasons": reasons,
+        "unsupported_scheme_endpoint_count": scheme_skips,
+        "http_endpoints_skipped_https_required": scheme_skips,
+        "unsafe_method_endpoint_count": unsafe_method_skips,
+        "safe_https_endpoint_count": max(0, endpoint_count - scheme_skips - unsafe_method_skips),
+    }
+
+
 @_clear_authorization_context
 def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: int = DEFAULT_ENDPOINT_PAGE,
                                delay: float = MIN_DELAY, start_offset: int = 0,
@@ -881,6 +911,9 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "methods_not_run": unsupported_methods, "reason": skip_reason,
                 "proof_status": "NOT_PROVEN",
             })
+    inventory_diagnostics = _inventory_skip_diagnostics(
+        inventory_skips, manifests, malformed_inventory, inventory_endpoint_count,
+    )
     all_endpoints = _safe_endpoints(scan_result, assets, 1000)
     if not all_endpoints:
         return {"status": "NO_SAFE_METHOD_ENDPOINTS", "checks_run": 0,
@@ -888,6 +921,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
                 "reportable_findings": 0, "coverage_complete": False,
                 "candidate_endpoints": inventory_endpoint_count, "safe_candidate_endpoints": 0,
                 "skipped_method_endpoints": len(inventory_skips),
+                **inventory_diagnostics,
                 "processed_endpoints": 0, "deferred_endpoints": 0,
                 "next_offset": 0, "inventory_digest": "",
                 "inventory_truncated": inventory_truncated,
@@ -1507,6 +1541,7 @@ def run_autonomous_live_checks(program: dict, scan_result: dict, *, max_checks: 
         "candidate_endpoints": inventory_endpoint_count,
         "safe_candidate_endpoints": total_endpoints,
         "skipped_method_endpoints": len(inventory_skips),
+        **inventory_diagnostics,
         "processed_endpoints": processed_endpoints,
         "deferred_endpoints": deferred_endpoint_count,
         "inventory_digest": inventory_digest,
