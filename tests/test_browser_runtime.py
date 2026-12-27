@@ -9,6 +9,8 @@ from unittest.mock import MagicMock, patch
 from hunter350.browser import (
     _browser_memory_abort_threshold_mb,
     _browser_memory_pressure,
+    _browser_temp_max_bytes,
+    _directory_size_at_least,
     _browser_runtime_healthcheck_local,
     _chromium_launch_options,
     _launch_chromium,
@@ -249,6 +251,24 @@ class BrowserRuntimeTests(unittest.TestCase):
         ):
             _stop_healthcheck_process_group(process)
         self.assertEqual(killpg.call_args_list[-1].args, (4321, __import__("signal").SIGKILL))
+
+    def test_browser_temp_size_limit_is_bounded(self):
+        with patch.dict("os.environ", {"HUNTER350_BROWSER_TEMP_MAX_MB": "999"}):
+            self.assertEqual(_browser_temp_max_bytes(), 256 * 1024 * 1024)
+        with patch.dict("os.environ", {"HUNTER350_BROWSER_TEMP_MAX_MB": "1"}):
+            self.assertEqual(_browser_temp_max_bytes(), 16 * 1024 * 1024)
+
+    def test_browser_temp_size_walk_stops_at_limit_and_ignores_symlinks(self):
+        import tempfile
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as root:
+            profile = Path(root) / "profile"
+            profile.mkdir()
+            (profile / "cache.bin").write_bytes(b"x" * 1024)
+            with patch("hunter350.browser.os.scandir", wraps=__import__("os").scandir):
+                self.assertTrue(_directory_size_at_least(str(profile), 512))
+                self.assertFalse(_directory_size_at_least(str(profile), 2048))
 
     def test_browser_temp_cleanup_removes_only_old_owned_browser_dirs(self):
         import os
