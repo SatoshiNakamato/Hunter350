@@ -409,7 +409,7 @@ def serialized_memory_stage(name: str):
                     "file_cache_mb": before.get("file_cache_mb", 0),
                     "anon_mb": before.get("memory_stat_mb", {}).get("anon", 0),
                     "processes": {
-                        int(row["pid"]): dict(row)
+                        str(row.get("pid") or row.get("name") or "unknown"): dict(row)
                         for row in process_memory_top(8)
                     },
                 }
@@ -430,7 +430,7 @@ def serialized_memory_stage(name: str):
                         if isinstance(anon, int):
                             peak["anon_mb"] = max(anon, peak.get("anon_mb", 0))
                         for row in process_memory_top(8):
-                            pid = int(row["pid"])
+                            pid = str(row.get("pid") or row.get("name") or "unknown")
                             previous = peak["processes"].get(pid)
                             if previous is None or int(row["rss_mb"]) > int(previous["rss_mb"]):
                                 peak["processes"][pid] = dict(row)
