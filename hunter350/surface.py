@@ -231,7 +231,7 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
     patterns = (
         ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.IGNORECASE)),
         ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.IGNORECASE)),
-        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['"]\*['"]", re.IGNORECASE)),
+        ("wildcard_postmessage", re.compile(r"""\.postMessage\s*\([^;\n]{0,500},\s*['"]\*['"]""", re.IGNORECASE)),
     )
     results = []
     for line_number, line in enumerate(source.splitlines(), 1):
