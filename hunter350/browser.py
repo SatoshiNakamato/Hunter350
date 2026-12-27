@@ -77,7 +77,22 @@ class _BrowserMemoryPressure(RuntimeError):
     """Internal control-flow signal when the cgroup memory budget is reached."""
 
 
-def _browser_memory_pressure(memory_state: dict) -> bool:
+def _start_browser_memory_watchdog(memory_state: dict, *, interval_seconds: float = 0.05):
+    """Continuously sample cgroup pressure, including while navigation is waiting."""
+    stop = threading.Event()
+
+    def monitor() -> None:
+        while not stop.wait(max(0.02, float(interval_seconds))):
+            _browser_memory_pressure(memory_state)
+
+    thread = threading.Thread(
+        target=monitor, name="hunter350-browser-memory-watchdog", daemon=True,
+    )
+    thread.start()
+    return stop, thread
+
+
+def _browser_memory_pressure(memory_state: dict):
     """Sample cgroup usage periodically and latch the per-page abort decision."""
     if memory_state.get("exceeded") is True:
         return True
@@ -309,6 +324,10 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
             "--disable-dev-shm-usage", "--disable-gpu",
             "--disable-background-networking", "--disable-extensions",
             "--disable-sync", "--disable-default-apps",
+            "--disable-component-update", "--disable-breakpad",
+            "--disable-crash-reporter", "--disable-print-preview",
+            "--disable-speech-api",
+            "--disable-features=BackForwardCache,MediaRouter,OptimizationHints,Translate,GlobalMediaControls,AutofillServerCommunication",
             "--no-first-run", "--no-default-browser-check",
             "--disk-cache-size=16777216", "--media-cache-size=8388608",
             f"--host-resolver-rules={resolver_rules}",
@@ -842,6 +861,16 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     allowed_requests = 0
     page_results = []
     processed_pages = 0
+    browser_memory_state = {
+        "safe_requests": 0,
+        "exceeded": False,
+        "threshold_mb": _browser_memory_abort_threshold_mb(),
+        "current_mb": None,
+        "available_mb": None,
+        "effective_current_mb": None,
+        "effective_available_mb": None,
+    }
+    watchdog_stop, watchdog_thread = _start_browser_memory_watchdog(browser_memory_state)
     next_request_at: dict[str, float] = {}
     try:
         configured_rate = max(1, int(os.getenv(
@@ -892,6 +921,8 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     try:
         with sync_playwright() as playwright:
             browser = _launch_chromium(playwright, resolver_rules=resolver_rules)
+            if browser_memory_state["exceeded"]:
+                raise _BrowserMemoryPressure()
             context_options = {
                 "accept_downloads": False, "service_workers": "block",
                 "ignore_https_errors": False, "java_script_enabled": True,
@@ -916,14 +947,9 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                                          "authorization_revoked": True})
                     break
                 page_state = {"authorization_revoked": False}
-                memory_state = {
-                    "safe_requests": 0,
-                    "exceeded": False,
-                    "threshold_mb": _browser_memory_abort_threshold_mb(),
-                    "current_mb": None,
-                    "available_mb": None,
-                    "effective_current_mb": None,
-                }
+                memory_state = browser_memory_state
+                if memory_state["exceeded"]:
+                    raise _BrowserMemoryPressure()
                 page = context.new_page()
                 page.set_default_timeout(NAVIGATION_TIMEOUT_MS)
                 page_assets = assets
@@ -1411,6 +1437,8 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                 "inventory_digest": inventory_digest, "next_offset": offset,
                 "candidate_pages": len(eligible_pages), "processed_pages": processed_pages}
     finally:
+        watchdog_stop.set()
+        watchdog_thread.join(timeout=1.0)
         try:
             if "context" in locals():
                 context.close()
