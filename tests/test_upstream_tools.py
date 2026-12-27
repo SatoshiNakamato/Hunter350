@@ -1,5 +1,6 @@
 import os
 import tempfile
+import threading
 import unittest
 from unittest.mock import patch
 
@@ -10,6 +11,7 @@ from hunter350.upstream_tools import (
     _domain_in_scope,
     _katana_scope_regex,
     _run,
+    enrich_scoped_asset,
     run_passive_amass,
     tool_status,
 )
@@ -208,9 +210,6 @@ class UpstreamToolTests(unittest.TestCase):
             killpg.assert_called_once()
 
     def test_bounded_inventory_adapters_run_concurrently(self):
-        import threading
-        from hunter350.upstream_tools import enrich_scoped_asset
-
         barrier = threading.Barrier(3)
         def adapter_result(name, **_kwargs):
             barrier.wait(timeout=2)
