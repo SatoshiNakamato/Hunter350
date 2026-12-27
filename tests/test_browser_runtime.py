@@ -20,6 +20,8 @@ from hunter350.browser import (
 
 class BrowserRuntimeTests(unittest.TestCase):
     def test_browser_memory_abort_threshold_is_bounded(self):
+        with patch.dict("os.environ", {}, clear=True):
+            self.assertEqual(_browser_memory_abort_threshold_mb(), 260)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "999"}):
             self.assertEqual(_browser_memory_abort_threshold_mb(), 400)
         with patch.dict("os.environ", {"HUNTER350_BROWSER_MEMORY_ABORT_MB": "100"}):
