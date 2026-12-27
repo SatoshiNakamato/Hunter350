@@ -90,6 +90,27 @@ def _memory_events(root: str) -> dict[str, int]:
     return values
 
 
+def _memory_pressure(root: str) -> dict[str, float]:
+    """Read cgroup-v2 PSI averages; absent files remain unknown, not zero pressure."""
+    values: dict[str, float] = {}
+    try:
+        with open(f"{root}/memory.pressure", encoding="utf-8") as handle:
+            for line in handle:
+                parts = line.split()
+                if not parts or parts[0] not in {"some", "full"}:
+                    continue
+                for field in parts[1:]:
+                    key, separator, raw = field.partition("=")
+                    if separator and key == "avg10":
+                        try:
+                            values[f"{parts[0]}_avg10"] = max(0.0, float(raw))
+                        except ValueError:
+                            pass
+    except OSError:
+        pass
+    return values
+
+
 def memory_snapshot() -> dict:
     """Raw and conservatively reclaimability-adjusted cgroup-v2 memory in MB."""
     root = _cgroup_root()
@@ -134,6 +155,7 @@ def memory_snapshot() -> dict:
             memory_peak // (1024 * 1024) if memory_peak is not None else None
         ),
         "memory_events": _memory_events(root),
+        "memory_pressure": _memory_pressure(root),
     }
     if limit is not None and current is not None:
         snapshot["available_mb"] = max(0, snapshot["limit_mb"] - snapshot["current_mb"])
