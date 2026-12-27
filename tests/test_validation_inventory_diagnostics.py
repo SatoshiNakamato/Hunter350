@@ -46,7 +46,7 @@ class InventorySkipDiagnosticsTests(unittest.TestCase):
                 "query_parameter_names": ["source"],
             }]},
         }]}
-        rows = _safe_endpoints(scan, [domain], 10)
+        rows = _safe_endpoints(scan, [exact_http_url, domain], 10)
         self.assertEqual(len(rows), 1)
         self.assertEqual(rows[0]["url"], "https://app.example.test/api/status")
         self.assertEqual(rows[0]["scope_reference"], "domain-1")
@@ -54,7 +54,7 @@ class InventorySkipDiagnosticsTests(unittest.TestCase):
 
         # URL scope binds scheme exactly; do not silently upgrade it.
         scan["observations"][0]["scope_reference"] = "url-1"
-        rows = _safe_endpoints(scan, [exact_http_url], 10)
+        rows = _safe_endpoints(scan, [exact_http_url, domain], 10)
         self.assertEqual(rows, [])
 
     def test_http_rows_are_counted_as_skipped_without_becoming_safe_https_targets(self):
