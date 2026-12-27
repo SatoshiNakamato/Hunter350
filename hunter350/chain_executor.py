@@ -161,7 +161,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             ] if isinstance(outcome.get("results"), list) else []
             non_execution_prefixes = (
                 "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
-                "NO_", "NOT_", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
+                "NO_", "NOT_RUN", "UNTESTED", "PENDING", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
             )
             # A positive aggregate checks_run counter is not enough: malformed
             # adapters and old callers can report checks without returning any
@@ -248,13 +248,13 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             and str(nested.get("status") or "").strip()
             and not str(nested.get("status") or "").strip().upper().startswith((
                 "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
-                "NO_", "NOT_", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
+                "NO_", "NOT_RUN", "UNTESTED", "PENDING", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
             ))
             for nested in nested_rows
         )
         if has_executed_check:
             components_with_executed_checks += 1
-        elif row.get("validator_status") or row.get("status") == "COMPONENT_REVALIDATION_INCOMPLETE":
+        elif row.get("endpoint") and row.get("scope_reference"):
             components_without_executed_checks += 1
         for nested in nested_rows:
             if not isinstance(nested, dict):
