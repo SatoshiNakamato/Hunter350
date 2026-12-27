@@ -146,6 +146,18 @@ def _directory_size_at_least(path: str, limit_bytes: int) -> bool:
     return total > limit_bytes
 
 
+def _browser_memory_abort_result(seed_url: str, memory_state: dict) -> dict:
+    """Normalize memory-pressure aborts, including navigation errors from route.abort()."""
+    return {
+        "url": seed_url,
+        "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
+        "cgroup_current_mb": memory_state.get("current_mb"),
+        "abort_threshold_mb": memory_state.get("threshold_mb"),
+        "abort_reason": memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
+        "browser_temp_limit_mb": _browser_temp_max_bytes() // (1024 * 1024),
+    }
+
+
 def _browser_temp_over_limit() -> bool:
     """Check the active disposable profile against its hard on-disk budget."""
     return bool(
@@ -1287,17 +1299,16 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         "write_requests_allowed": 0,
                     })
                 except _BrowserMemoryPressure:
-                    page_results.append({
-                        "url": seed, "status": "BROWSER_MEMORY_PRESSURE_ABORTED",
-                        "cgroup_current_mb": memory_state.get("current_mb"),
-                        "abort_threshold_mb": memory_state["threshold_mb"],
-                        "abort_reason": memory_state.get("pressure_reason", "CGROUP_MEMORY_PRESSURE"),
-                        "browser_temp_limit_mb": _browser_temp_max_bytes() // (1024 * 1024),
-                    })
+                    page_results.append(_browser_memory_abort_result(seed, memory_state))
                 except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
-                    page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
-                                         "error_type": type(exc).__name__,
-                                         "error": str(exc)[:180]})
+                    if memory_state.get("exceeded") is True:
+                        # route.abort() causes Playwright navigation to raise a
+                        # generic error; preserve the actual memory-pressure cause.
+                        page_results.append(_browser_memory_abort_result(seed, memory_state))
+                    else:
+                        page_results.append({"url": seed, "status": "BROWSER_NAVIGATION_FAILED",
+                                             "error_type": type(exc).__name__,
+                                             "error": str(exc)[:180]})
                 finally:
                     page.close()
                 if page_results:
