@@ -548,6 +548,7 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
     for asset in assets:
         if asset.asset_type not in {"URL", "DOMAIN"} or not asset.eligible_for_submission:
             continue
+        host = ""
         try:
             seed_url = target_url(asset)
             parsed = urlsplit(seed_url)
@@ -570,7 +571,6 @@ def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str])
                 continue
             pinned_hosts[host] = ips[0]
         except (OSError, ValueError):
-            host = locals().get("host", "")
             if host in required_hosts:
                 failed_required_hosts.append(host)
     return pinned_hosts, sorted(set(failed_required_hosts))
