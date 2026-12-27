@@ -21,7 +21,7 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from .program_library import fetch_structured_scopes
 from .rate_policy import request_delay_seconds
 from .registration import discover_browser_form_metadata
-from .scope import scope_asset_from_api, url_is_in_scope
+from .scope import scope_asset_from_api, target_url, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
 
@@ -524,6 +524,58 @@ def _active_validation_authorization_evidence(guard) -> dict:
     }
 
 
+def _browser_asset_for_url(url: str, allowed_assets: list):
+    """Return the most-specific explicitly eligible scope asset for a request."""
+    matches = [
+        item for item in allowed_assets
+        if getattr(item, "eligible_for_submission", False)
+        and url_is_in_scope(str(url).split("#", 1)[0], item)
+    ]
+    return max(matches, key=lambda item: len(item.identifier)) if matches else None
+
+
+def _browser_pinned_hosts(program: dict, assets: list, required_hosts: set[str]) -> tuple[dict, list[str]]:
+    """Resolve only exact, currently browser-authorized URL/DOMAIN assets.
+
+    A page may redirect between separately listed in-scope hosts. Pinning only
+    the seed host makes Chromium abort such an authorized redirect. Wildcards
+    are deliberately not expanded; every host must be an explicit URL/DOMAIN
+    entry and independently pass the current browser authorization guard.
+    """
+    pinned_hosts = {}
+    failed_required_hosts = []
+    resolved_hosts = set()
+    for asset in assets:
+        if asset.asset_type not in {"URL", "DOMAIN"} or not asset.eligible_for_submission:
+            continue
+        try:
+            seed_url = target_url(asset)
+            parsed = urlsplit(seed_url)
+            host = (parsed.hostname or "").lower().rstrip(".")
+            if not host or host in resolved_hosts:
+                continue
+            resolved_hosts.add(host)
+            guard = ScopeAuthorizationGuard(
+                program, asset, seed_url,
+                required_permission="BROWSER_AUTOMATION_ALLOWED",
+            )
+            if not guard():
+                continue
+            port = parsed.port or (443 if parsed.scheme == "https" else 80)
+            rows = socket.getaddrinfo(host, port, type=socket.SOCK_STREAM)
+            ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
+            if not ips or not all(ipaddress.ip_address(value).is_global for value in ips):
+                if host in required_hosts:
+                    failed_required_hosts.append(host)
+                continue
+            pinned_hosts[host] = ips[0]
+        except (OSError, ValueError):
+            host = locals().get("host", "")
+            if host in required_hosts:
+                failed_required_hosts.append(host)
+    return pinned_hosts, sorted(set(failed_required_hosts))
+
+
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                       *, start_offset: int = 0, cursor_digest: str = "") -> dict:
     """Render a few already-discovered scoped pages; never submit forms or send writes."""
@@ -643,10 +695,9 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         configured_rate = 10
 
     def _pace_scoped_request(url: str, allowed_assets: list) -> bool:
-        matches = [item for item in allowed_assets if url_is_in_scope(url.split("#", 1)[0], item)]
-        if not matches:
+        matched_asset = _browser_asset_for_url(url, allowed_assets)
+        if matched_asset is None:
             return False
-        matched_asset = max(matches, key=lambda item: len(item.identifier))
         key = str(matched_asset.scope_reference)
         delay = request_delay_seconds(
             str(program.get("policy") or ""), matched_asset.instruction, configured_rate
@@ -659,20 +710,14 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
         return True
 
     _HOST_CACHE.clear()
-    pinned_hosts = {}
-    dns_failed = False
-    for _observation, seed, _asset in pages:
-        host = urlsplit(seed).hostname or ""
-        if host not in pinned_hosts:
-            try:
-                rows = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
-                ips = sorted({row[4][0].split("%", 1)[0] for row in rows})
-                if ips and all(ipaddress.ip_address(value).is_global for value in ips):
-                    pinned_hosts[host] = ips[0]
-                else:
-                    dns_failed = True
-            except (OSError, ValueError):
-                dns_failed = True
+    required_hosts = {
+        (urlsplit(seed).hostname or "").lower().rstrip(".")
+        for _observation, seed, _asset in pages
+    }
+    pinned_hosts, failed_required_hosts = _browser_pinned_hosts(
+        program, assets, required_hosts,
+    )
+    dns_failed = bool(failed_required_hosts)
     if dns_failed:
         return {"status": "BLOCKED_NON_PUBLIC_OR_UNRESOLVED_DNS",
                 "pages_rendered": 0, "endpoints_discovered": 0,
@@ -751,6 +796,21 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         and parsed.hostname.lower().rstrip(".") in pinned_hosts
                     )
                     if not safe_origin or memory_state["exceeded"]:
+                        blocked_requests += 1
+                        route.abort()
+                        return
+                    # Every redirect/subresource must independently match an exact
+                    # current scope asset and its browser-automation permission.
+                    request_asset = _browser_asset_for_url(request.url, allowed_assets)
+                    if request_asset is None:
+                        blocked_requests += 1
+                        route.abort()
+                        return
+                    request_guard = ScopeAuthorizationGuard(
+                        program, request_asset, request.url,
+                        required_permission="BROWSER_AUTOMATION_ALLOWED",
+                    )
+                    if not request_guard():
                         blocked_requests += 1
                         route.abort()
                         return
