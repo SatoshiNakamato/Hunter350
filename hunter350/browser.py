@@ -21,8 +21,8 @@ from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 from .program_library import fetch_structured_scopes
 from .rate_policy import request_delay_seconds
 from .registration import discover_browser_form_metadata
-from .scope import scope_asset_from_api, target_url, url_is_in_scope
 from .resource_guard import exclusive_memory_stage
+from .scope import scope_asset_from_api, target_url, url_is_in_scope
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
 
@@ -75,7 +75,7 @@ def _browser_process_snapshot() -> dict:
                               for line in handle if ":" in line}
                 name = fields.get("Name", "")
                 if (fields.get("State", "").startswith("Z") is False
-                        and name.lower() in {"headless_shell", "chromium", "chrome"}):
+                        and name.lower() in {"headless_shell", "chromium", "chrome", "node"}):
                     processes[int(entry.name)] = name
             except OSError:
                 continue
@@ -96,7 +96,7 @@ def _reap_browser_processes(baseline_pids: set[int], *, timeout: float = 2.0) ->
         time.sleep(0.05)
     terminated = 0
     for pid, name in remaining.items():
-        if name.lower() not in {"headless_shell", "chromium", "chrome"}:
+        if name.lower() not in {"headless_shell", "chromium", "chrome", "node"}:
             continue
         try:
             os.kill(pid, signal.SIGTERM)
@@ -167,7 +167,7 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
         memory_state["available_mb"] = snapshot.get("available_mb")
         memory_state["effective_current_mb"] = snapshot.get("effective_current_mb")
         memory_state["limit_mb"] = snapshot.get("limit_mb")
-    except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
+    except Exception:  # noqa: BLE001 - missing cgroup metrics must abort browser work
         memory_state["current_mb"] = None
         memory_state["available_mb"] = None
         memory_state["effective_current_mb"] = None
