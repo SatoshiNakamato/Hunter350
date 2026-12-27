@@ -229,9 +229,9 @@ def _probe_with_urls(secret_probe, seed_url: str, endpoints: dict):
 def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list[dict]:
     """Extract privacy-minimal static indicators; never retain source or secret values."""
     patterns = (
-        ("dom_html_sink", re.compile(r"\\.innerHTML\\s*=|\\.outerHTML\\s*=|insertAdjacentHTML\\s*\\(|document\\.write\\s*\\(", re.IGNORECASE)),
-        ("dynamic_code_execution", re.compile(r"\\beval\\s*\\(|new\\s+Function\\s*\\(", re.IGNORECASE)),
-        ("wildcard_postmessage", re.compile(r"\\.postMessage\\s*\\([^;\\n]{0,500},\\s*['\\"]\\*['\\"]", re.IGNORECASE)),
+        ("dom_html_sink", re.compile(r"\.innerHTML\s*=|\.outerHTML\s*=|insertAdjacentHTML\s*\(|document\.write\s*\(", re.IGNORECASE)),
+        ("dynamic_code_execution", re.compile(r"\beval\s*\(|new\s+Function\s*\(", re.IGNORECASE)),
+        ("wildcard_postmessage", re.compile(r"\.postMessage\s*\([^;\n]{0,500},\s*['"]\*['"]", re.IGNORECASE)),
     )
     results = []
     for line_number, line in enumerate(source.splitlines(), 1):
@@ -246,7 +246,7 @@ def _javascript_signals(source: str, script_url: str, secret_probe=None) -> list
         # formats that appear as ordinary literals in minified production bundles.
         candidates: dict[str, str] = {}
         for match in re.finditer(
-            r"(?i)\\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\\b\\s*[:=]\\s*['\\"]([^'\\"]{12,})['\\"]",
+            r"""(?i)\b(api[_-]?key|client[_-]?secret|access[_-]?token|refresh[_-]?token|password)\b\s*[:=]\s*['"]([^'"]{12,})['"]""",
             line,
         ):
             candidates.setdefault(match.group(2), match.group(1)[:80])
