@@ -451,11 +451,11 @@ _STAGE_COORDINATOR = _StageCoordinator()
 
 
 def _memory_stage(name: str, *, exclusive: bool):
-    """Run one memory-heavy service at a time and attribute its RSS/cgroup delta.
+    """Run a scheduled stage and attribute its RSS/cgroup delta.
 
-    The worker is normally single-threaded, but the lock also prevents future
-    threaded callers from overlapping browser, AI, or validator stages. The
-    before/after samples identify which stage retains or allocates memory.
+    Shared stages may overlap within the configured slot and raw-headroom limits;
+    exclusive stages (Chromium) drain and block all shared slots. The before/after
+    samples identify which stage retains or allocates memory.
     """
     stage = str(name or "unknown")[:64]
 
