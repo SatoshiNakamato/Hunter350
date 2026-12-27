@@ -63,6 +63,18 @@ class BrowserResourceLimitTests(unittest.TestCase):
             cleanup = browser._reap_browser_processes({101, 102}, timeout=0.1)
         self.assertEqual(cleanup, {"clean": True, "remaining": 0, "terminated": 0})
 
+    def test_orphaned_browser_process_is_terminated_after_timeout(self):
+        with (
+            patch("hunter350.browser._browser_process_details", side_effect=[
+                {999: "headless_shell"}, {999: "headless_shell"}, {},
+            ]),
+            patch("hunter350.browser.os.kill") as kill,
+        ):
+            cleanup = browser._reap_browser_processes(set(), timeout=0.1)
+        self.assertTrue(cleanup["clean"])
+        self.assertEqual(cleanup["remaining"], 0)
+        self.assertGreaterEqual(kill.call_count, 1)
+
     def test_exclusive_browser_tasks_never_overlap_each_other(self):
         coordinator = resource_guard._StageCoordinator()
         lock = threading.Lock()
