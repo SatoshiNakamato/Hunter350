@@ -200,7 +200,7 @@ def _endpoint_inventory_entry_valid(endpoint: object) -> bool:
     except (TypeError, ValueError):
         return False
     scheme = parsed.scheme.lower()
-    if (scheme != "https" or not parsed.hostname
+    if (scheme not in {"https", "http"} or not parsed.hostname
             or "@" in parsed.netloc or parsed.username or parsed.password
             or port not in (None, 443 if scheme == "https" else 80)):
         return False
