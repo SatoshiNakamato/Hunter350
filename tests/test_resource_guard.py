@@ -111,7 +111,9 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertEqual(snapshot["active_file_mb"], 300)
         self.assertEqual(snapshot["inactive_file_mb"], 90)
         self.assertEqual(snapshot["shmem_mb"], 7)
+        self.assertEqual(snapshot["slab_reclaimable_mb"], 0)
         self.assertEqual(snapshot["memory_stat_mb"]["active_file"], 300)
+        self.assertEqual(snapshot["memory_stat_mb"]["slab_reclaimable"], 0)
         # Shared memory/tmpfs is excluded from ordinary reclaimable page cache.
         self.assertEqual(snapshot["reclaimable_mb"], 83)
 
@@ -370,6 +372,9 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertIn("delta=60MB", output.getvalue())
         self.assertIn("sampled_peak=120MB", output.getvalue())
         self.assertIn("peak_process_rss_top", output.getvalue())
+        self.assertIn("peak_inactive_file=", output.getvalue())
+        self.assertIn("peak_active_file=", output.getvalue())
+        self.assertIn("peak_shmem=", output.getvalue())
         self.assertIn("memory_events_delta=", output.getvalue())
 
     def test_serialized_stage_propagates_errors_after_recording_memory(self):
