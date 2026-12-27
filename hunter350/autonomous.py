@@ -39,7 +39,6 @@ from .program_library import (
 from .rate_policy import request_delay_seconds
 from .research_intelligence import prioritize_tasks, summarize_evidence_states
 from .resource_guard import (
-    exclusive_memory_stage,
     heavy_stage_deferred,
     memory_floor_mb,
     memory_snapshot,
@@ -1307,7 +1306,6 @@ def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, pr
     return outcome
 
 
-@exclusive_memory_stage("browser_recon")
 def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program: dict,
                                    scan_result: dict, *, max_pages: int,
                                    phase: str = "browser_recon") -> dict:
