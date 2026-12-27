@@ -161,15 +161,22 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             ] if isinstance(outcome.get("results"), list) else []
             non_execution_prefixes = (
                 "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
+                "NO_", "NOT_", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
             )
-            skipped_only = bool(nested_checks) and not any(
-                not str(row.get("status") or "").upper().startswith(non_execution_prefixes)
-                for row in nested_checks
-            )
+            # A positive aggregate checks_run counter is not enough: malformed
+            # adapters and old callers can report checks without returning any
+            # per-check outcome. Require at least one explicit executed result.
+            executed_checks = [
+                row for row in nested_checks
+                if str(row.get("status") or "").strip()
+                and not str(row.get("status") or "").strip().upper().startswith(
+                    non_execution_prefixes
+                )
+            ]
             is_complete = (
                 outcome.get("coverage_complete") is True
                 and checks_run > 0
-                and not skipped_only
+                and bool(executed_checks)
             )
             if not is_complete:
                 pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
@@ -226,6 +233,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
     validator_status_counts: dict[str, int] = {}
     nested_status_counts: dict[str, int] = {}
     evidence_package_candidates = 0
+    components_with_executed_checks = 0
+    components_without_executed_checks = 0
     for row in results:
         validator_status = str(
             row.get("validator_status") or row.get("status") or "UNKNOWN"
@@ -234,6 +243,19 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             validator_status_counts.get(validator_status, 0) + 1
         )
         nested_rows = row.get("results") if isinstance(row.get("results"), list) else []
+        has_executed_check = any(
+            isinstance(nested, dict)
+            and str(nested.get("status") or "").strip()
+            and not str(nested.get("status") or "").strip().upper().startswith((
+                "SKIPPED", "DEFERRED", "BLOCKED", "NOT_RUN", "UNAVAILABLE",
+                "NO_", "NOT_", "ERROR", "FAILED", "INCOMPLETE", "RATE_LIMITED",
+            ))
+            for nested in nested_rows
+        )
+        if has_executed_check:
+            components_with_executed_checks += 1
+        elif row.get("validator_status") or row.get("status") == "COMPONENT_REVALIDATION_INCOMPLETE":
+            components_without_executed_checks += 1
         for nested in nested_rows:
             if not isinstance(nested, dict):
                 continue
@@ -284,6 +306,8 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         "validator_status_counts": validator_status_counts,
         "nested_status_counts": nested_status_counts,
         "evidence_package_candidates": evidence_package_candidates,
+        "components_with_executed_checks": components_with_executed_checks,
+        "components_without_executed_checks": components_without_executed_checks,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "
