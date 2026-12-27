@@ -206,6 +206,33 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             })
             break
 
+    # Surface nested validator outcomes separately from component coverage.
+    # A completed check is not an independently validated vulnerability.
+    validator_status_counts: dict[str, int] = {}
+    nested_status_counts: dict[str, int] = {}
+    evidence_package_candidates = 0
+    for row in results:
+        validator_status = str(
+            row.get("validator_status") or row.get("status") or "UNKNOWN"
+        ).upper()
+        validator_status_counts[validator_status] = (
+            validator_status_counts.get(validator_status, 0) + 1
+        )
+        nested_rows = row.get("results") if isinstance(row.get("results"), list) else []
+        for nested in nested_rows:
+            if not isinstance(nested, dict):
+                continue
+            nested_status = ":".join(filter(None, (
+                str(nested.get("check") or "").upper(),
+                str(nested.get("status") or "").upper(),
+            ))) or "UNKNOWN"
+            nested_status_counts[nested_status] = nested_status_counts.get(nested_status, 0) + 1
+            if (nested.get("proof_status") == "EVIDENCE_CAPTURED"
+                    and isinstance(nested.get("evidence_package"), dict)
+                    and nested.get("fixture_only") is not True
+                    and str(nested.get("proof_origin") or "").upper() != "APPROVED_FIXTURE_ONLY"):
+                evidence_package_candidates += 1
+
     next_offset = offset + processed
     page_clean = (processed == len(page) and not pending and not retryable_pending
                   and not rate_limited)
@@ -239,6 +266,9 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             "cycle_complete": cycle_complete,
         },
         "processed_components": processed,
+        "validator_status_counts": validator_status_counts,
+        "nested_status_counts": nested_status_counts,
+        "evidence_package_candidates": evidence_package_candidates,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "
