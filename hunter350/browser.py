@@ -16,6 +16,8 @@ import sys
 import tempfile
 import threading
 import time
+from contextlib import contextmanager
+from functools import wraps
 from datetime import UTC, datetime
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
@@ -28,6 +30,38 @@ from .surface import _hints
 
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
+
+# All Chromium operations share one process-wide FIFO queue. The worker
+# orchestrator is a single process and owns/reaps each browser subprocess.
+_BROWSER_SERVICE_CONDITION = threading.Condition()
+_BROWSER_SERVICE_NEXT_TICKET = 0
+_BROWSER_SERVICE_SERVING_TICKET = 0
+
+
+@contextmanager
+def _browser_service_slot():
+    """Acquire the single Chromium slot in FIFO order and always release it."""
+    global _BROWSER_SERVICE_NEXT_TICKET, _BROWSER_SERVICE_SERVING_TICKET
+    with _BROWSER_SERVICE_CONDITION:
+        ticket = _BROWSER_SERVICE_NEXT_TICKET
+        _BROWSER_SERVICE_NEXT_TICKET += 1
+        while ticket != _BROWSER_SERVICE_SERVING_TICKET:
+            _BROWSER_SERVICE_CONDITION.wait()
+    try:
+        yield
+    finally:
+        with _BROWSER_SERVICE_CONDITION:
+            _BROWSER_SERVICE_SERVING_TICKET += 1
+            _BROWSER_SERVICE_CONDITION.notify_all()
+
+
+def _serialized_browser_service(function):
+    """Queue a complete browser service, including subprocess cleanup."""
+    @wraps(function)
+    def wrapped(*args, **kwargs):
+        with _browser_service_slot():
+            return function(*args, **kwargs)
+    return wrapped
 
 
 def _browser_memory_abort_threshold_mb() -> int:
@@ -334,6 +368,7 @@ def _browser_launch_diagnostics(playwright, exc: Exception) -> dict:
     }
 
 
+@_serialized_browser_service
 def _browser_runtime_healthcheck_local() -> dict:
     """Run the actual Chromium launch probe in a short-lived child process."""
     if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
@@ -427,6 +462,7 @@ def _stop_healthcheck_process_group(process) -> None:
         pass
 
 
+@_serialized_browser_service
 def browser_runtime_healthcheck() -> dict:
     """Check Chromium in an isolated process group and reap any surviving descendants."""
     if os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() != "true":
@@ -491,6 +527,7 @@ def browser_runtime_healthcheck() -> dict:
                 process.wait()
 
 
+@_serialized_browser_service
 def browser_runtime_preflight() -> dict:
     """Check Playwright and its Chromium executable without launching Chromium.
 
@@ -1419,7 +1456,6 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     }
 
 
-_BROWSER_RECON_LOCK = threading.Lock()
 
 
 def _browser_memory_admission() -> dict:
@@ -1447,21 +1483,11 @@ def _browser_memory_admission() -> dict:
             "effective_available_mb": effective_available, "required_headroom_mb": required}
 
 
+@_serialized_browser_service
 def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT_PAGE_COUNT,
                        *, start_offset: int = 0, cursor_digest: str = "") -> dict:
-    """Serialize browser work and refuse a second concurrent browser session."""
-    if not _BROWSER_RECON_LOCK.acquire(blocking=False):
-        return {
-            "status": "BROWSER_TASK_ALREADY_RUNNING",
-            "reason": "A browser session already owns the worker's exclusive browser slot.",
-            "pages_rendered": 0, "endpoints_discovered": 0,
-            "coverage_complete": False, "cycle_complete": False,
-            "processed_pages": 0,
-        }
-    try:
-        return _run_browser_recon_locked(
-            program, scan_result, max_pages=max_pages,
-            start_offset=start_offset, cursor_digest=cursor_digest,
-        )
-    finally:
-        _BROWSER_RECON_LOCK.release()
+    """Queue browser reconnaissance behind every other Chromium service."""
+    return _run_browser_recon_locked(
+        program, scan_result, max_pages=max_pages,
+        start_offset=start_offset, cursor_digest=cursor_digest,
+    )
