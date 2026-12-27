@@ -393,6 +393,22 @@ class ResourceGuardTests(unittest.TestCase):
                 service()
         self.assertIn("error=ValueError", output.getvalue())
 
+    def test_surface_discovery_batches_are_small_and_hard_capped(self):
+        from hunter350.engine import _surface_batch_limits
+
+        with patch.dict(os.environ, {}, clear=True):
+            self.assertEqual(_surface_batch_limits(), (3, 25))
+        with patch.dict(os.environ, {
+            "HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE": "999",
+            "HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE": "999",
+        }):
+            self.assertEqual(_surface_batch_limits(), (4, 50))
+        with patch.dict(os.environ, {
+            "HUNTER350_MAX_JS_SCRIPTS_PER_CYCLE": "invalid",
+            "HUNTER350_MAX_SURFACE_ENDPOINTS_PER_CYCLE": "invalid",
+        }):
+            self.assertEqual(_surface_batch_limits(), (3, 25))
+
     def test_production_image_uses_one_bounded_headroom_reserve(self):
         dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
         dockerfile = dockerfile_path.read_text(encoding="utf-8")
