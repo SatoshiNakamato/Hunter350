@@ -1421,7 +1421,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
                               "pages_rendered": 0, "endpoints_discovered": 0,
                               "coverage_complete": False, "cycle_complete": False}
         elif os.getenv("HUNTER350_BROWSER_ENABLED", "true").strip().lower() == "true":
-            browser_deferred, browser_guard_reason = heavy_stage_deferred("browser_recon")
+            browser_deferred, browser_guard_reason = heavy_stage_deferred(
+                "browser_recon", raw_floor_mb=224,
+            )
             pressure = memory_snapshot()
             print(
                 f"Resource guard memory @{handle}: "
