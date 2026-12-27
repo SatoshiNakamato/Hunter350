@@ -115,7 +115,10 @@ class ChainExecutorTests(unittest.TestCase):
             {"OWNED_SYNTHETIC_AUTHORIZATION:SKIPPED_NO_OWNED_FIXTURE": 1},
         )
         self.assertEqual(result["evidence_package_candidates"], 0)
-        self.assertEqual(result["components_revalidated"], 1)
+        self.assertEqual(result["components_revalidated"], 0)
+        self.assertEqual(result["components_processed"], 1)
+        self.assertFalse(result["coverage_complete"])
+        self.assertEqual(result["results"][0]["status"], "COMPONENT_REVALIDATION_INCOMPLETE")
         self.assertEqual(result["results"][0]["proof_status"], "NOT_PROVEN")
 
     def test_invalid_or_cross_program_components_are_not_dispatched(self):
