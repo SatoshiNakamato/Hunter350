@@ -2602,7 +2602,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"components_revalidated_this_cycle={chain_execution.get('components_revalidated', 0)}; "
         f"historical_components_revalidated={chain_execution.get('historical_components_revalidated', 0)}; "
         f"components_processed_this_cycle={chain_execution.get('components_processed', 0)}; "
-        f"current_cycle_executed={chain_execution.get('current_cycle_executed', bool(chain_execution.get('results')))}; "
+        f"current_cycle_executed={chain_execution.get('current_cycle_executed', int(chain_execution.get('components_with_executed_checks', 0) or 0) > 0)}; "
         f"components_with_executed_checks={chain_execution.get('components_with_executed_checks', 0)}; "
         f"components_without_executed_checks={chain_execution.get('components_without_executed_checks', 0)}; "
         f"pending_components={len(chain_execution.get('pending_components') or [])}; "
@@ -2894,7 +2894,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         },
         "chain_components_revalidated_this_cycle": chain_execution.get("components_revalidated", 0),
         "chain_components_historical_revalidated": chain_execution.get("historical_components_revalidated", 0),
-        "chain_current_cycle_executed": chain_execution.get("current_cycle_executed", bool(chain_execution.get("results"))),
+        "chain_current_cycle_executed": chain_execution.get("current_cycle_executed", int(chain_execution.get("components_with_executed_checks", 0) or 0) > 0),
         "chain_component_results": chain_execution.get("results", [])[:30],
         "chain_execution_note": chain_execution.get("note"),
         "browser_status": browser_result.get("status"),
