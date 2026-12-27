@@ -336,6 +336,7 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
         "evidence_package_candidates": evidence_package_candidates,
         "components_with_executed_checks": components_with_executed_checks,
         "components_without_executed_checks": components_without_executed_checks,
+        "current_cycle_executed": components_with_executed_checks > 0,
         "results": results,
         "note": (
             "Component checks were rerun after the validator refreshed program policy "
