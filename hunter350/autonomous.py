@@ -2578,7 +2578,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         name for name, item in capability_catalog.items()
         if item.get("report_proof_capable") is True
     )
-    fixture_only_ready_classes = sorted(
+    fixture_configured_classes = sorted(
         name for name, item in capability_catalog.items()
         if item.get("mode") == "approved_fixture" and item.get("runtime_ready") is True
     )
@@ -2592,7 +2592,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"classes={len(capability_catalog)}; "
         f"report_proof_capable={len(report_proof_capable_classes)}; "
         f"report_proof_ready={len(report_proof_ready_classes)}; "
-        f"fixture_only_ready={len(fixture_only_ready_classes)}; "
+        f"fixture_classes_configured={len(fixture_configured_classes)}; "
         f"ready_classes={report_proof_ready_classes or 'none'}; "
         f"gaps={capability_gaps[:16] or 'none'}.",
         flush=True,
