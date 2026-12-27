@@ -44,6 +44,7 @@ from .resource_guard import (
     memory_snapshot,
     raw_memory_floor_mb,
     serialized_memory_stage,
+    exclusive_memory_stage,
 )
 from .scope import scope_asset_from_api, url_is_in_scope
 from .validation_engine import build_validation_queue
@@ -1306,7 +1307,7 @@ def _run_resumable_fixture_validators(memory: research_memory.ResearchMemory, pr
     return outcome
 
 
-@serialized_memory_stage("browser_recon")
+@exclusive_memory_stage("browser_recon")
 def _run_resumable_browser_recon(memory: research_memory.ResearchMemory, program: dict,
                                    scan_result: dict, *, max_pages: int,
                                    phase: str = "browser_recon") -> dict:
