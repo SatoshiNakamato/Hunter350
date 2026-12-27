@@ -1456,8 +1456,6 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
     }
 
 
-
-
 def _browser_memory_admission() -> dict:
     """Require a large raw reserve before Chromium starts; unknown cgroups fail closed."""
     try:
