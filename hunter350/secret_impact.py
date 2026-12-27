@@ -137,16 +137,20 @@ def _send(
 
 def _tier1(value: str, endpoints: list[str], timeout: int, authorization_check) -> dict:
     rows, accepted = [], []
+    requests_made = 0
     for raw_url in endpoints[:MAX_TIER1_ENDPOINTS]:
         try:
             url = _safe_read_url(raw_url)
         except ValueError:
             continue
         anonymous = _send(url, "GET", "", "Authorization", timeout, authorization_check)
+        requests_made += 1
         bearer = _send(url, "GET", value, "Authorization", timeout, authorization_check)
+        requests_made += 1
         x_api = None
         if bearer.get("status") in (401, 403):
             x_api = _send(url, "GET", value, "X-API-Key", timeout, authorization_check)
+            requests_made += 1
         key_status = bearer.get("status")
         if x_api and x_api.get("status") in range(200, 300):
             key_status = x_api.get("status")
@@ -159,7 +163,7 @@ def _tier1(value: str, endpoints: list[str], timeout: int, authorization_check) 
         rows.append(row)
         if key_status in range(200, 300) and anon_status in (401, 403, 404):
             accepted.append(url)
-    return {"rows": rows, "accepted_endpoints": accepted}
+    return {"rows": rows, "accepted_endpoints": accepted, "requests_made": requests_made}
 
 
 def prove_key_impact(
@@ -208,7 +212,7 @@ def prove_key_impact(
         **base,
         "status": "IMPACT_DEMONSTRATED" if demonstrated else "NO_ACCESS_DEMONSTRATED",
         "impact_observed": demonstrated,
-        "requests_made": len(tier1.get("rows", [])) * 2,
+        "requests_made": int(tier1.get("requests_made", 0)),
         "tier1_synthetic_in_scope": tier1,
         "third_party_validation": "DISABLED_OUT_OF_SCOPE",
     }
