@@ -146,11 +146,18 @@ def _directory_size_at_least(path: str, limit_bytes: int) -> bool:
     return total > limit_bytes
 
 
+def _browser_temp_over_limit() -> bool:
+    """Check the active disposable profile against its hard on-disk budget."""
+    return bool(
+        _BROWSER_TEMP_DIR
+        and _directory_size_at_least(_BROWSER_TEMP_DIR, _browser_temp_max_bytes())
+    )
+
+
 def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
     """Remove only old or oversized, current-UID Hunter350 browser temp directories."""
     root = tempfile.gettempdir()
     cutoff = time.time() - max(3600, int(older_than_seconds))
-    max_bytes = _browser_temp_max_bytes()
     removed = 0
     try:
         entries = os.scandir(root)
@@ -165,14 +172,10 @@ def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
                 if (not entry.is_dir(follow_symlinks=False)
                         or info.st_uid != os.geteuid()):
                     continue
-                stale = info.st_mtime <= cutoff
-                # Never size-prune a profile that may belong to an active browser
-                # process; oversized cleanup requires at least ten minutes of age.
-                oversized = (
-                    info.st_mtime <= time.time() - 600
-                    and _directory_size_at_least(entry.path, max_bytes)
-                )
-                if not (stale or oversized):
+                # Profile size is enforced against the active browser by
+                # _browser_temp_over_limit(). Only age-prune crash leftovers here:
+                # directory mtime alone cannot prove a nested profile is inactive.
+                if info.st_mtime > cutoff:
                     continue
                 shutil.rmtree(entry.path)
                 removed += 1
@@ -909,6 +912,10 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                              "authorization_revoked": True})
                         break
                     if memory_state["exceeded"]:
+                        raise _BrowserMemoryPressure()
+                    if _browser_temp_over_limit():
+                        memory_state["exceeded"] = True
+                        memory_state["pressure_reason"] = "BROWSER_TEMP_STORAGE_LIMIT"
                         raise _BrowserMemoryPressure()
                     status_code = response.status if response else None
                     if status_code in {429, 503}:
