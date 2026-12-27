@@ -2,10 +2,27 @@
 
 import unittest
 
-from hunter350.autonomous_validation import _inventory_skip_diagnostics
+from hunter350.autonomous_validation import (
+    _endpoint_inventory_entry_valid,
+    _inventory_skip_diagnostics,
+)
 
 
 class InventorySkipDiagnosticsTests(unittest.TestCase):
+    def test_http_is_valid_inventory_syntax_but_not_an_eligible_https_request(self):
+        self.assertTrue(_endpoint_inventory_entry_valid({
+            "url": "http://app.example.test/api/status",
+            "declared_methods": ["GET"],
+        }))
+        self.assertTrue(_endpoint_inventory_entry_valid({
+            "url": "https://app.example.test/api/status",
+            "declared_methods": ["GET"],
+        }))
+        self.assertFalse(_endpoint_inventory_entry_valid({
+            "url": "ftp://app.example.test/api/status",
+            "declared_methods": ["GET"],
+        }))
+
     def test_http_rows_are_counted_as_skipped_without_becoming_safe_https_targets(self):
         skips = [
             {"status": "SKIPPED_UNSUPPORTED_SCHEME"},
