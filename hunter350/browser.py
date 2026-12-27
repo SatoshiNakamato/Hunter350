@@ -32,9 +32,9 @@ NAVIGATION_TIMEOUT_MS = 15000
 def _browser_memory_abort_threshold_mb() -> int:
     """Keep Chromium below the effective-memory ceiling on a 512-MiB worker."""
     try:
-        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "320"))
+        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "260"))
     except (TypeError, ValueError):
-        configured = 320
+        configured = 260
     return max(256, min(configured, 400))
 
 
@@ -64,7 +64,7 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
     if (
         (effective is not None and effective >= int(memory_state["threshold_mb"]))
         or (current is not None and current >= 440)
-        or (available is not None and available <= 64)
+        or (available is not None and available <= 96)
     ):
         memory_state["exceeded"] = True
     return memory_state.get("exceeded") is True
