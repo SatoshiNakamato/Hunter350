@@ -36,6 +36,23 @@ class BrowserRuntimeTests(unittest.TestCase):
         self.assertTrue(state["exceeded"])
         self.assertEqual(state["current_mb"], 401)
 
+    def test_browser_temp_budget_aborts_active_profile_when_exceeded(self):
+        from hunter350 import browser
+
+        state = {
+            "safe_requests": 4, "threshold_mb": 260, "exceeded": False,
+        }
+        with (
+            patch.object(browser, "_BROWSER_TEMP_DIR", "/tmp/hunter350-browser-test"),
+            patch("hunter350.browser._directory_size_at_least", return_value=True) as size_check,
+            patch("hunter350.resource_guard.memory_snapshot", return_value={
+                "current_mb": 100, "effective_current_mb": 100, "available_mb": 388,
+            }),
+        ):
+            self.assertTrue(_browser_memory_pressure(state))
+        self.assertEqual(state["pressure_reason"], "BROWSER_TEMP_STORAGE_LIMIT")
+        size_check.assert_called_once()
+
     def test_browser_memory_pressure_is_sampled_on_every_request(self):
         state = {"safe_requests": 2, "threshold_mb": 400, "exceeded": False}
         with patch("hunter350.resource_guard.memory_snapshot", return_value={
