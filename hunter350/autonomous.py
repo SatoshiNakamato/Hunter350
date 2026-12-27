@@ -2594,7 +2594,7 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
         f"report_proof_ready={len(report_proof_ready_classes)}; "
         f"fixture_classes_configured={len(fixture_configured_classes)}; "
         f"ready_classes={report_proof_ready_classes or 'none'}; "
-        f"gaps={capability_gaps[:16] or 'none'}.",
+        f"gaps={capability_gaps or 'none'}.",
         flush=True,
     )
     print(
