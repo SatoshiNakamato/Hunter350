@@ -3,7 +3,7 @@ import tempfile
 import unittest
 from unittest.mock import patch
 
-from hunter350.browser import run_browser_recon
+from hunter350.browser import _run_browser_recon_locked, run_browser_recon
 
 
 class BrowserPaginationTests(unittest.TestCase):
@@ -102,7 +102,7 @@ class BrowserPaginationTests(unittest.TestCase):
     def test_rate_limit_state_is_initialized_for_normal_browser_responses(self):
         import inspect
 
-        source = inspect.getsource(run_browser_recon)
+        source = inspect.getsource(_run_browser_recon_locked)
         self.assertLess(source.index("rate_limited = False"),
                         source.index("observations = scan_result.get"))
         self.assertLess(source.index("retry_after_seconds = None"),
