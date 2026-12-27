@@ -1068,6 +1068,8 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
                       scripts: Array.from(document.scripts).filter(x => x.src).slice(0, 50).map(x => x.src),
                       title_length: (document.title || '').length
                     })""")
+                    if memory_state["exceeded"]:
+                        raise _BrowserMemoryPressure()
                     for link in dom.get("links", []):
                         item = _candidate(link, "browser_link", "GET", assets)
                         if item:
