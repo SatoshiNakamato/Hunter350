@@ -1475,7 +1475,7 @@ def _browser_memory_admission() -> dict:
     # hard raw reserve, while using the conservative cache-adjusted estimate for
     # the larger working-set requirement. Requiring 75% raw headroom caused a
     # permanent deferral pattern after discovery populated reclaimable cache.
-    raw_required = min(224, max(160, int(limit * 0.40)))
+    raw_required = min(224, max(192, int(limit * 0.46)))
     effective_required = min(320, max(192, int(limit * 0.65)))
     if raw_available < raw_required:
         return {"admitted": False,
