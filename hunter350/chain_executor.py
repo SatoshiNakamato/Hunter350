@@ -152,10 +152,9 @@ def execute_chain_revalidation(program: dict, plans: list[dict], validator,
             if outcome.get("rate_limited") is True:
                 rate_limited = True
                 retry_after_seconds = int(outcome.get("retry_after_seconds", 60) or 60)
-            is_complete = (
-                outcome.get("coverage_complete") is True
-                and (checks_run > 0 or validator_status == "NO_ELIGIBLE_ENDPOINTS")
-            )
+            # A completed empty validator inventory is not a revalidated
+            # component: no request/check ran, so it cannot count as coverage.
+            is_complete = outcome.get("coverage_complete") is True and checks_run > 0
             if not is_complete:
                 pending.append({"endpoint": endpoint, "scope_reference": scope_ref,
                                 "status": validator_status})
