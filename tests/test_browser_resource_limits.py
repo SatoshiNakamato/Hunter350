@@ -41,6 +41,50 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         self.assertTrue(state["exceeded"])
         self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_PRESSURE")
 
+    def test_watchdog_uses_working_set_instead_of_reclaimable_file_cache(self):
+        # Production cgroup samples reached 488 MiB mostly through inactive
+        # file cache; anon + active file remained around 200 MiB and PSI/OOM
+        # counters showed no sustained memory-pressure event.
+        cached = {
+            "current_mb": 488, "limit_mb": 488, "available_mb": 0,
+            "effective_current_mb": 242, "effective_available_mb": 246,
+            "memory_stat_mb": {
+                "anon": 105, "file": 375, "inactive_file": 328,
+                "active_file": 93, "shmem": 0, "kernel": 3,
+                "slab": 3, "pagetables": 0, "sock": 0,
+            },
+            "memory_pressure": {"some_avg10": 0.0, "full_avg10": 0.0},
+        }
+        state = {
+            "safe_requests": 0, "exceeded": False, "threshold_mb": 192,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "effective_available_mb": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
+            self.assertFalse(browser._browser_memory_pressure(state))
+        self.assertFalse(state["exceeded"])
+        self.assertEqual(state["working_set_mb"], 204)
+
+    def test_watchdog_still_aborts_on_real_working_set_pressure(self):
+        pressured = {
+            "current_mb": 450, "limit_mb": 488, "available_mb": 38,
+            "effective_current_mb": 450, "effective_available_mb": 38,
+            "memory_stat_mb": {
+                "anon": 330, "file": 80, "inactive_file": 10,
+                "active_file": 60, "shmem": 0, "kernel": 4,
+                "slab": 2, "pagetables": 0, "sock": 0,
+            },
+            "memory_pressure": {"some_avg10": 25.0, "full_avg10": 8.0},
+        }
+        state = {
+            "safe_requests": 0, "exceeded": False, "threshold_mb": 192,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "effective_available_mb": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=pressured):
+            self.assertTrue(browser._browser_memory_pressure(state))
+        self.assertTrue(state["exceeded"])
+
     def test_chromium_launch_disables_nonessential_background_services(self):
         with patch("hunter350.browser._browser_process_env", return_value={"PATH": "/bin"}):
             args = browser._chromium_launch_options(resolver_rules="MAP example.test 203.0.113.10")["args"]
