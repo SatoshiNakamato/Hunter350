@@ -164,6 +164,36 @@ class ResourceGuardTests(unittest.TestCase):
             other_deferred, _other = resource_guard.heavy_stage_deferred("browser_recon")
         self.assertFalse(other_deferred)
 
+    def test_browser_pre_admission_accepts_the_observed_cache_heavy_headroom(self):
+        # Production log: 227 MB raw and 364 MB effective headroom.
+        self.cgroup.set_memory(current_mb=261, limit_mb=488)
+        self.cgroup.set_reclaimable(inactive_file_mb=182)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred(
+                "browser_recon", raw_floor_mb=224,
+            )
+        self.assertFalse(deferred, reason)
+
+    def test_browser_pre_admission_still_rejects_headroom_below_hard_reserve(self):
+        self.cgroup.set_memory(current_mb=265, limit_mb=488)
+        self.cgroup.set_reclaimable(inactive_file_mb=182)
+        with patch.dict(os.environ, self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=220,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=256,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
+        )):
+            deferred, reason = resource_guard.heavy_stage_deferred(
+                "browser_recon", raw_floor_mb=224,
+            )
+        self.assertTrue(deferred)
+        self.assertIn("raw_floor=224MB", reason)
+
     def test_production_cache_heavy_sample_admits_browser_with_raw_safety_reserve(self):
         # Reproduce the worker sample: 244 MB raw usage, 168 MB inactive
         # file cache, and 244 MB raw headroom. The configured 220/256 soft
