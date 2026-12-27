@@ -2777,7 +2777,11 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
     )
     memory.record_checkpoint(handle, "CHAIN_RESEARCH_COMPLETED", {
         "chain_plans": len(chain_plans),
-        "components_revalidated": int(chain_execution.get("components_revalidated", 0) or 0),
+        "components_revalidated_this_cycle": int(chain_execution.get("components_revalidated", 0) or 0),
+        "historical_components_revalidated": int(
+            chain_execution.get("historical_components_revalidated", 0) or 0
+        ),
+        "current_cycle_executed": chain_execution.get("current_cycle_executed") is True,
         "approved_chain_edge_fixture_checks": int(chain_edge_fixture_validation.get("checks_run", 0) or 0),
         "approved_chain_edges_proven": len(chain_edge_assessment.get("proven_edges", [])),
         "report_packages_validated": int(evidence_report.get("validated", 0) or 0),
@@ -2888,7 +2892,9 @@ def _research_program(memory: research_memory.ResearchMemory, selected: dict, se
             "fixture_recorded": fixture_contextual_learning.get("recorded", 0),
             "adaptive_recorded": adaptive_contextual_learning.get("recorded", 0),
         },
-        "chain_components_revalidated": chain_execution.get("components_revalidated", 0),
+        "chain_components_revalidated_this_cycle": chain_execution.get("components_revalidated", 0),
+        "chain_components_historical_revalidated": chain_execution.get("historical_components_revalidated", 0),
+        "chain_current_cycle_executed": chain_execution.get("current_cycle_executed", bool(chain_execution.get("results"))),
         "chain_component_results": chain_execution.get("results", [])[:30],
         "chain_execution_note": chain_execution.get("note"),
         "browser_status": browser_result.get("status"),
