@@ -1,7 +1,7 @@
 """Tests for the hardened Chromium launch path and failure diagnostics."""
+import ctypes
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
@@ -309,10 +309,6 @@ class BrowserRuntimeTests(unittest.TestCase):
 
     def test_512mb_browser_process_budget_and_process_group_cleanup(self):
         """Count browser/driver processes under a simulated 512-MB cgroup and reap them."""
-        sleep_binary = shutil.which("sleep")
-        if not sleep_binary:
-            self.skipTest("sleep executable is unavailable for process lifecycle fixture")
-
         mib = 1024 * 1024
         with tempfile.TemporaryDirectory() as temporary:
             for filename, value in (
@@ -332,15 +328,18 @@ class BrowserRuntimeTests(unittest.TestCase):
                 self.assertEqual(snapshot.get("limit_mb"), 512)
                 self.assertTrue(_browser_memory_admission())
 
-                headless_shell = os.path.join(temporary, "headless_shell")
-                node_driver = os.path.join(temporary, "node")
-                shutil.copy2(sleep_binary, headless_shell)
-                shutil.copy2(sleep_binary, node_driver)
                 baseline = _browser_process_counts()
+                def named_process(name):
+                    return (
+                        "import ctypes,time; "
+                        f"ctypes.CDLL(None).prctl(15, b'{name}', 0, 0, 0); "
+                        "time.sleep(30)"
+                    )
+
                 command = " ".join((
-                    f"{shlex.quote(headless_shell)} 30 &",
-                    f"{shlex.quote(headless_shell)} 30 &",
-                    f"{shlex.quote(node_driver)} 30 &",
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(named_process('headless_shell'))} &",
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(named_process('headless_shell'))} &",
+                    f"{shlex.quote(sys.executable)} -c {shlex.quote(named_process('node'))} &",
                     "wait",
                 ))
                 process = subprocess.Popen(
