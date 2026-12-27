@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "source": "Operator-supplied field research tips (recorded 2026-12-20); the operator adds more over time.",
+  "source": "Operator-supplied field research tips (recorded 2026-12-20 and 2026-12-27); the operator adds more over time.",
   "usage_rules": "Tips are hypothesis-generation methodology for in-scope assets only. They never constitute authorization or proof. Every technique is applied non-destructively against researcher-owned accounts, synthetic records, or the operator's own identifiers; never against third-party accounts or data. Rate limits, lockouts, and program restrictions are always honored: probes are bounded, single-attempt, and stopped on any 429/403. Evidence is captured before any impact claim.",
   "tips": [
     {
@@ -385,6 +385,56 @@
         "a program-approved reproduction that demonstrates a security boundary failure without involving another user's request"
       ],
       "guardrails": "Authorized scope and written program permission are mandatory. Prefer PortSwigger labs and owned fixtures. No production desynchronization, queue poisoning, request theft, credential capture, cross-user impact, or exploit payloads. Stop at the first safe proof signal; never submit automatically."
+    },
+    {
+      "id": "TIP-026-server-side-plan-entitlement-and-paywall-enforcement",
+      "title": "A hidden paywall button is not server-side authorization",
+      "category": "business-logic-entitlement",
+      "classes": [
+        "business_logic",
+        "authorization",
+        "idor",
+        "api_exposure"
+      ],
+      "technique": "A frontend may hide premium controls from free users while a backing API relies on the client to enforce plan, trial, quota, or workspace membership. Treat the hidden control as a lead only; the security question is whether the server independently checks the caller's current entitlement for each operation.",
+      "how_to_test": [
+        "Only proceed when the current program rules explicitly permit the relevant account, subscription, and workspace tests. Use researcher-owned free and paid/trial identities, a researcher-owned workspace, and synthetic records only.",
+        "Identify the feature request from an authorized paid/trial flow or first-party application code. Replay the same request only in the researcher's own tenant using the researcher's free-account session; compare the server response and resulting state, not just the UI.",
+        "Test documented quota boundaries such as seats, projects, and exports using only disposable researcher-owned resources. Check server enforcement on create/update/export operations; do not generate billable usage or affect shared workspaces.",
+        "On a researcher-owned subscription, downgrade paid to free and verify that premium operations stop being authorized. For trial expiry, use an owner-provided test trial or controlled fixture with a known expiry; do not manipulate production billing or clocks.",
+        "With two researcher-owned identities, join and then leave a workspace created for the test. Verify that inherited entitlements and access to synthetic workspace resources, invitations, exports, and shared links are revoked according to documented behavior.",
+        "Capture sanitized request/response status, relevant entitlement fields, account-plan states, timestamps, and a harmless synthetic object. Demonstrate any bypass only against data created for the test."
+      ],
+      "impact_signals": [
+        "A free researcher-owned identity can invoke a premium server operation that the documented plan denies.",
+        "The server accepts operations beyond a documented quota for the researcher's own disposable resources.",
+        "Premium operations or workspace-derived access remain usable after a researcher-owned downgrade, trial expiry, or membership removal when policy says they must end."
+      ],
+      "guardrails": "No third-party accounts, customer data, shared workspace data, real billing, destructive actions, or quota consumption. Do not infer authorization from a hidden button or a paid feature's existence. Stop if the program does not explicitly permit account/subscription lifecycle testing. Restore only researcher-owned test state."
+    },
+    {
+      "id": "TIP-027-live-credential-triage-in-public-javascript",
+      "title": "Triage potentially live production credentials in public JavaScript",
+      "category": "exposed-credentials-javascript",
+      "classes": [
+        "secret_exposure",
+        "api_exposure",
+        "information_disclosure"
+      ],
+      "technique": "Public JavaScript bundles can accidentally contain server-side secrets, but many browser-visible keys are intentionally public and restricted. A string that looks like a key is only a lead until its type, privilege, environment, and intended exposure are established. Strong impact evidence should come from owner confirmation or a controlled synthetic project, not from reading real customer data.",
+      "how_to_test": [
+        "Review only JavaScript and source maps served from exact in-scope assets. Record the script URL, version or content hash, and minimal code location; keep the candidate value redacted and store only a short fingerprint.",
+        "Classify the provider and credential type using vendor documentation and available owner context. Distinguish publishable/browser keys from server-side secrets, and identify documented restrictions, environment, and privilege.",
+        "Do not paste the candidate into third-party scanners, public paste sites, or unapproved validation services. Do not use it to enumerate projects, list users, read customer records, change settings, create billable usage, or access another tenant.",
+        "If the program explicitly authorizes validation, use only a vendor-supported non-invasive metadata/self-test operation and stop at the minimum response needed to establish whether the credential is recognized. Prefer owner/vendor confirmation or a researcher-owned provider project configured to demonstrate the same permission boundary.",
+        "For stronger impact evidence, request the owner/vendor to confirm the credential's privileges or provide a controlled synthetic tenant/project and harmless test record. Demonstrate only the specific unauthorized capability against synthetic data; never access customer data to make the report appear more severe.",
+        "Preserve redacted evidence, the credential fingerprint, relevant vendor documentation, and the exact validation limits. If privilege or impact cannot be established safely, retain it as an unverified lead and state the uncertainty."
+      ],
+      "impact_signals": [
+        "Owner or vendor confirms that a server-side production secret was exposed in a public in-scope JavaScript asset.",
+        "A controlled synthetic project demonstrates a privilege or authorization boundary that the exposed credential improperly crosses."
+      ],
+      "guardrails": "Never retain, disclose, email, or submit the full credential. Never use an exposed credential to access customer data or another party's tenant. Do not perform privilege escalation, enumeration, writes, billing actions, or destructive validation. A safe read check alone does not prove customer-data compromise; do not claim such impact without owner-authorized synthetic evidence or written confirmation."
     }
   ]
 }
