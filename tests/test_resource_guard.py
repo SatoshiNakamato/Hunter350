@@ -389,7 +389,8 @@ class ResourceGuardTests(unittest.TestCase):
         self.assertIn("error=ValueError", output.getvalue())
 
     def test_production_image_uses_one_bounded_headroom_reserve(self):
-        dockerfile = (Path(__file__).resolve().parents[1] / "Dockerfile").read_text(encoding="utf-8")
+        dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
+        dockerfile = dockerfile_path.read_text(encoding="utf-8")
         for setting in (
             "HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0",
             "HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=96",
