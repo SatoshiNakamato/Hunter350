@@ -105,6 +105,9 @@ def _browser_memory_pressure(memory_state: dict):
         memory_state["available_mb"] = snapshot.get("available_mb")
         memory_state["effective_current_mb"] = snapshot.get("effective_current_mb")
         memory_state["effective_available_mb"] = snapshot.get("effective_available_mb")
+        memory_state["memory_stat_mb"] = snapshot.get("memory_stat_mb")
+        memory_state["limit_mb"] = snapshot.get("limit_mb")
+        memory_state["memory_pressure"] = snapshot.get("memory_pressure")
     except Exception:  # noqa: BLE001 - missing cgroup metrics must not break recon
         memory_state["current_mb"] = None
         memory_state["available_mb"] = None
@@ -115,13 +118,46 @@ def _browser_memory_pressure(memory_state: dict):
     current = memory_state.get("current_mb")
     effective = memory_state.get("effective_current_mb")
     available = memory_state.get("available_mb")
-    if (
-        (effective is not None and effective >= int(memory_state["threshold_mb"]))
-        or (current is not None and current >= 320)
-        or (available is not None and available <= 160)
-        or (memory_state.get("effective_available_mb") is not None
-            and memory_state["effective_available_mb"] <= 192)
-    ):
+    stats = memory_state.get("memory_stat_mb")
+    if isinstance(stats, dict) and isinstance(stats.get("anon"), int):
+        # cgroup current includes page cache. The production trace showed that
+        # most of Chromium's apparent 488-MiB peak was inactive file cache
+        # (reclaimable by the kernel), not the browser's resident working set.
+        # Charge anonymous memory, active file, shmem and kernel allocations;
+        # retain a 160-MiB cgroup reserve and use PSI/effective headroom as
+        # independent pressure signals.
+        working_set = sum(
+            max(0, int(stats.get(key, 0) or 0))
+            for key in ("anon", "active_file", "shmem", "kernel", "slab", "pagetables", "sock")
+        )
+        memory_state["working_set_mb"] = working_set
+        limit = memory_state.get("limit_mb")
+        working_set_limit = (
+            max(192, min(352, int(limit) - 160))
+            if isinstance(limit, int) and limit > 0 else 320
+        )
+        psi = memory_state.get("memory_pressure") or {}
+        full_avg10 = psi.get("full_avg10") if isinstance(psi, dict) else None
+        some_avg10 = psi.get("some_avg10") if isinstance(psi, dict) else None
+        pressured = (
+            working_set >= working_set_limit
+            or (memory_state.get("effective_available_mb") is not None
+                and memory_state["effective_available_mb"] <= 128)
+            or (isinstance(full_avg10, (int, float)) and full_avg10 >= 5.0)
+            or (isinstance(some_avg10, (int, float)) and some_avg10 >= 20.0)
+        )
+    else:
+        # Older kernels or test environments may not expose memory.stat. Keep
+        # the conservative legacy guard when working-set attribution is absent.
+        memory_state["working_set_mb"] = None
+        pressured = (
+            (effective is not None and effective >= int(memory_state["threshold_mb"]))
+            or (current is not None and current >= 320)
+            or (available is not None and available <= 160)
+            or (memory_state.get("effective_available_mb") is not None
+                and memory_state["effective_available_mb"] <= 192)
+        )
+    if pressured:
         memory_state["exceeded"] = True
         memory_state["pressure_reason"] = "CGROUP_MEMORY_PRESSURE"
     # Check the active profile periodically rather than walking its files on
@@ -871,6 +907,10 @@ def _run_browser_recon_locked(program: dict, scan_result: dict, max_pages: int =
         "available_mb": None,
         "effective_current_mb": None,
         "effective_available_mb": None,
+        "memory_stat_mb": None,
+        "limit_mb": None,
+        "memory_pressure": {},
+        "working_set_mb": None,
     }
     watchdog_stop = None
     watchdog_thread = None
