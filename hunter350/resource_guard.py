@@ -434,6 +434,19 @@ def serialized_memory_stage(name: str):
                             previous = peak["processes"].get(pid)
                             if previous is None or int(row["rss_mb"]) > int(previous["rss_mb"]):
                                 peak["processes"][pid] = dict(row)
+                        # Keep attribution bounded during long-running discovery;
+                        # retain the largest observed processes, including short-lived
+                        # Chromium children, rather than every PID seen in the stage.
+                        if len(peak["processes"]) > 12:
+                            largest = sorted(
+                                peak["processes"].values(),
+                                key=lambda item: int(item["rss_mb"]),
+                                reverse=True,
+                            )[:12]
+                            peak["processes"] = {
+                                str(item.get("pid") or item.get("name") or "unknown"): item
+                                for item in largest
+                            }
 
                 sampler = threading.Thread(
                     target=sample_stage_memory,
@@ -470,7 +483,8 @@ def serialized_memory_stage(name: str):
                         f"limit={after.get('limit_mb')}MB; "
                         f"available={after.get('available_mb')}MB; "
                         f"peak_process_rss_top={peak_processes}; "
-                        f"process_rss_after={process_memory_top(4)}; error={error_type}.",
+                        f"process_rss_after={process_memory_top(4)}; "
+                        f"memory_events={after.get('memory_events', {})}; error={error_type}.",
                         flush=True,
                     )
         return measured
