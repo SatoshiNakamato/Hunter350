@@ -155,7 +155,7 @@ def _browser_temp_over_limit() -> bool:
 
 
 def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
-    """Remove only old or oversized, current-UID Hunter350 browser temp directories."""
+    """Remove only aged, current-UID Hunter350 browser temp directories left by crashes."""
     root = tempfile.gettempdir()
     cutoff = time.time() - max(3600, int(older_than_seconds))
     removed = 0
