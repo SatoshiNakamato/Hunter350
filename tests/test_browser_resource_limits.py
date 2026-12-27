@@ -14,7 +14,7 @@ from hunter350.resource_guard import memory_snapshot
 
 
 class BrowserMemoryAdmissionTests(unittest.TestCase):
-    def test_512mb_admission_requires_large_raw_and_effective_reserve(self):
+    def test_512mb_admission_requires_raw_safety_reserve_and_effective_working_set(self):
         healthy = {
             "limit_mb": 512,
             "available_mb": 443,
@@ -23,17 +23,31 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=healthy):
             self.assertTrue(browser._browser_memory_admission()["admitted"])
 
-        raw_low = {**healthy, "available_mb": 383}
+        raw_low = {**healthy, "available_mb": 203}
         with patch("hunter350.resource_guard.memory_snapshot", return_value=raw_low):
             result = browser._browser_memory_admission()
         self.assertFalse(result["admitted"])
         self.assertIn("RAW_HEADROOM", result["reason"])
 
-        effective_low = {**healthy, "effective_available_mb": 383}
+        effective_low = {**healthy, "effective_available_mb": 319}
         with patch("hunter350.resource_guard.memory_snapshot", return_value=effective_low):
             result = browser._browser_memory_admission()
         self.assertFalse(result["admitted"])
         self.assertIn("EFFECTIVE_HEADROOM", result["reason"])
+
+    def test_reclaimable_cache_does_not_permanently_starve_browser(self):
+        # Mirrors the production pattern: raw headroom is reduced by page
+        # cache, while conservative effective headroom remains sufficient.
+        cached = {
+            "limit_mb": 488,
+            "available_mb": 227,
+            "effective_available_mb": 364,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
+            result = browser._browser_memory_admission()
+        self.assertTrue(result["admitted"], result)
+        self.assertEqual(result["required_raw_headroom_mb"], 195)
+        self.assertEqual(result["required_effective_headroom_mb"], 317)
 
     def test_unknown_cgroup_headroom_fails_closed(self):
         with patch("hunter350.resource_guard.memory_snapshot", return_value={
