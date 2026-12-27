@@ -1181,8 +1181,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                                     ))
                                     if not any(url_is_in_scope(test_url, current) for current in latest_assets):
                                         break
-                                    # A separate fresh context for each proof run prevents
-                                    # reuse of cookies, storage, cache, or page state from recon.
+                                    # Clear cookies and disable storage/network APIs before each
+                                    # canary while retaining the single context/page budget.
                                     # Reuse the sole anonymous context and page. The canary
                                     # navigation replaces the recon document; no extra renderer,
                                     # context, or page is created for proof repetitions.
@@ -1414,6 +1414,8 @@ def run_browser_recon(program: dict, scan_result: dict, max_pages: int = DEFAULT
                         except _BrowserMemoryPressure:
                             raise
                         except Exception as exc:  # noqa: BLE001 - fail-closed external boundary; caller records status
+                            if memory_state.get("exceeded") is True:
+                                raise _BrowserMemoryPressure() from exc
                             xss_result = {"status": "XSS_CANARY_ERROR", "error_type": type(exc).__name__,
                                           "proof_status": "NOT_PROVEN"}
                     page_xss_result = xss_result
