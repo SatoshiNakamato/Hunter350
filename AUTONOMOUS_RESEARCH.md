@@ -102,7 +102,7 @@ GitHub Actions runs the same compile and unit-test checks on pushes and pull req
 
 ## Advanced research playbooks
 
-These playbooks are methodology guidance, not permission to perform a test. Re-read the selected program's current policy and scope first. They are not currently claimed as automated Hunter350 validators; they require dedicated controlled-account fixtures and class-specific evidence before being marked proven.
+These playbooks are methodology guidance, not permission to perform a test. Re-read the selected program's current policy and scope first. The paywall playbook is methodology only; no automated subscription/account-lifecycle validator is claimed. JavaScript credential-family detection is passive static analysis only and does not confirm that a key is live or establish customer-data impact.
 
 ### Entitlement and paywall enforcement
 
@@ -124,7 +124,7 @@ Static JavaScript review may identify strings that resemble API keys, tokens, or
 - Determine whether the value is explicitly designed for public/browser use (such as a restricted publishable key) or is a server-side secret. Check vendor documentation and owner-provided context where available.
 - Never send the exposed credential to a third-party provider API. Seek owner/vendor confirmation of its status and privileges. If a controlled test is needed, use a synthetic tenant/project and credentials explicitly issued for that test; do not use the leaked production credential.
 - If the credential is confirmed live, report its likely privilege and exposure path, request owner/vendor confirmation or rotation, and preserve only redacted evidence. Do not use a leaked credential to access customer data to make the report appear more severe.
-- Demonstrate downstream impact with an owner-controlled test project, synthetic records, a provider test mode, or a written vendor confirmation. If no safe proof path exists, report the credential exposure as an unverified lead with clear limitations rather than claiming customer-data compromise.
+- Demonstrate downstream impact with an owner-controlled synthetic project and credentials issued for that test, or with written owner/vendor confirmation. Never use the exposed production credential against a third-party provider. If no safe proof path exists, report the credential exposure as an unverified lead with clear limitations rather than claiming customer-data compromise.
 
 A finding is reportable only when the program's rules permit the validation performed and evidence supports the claimed impact. "Do not stop at a safe read check" is not authorization to access real customer data: use a controlled synthetic tenant or stop at the strongest permitted proof and disclose the remaining uncertainty.
 
