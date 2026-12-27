@@ -470,13 +470,14 @@ def _browser_runtime_healthcheck_local() -> dict:
     try:
         from playwright.sync_api import sync_playwright
         with sync_playwright() as playwright:
-            browser = None
+            # Keep launch errors on the launch-failure path; only page/navigation
+            # failures are reported as a failed local probe.
+            browser = _launch_chromium(
+                playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
+            )
+            version = str(browser.version)
             page = None
             try:
-                browser = _launch_chromium(
-                    playwright, resolver_rules="MAP * ~NOTFOUND,EXCLUDE localhost"
-                )
-                version = str(browser.version)
                 page = browser.new_page()
                 page.goto(
                     "data:text/html,<title>Hunter350%20local%20probe</title>"
@@ -503,7 +504,7 @@ def _browser_runtime_healthcheck_local() -> dict:
             except Exception as probe_exc:  # noqa: BLE001 - local probe failure is diagnostic only
                 return {
                     "status": "BROWSER_NAVIGATION_PROBE_FAILED",
-                    "version": str(browser.version) if browser is not None else "unknown",
+                    "version": version,
                     "startup_navigation_probe": "LOCAL_DATA_URL_FAILED",
                     "error_type": type(probe_exc).__name__,
                     "error_detail": " ".join(str(probe_exc).split())[:500],
