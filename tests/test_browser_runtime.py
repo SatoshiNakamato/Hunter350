@@ -100,6 +100,8 @@ class BrowserRuntimeTests(unittest.TestCase):
             "--host-resolver-rules=MAP * ~NOTFOUND,EXCLUDE localhost",
             options["args"],
         )
+        self.assertIn("--disk-cache-size=16777216", options["args"])
+        self.assertIn("--media-cache-size=8388608", options["args"])
         self.assertFalse(any("no-sandbox" in arg for arg in options["args"]))
 
     def test_research_launcher_uses_shared_hardened_options(self):
