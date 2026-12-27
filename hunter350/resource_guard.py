@@ -405,12 +405,11 @@ class _StageCoordinator:
     def _shared_limit() -> int:
         return _int_setting("HUNTER350_RESOURCE_GUARD_CONCURRENT_SLOTS", 3, 1, 8)
 
-    @staticmethod
-    def _shared_memory_admitted() -> bool:
-        """Keep a raw cgroup reserve before admitting another shared task."""
+    def _shared_memory_admitted(self) -> bool:
+        """Keep a raw cgroup reserve; fail back to one slot if usage is unknown."""
         available = memory_snapshot().get("available_mb")
         if not isinstance(available, int):
-            return True
+            return self._active_shared == 0
         floor = _int_setting(
             "HUNTER350_RESOURCE_GUARD_SHARED_RAW_FLOOR_MB", 96, 0, 4096
         )
