@@ -57,6 +57,9 @@ jobs:
                 tests.test_autonomous_memory_recovery \
                 tests.test_resource_guard \
                 tests.test_worker \
-                tests.test_browser_runtime
+                tests.test_browser_runtime \
+                tests.test_browser_resource_limits \
+                tests.test_chain_executor \
+                tests.test_validation_inventory_diagnostics
               python -c "import hunter350.worker; print(1)"
             '
