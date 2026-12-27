@@ -48,11 +48,26 @@ class BrowserConcurrencyTests(unittest.TestCase):
     def test_second_browser_task_waits_until_first_finishes(self):
         entered = threading.Event()
         release = threading.Event()
+        active_lock = threading.Lock()
+        active = 0
+        peak_active = 0
+        call_count = 0
 
         def held_browser(*args, **kwargs):
-            entered.set()
-            self.assertTrue(release.wait(timeout=5))
-            return {"status": "COMPLETED"}
+            nonlocal active, peak_active, call_count
+            with active_lock:
+                active += 1
+                call_count += 1
+                peak_active = max(peak_active, active)
+                if call_count == 1:
+                    entered.set()
+            try:
+                if call_count == 1:
+                    self.assertTrue(release.wait(timeout=5))
+                return {"status": "COMPLETED"}
+            finally:
+                with active_lock:
+                    active -= 1
 
         with patch("hunter350.browser._run_browser_recon_locked", side_effect=held_browser):
             first_result = []
@@ -76,6 +91,7 @@ class BrowserConcurrencyTests(unittest.TestCase):
         self.assertFalse(second.is_alive())
         self.assertEqual(first_result, [{"status": "COMPLETED"}])
         self.assertEqual(second_result, [{"status": "COMPLETED"}])
+        self.assertEqual(peak_active, 1)
 
     def test_all_chromium_entrypoints_share_the_serial_queue(self):
         for service in (
