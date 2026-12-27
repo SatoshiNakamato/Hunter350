@@ -20,7 +20,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
 
         result = execute_chain_revalidation(
             {"handle": "sample-program"},
@@ -60,7 +60,7 @@ class ChainExecutorTests(unittest.TestCase):
         calls = []
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
 
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, planned["plans"], validator, delay=0,
@@ -147,7 +147,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory)
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}]}
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}]}
 
         plans = [
             {"program": "another-program", "components": [{
@@ -303,7 +303,7 @@ class ChainExecutorTests(unittest.TestCase):
             endpoint = inventory["observations"][0]["surface_manifest"]["endpoints"][0]
             calls.append(endpoint["class_hints"])
             return {"status": "CHECKS_COMPLETED", "checks_run": 1,
-                    "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
+                    "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, [], validator,
             component_inventory=components, delay=0,
@@ -323,7 +323,7 @@ class ChainExecutorTests(unittest.TestCase):
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
             return {"status": "CHECKS_COMPLETED", "checks_run": 1,
-                    "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
+                    "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
         result = execute_chain_revalidation(
             {"handle": "sample-program"}, [], validator,
             component_inventory=components, start_offset=2,
@@ -382,7 +382,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def validator(program, inventory, *, max_checks, delay):
             return {"status": "COMPLETE", "checks_run": 1,
-                    "coverage_complete": True, "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}]}
+                    "coverage_complete": True, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}]}
 
         first = execute_chain_revalidation(
             {"handle": "sample-program"}, [], validator,
@@ -418,7 +418,7 @@ class ChainExecutorTests(unittest.TestCase):
 
         def complete(program, inventory, *, max_checks, delay):
             return {"status": "COMPLETE", "checks_run": 1,
-                    "coverage_complete": True, "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}]}
+                    "coverage_complete": True, "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}]}
 
         second = execute_chain_revalidation(
             {"handle": "sample-program"}, [], complete,
@@ -481,7 +481,7 @@ class ChainExecutorTests(unittest.TestCase):
                 return {"status": "PARTIAL_DEFERRED", "checks_run": 0, "results": [],
                         "coverage_complete": False, "deferred_endpoints": 1}
             return {"status": "CHECKS_COMPLETED", "checks_run": 1,
-                    "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}],
+                    "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}],
                     "coverage_complete": True}
 
         result = execute_chain_revalidation(
@@ -538,7 +538,7 @@ class ChainExecutorTests(unittest.TestCase):
             visited.append(url)
             return {
                 "status": "CHECKS_COMPLETED", "checks_run": 1,
-                "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True,
+                "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True,
             }
 
         for _ in range(5):
