@@ -127,3 +127,9 @@ Static JavaScript review may identify strings that resemble API keys, tokens, or
 - Demonstrate downstream impact with an owner-controlled test project, synthetic records, a provider test mode, or a written vendor confirmation. If no safe proof path exists, report the credential exposure as an unverified lead with clear limitations rather than claiming customer-data compromise.
 
 A finding is reportable only when the program's rules permit the validation performed and evidence supports the claimed impact. "Do not stop at a safe read check" is not authorization to access real customer data: use a controlled synthetic tenant or stop at the strongest permitted proof and disclose the remaining uncertainty.
+
+
+Credential triage safety defaults:
+- Static JavaScript credential classification stores only a SHA-256 fingerprint and a redacted indicator.
+- Live credential validation is disabled by default. If an operator deliberately enables it, it additionally requires an explicit synthetic-fixture acknowledgement and an exact HTTPS endpoint allowlist containing only researcher-owned synthetic data; the caller still rechecks current scope and policy.
+- Response bodies are never read or retained, and credentials are never sent to third-party provider APIs. If no authorized synthetic proof path exists, retain the credential as a lead and seek owner/vendor confirmation rather than accessing customer data.
