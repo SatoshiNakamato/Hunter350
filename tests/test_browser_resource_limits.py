@@ -23,7 +23,7 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=healthy):
             self.assertTrue(browser._browser_memory_admission()["admitted"])
 
-        raw_low = {**healthy, "available_mb": 203}
+        raw_low = {**healthy, "available_mb": 223}
         with patch("hunter350.resource_guard.memory_snapshot", return_value=raw_low):
             result = browser._browser_memory_admission()
         self.assertFalse(result["admitted"])
@@ -46,7 +46,7 @@ class BrowserMemoryAdmissionTests(unittest.TestCase):
         with patch("hunter350.resource_guard.memory_snapshot", return_value=cached):
             result = browser._browser_memory_admission()
         self.assertTrue(result["admitted"], result)
-        self.assertEqual(result["required_raw_headroom_mb"], 195)
+        self.assertEqual(result["required_raw_headroom_mb"], 224)
         self.assertEqual(result["required_effective_headroom_mb"], 317)
 
     def test_unknown_cgroup_headroom_fails_closed(self):
