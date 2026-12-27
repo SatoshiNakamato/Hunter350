@@ -22,10 +22,9 @@ from .program_library import fetch_structured_scopes
 from .rate_policy import request_delay_seconds
 from .registration import discover_browser_form_metadata
 from .scope import scope_asset_from_api, target_url, url_is_in_scope
+from .resource_guard import exclusive_memory_stage
 from .scope_guard import ScopeAuthorizationGuard
 from .surface import _hints
-
-from .resource_guard import exclusive_memory_stage
 
 DEFAULT_PAGE_COUNT = 1
 NAVIGATION_TIMEOUT_MS = 15000
@@ -72,9 +71,11 @@ def _browser_process_snapshot() -> dict:
                 continue
             try:
                 with open(f"/proc/{entry.name}/status", encoding="utf-8") as handle:
-                    name = next((line.split(":", 1)[1].strip()
-                                 for line in handle if line.startswith("Name:")), "")
-                if name.lower() in {"headless_shell", "chromium", "chrome"}:
+                    fields = {line.split(":", 1)[0]: line.split(":", 1)[1].strip()
+                              for line in handle if ":" in line}
+                name = fields.get("Name", "")
+                if (fields.get("State", "").startswith("Z") is False
+                        and name.lower() in {"headless_shell", "chromium", "chrome"}):
                     processes[int(entry.name)] = name
             except OSError:
                 continue
@@ -147,13 +148,6 @@ def _browser_memory_abort_threshold_mb() -> int:
     return max(160, min(configured, 320))
 
 
-def _browser_memory_abort_threshold_mb() -> int:
-    """Keep Chromium below the effective-memory ceiling on a 512-MiB worker."""
-    try:
-        configured = int(os.getenv("HUNTER350_BROWSER_MEMORY_ABORT_MB", "260"))
-    except (TypeError, ValueError):
-        configured = 260
-    return max(256, min(configured, 400))
 
 
 class _BrowserMemoryPressure(RuntimeError):
@@ -164,8 +158,8 @@ def _browser_memory_pressure(memory_state: dict) -> bool:
     """Sample cgroup usage periodically and latch the per-page abort decision."""
     if memory_state.get("exceeded") is True:
         return True
-    # Check every permitted request: an eight-request sampling interval let
-    # Chromium consume most of the 512-MiB cgroup between samples.
+    # Check every permitted request and immediately after navigation. Missing
+    # cgroup metrics fail closed instead of allowing an unbounded browser run.
     try:
         from .resource_guard import memory_snapshot
         snapshot = memory_snapshot()
