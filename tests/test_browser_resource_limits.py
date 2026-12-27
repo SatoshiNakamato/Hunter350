@@ -58,6 +58,32 @@ class BrowserResourceLimitTests(unittest.TestCase):
             self.assertTrue(browser._browser_memory_pressure(state))
         self.assertEqual(state["pressure_reason"], "CGROUP_MEMORY_METRICS_UNAVAILABLE")
 
+    def test_512mb_abort_and_process_count_cleanup_regression(self):
+        state = {
+            "safe_requests": 1, "exceeded": False, "threshold_mb": 220,
+            "current_mb": None, "available_mb": None,
+            "effective_current_mb": None, "limit_mb": None,
+        }
+        with patch("hunter350.resource_guard.memory_snapshot", return_value={
+            "limit_mb": 512, "current_mb": 320, "available_mb": 192,
+            "effective_current_mb": 200, "effective_available_mb": 312,
+        }):
+            self.assertTrue(browser._browser_memory_pressure(state))
+        self.assertTrue(state["exceeded"])
+
+        # New browser PIDs must disappear after teardown or be terminated;
+        # the baseline PID set is left untouched.
+        with (
+            patch("hunter350.browser._browser_process_details", side_effect=[
+                {202: "headless_shell"}, {202: "headless_shell"}, {},
+            ]),
+            patch("hunter350.browser.os.kill") as kill,
+        ):
+            cleanup = browser._reap_browser_processes({101}, timeout=0.1)
+        self.assertTrue(cleanup["clean"])
+        self.assertEqual(cleanup["remaining"], 0)
+        self.assertGreaterEqual(kill.call_count, 1)
+
     def test_browser_process_cleanup_reports_no_new_chromium_processes(self):
         with patch("hunter350.browser._browser_process_details", return_value={}):
             cleanup = browser._reap_browser_processes({101, 102}, timeout=0.1)
