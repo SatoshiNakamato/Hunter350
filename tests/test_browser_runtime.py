@@ -1,5 +1,4 @@
 """Tests for the hardened Chromium launch path and failure diagnostics."""
-import ctypes
 import os
 import shlex
 import subprocess
