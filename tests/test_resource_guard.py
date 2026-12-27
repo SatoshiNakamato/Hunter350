@@ -388,6 +388,38 @@ class ResourceGuardTests(unittest.TestCase):
                 service()
         self.assertIn("error=ValueError", output.getvalue())
 
+    def test_production_image_uses_one_bounded_headroom_reserve(self):
+        dockerfile_path = Path(__file__).resolve().parents[1] / "Dockerfile"
+        dockerfile = dockerfile_path.read_text(encoding="utf-8")
+        for setting in (
+            "HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0",
+            "HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=96",
+            "HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=96",
+            "HUNTER350_RESOURCE_GUARD_CPU_CEILING=0",
+        ):
+            self.assertIn(setting, dockerfile)
+
+        # At the 96 MB reserve boundary a 512 MB worker may launch one
+        # serialized heavy stage; one MB below it must remain fail-closed.
+        env = self._env(
+            HUNTER350_RESOURCE_GUARD_MEMORY_CEILING_MB=0,
+            HUNTER350_RESOURCE_GUARD_MEMORY_FLOOR_MB=96,
+            HUNTER350_RESOURCE_GUARD_RAW_MEMORY_FLOOR_MB=96,
+            HUNTER350_RESOURCE_GUARD_CPU_CEILING=0,
+        )
+        self.cgroup.set_memory(current_mb=416, limit_mb=512)
+        with patch.dict(os.environ, env):
+            admitted, admitted_reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertFalse(admitted, admitted_reason)
+
+        resource_guard.reset_resource_guard_state()
+        self.cgroup.set_memory(current_mb=417, limit_mb=512)
+        with patch.dict(os.environ, env):
+            deferred, reason = resource_guard.heavy_stage_deferred("browser_recon")
+        self.assertTrue(deferred)
+        self.assertIn("floor=96MB", reason)
+        self.assertIn("raw_floor=96MB", reason)
+
 
 if __name__ == "__main__":
     unittest.main()
