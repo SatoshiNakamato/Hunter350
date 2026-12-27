@@ -52,7 +52,7 @@ class GranularRateLimitTests(unittest.TestCase):
         def validator(program, inventory, *, max_checks, delay):
             calls.append(inventory["observations"][0]["url"])
             return {"status": "CHECKS_COMPLETED", "checks_run": 1,
-                    "results": [], "coverage_complete": True}
+                    "results": [{"check": "TEST_EXECUTED", "status": "NOT_OBSERVED", "proof_status": "NOT_PROVEN"}], "coverage_complete": True}
         result = execute_chain_revalidation(
             {"handle": "program-a"}, [], validator,
             component_inventory=components, rate_limit_checker=checker,
