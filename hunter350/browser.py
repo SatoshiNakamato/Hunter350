@@ -17,8 +17,8 @@ import tempfile
 import threading
 import time
 from contextlib import contextmanager
-from functools import wraps
 from datetime import UTC, datetime
+from functools import wraps
 from urllib.parse import parse_qsl, urlencode, urljoin, urlsplit, urlunsplit
 
 from .program_library import fetch_structured_scopes
