@@ -101,10 +101,45 @@ def _xss_candidates(endpoints: list[dict]) -> list[dict]:
     ]
 
 
+def _browser_temp_max_bytes() -> int:
+    """Bound disposable browser profiles without touching persistent research data."""
+    try:
+        configured = int(os.getenv("HUNTER350_BROWSER_TEMP_MAX_MB", "96"))
+    except (TypeError, ValueError):
+        configured = 96
+    return max(16, min(configured, 256)) * 1024 * 1024
+
+
+def _directory_size_at_least(path: str, limit_bytes: int) -> bool:
+    """Walk a private temp tree only until its configured size ceiling is reached."""
+    total = 0
+    pending = [path]
+    while pending and total <= limit_bytes:
+        current = pending.pop()
+        try:
+            with os.scandir(current) as entries:
+                for entry in entries:
+                    if entry.is_symlink():
+                        continue
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            pending.append(entry.path)
+                        elif entry.is_file(follow_symlinks=False):
+                            total += entry.stat(follow_symlinks=False).st_size
+                            if total > limit_bytes:
+                                return True
+                    except OSError:
+                        continue
+        except OSError:
+            continue
+    return total > limit_bytes
+
+
 def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
-    """Remove only old, current-UID Hunter350 browser temp directories."""
+    """Remove only old or oversized, current-UID Hunter350 browser temp directories."""
     root = tempfile.gettempdir()
-    cutoff = __import__("time").time() - max(3600, int(older_than_seconds))
+    cutoff = time.time() - max(3600, int(older_than_seconds))
+    max_bytes = _browser_temp_max_bytes()
     removed = 0
     try:
         entries = os.scandir(root)
@@ -116,7 +151,12 @@ def _prune_stale_browser_temp_dirs(*, older_than_seconds: int = 21600) -> int:
                 continue
             try:
                 info = entry.stat(follow_symlinks=False)
-                if (not entry.is_dir(follow_symlinks=False) or info.st_uid != os.geteuid() or info.st_mtime > cutoff):
+                if (not entry.is_dir(follow_symlinks=False)
+                        or info.st_uid != os.geteuid()):
+                    continue
+                stale = info.st_mtime <= cutoff
+                oversized = _directory_size_at_least(entry.path, max_bytes)
+                if not (stale or oversized):
                     continue
                 shutil.rmtree(entry.path)
                 removed += 1
@@ -171,6 +211,7 @@ def _chromium_launch_options(*, resolver_rules: str) -> dict:
             "--disable-background-networking", "--disable-extensions",
             "--disable-sync", "--disable-default-apps",
             "--no-first-run", "--no-default-browser-check",
+            "--disk-cache-size=16777216", "--media-cache-size=8388608",
             f"--host-resolver-rules={resolver_rules}",
         ],
     }
