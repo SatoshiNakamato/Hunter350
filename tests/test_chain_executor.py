@@ -480,7 +480,8 @@ class ChainExecutorTests(unittest.TestCase):
             if url.endswith("resource-0"):
                 return {"status": "PARTIAL_DEFERRED", "checks_run": 0, "results": [],
                         "coverage_complete": False, "deferred_endpoints": 1}
-            return {"status": "CHECKS_COMPLETED", "checks_run": 1, "results": [],
+            return {"status": "CHECKS_COMPLETED", "checks_run": 1,
+                    "results": [{"check": "TEST_EXECUTED", "status": "EXECUTED", "proof_status": "NOT_PROVEN"}],
                     "coverage_complete": True}
 
         result = execute_chain_revalidation(
