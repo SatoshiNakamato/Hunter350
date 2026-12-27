@@ -115,9 +115,10 @@ def memory_snapshot() -> dict:
             key: value // (1024 * 1024) for key, value in stats.items()
             if key in {
                 "anon", "file", "kernel", "slab", "shmem", "sock", "pagetables",
-                "active_file", "inactive_file",
+                "active_file", "inactive_file", "slab_reclaimable",
             }
         },
+        "slab_reclaimable_mb": stats.get("slab_reclaimable", 0) // (1024 * 1024),
         # File cache is reported separately, never treated as guaranteed free
         # memory. shmem/tmpfs is included in file accounting but is not ordinary
         # reclaimable page cache, so expose it rather than subtracting it.
@@ -407,6 +408,10 @@ def serialized_memory_stage(name: str):
                 peak = {
                     "current_mb": before.get("current_mb"),
                     "file_cache_mb": before.get("file_cache_mb", 0),
+                    "inactive_file_mb": before.get("inactive_file_mb", 0),
+                    "active_file_mb": before.get("active_file_mb", 0),
+                    "shmem_mb": before.get("shmem_mb", 0),
+                    "slab_reclaimable_mb": before.get("slab_reclaimable_mb", 0),
                     "anon_mb": before.get("memory_stat_mb", {}).get("anon", 0),
                     "processes": {
                         str(row.get("pid") or row.get("name") or "unknown"): dict(row)
@@ -424,11 +429,13 @@ def serialized_memory_stage(name: str):
                                 peak["current_mb"] = max(
                                     current, peak["current_mb"] or 0
                                 )
-                            value = snapshot.get("file_cache_mb")
-                            if isinstance(value, int):
-                                peak["file_cache_mb"] = max(
-                                    value, peak.get("file_cache_mb", 0)
-                                )
+                            for key in (
+                                "file_cache_mb", "inactive_file_mb", "active_file_mb",
+                                "shmem_mb", "slab_reclaimable_mb",
+                            ):
+                                value = snapshot.get(key)
+                                if isinstance(value, int):
+                                    peak[key] = max(value, peak.get(key, 0))
                             anon = snapshot.get("memory_stat_mb", {}).get("anon")
                             if isinstance(anon, int):
                                 peak["anon_mb"] = max(anon, peak.get("anon_mb", 0))
@@ -490,6 +497,10 @@ def serialized_memory_stage(name: str):
                         f"cgroup_before={before_mb}MB; cgroup_after={after_mb}MB; "
                         f"delta={delta}MB; sampled_peak={peak.get('current_mb')}MB; "
                         f"peak_file_cache={peak.get('file_cache_mb')}MB; "
+                        f"peak_inactive_file={peak.get('inactive_file_mb')}MB; "
+                        f"peak_active_file={peak.get('active_file_mb')}MB; "
+                        f"peak_shmem={peak.get('shmem_mb')}MB; "
+                        f"peak_slab_reclaimable={peak.get('slab_reclaimable_mb')}MB; "
                         f"peak_anon={peak.get('anon_mb')}MB; "
                         f"limit={after.get('limit_mb')}MB; "
                         f"available={after.get('available_mb')}MB; "
