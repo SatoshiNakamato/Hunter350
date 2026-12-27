@@ -84,6 +84,30 @@ class BrowserResourceLimitTests(unittest.TestCase):
         self.assertEqual(cleanup["remaining"], 0)
         self.assertGreaterEqual(kill.call_count, 1)
 
+    def test_session_teardown_closes_page_context_and_browser(self):
+        page = unittest.mock.Mock()
+        page.is_closed.side_effect = [False, True]
+        context = unittest.mock.Mock()
+        browser_instance = unittest.mock.Mock()
+        cleanup = browser._close_browser_session(page, context, browser_instance)
+        page.close.assert_called_once_with()
+        context.close.assert_called_once_with()
+        browser_instance.close.assert_called_once_with()
+        self.assertTrue(cleanup["clean"])
+
+    def test_session_teardown_continues_when_page_close_raises(self):
+        page = unittest.mock.Mock()
+        page.is_closed.return_value = False
+        page.close.side_effect = RuntimeError("page close failed")
+        context = unittest.mock.Mock()
+        browser_instance = unittest.mock.Mock()
+        cleanup = browser._close_browser_session(page, context, browser_instance)
+        context.close.assert_called_once_with()
+        browser_instance.close.assert_called_once_with()
+        self.assertFalse(cleanup["page_closed"])
+        self.assertTrue(cleanup["context_closed"])
+        self.assertTrue(cleanup["browser_closed"])
+
     def test_browser_process_cleanup_reports_no_new_chromium_processes(self):
         with patch("hunter350.browser._browser_process_details", return_value={}):
             cleanup = browser._reap_browser_processes({101, 102}, timeout=0.1)
